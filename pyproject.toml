@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "friendchip"
 # Bump version manually here and in pixi.toml [workspace].version before tagging.
 # setuptools_scm is a straightforward future migration once the repo is public and tagged.
-version = "1.0.0"
+version = "1.0.1"
 description = "Microfluidics timelapse to single-cell growth rates: one config per experiment, from raw .lif/.nd2 through GPU segmentation and tracking to cross-feeding and dose-response analyses."
 license = { file = "LICENSE" }
 requires-python = ">=3.11"

@@ -6,6 +6,22 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.0.1] — 2026-12-01
+
+### Highlights
+
+- **FriendChip has a working DOI.** Every release is archived on Zenodo; cite
+  https://doi.org/10.5281/zenodo.24727731, which always resolves to the latest version.
+- **The example dataset is citable on its own**: https://doi.org/10.5281/zenodo.22143075.
+- **No change to the pipeline.** Outputs, commands and settings are as in 1.0.0; updating
+  only refreshes the citation.
+
+### Fixed
+
+- **The DOI in `CITATION.cff` and the README badge resolves.** 1.0.0 named a DOI
+  that was reserved for the code and never published; it now names the release archive's
+  concept DOI, and the reserved DOI is the example dataset's (`examples/README.md`).
+
 ## [1.0.0] — 2026-12-01
 
 ### Highlights
@@ -32,5 +48,6 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/cxen/FriendChip/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/cxen/FriendChip/releases/tag/v1.0.0

@@ -2,7 +2,7 @@
 authors = ["cxen <c_x_@outlook.com>"]
 channels = ["conda-forge"]
 name = "friendchip"
-version = "1.0.0"
+version = "1.0.1"
 platforms = ["osx-arm64", "linux-64"]
 
 [environments]

@@ -58,7 +58,8 @@ works too, before or after a run.
 
 The `.nd2` is **not committed to git** — at ~170 MB it would bloat every clone,
 and it isn't needed to install the package. It is published as an asset on a
-GitHub release (`v1.0.0`).
+GitHub release (`v1.0.0`), and with this config, sheet and README as a citable
+dataset on Zenodo: https://doi.org/10.5281/zenodo.22143075.
 
 Download it into this directory with the GitHub CLI:
 
