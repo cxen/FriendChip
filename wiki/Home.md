@@ -11,7 +11,7 @@ bio2tiff → crop/stabilise → denoise → segment → track → lineage → gr
 A single JSON config (`friendchip_config.json`) lives next to each experiment. One webapp
 configures every stage; one `friendchip` CLI runs them.
 
-FriendChip builds on the Image Analysis Applet, from which its core methods (the sliding-window
+FriendChip builds on the Image Analysis Applet by Abhishek Vaidyanathan, from which its core methods (the sliding-window
 growth fit, the partner-fraction radius sweep, momentum tracking and the Greulich dose fit) originate.
 
 ---

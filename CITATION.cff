@@ -1,5 +1,6 @@
 # If you use FriendChip in your research, please cite it. GitHub renders this
-# file as a "Cite this repository" button. Zenodo archives every GitHub release;
+# file as a "Cite this repository" button. Zenodo archives every GitHub release, its
+# record described by .zenodo.json (which credits the Applet's author as a contributor);
 # the DOI below is the concept DOI, which always resolves to the latest version.
 cff-version: 1.2.0
 message: "If you use FriendChip in your research, please cite it as below."
@@ -16,7 +17,7 @@ authors:
     email: c_x_@outlook.com
     orcid: "https://orcid.org/0000-0001-9340-9566"
     affiliation: "IRCCS Humanitas Research Hospital"
-version: 1.0.1
+version: 1.0.2
 doi: 10.5281/zenodo.24727731
 identifiers:
   - type: doi

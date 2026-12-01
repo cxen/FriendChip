@@ -6,6 +6,21 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.0.2] — 2026-12-01
+
+### Highlights
+
+- **The Image Analysis Applet's author is credited where you first look.** The README's opening
+  and the wiki's home page name Abhishek Vaidyanathan, whose Applet FriendChip builds on.
+- **The Zenodo record lists him as a contributor** from this release on.
+- **No change to the pipeline.** Outputs, commands and settings are as in 1.0.1.
+
+### Changed
+
+- **`.zenodo.json` describes the Zenodo record of each release**: title, creator,
+  licence, keywords, the example dataset as a supplement, and the Applet's author as a
+  contributor, which `CITATION.cff` has no field for.
+
 ## [1.0.1] — 2026-12-01
 
 ### Highlights
@@ -48,6 +63,7 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/cxen/FriendChip/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/cxen/FriendChip/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/cxen/FriendChip/releases/tag/v1.0.0
