@@ -6,6 +6,20 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.0.3] — 2026-12-01
+
+### Highlights
+
+- **Two internal references are gone from the code's documentation**: an internal tracker
+  reference and a folder name from the maintainers' storage, which an older check missed.
+- **One documentation example** now uses the wiki's placeholder names.
+- **No change to the pipeline.** Outputs, commands and settings are as in 1.0.2.
+
+### Fixed
+
+- **The release's leak check catches a tracker id glued to a word by an underscore**, which it
+  missed before.
+
 ## [1.0.2] — 2026-12-01
 
 ### Highlights
@@ -63,7 +77,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/cxen/FriendChip/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/cxen/FriendChip/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/cxen/FriendChip/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/cxen/FriendChip/releases/tag/v1.0.0

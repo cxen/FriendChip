@@ -901,7 +901,7 @@ reading `splits.split_ranges` refuse them. A split's folder keeps the name as yo
 other run of characters becomes `_`), and the analyses write a lower-cased token
 (`starvedDrug` → `starveddrug/`, `…_starveddrug.csv`) in which every run of characters other than
 ASCII letters, digits, `+` and `-` (spaces, `_`, `.`, accented or Greek letters) becomes one `-`,
-dropped at either end: `poor Cm` → `poor-cm`, `Glucose µM` → `glucose-m`. A name with no ASCII
+dropped at either end: `starved Drug` → `starved-drug`, `Glucose µM` → `glucose-m`. A name with no ASCII
 letter or digit is refused. In both
 a `+` or `-` you typed is **kept**: `+CA` is tracked in `+CA/` and analysed as `+ca`, `-CA` in
 `-CA/` as `-ca`, so `+CA`, `-CA` and `CA` are three different splits (were they one, two

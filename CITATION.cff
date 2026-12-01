@@ -17,7 +17,7 @@ authors:
     email: c_x_@outlook.com
     orcid: "https://orcid.org/0000-0001-9340-9566"
     affiliation: "IRCCS Humanitas Research Hospital"
-version: 1.0.2
+version: 1.0.3
 doi: 10.5281/zenodo.24727731
 identifiers:
   - type: doi

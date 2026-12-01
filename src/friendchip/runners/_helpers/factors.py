@@ -3805,7 +3805,7 @@ def level_label(value: Any, prefix: str = "Cm") -> str:
     'str'* once the axis is categorical, which is how a Medium-grouped run died
     in `growth_depth_analysis`. A numeric level keeps the old rendering exactly
     (``Cm 12``); a categorical one is already self-describing, so it drops the
-    prefix rather than reading ``Cm unimi-M9``.
+    prefix rather than reading ``Cm brandX-M9``.
 
     Args:
         value: One level of the grouping axis, number or text; blank text reads

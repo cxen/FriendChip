@@ -276,8 +276,8 @@ def partner_effect_adjusted(
     (CR1) by track and the interval uses t(n_tracks - 1). Planted, that held
     0.93-0.97 on every scenario scored, chamber confounding and chamber-wide
     frame shocks included; clustering by chamber instead held 0.91-0.97 at 3-10x
-    the width and 0.68 under the confound (``synthetic-validation/
-    k_partner_effect_se_fc-9g9.99`` on the share). One chamber is the same model:
+    the width and 0.68 under the confound (planted-data validation).
+    One chamber is the same model:
     its intercept is the only one. Without ``track`` the SEs are iid (the old,
     too-narrow interval) and ``se_method`` says so; the runner always passes both.
     Not covered: a window rate is a 5-frame mean regressed on its middle frame's
