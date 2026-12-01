@@ -1,0 +1,111 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "friendchip"
+# Bump version manually here and in pixi.toml [workspace].version before tagging.
+# setuptools_scm is a straightforward future migration once the repo is public and tagged.
+version = "1.0.0"
+description = "Microfluidics timelapse to single-cell growth rates: one config per experiment, from raw .lif/.nd2 through GPU segmentation and tracking to cross-feeding and dose-response analyses."
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+# Runtime deps are intentionally sparse here: the full dependency set is declared
+# in pixi.toml and managed by Pixi environments. A bare `pip install .` installs
+# only the three below (packaging: the update notice's version comparison).
+dependencies = ["rich>=13", "flask>=3", "packaging>=20"]
+
+[project.scripts]
+friendchip = "friendchip.cli.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+friendchip = [
+    "py.typed",
+    "webapp/static/**/*",
+    "webapp/templates/**/*",
+    "notebooks/*.py",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+# No excludes: `.agents/` is .gitignore'd (ruff honours that), and `make_report.py`, the
+# last entry, was removed with the Growth Report tab.
+
+[tool.ruff.lint]
+# E/F = pycodestyle+pyflakes; I = import sorting; UP = pyupgrade (py311 idioms);
+# B = flake8-bugbear (likely-bug patterns); SIM = flake8-simplify;
+# BLE = flake8-blind-except (BLE001). The broad-except audit is complete: every
+# `except Exception` BLE001 flags is either tightened to the real exception types or
+# carries `# noqa: BLE001 - <reason>` (diagnostic/probe/cleanup/boundary/http500/
+# notify/besteffort) documenting why a blind catch is correct there; one that logs
+# with exc_info or re-raises is not flagged and carries no marker. The rule stays ON
+# so a new unaudited blind catch is a lint error, not invisible drift.
+# RUF100 = unused `noqa`: a marker that suppresses nothing (a narrowed except, a rule
+# not enabled here) fails lint instead of misleading a reader.
+select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "RUF100"]
+# E501 stays suppressed deliberately: `ruff format` enforces the 88-col width where it
+# can break a line; E501 would only fire on the residue it cannot (long URLs/strings),
+# which is noise, not an unkept limit.
+# B009/B010 (getattr/setattr-with-constant) are off on purpose: the codebase uses
+# getattr(row, "col")/setattr(obj, "attr", v) deliberately to access attributes the
+# type stubs omit (pandas itertuples rows, numpy/Handler/WSGI dynamic attrs) — keeping
+# them invisible to `ty`. Rewriting them to x.attr reintroduces unresolved-attribute
+# errors, so the "fix" is a regression here.
+ignore = ["E501", "B009", "B010"]
+
+# The type checker, ty, has no [tool.ty] table here: its settings are in ty.toml at the
+# repo root. `pixi run -e bioio typecheck` runs `ty check src/` against the bioio env,
+# with ty.toml leaving out the marimo notebook templates (src/friendchip/notebooks/)
+# and silencing the unused-ignore warning a platform-only import directive raises.
+
+[tool.ruff.lint.per-file-ignores]
+# marimo notebooks: a cell's trailing bare expression IS its rendered output (B018 is
+# the marimo idiom, not dead code). These files are shipped package data with no test
+# backstop, so we don't hand-edit them for lint nits (B905/SIM105) — scope the rules off.
+"src/friendchip/notebooks/*.py" = ["B018", "B905", "SIM105"]
+
+# The suite is unittest.TestCase classes; pytest only RUNS them, in parallel (pixi task
+# `test`; the serial reference is `test-serial`, plain unittest discovery).
+# Collection is narrowed to exactly what unittest discovery finds: its file pattern
+# (`test*.py`), and no plain `test_*` function or `Test*` class pytest would otherwise
+# take (two helpers named `test_*` are imported into a test module). TestCase subclasses
+# are collected whatever these say. The suite's conftest checks the ids on every whole-suite
+# run, so a difference fails the run instead of changing the count.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test*.py"]
+python_classes = ["__collect_only_unittest_testcases__"]
+python_functions = ["__collect_only_unittest_testcases__"]
+# pytest's logging plugin puts its capture handlers on the root logger for every test,
+# where unittest puts none; tests that count the root logger's stream handlers (the
+# worker-log relay's) then see two extra. Off, so a test sees the logging it would see
+# under unittest. unittest's own assertLogs is unaffected.
+addopts = ["-p", "no:logging"]
+
+# Dead code: vulture lists every function, class, method, property, variable
+# and import that nothing names. A dead-code test in the maintainers' suite runs it on
+# every commit and fails on a finding under src/. The tests are left out of `paths` on
+# purpose: a function whose only caller is its own test is dead code that its test keeps
+# alive. What is left out by RULE is here; a single name vulture cannot see used, or one
+# only tests call, is in the suite's allowlist with its reason. A bare `pixi run -e bioio vulture`
+# reads this table too but is not the check: it misses an unused module- or class-level
+# `_x` (vulture skips that spelling; the test's scan does not), never judges the tests,
+# lists what the allowlist keeps, and lists findings in scripts/, which the test does
+# not judge.
+[tool.vulture]
+paths = ["src", "scripts"]
+min_confidence = 60
+# Flask calls a route and a request hook through its decorator.
+ignore_decorators = ["@*.route", "@*.before_request"]
+# Python calls a module's __getattr__/__dir__ (PEP 562); marimo reads __generated_with;
+# `friendchip verify` finds a runner's verifier by name, verify_<stage>_outputs; unittest
+# and pytest call a module's fixtures and conftest's hooks by name (the test also judges
+# tests, in a second pass that counts the tests as users).
+ignore_names = [
+    "__getattr__", "__dir__", "__generated_with", "verify_*_outputs",
+    "setUpModule", "tearDownModule", "load_tests", "pytest_*",
+]

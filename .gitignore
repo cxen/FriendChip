@@ -1,0 +1,59 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+dist/
+build/
+
+# Pixi / uv envs
+.pixi/
+
+# Tooling caches
+.ruff_cache/
+# marimo's per-notebook session cache (cell hashes); never shipped
+__marimo__/
+.mypy_cache/
+.pytest_cache/
+.ty_cache/
+
+# Editor / OS
+.DS_Store
+._.DS_Store
+._*
+.idea/
+.vscode/
+*.code-workspace
+
+# Experiment outputs (never commit these)
+friendchip_config.json
+# ...except the demo's complete config: its source_directory is ".", read
+# against the file's own directory, so it works in any clone.
+!examples/friendchip_config.json
+
+# CUDA cuFile (GPUDirect Storage) log — emitted at runtime by CUDA 13 GPU ops
+cufile.log
+
+# Example datasets — distributed as GitHub Release assets, not committed.
+# See examples/README.md for the download command.
+examples/*.nd2
+examples/*.lif
+examples/*.tif
+
+# Anything the example run generates. examples/ tracks exactly three files —
+# Metadata.txt, friendchip_config.json and README.md — beside the .nd2 (a release
+# asset); everything else is pipeline output that must be regenerable, never committed.
+examples/Tiff/
+examples/Denoised_images/
+examples/Segmentation_masks/
+examples/Tracking/
+examples/Growth_rates_analysis/
+examples/Movies/
+examples/Optical_flow_analysis/
+examples/Optical_flow_GR/
+examples/Logs/
+examples/.friendchip/
+examples/run_pipeline.sh
+# The backup a migration (or the webapp's start-up back-fill) keeps beside the
+# shipped config once a newer FriendChip adds keys to it.
+examples/friendchip_config.json.old

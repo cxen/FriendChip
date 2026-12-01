@@ -1,0 +1,310 @@
+[workspace]
+authors = ["cxen <c_x_@outlook.com>"]
+channels = ["conda-forge"]
+name = "friendchip"
+version = "1.0.0"
+platforms = ["osx-arm64", "linux-64"]
+
+[environments]
+bioio = { features = ["bioio"] }
+omnipose = { features = ["omnipose"] }
+tracking = { features = ["tracking"] }
+
+# `no-build-isolation` is deliberately NOT set here. It was, from the Motherchip
+# rename until 2026-08-22, and it never applied to anything: `[pypi-options]` belongs
+# to the DEFAULT feature, and all three environments carried `no-default-feature =
+# true`, so every env has always built with isolation. Removing the dead setting is
+# therefore behaviour-preserving; LEAVING it while the envs inherit the default
+# feature is not — it switches isolation off, and then each env must supply
+# `setuptools` itself for the editable `friendchip` build. Measured from a fresh
+# clone with an empty cache: bioio failed with `ModuleNotFoundError: setuptools`,
+# tracking survived only because torch happens to pull setuptools in, and omnipose
+# only because it declares it. If a specific package ever needs it, scope it to that
+# package rather than switching it on workspace-wide.
+
+# --------------------------------------------------------------------------------
+# Default feature — inherited by every environment
+# --------------------------------------------------------------------------------
+#
+# One home for what every env needs, instead of three copies where a missing copy
+# is indistinguishable from a deliberate omission (that is how psutil went absent
+# from `tracking` and left [INV-18]'s RAM admission inert).
+# Feature specs COMBINE rather than override, so anything the envs disagree on —
+# `python` above all, 3.11 vs 3.14 — must stay per-feature or the solve fails.
+
+[dependencies]
+h5py = "*"
+rich = "*"
+ruff = "*"
+# The CLI's update notice compares release versions with it (friendchip/update_check.py),
+# in whichever env the CLI runs. Every env already had conda-forge's copy through other
+# packages' dependencies; declared so a solve that drops it cannot silence the notice
+# for good. Conda side, noarch and pure Python, as it was already installed.
+packaging = "*"
+
+[pypi-dependencies]
+ty = "*"
+friendchip = { path = ".", editable = true }
+# pypi, not conda: omnipose already gets psutil from the omnipose/cellpose chain,
+# so a conda copy beside it is the mixed provenance that feature forbids. abi3
+# wheels, so one spec covers 3.11 and 3.14 on both platforms.
+psutil = "*"
+
+[tasks]
+verify-env = { cmd = "python scripts/verify_env.py", description = "Import-check this env's scientific stack (pixi list does not open the packages)" }
+# `lineage` WRITES tracking_strack.h5 in `tracking`; nine runners READ it in `bioio`, and
+# which side of conda-forge's HDF5 2.x migration each lands on is an accident of build-number
+# ordering: split 2026-08, rejoined at 1.14.6 2026-09-28, split again 2026-10-19
+# (linux tracking 2.2.0, bioio 1.14.6), rejoined per platform 2026-11-05 (linux 1.14.6,
+# macOS 2.2.0), unpinned either way. The
+# suite runs inside ONE env and CI installs
+# `bioio` only, so nothing else can see that boundary. Spans envs, hence a root task.
+check-hdf5-roundtrip = { cmd = "python scripts/check_hdf5_roundtrip.py", description = "Write an HDF5 in the tracking env, read it back in bioio (cross-env boundary)" }
+friendchip = { cmd = "friendchip", description = "Run the FriendChip CLI (stage dispatcher)" }
+configure = { cmd = "friendchip configure", description = "Launch the config webapp for an experiment" }
+validate = { cmd = "friendchip validate", description = "Validate an experiment's friendchip_config.json" }
+lint = { cmd = "ruff check .", description = "Lint the repo with ruff" }
+typecheck = { cmd = "ty check src/", description = "Type-check src/ with ty" }
+
+# --------------------------------------------------------------------------------
+# BioIO environment
+# --------------------------------------------------------------------------------
+
+[feature.bioio]
+platforms = ["osx-arm64", "linux-64"]
+channels = ["conda-forge"]
+
+[feature.bioio.activation]
+env = { MPLBACKEND = "Agg" }
+
+[feature.bioio.dependencies]
+python = "3.14.*"
+matplotlib = "*"
+# Declared, not inherited: conda-forge's tifffile stopped depending on imagecodecs at
+# 2026.9.9, so the 2026-09-13 update would have dropped every TIFF codec (LZW, JPEG,
+# ZFP, …) from this env silently — reads of any compressed TIFF then fail at the file,
+# not at install. Our own writers are uncompressed; user data and Old_analysis are not.
+imagecodecs = "*"
+opencv = "*"
+# ffmpeg is the GPU movie encoder (NVENC). The conda-forge Linux build ships
+# h264_nvenc/hevc_nvenc (nv-codec-headers is a build-only dep; the encoder loads
+# libnvidia-encode from the driver at runtime). movies.py pipes raw frames to it;
+# opencv's cv2.VideoWriter (conda-forge = no CUDA) is only the CPU fallback.
+ffmpeg = "*"
+# rclone backs the "Work locally" staging flow (webapp/staging.py). Declared
+# rather than left to `apt install rclone` for three reasons: the HPC target has
+# no root, CI runners had none at all — so `MoveTreeTests`, which deliberately
+# degrades rather than skips, was never exercising real rclone there — and every
+# version-sensitive behaviour `friendchip/rclone.py` documents was MEASURED, so
+# the version must not be whatever a distro happened to ship. Zero resolve risk:
+# a static Go binary with no dependencies, so it cannot pull this env around.
+rclone = "*"
+pandas = "*"
+pyarrow = "*"
+pillow = "*"
+scikit-image = "*"
+pywavelets = "*"
+scipy = "*"
+seaborn = "*"
+statsmodels = "*"
+# Stays for scripts/generate_logo.py, the maintainer script that draws the animated logo with
+# a 2D physics simulation; nothing under src/ imports it.
+pymunk = ">=7.3.0,<8"
+# The wiki API reference's reader (scripts/build_api_wiki.py): loads src/ statically
+# (never imports it), resolves re-exports and inherited members, and parses docstring sections.
+# Pure Python and noarch: no compiled dependency to move this env. Capped at the major because
+# its object model is the generator's API.
+griffe = ">=2.4,<3"
+# Capped on the conda side for bioio-nd2's s3fs chain: botocore (via aiobotocore, s3fs)
+# requires python-dateutil <3, and pixi solves conda first. Uncapped, the 2026-11-05 solve
+# took conda's 4.0.0 (pandas allows it), botocore became unsatisfiable, and bioio-nd2 fell
+# back silently from 2.6.0 to 2.5.0. Lift once botocore accepts dateutil 4.
+python-dateutil = "<3"
+# The notebook templates' dataframe library (their PEP 723 headers declare it; marimo runs
+# them in their own env). Declared here so the suite can EXECUTE the template helpers that
+# reproduce a runner's statistic (explore.py's Growth over time curves) instead of skipping
+# them. Nothing under src/friendchip outside the notebooks imports it. Conda
+# side, so it cannot pull a pypi package around.
+polars = "*"
+# The suite's parallel RUNNER: the tests stay unittest.TestCase classes,
+# pytest only collects and runs them, eight modules at a time under xdist. The suite's own conftest
+# sizes the workers and checks pytest collected exactly what unittest discovery finds.
+# Conda side, noarch and pure Python, so neither can pull a pypi package around.
+pytest = "*"
+pytest-xdist = "*"
+# Dead-code finder: an unused function, method or property that ruff does not
+# flag. Conda side, noarch and pure Python, so it cannot pull a pypi package around.
+vulture = "*"
+
+[feature.bioio.pypi-dependencies]
+bioio = "*"
+bioio-base = "*"
+# bioio-lif 2 reads LIF through liffile (readlif is gone). `inspect._read_timestamps_lif`
+# imports liffile directly to time every LIF frame, so it is declared here rather than
+# inherited: without it every LIF experiment would fall back to the nominal interval
+# with one warning, changing growth fits silently.
+bioio-lif = ">=2.0.1"
+liffile = ">=2026.10.14"
+# Floor: a solve that cannot keep 2.6 fails loudly instead of downgrading.
+bioio-nd2 = ">=2.6.0"
+# werkzeug is deliberately NOT declared, though webapp/server.py imports it directly:
+# Flask requires it, so it always arrives with flask.
+flask = "*"
+# `friendchip growth-database` (runners/growth_database.py) is a plain CLI command, not a
+# notebook. It lived in the retired `marimo` env only because duckdb happened to be there,
+# which coupled a runner to the notebook editor's dependency tree — that is how a
+# `python-lsp-server` -> jedi conflict could reach a pipeline stage. duckdb belongs here.
+duckdb = "*"
+# Full-quality Telegram movies over 48 MB: `friendchip notify send` uploads
+# them over MTProto when the user has set an api_id/api_hash; without either package, or
+# without those, it keeps the Bot API's shrunk copy. Imported lazily, only by the sender
+# (notify/_telegram_mtproto.py). PyPI only (neither is on conda-forge). Capped at the
+# major: Telethon 2 is a rewrite with another client API. cryptg is Telethon's C AES;
+# without it a 150 MB upload encrypts in pure Python.
+telethon = ">=1.40,<2"
+cryptg = ">=0.5"
+
+[feature.bioio.target.linux-64.pypi-dependencies]
+# CUDA 12 (not 13): the deployment target — Tesla V100 (Volta/sm_70) — is dropped
+# by CUDA 13, and its driver (535) caps at CUDA 12.2. cu12 wheels also run on the
+# Ampere dev box. minor-version compat: cu12x runs on any 12.x driver >= 525.
+#
+# cupy needs the CUDA RUNTIME libraries beside it — the wheels torch pulls into
+# `tracking`. Without them (2026-08-27) cupy imported and answered
+# `mem_info` (a driver call) while every kernel, FFT and BLAS call raised, so the
+# VRAM probe reported a card the env could not compute on. `verify-env` now runs
+# a kernel + FFT smoke test so that state cannot come back silently.
+# 12.6.* for the runtime + NVRTC: the line `tracking` resolves (via torch cu126) and
+# the one measured working on the V100's 12.2 driver; an unpinned solve took 12.9.
+cupy-cuda12x = "*"
+nvidia-cuda-runtime-cu12 = "==12.6.*"
+nvidia-cuda-nvrtc-cu12 = { version = "==12.6.*", index = "https://pypi.nvidia.com/" }
+nvidia-cuda-nvcc-cu12 = { version = "*", index = "https://pypi.nvidia.com/" }
+nvidia-cufft-cu12 = "*"
+nvidia-curand-cu12 = "*"
+nvidia-cublas-cu12 = "*"
+nvidia-cusparse-cu12 = "*"
+nvidia-cusolver-cu12 = "*"
+nvidia-nvjitlink-cu12 = "*"
+
+[feature.bioio.tasks]
+# The public copy's check: it ships this instead of the test suite. Imports the
+# package, runs `friendchip --help` and one CPU-only stage on a two-frame synthetic
+# experiment in a temp dir; no network, GPU or microscope file.
+smoke = { cmd = "python scripts/smoke_test.py", description = "Smoke-test the install: import, CLI, one tiny stage run" }
+bio2tiff = { cmd = "friendchip bio2tiff", description = "Export .lif/.nd2 timelapses to TIFFs" }
+# After any `pixi update`: a conflict can be resolved by silently choosing an OLDER release
+# rather than erroring (pixi resolves conda first and pins the pypi solve). Neither `pixi list`
+# nor the update summary flags that. Exits 1 if anything moved backwards.
+check-lock = { cmd = "python scripts/check_lock_downgrades.py", depends-on = ["check-tripwires"], description = "Fail if any package moved backwards in pixi.lock (also runs check-tripwires)" }
+# A KNOWN future incompatibility, checked against the lock rather than against memory.
+# Some breakages are known long before they can happen — a library already calls an argument
+# its dependency has deprecated, upstream has already fixed it on master, and only an unreleased
+# version stands in the way. The correct action is usually to WAIT, because the pin that would
+# prevent it costs a three-env re-solve, which is the operation that can silently downgrade a
+# pypi package. But "wait" was implemented as a sentence in an issue asking someone to remember
+# to check before the next update — so this runs as part of check-lock instead. Exits 1 only if
+# a breakage is REAL in this lock; an armed wire warns and passes.
+check-tripwires = { cmd = "python scripts/check_lock_tripwires.py", description = "Fail if a known future incompatibility has become real in pixi.lock" }
+# The wiki's API reference, generated from src/ with griffe (static: imports nothing). Never written
+# into the repo: pass --out <dir> (a temp dir to preview, the wiki clone to publish), plus
+# --sidebar wiki/_Sidebar.md when publishing.
+api-docs = { cmd = "python scripts/build_api_wiki.py", description = "Generate the wiki API reference into --out <dir>" }
+settings-docs = { cmd = "python scripts/build_settings_wiki.py", description = "Generate the wiki Settings Reference into --out <dir> (after api-docs)" }
+# Cross-experiment DuckDB build. A plain CLI command (duckdb is a bioio dep) — it is
+# NOT a pipeline stage and NOT in `reanalyse`. Pass --roots/--out after the task name.
+growth-database = { cmd = "friendchip growth-database", description = "Build the cross-experiment DuckDB growth database" }
+
+# --------------------------------------------------------------------------------
+# Omnipose environment
+# --------------------------------------------------------------------------------
+
+[feature.omnipose]
+platforms = ["osx-arm64", "linux-64"]
+channels = ["conda-forge", "nvidia", "pytorch"]
+channel-priority = "disabled"
+
+# numba / llvmlite / opencv are deliberately NOT declared here: the PyPI
+# omnipose/cellpose chain pulls its own numba, llvmlite and
+# opencv-python-headless, which pixi installs *over* any conda build of the
+# same name. Declaring both gave mixed provenance on an ABI-sensitive env
+# (same class as the py3.14 torchvision/libjpeg collision) — the PyPI ones are
+# authoritative, so only they are installed. No env declares numba: src/'s one
+# direct import (_helpers/compute.py) is a guarded probe that skips without it.
+[feature.omnipose.dependencies]
+python = "3.11.*"
+cmake = "*"
+cython = "*"
+git = "*"
+networkit = "*"
+pip = "*"
+setuptools = "*"
+setuptools_scm = "*"
+wheel = "*"
+
+[feature.omnipose.pypi-dependencies]
+omnipose = "*"
+ncolor = ">=1.4.3,<2.0"
+
+[feature.omnipose.target.osx-arm64.dependencies]
+# Capped conda-side: torchvision >= 0.27 (torch >= 2.12) ships macOS wheels
+# for macOS 14+ only, and the workspace targets pixi's default macOS 13, so with conda
+# pytorch 2.14 no torchvision fits and the solver answers omnipose 0.3.6 (1.1.4 today).
+# Lift with a macOS 14 platform floor (pixi >= 0.85 spelling:
+# `{ name = "osx-arm64", subdir = "osx-arm64", macos = "14.0" }` in `platforms`).
+pytorch = "<2.11"
+
+# mkl is pinned to the 2023 series DELIBERATELY, and the bound is two-sided.
+# Unpinned, the solver takes conda-forge's blas 2.116 metapackage (a 2022 .tar.bz2)
+# which drags libblas/liblapack back to build 16 and mkl to 2022.1.0, and pulls
+# mkl-devel/blas-devel/liblapacke/libgfortran-ng into a RUNTIME env. Raising it to
+# >=2024 instead is far worse: the pytorch channel has no py3.11/cu11.8 build of
+# torch 2.5.1 compatible with a modern mkl, so the solver silently answers with
+# pytorch 2.0.1 + torchvision 0.15.2 + scikit-image 0.24.0. Measured 2026-08-17.
+[feature.omnipose.target.linux-64.dependencies]
+mkl = ">=2023,<2024"
+cuda = { version = "==11.8", channel = "nvidia" }
+pytorch = { version = ">=2.5.1", channel = "pytorch" }
+pytorch-cuda = { version = "==11.8", channel = "pytorch" }
+torchvision = { version = "*", channel = "pytorch" }
+
+[feature.omnipose.tasks]
+segment = { cmd = "friendchip segment", description = "Segment cells with Omnipose (GPU/CPU)" }
+
+# --------------------------------------------------------------------------------
+# Tracking environment
+# --------------------------------------------------------------------------------
+
+[feature.tracking]
+platforms = ["osx-arm64", "linux-64"]
+channels = ["conda-forge", "nvidia"]
+channel-priority = "disabled"
+
+[feature.tracking.dependencies]
+# See the bioio note: tifffile >=2026.9.9 no longer pulls imagecodecs.
+imagecodecs = "*"
+python = "3.14.*"
+matplotlib = "*"
+opencv = "*"
+pandas = "*"
+pillow = "*"
+scikit-image = "*"
+scipy = "*"
+
+# CUDA 12 (not 13): the deployment target — Tesla V100 (Volta/sm_70) — is dropped
+# by CUDA 13, and its driver (535) caps at CUDA 12.2. cu12 wheels include sm_70 and
+# also run on the Ampere dev box (sm_86); cu126 runs on any 12.x driver >= 525 via
+# minor-version compat. cp314 wheels exist for all of the below.
+[feature.tracking.target.linux-64.pypi-dependencies]
+cucim-cu12 = { version = "*", index = "https://pypi.nvidia.com/" }
+cupy-cuda12x = "*"
+nvidia-cuda-nvcc-cu12 = { version = "*", index = "https://pypi.nvidia.com/" }
+nvidia-cuda-nvrtc-cu12 = { version = "*", index = "https://pypi.nvidia.com/" }
+torch = { version = "*", index = "https://download.pytorch.org/whl/cu126" }
+
+[feature.tracking.target.osx-arm64.pypi-dependencies]
+torch = "*"
+
+[feature.tracking.tasks]
+track = { cmd = "friendchip track", description = "Track cells with STRACK (GPU/CPU)" }
+

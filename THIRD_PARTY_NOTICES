@@ -1,0 +1,242 @@
+FriendChip — third-party notices and acknowledgements
+=====================================================
+
+FriendChip itself is released under the MIT licence in LICENSE. That licence
+covers FriendChip's own code. This file lists what FriendChip adopts from, or
+depends on, other people's work, and under what terms: sections 1 to 4 what it
+adopts or ships, section 5 every package it declares as a dependency.
+
+No source code from MIDAP, STrack or Omnipose is included in this repository,
+nor from the Image Analysis Applet.
+
+
+1. MIDAP — output format adopted (MIT)
+--------------------------------------
+
+FriendChip's lineage stage writes its results in the file layout of MIDAP
+(https://github.com/Microbial-Systems-Ecology/midap), so that tools reading
+MIDAP output can read FriendChip's:
+
+  track_output_strack.csv   the lineage table: its column names and order
+  tracking_strack.h5        the "images" and "labels" datasets
+  segmentations_strack.h5   the "segmentations" dataset
+
+What FriendChip adopts is that format (file names, dataset names, column names
+and their meaning, and the successor-map layout of the lineage). The code that
+writes and reads it is FriendChip's own. MIDAP's licence follows verbatim. It
+was taken from the LICENSE file on the main branch of
+Microbial-Systems-Ecology/midap (git blob a1c34ec, added on 2024-11-06 in
+commit 9f6a27c).
+
+    MIT License
+
+    Copyright (c) 2024 Microbial Systems Ecology
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+
+2. Omnipose — a library dependency under a NonCommercial licence
+----------------------------------------------------------------
+
+The segmentation stage calls Omnipose (https://github.com/kevinjohncutler/omnipose;
+Cutler et al. 2022, Nature Methods 19, 1438-1448,
+doi:10.1038/s41592-022-01639-4) as a library. Omnipose is NOT redistributed
+here: it is installed from PyPI into the separate `omnipose` Pixi environment.
+
+Omnipose is licensed under the "Omnipose NonCommercial License", Copyright (c)
+2021 University of Washington, which permits use for noncommercial purposes
+only. Omnipose depends on the cellpose-omni package, whose models and
+transforms the segmentation stage also calls; cellpose-omni is under the BSD
+3-Clause licence, Copyright (c) 2020 Howard Hughes Medical Institute. FriendChip's MIT licence does not change that: **running FriendChip's
+segmentation stage is use of Omnipose and carries Omnipose's non-commercial
+limit.** For commercial use rights, contact the University of Washington,
+CoMotion (license@uw.edu). The other stages do not import Omnipose.
+
+
+3. Vendored web assets
+----------------------
+
+The webapp runs offline, so the third-party files it loads are vendored under
+src/friendchip/webapp/static/vendor/. Each one's name, version, source and
+licence is listed in src/friendchip/webapp/static/vendor/README.md, with the
+licence texts beside the files:
+
+  plotly.js 2.35.2, gl3d bundle   MIT, Copyright 2012-2024 Plotly, Inc. (the
+                                  bundle's header). The notices of the libraries
+                                  bundled inside it are in
+                                  plotly-gl3d.min.js.LICENSE.txt (MIT, and
+                                  ieee754 under BSD-3-Clause), fetched verbatim
+                                  from cdn.plot.ly for the same release.
+  Inter 4.1                       SIL Open Font License 1.1 (fonts/Inter-LICENSE.txt)
+  JetBrains Mono 2.304            SIL Open Font License 1.1 (fonts/JetBrainsMono-OFL.txt)
+  Lucide 1.37.0 icons             ISC (LUCIDE-LICENSE.txt); the sprite is
+                                  src/friendchip/webapp/static/icons/ui-icons.svg
+
+
+4. Acknowledgements
+-------------------
+
+FriendChip builds on the ideas of two tools. Neither one's code is included:
+the modules concerned were written for FriendChip (all but the SLURM
+generator from behaviour specifications), and each one's docstring names the
+ideas it builds on, in a line that starts "Builds on the ideas of".
+
+  The Image Analysis Applet, by A. Vaidyanathan (unpublished). FriendChip
+  builds on its ideas for the sliding-window ln(area) growth-rate fit, the
+  partner-fraction radius sweep, momentum and GPU tracking, the per-frame and
+  depth views of growth, the significance and cross-experiment analyses, the
+  dose-response (Greulich) fit and its explorer views, the growth movies, the
+  single-track movie and three-track figure, the tracking viewer and the SLURM job layout.
+
+  STrack, by Todorov, Miguel Trabajo and van der Meer (2023). "STrack: A tool
+  to Simply Track bacterial cells in microscopy time-lapse images." mSphere
+  8(2):e00658-22, doi:10.1128/msphere.00658-22. FriendChip's tracking stage
+  builds on its idea of assigning cells between frames by mask overlap,
+  distance and orientation, with division calls. The article and its
+  supplements, including the algorithm's pseudocode (Text S1), are open access
+  under the Creative Commons Attribution 4.0 licence. STrack's Python code is
+  published at github.com/Helena-todd/STrack without a licence; FriendChip
+  contains none of it. The name STRACK in FriendChip's file names
+  (track_output_strack.csv and the rest) comes from it, through MIDAP's format.
+
+
+5. Dependencies — installed, never redistributed
+------------------------------------------------
+
+FriendChip redistributes none of the packages below. Pixi (or pip)
+installs each one from conda-forge, PyPI or its vendor's channel, under that
+package's own licence. The list names every package FriendChip declares
+directly: in pixi.toml, in pyproject.toml and in the notebook templates'
+script headers (src/friendchip/notebooks/). Their own dependencies are not
+listed; pixi.lock pins every installed package and records each conda
+package's licence, where the package declares one.
+
+Each licence is the one the package itself declares (its conda metadata, or
+its wheel's metadata and licence file), read on 2026-11-15. The installed
+package's own licence file is the authoritative text.
+
+Five of them carry terms beyond a permissive notice:
+
+  Omnipose      NonCommercial: see section 2.
+  ffmpeg        The conda-forge build that pixi installs in the bioio env is
+                the GPL one (GPL-2.0-or-later). FriendChip's own code runs
+                ffmpeg as a separate program, writing frames to its input,
+                and does not link to it. conda-forge's OpenCV (opencv, whose
+                video writer is the CPU fallback) is built against the same
+                ffmpeg libraries.
+  NVIDIA CUDA   The nvidia-*-cu12 wheels (bioio and tracking envs, Linux
+                only) are under NVIDIA's proprietary licence, and the cuda
+                package (omnipose env, Linux only, from NVIDIA's channel) is
+                the CUDA Toolkit under NVIDIA's End User License Agreement.
+                They are needed only for the GPU paths.
+  Intel MKL     mkl (omnipose env, Linux only) is under Intel's proprietary
+                licence; the omnipose env's PyTorch build uses it.
+  git           GPL-2.0-or-later and LGPL-2.1-or-later. Declared in the
+                omnipose env as a build tool. FriendChip runs git as a
+                separate program only to record, in each stage's report,
+                which commit of a checkout ran, and works without it.
+
+bioio environment (reading .lif/.nd2, export, analysis, webapp)
+
+  bioio                   BSD-3-Clause
+  bioio-base              BSD-3-Clause
+  bioio-lif               BSD-3-Clause
+  bioio-nd2               MIT
+  liffile                 BSD-3-Clause
+  imagecodecs             BSD-3-Clause
+  h5py                    BSD-3-Clause
+  numpy                   BSD-3-Clause
+  scipy                   BSD-3-Clause
+  pandas                  BSD-3-Clause
+  pyarrow                 Apache-2.0
+  polars                  MIT
+  python-dateutil         Apache-2.0
+  scikit-image            BSD-3-Clause
+  pywavelets              MIT
+  opencv                  Apache-2.0
+  pillow                  HPND
+  tifffile                BSD-3-Clause
+  matplotlib              PSF-2.0
+  seaborn                 BSD-3-Clause
+  statsmodels             BSD-3-Clause
+  pymunk                  MIT
+  duckdb                  MIT
+  flask                   BSD-3-Clause
+  rich                    MIT
+  psutil                  BSD-3-Clause
+  ffmpeg                  GPL-2.0-or-later (see above)
+  rclone                  MIT
+  telethon                MIT
+  cryptg                  CC0-1.0
+  cupy-cuda12x            MIT (Linux only, also in the tracking env)
+  nvidia-cuda-runtime-cu12, nvidia-cuda-nvrtc-cu12, nvidia-cuda-nvcc-cu12,
+  nvidia-cublas-cu12, nvidia-cufft-cu12, nvidia-curand-cu12,
+  nvidia-cusparse-cu12, nvidia-cusolver-cu12, nvidia-nvjitlink-cu12
+                          NVIDIA proprietary (Linux only, see above)
+  packaging               Apache-2.0 OR BSD-2-Clause (every env)
+  python                  Python-2.0, the PSF licence (every env)
+
+omnipose environment (segmentation)
+
+  omnipose                Omnipose NonCommercial License (see section 2)
+  ncolor                  BSD-3-Clause
+  networkit               MIT
+  pytorch                 BSD-3-Clause
+  torchvision             BSD (as the package records it; Linux only)
+  pytorch-cuda            records no licence; a metapackage that selects the
+                          CUDA 11.8 build of PyTorch (Linux only)
+  cuda                    NVIDIA CUDA Toolkit End User License Agreement (the
+                          package records no licence; Linux only, see above)
+  mkl                     Intel proprietary (Linux only, see above)
+
+tracking environment (tracking and lineage)
+
+  torch                   BSD-3-Clause; the Linux CUDA wheel declares, for
+                          the code it bundles, Apache-2.0 AND Apache-2.0 WITH
+                          LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND
+                          BSL-1.0 AND MIT
+  cucim-cu12              Apache-2.0 (Linux only)
+  (also numpy, scipy, pandas, scikit-image, opencv, pillow, matplotlib,
+  imagecodecs, h5py, cupy-cuda12x, nvidia-cuda-nvcc-cu12 and
+  nvidia-cuda-nvrtc-cu12, as above)
+
+Notebook templates (run by marimo in their own environment)
+
+  marimo                  Apache-2.0
+  altair                  BSD-3-Clause
+  vl-convert-python       BSD-3-Clause
+  plotly                  MIT
+  wigglystuff             MIT
+  (also numpy, scipy, pillow, tifffile, duckdb and polars, as above)
+
+Build, test and development tools (not needed to run FriendChip)
+
+  ruff                    MIT
+  ty                      MIT
+  pytest                  MIT
+  pytest-xdist            MIT
+  vulture                 MIT
+  griffe                  ISC
+  pip                     MIT
+  setuptools              MIT
+  setuptools_scm          MIT
+  wheel                   MIT
+  cython                  Apache-2.0
+  cmake                   BSD-3-Clause
+  git                     GPL-2.0-or-later and LGPL-2.1-or-later (see above)

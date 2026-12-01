@@ -1,0 +1,2 @@
+Position;Species;Culture;Channel;Replicate
+01;Strain A + Strain B;Type A + Type B;Green + Red;1

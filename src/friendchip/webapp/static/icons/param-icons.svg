@@ -1,0 +1,264 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  FriendChip parameter concept icons.
+  Each <symbol> illustrates *what a parameter does* (see js/param-help.js registry).
+  Line-art on a 24x24 grid; presentation attrs inherit currentColor so the icon
+  follows the active theme (light/dark) exactly like .stage-acc-chevron. Reused at
+  16px inline (.param-icon) and ~140px in the help popover (.param-pop-fig).
+  Filled accents (dots / shaded regions) set fill="currentColor" locally.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+
+  <!-- max linking / proximity distance: two centroids joined by a bounded hop -->
+  <symbol id="ic-distance" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="5" cy="12" r="2" fill="currentColor" stroke="none"/>
+    <circle cx="19" cy="12" r="2" fill="currentColor" stroke="none"/>
+    <path d="M7.5 12h8.5" stroke-dasharray="2 2"/>
+    <path d="M14 9.5l2.5 2.5-2.5 2.5"/>
+  </symbol>
+
+  <!-- max angle: a vertex with two rays and a swept arc -->
+  <symbol id="ic-angle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 19h14"/>
+    <path d="M5 19L18 8"/>
+    <path d="M14 19a9 9 0 0 0-2.6-6.4" stroke-dasharray="2 2"/>
+  </symbol>
+
+  <!-- momentum: a cell with a velocity arrow predicting the next position (ghost) -->
+  <symbol id="ic-momentum" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="6" cy="12" r="2.6" fill="currentColor" stroke="none"/>
+    <circle cx="18" cy="12" r="2.6" stroke-dasharray="2 2"/>
+    <path d="M9 12h6"/>
+    <path d="M13 9.5l2.5 2.5-2.5 2.5"/>
+  </symbol>
+
+  <!-- proximity / circle radius: a cell and the dashed ring of counted neighbours -->
+  <symbol id="ic-ring" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="8" stroke-dasharray="2.4 2.4"/>
+    <circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/>
+    <circle cx="6.5" cy="9" r="1.1" fill="currentColor" stroke="none"/>
+    <circle cx="16" cy="15.5" r="1.1" fill="currentColor" stroke="none"/>
+  </symbol>
+
+  <!-- exclude self: the same ring with the centre cell struck out -->
+  <symbol id="ic-ring-self" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="8" stroke-dasharray="2.4 2.4"/>
+    <circle cx="12" cy="12" r="2.8"/>
+    <path d="M10 10l4 4M14 10l-4 4"/>
+  </symbol>
+
+  <!-- radius sweep / range / step: concentric rings at increasing radii -->
+  <symbol id="ic-radii" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9.2" stroke-dasharray="2.4 2.4"/>
+    <circle cx="12" cy="12" r="5.8" stroke-dasharray="2.4 2.4"/>
+    <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>
+  </symbol>
+
+  <!-- overlap / partner-fraction / ratio: two cells with a shaded intersection -->
+  <symbol id="ic-overlap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="9" cy="12" r="5.4"/>
+    <circle cx="15" cy="12" r="5.4"/>
+    <path d="M12 7.4a5.4 5.4 0 0 0 0 9.2 5.4 5.4 0 0 0 0-9.2z" fill="currentColor" fill-opacity="0.35" stroke="none"/>
+  </symbol>
+
+  <!-- pixel-density fraction: a circle filled to a fraction with cells -->
+  <symbol id="ic-density" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9"/>
+    <path d="M3.4 14a9 9 0 0 0 17.2 0z" fill="currentColor" fill-opacity="0.3" stroke="none"/>
+    <path d="M3.4 14h17.2"/>
+  </symbol>
+
+  <!-- smoothing: a noisy trace resolving to a smooth one -->
+  <symbol id="ic-smooth" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 15l2-4 2 5 2-6 2 4 2-3" stroke-opacity="0.4"/>
+    <path d="M3 14c4 0 5-5 9-5s5 4 9 4" stroke-width="1.8"/>
+  </symbol>
+
+  <!-- frame count / window length: a filmstrip with a span bracket -->
+  <symbol id="ic-frames" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="7" width="18" height="8" rx="1"/>
+    <path d="M8 7v8M13 7v8M18 7v8"/>
+    <path d="M8 18h10M8 17.2v1.6M18 17.2v1.6"/>
+  </symbol>
+
+  <!-- frame interval / fps: two frames separated by a time gap -->
+  <symbol id="ic-interval" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="8" width="6" height="8" rx="1"/>
+    <rect x="15" y="8" width="6" height="8" rx="1"/>
+    <path d="M9.5 12h5" stroke-dasharray="2 2"/>
+    <path d="M12.5 10l2 2-2 2"/>
+  </symbol>
+
+  <!-- R-squared / fit quality: scatter points with a regression line -->
+  <symbol id="ic-fit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 4v16h16"/>
+    <path d="M6 17L19 7"/>
+    <circle cx="8" cy="16" r="1" fill="currentColor" stroke="none"/>
+    <circle cx="12" cy="11.5" r="1" fill="currentColor" stroke="none"/>
+    <circle cx="16" cy="10" r="1" fill="currentColor" stroke="none"/>
+  </symbol>
+
+  <!-- truncate at jump: a track that breaks at a discontinuity -->
+  <symbol id="ic-truncate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 17c3 0 4-7 7-7"/>
+    <path d="M14 7c3 0 4 10 7 10" stroke-opacity="0.4" stroke-dasharray="2 2"/>
+    <path d="M10.5 7.5l3 5M13.5 7.5l-3 5"/>
+  </symbol>
+
+  <!-- crop ROI / margin: a frame with an inset crop rectangle -->
+  <symbol id="ic-crop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="3" width="18" height="18" rx="1" stroke-opacity="0.4"/>
+    <rect x="7.5" y="7.5" width="9" height="9" rx="0.5" stroke-dasharray="2.5 2"/>
+  </symbol>
+
+  <!-- stabilisation: an anchor crosshair with a registration shift arrow -->
+  <symbol id="ic-stabilise" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="3" width="18" height="18" rx="1" stroke-opacity="0.4"/>
+    <circle cx="12" cy="12" r="3.2"/>
+    <path d="M12 5v3M12 16v3M5 12h3M16 12h3"/>
+  </symbol>
+
+  <!-- grid: a frame divided into rows x columns -->
+  <symbol id="ic-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="4" width="18" height="16" rx="1"/>
+    <path d="M9 4v16M15 4v16M3 9.3h18M3 14.6h18"/>
+  </symbol>
+
+  <!-- pixel size: a ruler converting pixels to microns -->
+  <symbol id="ic-scale" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="9" width="18" height="6" rx="1"/>
+    <path d="M6.5 9v2.6M10 9v3.4M13.5 9v2.6M17 9v3.4"/>
+  </symbol>
+
+  <!-- denoise (generic / wavelet): speckled patch cleaned -->
+  <symbol id="ic-denoise" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="5" width="18" height="14" rx="1.5"/>
+    <path d="M12 5v14" stroke-opacity="0.5"/>
+    <g fill="currentColor" stroke="none">
+      <circle cx="6" cy="9" r="0.7"/><circle cx="9" cy="12" r="0.7"/><circle cx="7" cy="15.5" r="0.7"/>
+      <circle cx="9.5" cy="7.5" r="0.7"/><circle cx="6" cy="13" r="0.7"/>
+    </g>
+    <path d="M15 13c1.5 0 1.5-2 3-2" stroke-opacity="0.6"/>
+  </symbol>
+
+  <!-- TV-Chambolle: piecewise-flat blocky regions -->
+  <symbol id="ic-denoise-tv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="5" width="18" height="14" rx="1.5"/>
+    <path d="M9 5v6h6V5M3 11h6v8M15 11h6"/>
+  </symbol>
+
+  <!-- bilateral: a smooth fill with one preserved edge -->
+  <symbol id="ic-denoise-bilat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="5" width="18" height="14" rx="1.5"/>
+    <path d="M14 5v14" stroke-width="1.9"/>
+    <path d="M5.5 9.5h5M5.5 12h5M5.5 14.5h5" stroke-opacity="0.5"/>
+  </symbol>
+
+  <!-- NL-means: two matching patches linked -->
+  <symbol id="ic-denoise-nlm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="5" width="6" height="6" rx="1"/>
+    <rect x="14" y="13" width="6" height="6" rx="1"/>
+    <path d="M10 8.5c3 0 1 7 4 7" stroke-dasharray="2 2"/>
+  </symbol>
+
+  <!-- threshold cutoff: a slider with a cutoff and below/above shading -->
+  <symbol id="ic-threshold" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 16h18"/>
+    <path d="M3 16h9v-4a9 9 0 0 1 9 0v4" fill="currentColor" fill-opacity="0.18" stroke="none"/>
+    <path d="M12 6v13"/>
+    <circle cx="12" cy="9.5" r="2" fill="currentColor" stroke="none"/>
+  </symbol>
+
+  <!-- GFP derivation: channel arithmetic (Phase - mCherry = GFP) -->
+  <symbol id="ic-gfp-derive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="5" cy="12" r="3"/>
+    <path d="M9 12h1.5"/>
+    <circle cx="13.5" cy="12" r="3"/>
+    <path d="M17.5 12h1.5M18.25 11.25v1.5"/>
+    <circle cx="22" cy="12" r="0" stroke="none"/>
+  </symbol>
+
+  <!-- brightness / boost / contrast: a sun -->
+  <symbol id="ic-brightness" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="4"/>
+    <path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.2 5.2l1.8 1.8M17 17l1.8 1.8M18.8 5.2L17 7M7 17l-1.8 1.8"/>
+  </symbol>
+
+  <!-- bit depth: tonal step bars (more steps = more bits) -->
+  <symbol id="ic-bits" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 19V14M10 19V10.5M15 19V7M20 19V4"/>
+  </symbol>
+
+  <!-- channel colours / palette: overlapping R/G/B channels -->
+  <symbol id="ic-palette" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="8" r="4.6"/>
+    <circle cx="8.2" cy="14.5" r="4.6"/>
+    <circle cx="15.8" cy="14.5" r="4.6"/>
+  </symbol>
+
+  <!-- movie layout: single frame vs tiled panel -->
+  <symbol id="ic-layout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="6" width="7" height="12" rx="1"/>
+    <rect x="13" y="6" width="8" height="5.2" rx="1"/>
+    <rect x="13" y="12.8" width="8" height="5.2" rx="1"/>
+  </symbol>
+
+  <!-- source: a file producing a TIFF stack -->
+  <symbol id="ic-source" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 4h6l2 2.5V14H4z"/>
+    <path d="M9 4v3h3" stroke-opacity="0.6"/>
+    <path d="M14 18.5h6M14 15.5l3.5-3.5 6 0M20 12v6.5"/>
+    <rect x="14" y="12" width="6" height="7" rx="0.6"/>
+    <path d="M16 14.5h2M16 16.5h2" stroke-opacity="0.5"/>
+  </symbol>
+
+  <!-- optical flow: a field of motion arrows -->
+  <symbol id="ic-flow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 7h5M7 5.5L9 7l-2 1.5"/>
+    <path d="M4 13h6M8 11.5L10 13l-2 1.5"/>
+    <path d="M4 19h4M6 17.5L8 19l-2 1.5"/>
+    <path d="M14 9h6M18 7.5L20 9l-2 1.5"/>
+    <path d="M14 16h5M17 14.5L19 16l-2 1.5"/>
+  </symbol>
+
+  <!-- partner interface: two colonies meeting at a highlighted boundary -->
+  <symbol id="ic-interface" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <g fill="currentColor" stroke="none">
+      <circle cx="5" cy="8" r="1.4"/><circle cx="5" cy="15" r="1.4"/><circle cx="8.5" cy="11.5" r="1.4"/>
+    </g>
+    <g>
+      <circle cx="19" cy="8" r="1.4"/><circle cx="19" cy="15" r="1.4"/><circle cx="15.5" cy="11.5" r="1.4"/>
+    </g>
+    <path d="M12 4v15" stroke-dasharray="2.5 2"/>
+  </symbol>
+
+  <!-- significance metric: a curve that crosses below the baseline (signed) -->
+  <symbol id="ic-metric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 4v16h16"/>
+    <path d="M4 12h16" stroke-opacity="0.4" stroke-dasharray="2 2"/>
+    <path d="M5 8c3 0 4 3 7 3s5-6 7-6" stroke-width="1.8"/>
+    <path d="M12 11c1.5 0 2 5 4 5" stroke-opacity="0.5"/>
+  </symbol>
+
+  <!-- splits: a timeline cut into named segments -->
+  <symbol id="ic-splits" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="9" width="18" height="6" rx="1"/>
+    <path d="M10 9v6M15 9v6" stroke-dasharray="2 1.5"/>
+  </symbol>
+
+  <!-- positions: a chip with FOV tiles, some selected -->
+  <symbol id="ic-positions" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="3" width="18" height="18" rx="2"/>
+    <rect x="6" y="6" width="5" height="5" rx="0.6" fill="currentColor" fill-opacity="0.4" stroke="none"/>
+    <rect x="13" y="6" width="5" height="5" rx="0.6"/>
+    <rect x="6" y="13" width="5" height="5" rx="0.6"/>
+    <rect x="13" y="13" width="5" height="5" rx="0.6" fill="currentColor" fill-opacity="0.4" stroke="none"/>
+  </symbol>
+
+  <!-- enable / toggle (generic): a power switch -->
+  <symbol id="ic-toggle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 4v7"/>
+    <path d="M7.5 6.5a7 7 0 1 0 9 0"/>
+  </symbol>
+
+</svg>

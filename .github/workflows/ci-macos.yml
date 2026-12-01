@@ -1,0 +1,40 @@
+name: FriendChip CI (macOS)
+
+# The same checks as ci.yml on a GitHub-hosted macOS runner, triggered by hand:
+#
+#     gh workflow run ci-macos.yml
+#
+# It catches a Linux-only import reaching code that macOS runs: cupy is Linux-only
+# and is correctly absent from the macOS `bioio` solve.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci-macos:
+    name: Smoke · Lint · Typecheck (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          environments: bioio
+          cache: true
+
+      - name: Smoke test
+        run: pixi run -e bioio smoke --public-copy
+
+      - name: Lint
+        run: pixi run -e bioio lint
+
+      - name: Type-check
+        run: pixi run -e bioio typecheck

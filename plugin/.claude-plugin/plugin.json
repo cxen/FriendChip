@@ -1,0 +1,21 @@
+{
+  "name": "friendchip",
+  "displayName": "FriendChip",
+  "description": "Drive FriendChip, a microfluidics timelapse pipeline (export → segment → track → growth rates and cross-feeding analyses), through its CLI and read its outputs without misreading them: status before exit codes, the scope/split output layout, where interpretation needs the user's own description of their system, and the results that look fine and are not.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Constantinos Xenophontos",
+    "url": "https://github.com/cxen"
+  },
+  "homepage": "https://github.com/cxen/FriendChip",
+  "repository": "https://github.com/cxen/FriendChip",
+  "keywords": [
+    "microfluidics",
+    "microscopy",
+    "segmentation",
+    "cell-tracking",
+    "growth-rate",
+    "cross-feeding",
+    "bioimage-analysis"
+  ]
+}

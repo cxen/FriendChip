@@ -1,0 +1,364 @@
+"""Partner and own-channel density around a cell — the ONE implementation.
+
+Every proximity number FriendChip reports is a disk occupancy read at a cell's
+centroid: the share of the in-frame disk of radius R that the partner channel's
+mask (``partner``) or the cell's own channel minus the cell itself (``own``)
+covers. Two runners used to compute it their own way: one truncated
+the centroid and excluded the focal cell, the other rounded it and included the
+cell, from different input tables. This module fixes each of those choices once:
+
+* **Centroid**: ``np.rint`` of the table's ``x``/``y`` (:func:`centroid_pixels`).
+* **Denominator**: the disk's IN-FRAME pixels (a disk clipped by the frame edge
+  divides by what it can see, never by πR²).
+* **Own density excludes the focal cell** (Applet parity: its ``--exclude_self``
+  is ``store_true`` with default ``True``). The focal cell's pixels inside the
+  disk are subtracted by LABEL, so the own mask must be a label image whose ids
+  are the ones the caller passes — ``tracking_strack.h5``'s ``labels`` carry
+  ``track_output_strack.csv``'s ``trackID`` (checked on one position of one
+  experiment: every row's id is present in its frame, 99.94 % of centroids land
+  on it); a post-gate table must pass ``label_stack_ids``.
+* **Partner density never contains the cell** — it is read on the other channel.
+
+Counts are exact int64 (:class:`DiskSampler`: row prefix sums gathered at the
+cells, no dense field). Callers divide; :func:`density_fractions` is the float64 door.
+
+``DENSITY_DEFINITION`` names this contract. Anything that caches a density
+fingerprints it, so a change here invalidates every stored value.
+"""
+# The label-id check above was on 20250612 Pos02.
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+# The distance token names both the proximity columns and the interface scopes,
+# so it lives with the scope layout and is re-exported here.
+from friendchip.io.scopes import distance_token as distance_token
+
+#: Bump when any rule above changes; resume records fingerprint it.
+DENSITY_DEFINITION = "rint-centroid/in-frame-disk/own-excludes-focal-label/v1"
+
+
+def distance_radius_px(radius_um: float, pixel_size_um: float) -> float:
+    """A µm distance as the pixel radius the disk is drawn at (6 d.p., unrounded).
+
+    Args:
+        radius_um: The distance in µm.
+        pixel_size_um: The image's pixel size in µm/px; ``<= 0`` raises
+            ``ValueError``.
+    """
+    if pixel_size_um <= 0:
+        raise ValueError(f"pixel size must be positive, got {pixel_size_um!r}")
+    return round(float(radius_um) / float(pixel_size_um), 6)
+
+
+def centroid_pixels(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(ys, xs)`` as int64 pixel indices — the one rounding rule (``np.rint``).
+
+    Args:
+        x: Centroid column coordinates in pixels (array-like).
+        y: Centroid row coordinates in pixels (array-like, same length as ``x``).
+    """
+    xs = np.rint(np.asarray(x, dtype=np.float64)).astype(np.int64)
+    ys = np.rint(np.asarray(y, dtype=np.float64)).astype(np.int64)
+    return ys, xs
+
+
+def disk_row_spans(radius: float) -> tuple[np.ndarray, np.ndarray]:
+    """The disk ``x² + y² <= radius²`` on a ``(2r+1)²`` grid, ``r = round(radius)``,
+    as per-row half-widths ``(dys, half_widths)``.
+
+    Row ``dy`` of that kernel is the contiguous run ``[-hw, hw]`` (the disk is
+    convex and symmetric), so a disk count is a sum of row-segment sums. Rows
+    the kernel leaves empty are dropped. The kernel never truncates the disk
+    (``round(radius) >= floor(radius)``), so this is the whole disk; the tests pin
+    it against a brute-force walk over every pixel of the frame.
+
+    Args:
+        radius: The disk radius in pixels (not rounded for the membership test,
+            only for the grid size).
+    """
+    r = int(round(radius))
+    y, x = np.ogrid[-r: r + 1, -r: r + 1]
+    kernel = (x * x + y * y) <= radius * radius
+    dys = np.arange(-r, r + 1)
+    keep = kernel.any(axis=1)
+    return dys[keep], (kernel.sum(axis=1)[keep] // 2).astype(np.int64)
+
+
+# The field-vs-sample ratio below was measured on 20260820.
+class DiskSampler:
+    """Disk-occupancy counts at CELL CENTROIDS from row prefix sums — no field.
+
+    The proximity measurements (`neighbourhood_counts` below, for every stage)
+    used to convolve a dense H×W occupancy map per (frame, radius, channel) by
+    FFT and read it at the cells — ~1800× more field than sample on one experiment,
+    and 31 % of the radius stage after its FFT hoist. Here
+    each frame pays one ``np.cumsum`` per row, and each radius is one
+    ``(n_cells, rows)`` gather of segment sums. Exact int64 integers, where the
+    FFT path was ``np.rint`` of a float that matched them in every tested case;
+    the caller casts to the dtype its downstream arithmetic always used.
+    """
+
+    def __init__(self, radii: Sequence[float]) -> None:
+        self._spans = {float(r): disk_row_spans(float(r)) for r in radii}
+
+    def frame(self, mask: np.ndarray) -> FrameDiskSampler:
+        """A handle that prefix-sums *mask* once and serves every radius from it."""
+        binary = mask > 0
+        height, width = int(binary.shape[0]), int(binary.shape[1])
+        rowcum = np.zeros((height, width + 1), dtype=np.int64)
+        np.cumsum(binary, axis=1, out=rowcum[:, 1:])
+        return FrameDiskSampler(rowcum, (height, width), self._spans)
+
+
+class FrameDiskSampler:
+    """One frame's row prefix sums, sampled per radius at cell coordinates."""
+
+    def __init__(
+        self,
+        rowcum: np.ndarray,
+        shape: tuple[int, int],
+        spans: dict[float, tuple[np.ndarray, np.ndarray]],
+    ) -> None:
+        self._rowcum = rowcum
+        self.shape = shape
+        self._spans = spans
+
+    def _segments(
+        self, radius: float, ys: np.ndarray, xs: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        dys, hws = self._spans[float(radius)]
+        height, width = self.shape
+        rows = ys[:, None] + dys[None, :]
+        in_rows = (rows >= 0) & (rows < height)
+        # Clip the segment to the frame: the FFT's zero padding contributed
+        # nothing outside it, and the effective area counted only in-frame pixels.
+        hi = np.clip(xs[:, None] + hws[None, :], -1, width - 1)
+        lo = np.clip(xs[:, None] - hws[None, :], 0, width)
+        return rows, in_rows, lo, hi
+
+    def counts_at(self, radius: float, ys: np.ndarray, xs: np.ndarray) -> np.ndarray:
+        """Occupied pixels within *radius* of each ``(ys, xs)``, int64."""
+        rows, in_rows, lo, hi = self._segments(radius, ys, xs)
+        rows_c = np.clip(rows, 0, self.shape[0] - 1)
+        seg = self._rowcum[rows_c, hi + 1] - self._rowcum[rows_c, lo]
+        seg = np.where(in_rows & (hi >= lo), seg, 0)
+        return seg.sum(axis=1)
+
+    def area_at(self, radius: float, ys: np.ndarray, xs: np.ndarray) -> np.ndarray:
+        """In-frame pixels of the disk at each ``(ys, xs)`` (the border-clipped
+        divisor a dense convolution of a ones-frame gave), int64."""
+        _rows, in_rows, lo, hi = self._segments(radius, ys, xs)
+        width = np.clip(hi - lo + 1, 0, None)
+        return np.where(in_rows, width, 0).sum(axis=1)
+
+
+@dataclass(frozen=True)
+class NeighbourhoodCounts:
+    """Exact per-cell counts at each radius, aligned with the cells passed in.
+
+    ``inside`` marks cells whose rounded centroid lies in the frame; for the rest
+    every count and ``area`` is 0 and :func:`density_fractions` returns NaN — a density
+    that could not be MEASURED, never a real 0.0.
+    """
+
+    inside: np.ndarray
+    area: dict[float, np.ndarray]
+    own: dict[float, np.ndarray]
+    partner: dict[float, np.ndarray]
+
+
+def _focal_pixels_within(
+    own_labels: np.ndarray,
+    cell_labels: np.ndarray,
+    ys: np.ndarray,
+    xs: np.ndarray,
+    radii: Sequence[float],
+) -> np.ndarray:
+    """``(n_cells, n_radii)`` pixels of each cell's OWN label inside each disk.
+
+    One pass over the frame's labelled pixels: each pixel is charged to the cell
+    whose label it carries, binned by the smallest radius whose disk holds it,
+    and the bins are cumulated — so a whole radius ladder costs one ``bincount``
+    rather than a Python loop over cells × radii. A label no row names charges
+    nothing; if two rows name one label (the tables never do) the later row gets
+    the pixels.
+    """
+    n, nr = int(cell_labels.size), len(radii)
+    out = np.zeros((n, nr), dtype=np.int64)
+    if n == 0 or nr == 0:
+        return out
+    max_label = int(own_labels.max(initial=0))
+    if max_label <= 0:
+        return out
+    lut = np.full(max_label + 1, -1, dtype=np.int64)
+    named = (cell_labels > 0) & (cell_labels <= max_label)
+    lut[cell_labels[named]] = np.flatnonzero(named)
+    py, px = np.nonzero(own_labels > 0)
+    owner = lut[own_labels[py, px]]
+    keep = owner >= 0
+    owner, py, px = owner[keep], py[keep], px[keep]
+    if owner.size == 0:
+        return out
+    d2 = (py - ys[owner]) ** 2 + (px - xs[owner]) ** 2
+    r2 = np.asarray([float(r) * float(r) for r in radii], dtype=np.float64)
+    order = np.argsort(r2, kind="stable")
+    # First radius (in ascending order) whose disk holds the pixel; nr = none.
+    ring = np.searchsorted(r2[order], d2, side="left")
+    binned = np.bincount(owner * (nr + 1) + ring, minlength=n * (nr + 1))
+    within = np.cumsum(binned.reshape(n, nr + 1)[:, :nr], axis=1)
+    out[:, order] = within
+    return out
+
+
+def neighbourhood_counts(
+    own_labels: np.ndarray,
+    own_frame: FrameDiskSampler,
+    partner_frame: FrameDiskSampler,
+    cell_labels: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    radii: Sequence[float],
+) -> NeighbourhoodCounts:
+    """Own (focal cell excluded) and partner counts plus disk area, per radius.
+
+    *own_labels* is the focal cells' channel label image for this frame and
+    *own_frame* / *partner_frame* its and the partner channel's
+    :meth:`DiskSampler.frame` handles (prefix-summed once per frame by the caller,
+    which may query each from both sides). *cell_labels*, *x*, *y* describe the
+    focal cells: their ids in *own_labels* and their centroids. Bounds and area
+    follow the PARTNER frame's shape.
+
+    Args:
+        own_labels: The focal channel's label image for this frame (2-D ints).
+        own_frame: The focal channel's per-frame disk sampler; its counts are
+            reduced by the focal cell's own pixels inside the disk.
+        partner_frame: The partner channel's per-frame disk sampler.
+        cell_labels: The focal cells' label ids in ``own_labels``.
+        x: The focal cells' centroid columns, in pixels.
+        y: The focal cells' centroid rows, in pixels. A centroid that rounds
+            outside the frame is ``inside=False`` with zero counts.
+        radii: The disk radii in pixels (`distance_radius_px`), one result per
+            radius, keyed by ``float(radius)``.
+    """
+    labels = np.asarray(cell_labels, dtype=np.int64)
+    ys, xs = centroid_pixels(x, y)
+    n = int(labels.size)
+    height, width = partner_frame.shape
+    inside = (ys >= 0) & (ys < height) & (xs >= 0) & (xs < width)
+    idx = np.flatnonzero(inside)
+    yi, xi = ys[idx], xs[idx]
+    focal = _focal_pixels_within(own_labels, labels[idx], yi, xi, radii)
+    area: dict[float, np.ndarray] = {}
+    own: dict[float, np.ndarray] = {}
+    partner: dict[float, np.ndarray] = {}
+    for k, radius in enumerate(radii):
+        r = float(radius)
+        a = np.zeros(n, dtype=np.int64)
+        o = np.zeros(n, dtype=np.int64)
+        p = np.zeros(n, dtype=np.int64)
+        if idx.size:
+            a[idx] = partner_frame.area_at(r, yi, xi)
+            o[idx] = np.clip(own_frame.counts_at(r, yi, xi) - focal[:, k], 0, None)
+            p[idx] = partner_frame.counts_at(r, yi, xi)
+        area[r], own[r], partner[r] = a, o, p
+    return NeighbourhoodCounts(inside=inside, area=area, own=own, partner=partner)
+
+
+def density_fractions(
+    counts: NeighbourhoodCounts, radius: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(own_fraction, partner_fraction)`` at *radius*, float64, NaN = unmeasured.
+
+    Args:
+        counts: The `neighbourhood_counts` result; each count is divided by the
+            in-frame disk area. A cell outside the frame or with zero area is NaN.
+        radius: One of the pixel radii ``counts`` was computed at.
+    """
+    r = float(radius)
+    area = counts.area[r].astype(np.float64)
+    ok = counts.inside & (area > 0)
+    safe = np.where(ok, area, 1.0)
+    own = np.where(ok, counts.own[r] / safe, np.nan)
+    partner = np.where(ok, counts.partner[r] / safe, np.nan)
+    return own, partner
+
+
+# ---------------------------------------------------------------------------
+# The proximity stage's table, and the ONE interface definition
+# ---------------------------------------------------------------------------
+
+# The proximity table's name is spelled by the lineage-output door.
+from .lineage_outputs import PROXIMITY_CSV_NAME as PROXIMITY_CSV_NAME  # noqa: E402
+from .lineage_outputs import SplitLineage, lineage_files, window_planes  # noqa: E402
+
+
+def partner_fraction_column(radius_um: float) -> str:
+    return f"partner_fraction_{distance_token(radius_um)}"
+
+
+def own_fraction_column(radius_um: float) -> str:
+    return f"own_fraction_{distance_token(radius_um)}"
+
+
+def interface_verdicts(
+    lineage_dir: Path | SplitLineage,
+    distances_um: Sequence[float],
+    threshold: float | Mapping[float, float],
+) -> dict[float, dict[tuple[int, int], bool]] | None:
+    """``{distance: {(trackID, frame): at the interface}}`` from the proximity table.
+
+    The one interface definition (decision 6): a cell-frame is AT the
+    interface at R when ``partner_fraction_<R>um >= threshold``; an unmeasurable
+    one (NaN) is not. *threshold* is the per-distance mapping `interface_thresholds`
+    resolves (one number = the same cut everywhere). Keyed by the table's ids — the label stack's, i.e. the
+    pre-gate ``track_output_strack.csv`` ids — so a post-gate consumer looks a
+    segment up through ``rekey_by_source_track``. None when the ``proximity``
+    stage has not written this lineage directory's table; a distance the table
+    does not carry is absent from the result.
+
+    On a split cut out of a whole-movie tree the table is the movie's, and only
+    the cell-frames inside the cut's window are judged, so a caller counting the
+    verdicts (the share the cut kept) counts the split's own frames, never the
+    whole movie's; a cut with no recorded window is refused
+    (`window_planes`).
+
+    Args:
+        lineage_dir: One channel's (and split's) ``lineage/`` directory, where
+            ``proximity_strack.csv`` lives, or its `SplitLineage`.
+        distances_um: The distances in µm to judge, as in
+            ``growth_radius_analysis.distances_microns``.
+        threshold: The partner-fraction cut (0-1), one number for every
+            distance or ``{distance µm: cut}``; a mapping must hold every
+            requested distance the table carries (``KeyError`` otherwise).
+
+    Raises:
+        ValueError: ``lineage_dir`` is a split cut with no recorded window.
+    """
+    import pandas as pd
+
+    files = lineage_files(lineage_dir)
+    table = files.proximity_csv
+    if not table.is_file():
+        return None
+    df = pd.read_csv(table)
+    if files.is_cut:
+        df = df.iloc[window_planes(files, df["frame"].astype(int).tolist())]
+    keys = list(zip(
+        df["trackID"].astype(int).tolist(), df["frame"].astype(int).tolist(), strict=True
+    ))
+    out: dict[float, dict[tuple[int, int], bool]] = {}
+    for d in distances_um:
+        col = partner_fraction_column(d)
+        if col not in df.columns:
+            continue
+        values = df[col].to_numpy(dtype=float)
+        cut = threshold[float(d)] if isinstance(threshold, Mapping) else threshold
+        selected = (np.isfinite(values) & (values >= cut)).tolist()
+        out[float(d)] = dict(zip(keys, selected, strict=True))
+    return out
+

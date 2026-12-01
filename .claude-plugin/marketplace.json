@@ -1,0 +1,15 @@
+{
+  "name": "friendchip",
+  "description": "Skills for driving FriendChip, the microfluidics timelapse analysis pipeline, from Claude.",
+  "owner": {
+    "name": "Constantinos Xenophontos",
+    "url": "https://github.com/cxen"
+  },
+  "plugins": [
+    {
+      "name": "friendchip",
+      "source": "./plugin",
+      "description": "Run FriendChip stages, check what actually finished, and read growth, proximity and dose-response outputs correctly."
+    }
+  ]
+}

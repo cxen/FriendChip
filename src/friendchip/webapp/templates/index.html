@@ -1,0 +1,1900 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FriendChip</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <div class="header-left">
+    <div class="brand-lockup">
+      <!-- The mark: a green (GFP) and a red (mCherry) cell meeting inside a chip.
+           Vector, so it is crisp at any size; the animated PNG stays in the README. -->
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="1.5"/>
+        <ellipse cx="12.6" cy="16" rx="7.6" ry="4.8" transform="rotate(-28 12.6 16)" fill="var(--cell-green)"/>
+        <ellipse cx="19.4" cy="16" rx="7.6" ry="4.8" transform="rotate(28 19.4 16)" fill="var(--cell-red)" fill-opacity=".9"/>
+      </svg>
+      <h1>FriendChip</h1>
+    </div>
+    <div class="header-exp">
+      <span class="header-exp-name" id="experimentTitle"></span>
+      <span class="path-chip"><code id="path"></code><button class="icon-btn" id="copyPath" type="button" title="Copy path" aria-label="Copy experiment path"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#copy"></use></svg></button></span>
+    </div>
+  </div>
+  <div class="header-right">
+    <!-- The latest message from any action. Used to be a <pre> pinned under
+         every section; now a pill that opens the full text as a drawer. -->
+    <button class="status-pill" id="statusPill" type="button" hidden aria-controls="logDrawer" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#terminal"></use></svg><span class="status-pill-text" id="statusPillText"></span></button>
+    <span class="save-status" id="globalSaveStatus" title="Settings auto-save on change"></span>
+    <label class="theme-switch" title="Toggle light/dark mode">
+      <input id="themeToggle" type="checkbox" aria-label="Toggle light/dark mode">
+      <span class="theme-track">
+        <span class="theme-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#moon"></use></svg></span>
+        <span class="theme-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#sun"></use></svg></span>
+        <span class="theme-thumb"></span>
+      </span>
+    </label>
+    <!-- Stops the server. It used to say "Finish", which reads as "finish the step". -->
+    <button id="finish" title="Stop the configure server and close this tab"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#power"></use></svg>Close session</button>
+  </div>
+  <div class="log-drawer" id="logDrawer" hidden><pre id="messages"></pre></div>
+</header>
+
+<!-- Config-staleness advisory. Hidden until GET /api/config/health says stale;
+     never blocks the UI, because missing keys are defaults, not breakage. -->
+<div class="config-health-banner hidden" id="configHealthBanner" role="status">
+  <span class="chb-text" id="configHealthText"></span>
+  <button class="chb-action" id="configMigrateBtn" type="button">Update config</button>
+  <button class="chb-dismiss" id="configHealthDismiss" type="button" aria-label="Dismiss"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#x"></use></svg></button>
+</div>
+
+<div class="layout">
+  <!-- ── Sidebar ── -->
+  <nav class="sidebar">
+    <!-- One group for everything that processes the experiment: the
+         Workflow steps, then the optional stages. "Analysis" held optical flow
+         alone, which is neither the only analysis nor a required one. -->
+    <div class="sidebar-label">Processing</div>
+
+    <button class="nav-item active" data-section="setup">
+      <span class="nav-dot" id="nav-dot-setup"></span>
+      <div class="nav-text">
+        <span class="nav-title">Bio2TIFF</span>
+        <span class="nav-sub" id="nav-sub-setup"></span>
+      </div>
+    </button>
+
+    <button class="nav-item" data-section="crop" id="nav-crop">
+      <span class="nav-dot" id="nav-dot-crop"></span>
+      <div class="nav-text">
+        <span class="nav-title">Crop / Stabilisation</span>
+        <span class="nav-sub" id="nav-sub-crop"></span>
+      </div>
+    </button>
+
+    <button class="nav-item" data-section="settings" id="nav-settings">
+      <div class="nav-text">
+        <span class="nav-title">Pipeline Settings</span>
+        <span class="nav-sub" id="nav-sub-settings"></span>
+      </div>
+    </button>
+
+    <!-- A progress dot only where something drives it (Bio2TIFF, Crop/Stab):
+         Pipeline Settings, Movies and Optical Flow have none. -->
+    <button class="nav-item" data-section="movies" id="nav-movies">
+      <div class="nav-text">
+        <span class="nav-title">Movies</span>
+        <span class="nav-sub" id="nav-sub-movies"></span>
+      </div>
+    </button>
+
+    <button class="nav-item" data-section="optical-flow">
+      <div class="nav-text"><span class="nav-title">Optical Flow</span></div>
+    </button>
+
+    <div class="sidebar-divider"></div>
+    <div class="sidebar-label">Viewers</div>
+
+    <button class="nav-item" data-section="tracking-viewer">
+      <div class="nav-text"><span class="nav-title">Tracking Viewer</span></div>
+    </button>
+
+    <button class="nav-item" data-section="cladogram">
+      <div class="nav-text"><span class="nav-title">Lineage Cladogram</span></div>
+    </button>
+
+
+    <div class="sidebar-divider"></div>
+    <div class="sidebar-label">System</div>
+
+    <button class="nav-item" data-section="notifications">
+      <div class="nav-text"><span class="nav-title">Notifications</span></div>
+    </button>
+
+    <button class="nav-item" data-section="inspect">
+      <div class="nav-text"><span class="nav-title">Inspect</span></div>
+    </button>
+
+    <button class="nav-item" data-section="hpc">
+      <div class="nav-text"><span class="nav-title">HPC / SLURM</span></div>
+    </button>
+
+    <button class="nav-item" data-section="advanced">
+      <div class="nav-text"><span class="nav-title">Advanced JSON</span></div>
+    </button>
+
+    <!-- Pinned footer: a run's state is global, not navigation, so it
+         sits at the bottom of the column, always visible, and expands upward.
+         System used to be under it and fell below the fold. -->
+    <div class="stage-strip-wrap">
+    <!-- Update notice: shown only when a newer release than this
+         install exists, from GET /api/update (a per-user cache the server
+         refreshes at most once a day). Filled as text by update-notice.js;
+         dismissed per version. Hidden by inline style until there is news. -->
+    <div class="update-notice" id="updateNotice" role="status" style="display: none">
+      <div class="update-notice-head">
+        <span class="update-notice-title" id="updateNoticeTitle"></span>
+        <button class="icon-btn" id="updateNoticeDismiss" type="button" title="Hide until the next release" aria-label="Hide the update notice until the next release"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#x"></use></svg></button>
+      </div>
+      <details class="update-notice-news" id="updateNoticeNews">
+        <summary>What's new</summary>
+        <ul class="update-notice-list" id="updateNoticeHighlights"></ul>
+      </details>
+      <div class="update-notice-links">
+        <a id="updateNoticeChangelog" target="_blank" rel="noopener noreferrer">Full changelog</a>
+        <a id="updateNoticeHowTo" target="_blank" rel="noopener noreferrer">How to update</a>
+      </div>
+    </div>
+    <div class="sidebar-label">Pipeline Status</div>
+    <!-- Compact strip (overall word + one dot per stage); click for the rows.
+         Filled by renderStages() from the stage REPORTS — reporting only,
+         never a resume input ([INV-21]). -->
+    <details class="stage-strip" id="stageStrip">
+      <summary class="stage-strip-summary">
+        <svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#chevron-right"></use></svg><span class="stage-overall" id="stageOverall">Not run</span>
+        <div class="stage-dots" id="stageDots"></div>
+      </summary>
+      <div class="stage-rows" id="stages"></div>
+    </details>
+    </div>
+  </nav>
+
+  <!-- ── Main content ── -->
+  <main class="content">
+
+    <!-- Workflow stepper: the Workflow nav's own gating, drawn. Visible on the
+         four Workflow sections; the Run node shows the run_pipeline.sh command
+         because the pipeline runs from that script, not from here. -->
+    <div class="stepper" id="stepper" aria-label="Workflow steps">
+      <button class="step" type="button" data-step="setup"><span class="step-num">1</span><span class="step-label">Export</span></button>
+      <button class="step" type="button" data-step="crop"><span class="step-num">2</span><span class="step-label">Crop / Stab</span></button>
+      <button class="step" type="button" data-step="settings"><span class="step-num">3</span><span class="step-label">Settings</span></button>
+      <button class="step" type="button" data-step="movies"><span class="step-num">4</span><span class="step-label">Preview <span class="step-sub">optional</span></span></button>
+      <div class="step-run" id="stepRun" title="Run the pipeline from a terminal with the environments it needs">
+        <span class="step-num"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#terminal"></use></svg></span><span class="step-label">Run <span class="step-run-word" id="stepRunWord"></span></span>
+        <span class="run-cmd"><code id="runCmd"></code><button class="icon-btn" id="copyRunCmd" type="button" title="Copy command" aria-label="Copy the run command"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#copy"></use></svg></button></span>
+      </div>
+    </div>
+
+    <!-- ── Bio2TIFF / Experiment ── -->
+    <section class="section active" id="section-setup">
+      <div class="section-card" id="section-experiment">
+        <div class="section-head">
+          <h2 class="section-title">Experiment</h2>
+          <div class="section-actions">
+            <span class="save-status" id="saveStatus-experiment"></span>
+            <button id="browseSource">Browse</button>
+            <button id="selectSource">Use This Directory</button>
+          </div>
+        </div>
+        <div class="bar">
+          <input id="sourcePath" type="text" placeholder="/path/to/experiment">
+        </div>
+        <div class="hint" id="sourceStatus"></div>
+        <div class="pos-list" id="directoryBrowser"></div>
+        <div class="grid" id="experimentFields" style="margin-top:10px;align-items:start;">
+          <div class="field">
+            <label for="experimentName">Name <span class="label-hint">&#8212; blank = file name</span><button type="button" class="param-icon" data-param-help="experiment-name" data-config-key="experiment.name" aria-label="About Experiment name"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="experimentName" type="text" placeholder="e.g. 2026-05 Growth assay">
+          </div>
+          <div class="field">
+            <label for="experimentNotes">Notes <button type="button" class="param-icon" data-param-help="experiment-notes" data-config-key="experiment.notes" aria-label="About Notes"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <textarea id="experimentNotes" rows="2" placeholder="e.g. Timelapse interval: 5 min"></textarea>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-card" id="section-staging">
+        <div class="section-head">
+          <h2 class="section-title">Work locally <span class="label-hint">&#8212; optional</span></h2>
+          <div class="section-actions">
+            <span class="save-status" id="saveStatus-staging"></span>
+            <button id="stagingPreflight">Check</button>
+            <button id="stagingPrepare">Use working directory</button>
+          </div>
+        </div>
+        <p class="field-help">Run the pipeline on a faster disk. The raw <code>.lif</code>/<code>.nd2</code> stays put; only what FriendChip writes (TIFFs, masks, tables) moves.</p>
+        <div class="bar">
+          <input id="stagingWorkDir" type="text" placeholder="/local/disk/scratch">
+        </div>
+        <p class="field-help" style="margin-top:6px;">Give the <em>parent</em> folder; the experiment gets its own folder inside it. <em>Check</em> shows the exact path.</p>
+        <div class="hint" id="stagingStatus"
+             style="margin-top:8px;line-height:1.7;font-size:var(--fs-sm);"></div>
+
+        <div id="stagingElsewhere" style="display:none;margin-top:12px;">
+          <div class="hint" id="stagingElsewhereText"
+               style="line-height:1.7;font-size:var(--fs-sm);"></div>
+          <div class="section-actions" style="margin-top:8px;justify-content:flex-start;">
+            <button id="stagingOpenWorking">Open the working directory</button>
+          </div>
+        </div>
+
+        <div id="stagingBack" style="display:none;margin-top:12px;">
+          <label>Copy back to <span id="stagingOriginLabel" class="label-hint"></span></label>
+          <div id="stagingBackOptions" style="margin-top:6px;"></div>
+          <div class="section-actions" style="margin-top:8px;justify-content:flex-start;">
+            <button id="stagingPushDry">Dry run</button>
+            <button id="stagingPush">Copy results back</button>
+            <button id="stagingFinish">Finish working locally</button>
+          </div>
+          <p class="field-help" style="margin-top:6px;"><strong>Copy results back</strong>: copy now, keep working here. <strong>Finish</strong>: move the selected outputs and the settings back, then point FriendChip at the original. Unselected outputs stay here.</p>
+          <div class="progress-row" id="stagingProgressRow" style="display:none;">
+            <div class="progress-track"><div class="progress-fill" id="stagingProgressFill"></div></div>
+            <span class="hint" id="stagingProgressLabel"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-card" id="section-bio2tiff">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">Bio2TIFF</h2>
+            <div class="hint" id="bio2tiffScanSummary"></div>
+          </div>
+          <div class="section-actions">
+            <button id="inspectBio2Tiff">Scan Source Files</button>
+          </div>
+        </div>
+        <p class="field-error" id="bio2tiffScanWarnings"></p>
+
+        <div class="b2t-part">
+          <div class="b2t-part-head">
+            <h3 class="b2t-part-title">Positions and frames</h3>
+            <span class="save-status" id="saveStatus-bio2tiff"></span>
+          </div>
+          <table class="range-table">
+            <thead>
+              <tr><th>Group<button type="button" class="param-icon" data-param-help="bio-groups" data-config-key="positions.mark_and_find_groups_selection" aria-label="About Position groups"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-positions"></use></svg></button></th><th>Detected</th><th>Positions</th><th>Frames</th></tr>
+            </thead>
+            <tbody id="bio2tiffGroups"></tbody>
+          </table>
+        </div>
+
+        <div class="b2t-part">
+          <div class="b2t-part-head">
+            <h3 class="b2t-part-title">Channels</h3>
+            <span class="save-status" id="saveStatus-channels"></span>
+          </div>
+          <table class="range-table channel-table" id="bio2tiffChannelTable">
+            <thead>
+              <tr>
+                <th>Export<button type="button" class="param-icon" data-param-help="bio-channels" data-config-key="channels.selected" aria-label="About Channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></th>
+                <th>Microscope channel</th>
+                <th>Stored as<button type="button" class="param-icon" data-param-help="bio-channel-names" data-config-key="acquisition.channel_names" aria-label="About Channel names"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></th>
+                <th>Name comes from</th>
+              </tr>
+            </thead>
+            <tbody id="bio2tiffChannelRows"></tbody>
+          </table>
+          <p class="b2t-notice" id="bio2tiffChannelNotice"></p>
+        </div>
+
+        <div class="b2t-part">
+          <div class="b2t-part-head">
+            <h3 class="b2t-part-title">Export options</h3>
+            <span class="save-status" id="saveStatus-acquisition"></span>
+          </div>
+          <div class="acq-row" id="acquisitionFields">
+            <div class="field">
+              <label for="acquisitionDigitizerBits">Digitizer bits <button type="button" class="param-icon" data-param-help="bio-digitizer-bits" data-config-key="acquisition.digitizer_bits" aria-label="About Digitizer bits"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-bits"></use></svg></button></label>
+              <select id="acquisitionDigitizerBits">
+                <option value="16">16-bit</option>
+                <option value="12">12-bit</option>
+                <option value="8">8-bit</option>
+              </select>
+            </div>
+            <label class="check-option" title="Apply percentile-based contrast scaling during TIFF export">
+            <input type="checkbox" id="acquisitionContrastAdj">
+            Contrast adjustment<button type="button" class="param-icon" data-param-help="bio-contrast" data-config-key="acquisition.contrast_adjustment" aria-label="About Contrast adjustment"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-brightness"></use></svg></button>
+          </label>
+            <label class="check-option" title="Every cell carries the reporters: track Phase and measure each reporter per cell">
+            <input type="checkbox" id="acquisitionFluorescenceIsExpression">
+            Fluorescence is expression<button type="button" class="param-icon" data-param-help="bio-fluorescence-is-expression" data-config-key="acquisition.fluorescence_is_expression" aria-label="About Fluorescence is expression"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-brightness"></use></svg></button>
+          </label>
+          </div>
+          <p class="field-help" id="acquisitionContrastNote" style="display:none;">Contrast adjustment does not apply: with fluorescence as expression, every channel, Phase included, is exported unstretched. The digitizer scaling still applies, so the TIFFs hold the camera&#8217;s counts only at 16 bits.</p>
+        </div>
+
+        <div class="b2t-part b2t-run">
+          <div class="section-actions">
+            <button id="testBio2Tiff">Test Extraction</button>
+            <button class="primary" id="startBio2Tiff">Start TIFF Extraction</button>
+          </div>
+          <div id="bio2tiffRunBlock" style="display:none;">
+            <div class="progress-row">
+              <div class="progress-track"><div class="progress-fill" id="bio2tiffProgressFill"></div></div>
+              <span class="hint" id="bio2tiffProgressLabel">0%</span>
+            </div>
+            <div class="hint" id="bio2tiffStatus"></div>
+            <div class="progress-row job-progress" id="bio2tiffJobProgressRow">
+              <div class="progress-track"><div class="progress-fill" id="bio2tiffJobProgressFill"></div></div>
+              <span class="hint" id="bio2tiffJobProgressLabel">0%</span>
+            </div>
+            <div class="terminal-label with-terminal" id="bio2tiffRunStatus">Extraction has not started from this webapp session.</div>
+            <div class="terminal-output" id="bio2tiffTerminal" role="log" aria-live="polite"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Crop / Stabilisation ── -->
+    <section class="section" id="section-crop">
+      <div class="section-card">
+        <div class="crop-picker">
+          <div class="crop-picker-head">
+            <div>
+              <h2 class="section-title">Crop / Stabilisation</h2>
+              <div class="hint" id="cropSubtitle"></div>
+            </div>
+            <div class="pos-badge-list" id="cropBadgeList"></div>
+            <div class="bar">
+              <button id="cropPrev">Prev</button>
+              <span class="hint" id="cropPositionLabel"></span>
+              <button id="cropNext">Next</button>
+            </div>
+          </div>
+          <div class="progress-row">
+            <div class="progress-track"><div class="progress-fill" id="cropProgressFill"></div></div>
+            <span class="hint" id="cropProgressLabel">0%</span>
+          </div>
+          <div class="crop-layout">
+            <section class="crop-stage"><canvas id="canvas"></canvas></section>
+            <div class="preview-column">
+              <div class="preview-card">
+                <div class="side-label">Crop preview</div>
+                <div class="preview-box"><canvas id="previewCrop"></canvas></div>
+              </div>
+              <div class="preview-card">
+                <div class="side-label">Stabilisation preview</div>
+                <div class="preview-box"><canvas id="previewStab"></canvas></div>
+              </div>
+            </div>
+            <aside class="picker-side">
+              <div class="side-group">
+                <div class="side-label">Active rectangle</div>
+                <div class="mode-buttons">
+                  <button type="button" id="modeCrop" data-crop-mode="crop" class="active">Crop</button>
+                  <button type="button" id="modeStabilization" data-crop-mode="stabilization">Stabilisation</button>
+                </div>
+              </div>
+              <div class="side-group"><button class="primary" id="saveCrop" disabled>Save & Continue</button></div>
+              <div class="side-group"><button id="clearCropRect">Clear Active Rectangle</button></div>
+              <div class="side-group"><button id="finishCrop">Finish Cropping</button></div>
+              <div class="side-group">
+                <div class="side-label">Chambers<button type="button" class="param-icon" data-param-help="crop-chamber" data-config-key="crop_stabilisation.positions" aria-label="About Chambers"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-crop"></use></svg></button></div>
+                <div class="mode-buttons" id="cropChamberSwitch" style="display:none" role="group" aria-label="Chambers of this image"></div>
+                <div class="mode-buttons">
+                  <button type="button" id="addCropChamber">Add chamber</button>
+                  <button type="button" id="removeCropChamber" disabled>Remove chamber</button>
+                </div>
+              </div>
+              <div class="side-hint">An image showing more than one chamber: <strong>Add chamber</strong> cuts it into chambers, each with its own crop, analysed as a position of its own and named <em>Pos02-01</em>, <em>Pos02-02</em>. The first press keeps what is drawn as chamber 1 and adds chamber 2 to draw. To edit another chamber, pick it above or click inside its dashed crop. Crops of one image&rsquo;s chambers may not overlap.</div>
+              <div class="side-group">
+                <div class="side-label">Crop coordinates<button type="button" class="param-icon" data-param-help="crop-rect" data-config-key="crop_stabilisation.positions" aria-label="About Crop rectangle"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-crop"></use></svg></button></div>
+                <div class="coord-inputs">
+                  <div class="coord-field"><label for="cropX0">x0</label><input type="number" id="cropX0" min="0"></div>
+                  <div class="coord-field"><label for="cropY0">y0</label><input type="number" id="cropY0" min="0"></div>
+                  <div class="coord-field"><label for="cropX1">x1</label><input type="number" id="cropX1" min="0"></div>
+                  <div class="coord-field"><label for="cropY1">y1</label><input type="number" id="cropY1" min="0"></div>
+                </div>
+              </div>
+              <div class="side-group">
+                <div class="side-label">Stabilisation coordinates<button type="button" class="param-icon" data-param-help="stab-rect" data-config-key="crop_stabilisation.positions" aria-label="About Stabilisation rectangle"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-stabilise"></use></svg></button></div>
+                <div class="coord-inputs">
+                  <div class="coord-field"><label for="stabX0">x0</label><input type="number" id="stabX0" min="0"></div>
+                  <div class="coord-field"><label for="stabY0">y0</label><input type="number" id="stabY0" min="0"></div>
+                  <div class="coord-field"><label for="stabX1">x1</label><input type="number" id="stabX1" min="0"></div>
+                  <div class="coord-field"><label for="stabY1">y1</label><input type="number" id="stabY1" min="0"></div>
+                </div>
+              </div>
+              <div class="side-group legend">
+                <div class="legend-row"><span class="swatch crop"></span><span>Crop</span></div>
+                <div class="legend-row"><span class="swatch stab"></span><span>Stabilisation</span></div>
+              </div>
+              <div class="side-hint">Drag to draw. <strong>Click</strong> to auto-seed the active rect: on <em>Crop</em> it drops a chamber-sized box at the click; on <em>Stabilisation</em> it makes a full-width strip over the bright label row at the click's height. Arrow keys nudge 1&nbsp;px (Shift&nbsp;= 10&nbsp;px).</div>
+              <div class="side-group"><button id="seedCropRects">Seed Remaining Positions</button></div>
+              <div class="side-hint">Draw a few positions by hand, then <strong>Seed</strong> proposes both rectangles for every position you have not drawn, from the ones you have. Nothing is saved until you act on it &mdash; step through with Next and press Save &amp; Continue on each after checking it (adjusting a proposal also accepts it; unsaved proposals are gone on reload).</div>
+              <div class="side-group">
+                <label for="cropImportPath" class="side-label">Import rectangles from a file</label>
+                <div class="field-row">
+                  <input type="text" id="cropImportPath" placeholder="/path/to/friendchip_config.json, crop_stab_config.json or config.json" spellcheck="false">
+                  <button type="button" id="importCropRects">Import</button>
+                </div>
+              </div>
+              <div class="side-hint"><strong>Import</strong> reads both rectangles per position from a FriendChip, old-pipeline or Applet config file (any path). Like Seed: proposals only, not saved until you press Save &amp; Continue or adjust one — step through and save each.</div>
+              <div class="status" id="cropStatus"></div>
+              <div class="status" id="cropOutcome" role="status"></div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Pipeline Settings ── -->
+    <section class="section" id="section-settings">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Pipeline Settings</h2>
+          <div class="section-actions">
+            <span class="save-status" id="saveStatus-pipeline"></span>
+            <button id="validatePipeline">Validate Pipeline Config</button>
+            <button id="finishConfig" title="Stop the configure server and close this tab"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#power"></use></svg>Close session</button>
+          </div>
+        </div>
+        <p class="section-desc">Positions and channels for every stage, then per-stage options.</p>
+        <p class="field-help field-warn" id="pipelineSaveAdjusted" role="status" style="display:none"></p>
+
+        <div class="phase-label">Preparation</div>
+        <details class="stage-acc" open id="acc-data">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Data Selection</span><span class="stage-acc-meta" id="acc-meta-data"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">What every stage runs on.</p>
+        <div class="settings-group">
+          <div class="field">
+            <label>Positions<button type="button" class="param-icon" data-param-help="data-positions" data-config-key="positions.selected" aria-label="About Positions"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-positions"></use></svg></button></label>
+            <div id="settingsPositions" class="check-group"></div>
+            <p class="field-help">Unticked positions are skipped by every stage.</p>
+          </div>
+          <div class="field">
+            <label>Channels<button type="button" class="param-icon" data-param-help="data-channels" data-config-key="channels.selected" aria-label="About Channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+            <div id="settingsChannels" class="check-group"></div>
+            <p class="field-help">Carried through export, segmentation and tracking.</p>
+          </div>
+          <div class="field">
+            <label>Timelapse splits<button type="button" class="param-icon" data-param-help="data-splits" data-config-key="splits.split_ranges splits.selected splits.auto_ends" aria-label="About Timelapse splits"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-splits"></use></svg></button></label>
+            <div id="splitsTableContainer"></div>
+            <div class="bar" style="margin-top:var(--space-3);">
+              <button type="button" id="splitsAddRow">+ Add split</button>
+              <span class="save-status" id="saveStatus-splits"></span>
+              <span class="hint" id="splitsStatus"></span>
+            </div>
+            <p class="field-help">Segments analysed separately, each from a start frame. Empty = one segment.</p>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <details class="stage-acc" id="acc-denoise">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Denoising</span><span class="stage-acc-meta" id="acc-meta-denoise"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">Reduce sensor noise before segmentation. Runs on the bioio env (CPU).</p>
+        <div class="settings-group">
+          <div class="field">
+            <label>Denoising channels<button type="button" class="param-icon" data-param-help="denoise-channels" data-config-key="denoising.channels" aria-label="About Denoising channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+            <div id="denoisingChannels" class="check-group"></div>
+            <p class="field-help">Untick every channel to skip denoising.</p>
+            <p class="field-help field-warn" id="denoiseQuantWarning">Denoised fluorescence is not quantitative: every method stretches each frame on its own, so frames no longer compare, and wavelet adds CLAHE, so a cell&#8217;s brightness also depends on its neighbours. Use it for segmentation only.</p>
+          </div>
+          <div class="field" id="denoisingMethodField">
+            <label>Denoising method</label>
+            <div class="field-row">
+              <div class="field">
+                <label for="denoisingMethod">Method<button type="button" class="param-icon" data-param-help="denoise-method" data-config-key="denoising.method" aria-label="About Denoising method"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-denoise"></use></svg></button></label>
+                <select id="denoisingMethod" class="w-lg">
+                  <option value="wavelet">Wavelet (BayesShrink + CLAHE)</option>
+                  <option value="tv_chambolle">Total variation (Chambolle)</option>
+                  <option value="bilateral">Bilateral filter</option>
+                  <option value="nl_means">Non-local Means</option>
+                </select>
+              </div>
+              <div id="dp-wavelet" style="display:contents;">
+                <div class="field"><label for="dp-wavelet-strength">Strength<button type="button" class="param-icon" data-param-help="denoise-wavelet" data-config-key="denoising.params" aria-label="About Wavelet"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-denoise"></use></svg></button></label>
+                  <select id="dp-wavelet-strength" class="w-md"><option value="5">5 (light)</option><option value="20">20 (strong)</option></select></div>
+                <div class="field"><label for="dp-wavelet-wavelet_mode">Mode</label>
+                  <select id="dp-wavelet-wavelet_mode" class="w-md"><option value="hard">hard</option><option value="soft">soft</option></select></div>
+              </div>
+              <div id="dp-tv_chambolle" style="display:none;">
+                <div class="field"><label for="dp-tv_chambolle-weight">Weight<button type="button" class="param-icon" data-param-help="denoise-tv" data-config-key="denoising.params" aria-label="About TV-Chambolle"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-denoise-tv"></use></svg></button></label><input type="number" id="dp-tv_chambolle-weight" class="w-sm" value="" min="0" step="0.01"></div>
+                <div class="field"><label for="dp-tv_chambolle-eps">Eps</label><input type="number" id="dp-tv_chambolle-eps" class="w-sm" value="" min="0" step="0.0001"></div>
+              </div>
+              <div id="dp-bilateral" style="display:none;">
+                <div class="field"><label for="dp-bilateral-sigma_color">&#963; color<button type="button" class="param-icon" data-param-help="denoise-bilateral" data-config-key="denoising.params" aria-label="About Bilateral"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-denoise-bilat"></use></svg></button></label><input type="number" id="dp-bilateral-sigma_color" class="w-sm" value="" min="0" step="0.01"></div>
+                <div class="field"><label for="dp-bilateral-sigma_spatial">&#963; spatial</label><input type="number" id="dp-bilateral-sigma_spatial" class="w-sm" value="" min="0" step="0.5"></div>
+              </div>
+              <div id="dp-nl_means" style="display:none;">
+                <div class="field"><label for="dp-nl_means-h">h<button type="button" class="param-icon" data-param-help="denoise-nlmeans" data-config-key="denoising.params" aria-label="About Non-local means"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-denoise-nlm"></use></svg></button></label><input type="number" id="dp-nl_means-h" class="w-sm" value="" min="0" step="0.01"></div>
+                <div class="field"><label for="dp-nl_means-patch_size">Patch size</label><input type="number" id="dp-nl_means-patch_size" class="w-sm" value="" min="3" step="2"></div>
+                <div class="field"><label for="dp-nl_means-patch_distance">Patch dist</label><input type="number" id="dp-nl_means-patch_distance" class="w-sm" value="" min="1" step="1"></div>
+                <div class="field"><label for="dp-nl_means-fast_mode">Fast mode</label><input type="checkbox" id="dp-nl_means-fast_mode"></div>
+              </div>
+            </div>
+            <p class="field-help"><strong>Wavelet</strong> is the default. All methods run on CPU.</p>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <div class="phase-label">Detection</div>
+        <details class="stage-acc" id="acc-seg">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Segmentation</span><span class="stage-acc-meta" id="acc-meta-seg"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">Omnipose segmentation and cell identity.</p>
+        <div class="settings-group">
+          <div class="field" id="segmentationOptionsField">
+            <label>Options</label>
+            <div class="check-group">
+              <label class="check-option">
+                <input type="checkbox" id="segUseDenoised"> Use denoised images<button type="button" class="param-icon" data-param-help="seg-use-denoised" data-config-key="segmentation.use_denoised" aria-label="About Use denoised images"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button>
+              </label>
+              <label class="check-option">
+                <input type="checkbox" id="segDeriveGFP" checked> Derive GFP masks from Phase<button type="button" class="param-icon" data-param-help="seg-derive-gfp" data-config-key="segmentation.derive_gfp_from_phase" aria-label="About Derive GFP masks"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-gfp-derive"></use></svg></button>
+              </label>
+              <label class="check-option">
+                <input type="checkbox" id="segDeriveMCherry" checked> Derive mCherry masks from Phase<button type="button" class="param-icon" data-param-help="seg-derive-mcherry" data-config-key="segmentation.derive_mcherry_from_phase" aria-label="About Derive mCherry masks"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-gfp-derive"></use></svg></button>
+              </label>
+            </div>
+            <p class="field-help">Phase is segmented and each cell assigned GFP or mCherry (or, for an object it cannot call, neither) by the identity rule. Keep both on for a co-culture.</p>
+            <p class="field-help field-warn" id="segUseDenoisedWarning" style="display:none">Use denoised images is on: the identity rule reads its red/green ratio from denoised fluorescence, so strain calls and assignment confidence stop being fluorescence measurements. Reporter readouts still read the raw TIFFs.</p>
+          </div>
+          <div class="field" id="segMaxGpuJobsField">
+            <label for="segMaxGpuJobs">Max GPU jobs<button type="button" class="param-icon" data-param-help="seg-max-gpu-jobs" data-config-key="segmentation.max_gpu_jobs" aria-label="About Segmentation max GPU jobs"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+            <input type="number" id="segMaxGpuJobs" class="w-sm" value="" min="0" max="64" step="1">
+            <p class="field-help">0 = the Compute ceiling. Gains flatten past 6.</p>
+          </div>
+          <div class="field" id="segOmniposeField">
+            <label>Omnipose masks</label>
+            <div class="field-row">
+              <div class="field" id="segMaskThresholdField">
+                <label for="segMaskThreshold">Mask threshold<button type="button" class="param-icon" data-param-help="seg-mask-threshold" data-config-key="segmentation.omnipose.mask_threshold" aria-label="About Mask threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
+                <input type="number" id="segMaskThreshold" class="w-sm" value="" min="-10" max="5" step="0.5">
+              </div>
+              <div class="field" id="segTileField">
+                <label class="check-option">
+                  <input type="checkbox" id="segTile" checked> Tile frames<button type="button" class="param-icon" data-param-help="seg-tile" data-config-key="segmentation.omnipose.tile" aria-label="About Tile frames"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button>
+                </label>
+              </div>
+              <div class="field" id="segPresmoothSigmaField">
+                <label for="segPresmoothSigma">Pre-smooth &sigma; (px)<button type="button" class="param-icon" data-param-help="seg-presmooth-sigma" data-config-key="segmentation.omnipose.presmooth_sigma" aria-label="About Pre-smooth sigma"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+                <input type="number" id="segPresmoothSigma" class="w-sm" value="" min="0" max="3" step="0.1">
+              </div>
+            </div>
+            <div class="field">
+              <label>Applies to<button type="button" class="param-icon" data-param-help="seg-omni-channels" data-config-key="segmentation.omnipose.channels" aria-label="About Omnipose knob channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+              <div id="segOmniChannels" class="check-group"></div>
+            </div>
+            <p class="field-help">Set per experiment. Patches of cells vanish for single frames → try <strong>-4 / untiled</strong>. Whole frames collapse → try <strong>pre-smooth σ 0.7</strong>.</p>
+          </div>
+          <div class="field" id="gfpDerivationField">
+            <label>GFP derivation</label>
+            <div class="field-row">
+              <div class="field">
+                <label for="segIdentityRule">Identity rule<button type="button" class="param-icon" data-param-help="seg-identity-rule" data-config-key="segmentation.gfp_derivation.identity_rule" aria-label="About Identity rule"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-gfp-derive"></use></svg></button></label>
+                <select id="segIdentityRule">
+                  <option value="validated" selected>Validated</option>
+                  <option value="mask_only">Mask coverage</option>
+                  <option value="plane">Plane (experimental)</option>
+                </select>
+              </div>
+              <div class="field" id="segPlaneFloorField">
+                <label for="segPlaneFloor">Plane floor<button type="button" class="param-icon" data-param-help="seg-plane-floor" data-config-key="segmentation.gfp_derivation.plane_floor" aria-label="About Plane floor"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
+                <input type="number" id="segPlaneFloor" class="w-sm" value="" min="0" max="1" step="0.05">
+              </div>
+              <div class="field" id="segMinCorroboratedField">
+                <label for="segMinCorroborated">Min corroborated cells<button type="button" class="param-icon" data-param-help="seg-min-corroborated" data-config-key="segmentation.gfp_derivation.min_corroborated_cells" aria-label="About Min corroborated cells"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
+                <input type="number" id="segMinCorroborated" class="w-sm" value="" min="0" max="10000" step="1">
+              </div>
+              <div class="field" id="segRatioThresholdField">
+                <label for="segRatioThreshold">Calibrated ratio threshold<button type="button" class="param-icon" data-param-help="seg-ratio-threshold" data-config-key="segmentation.gfp_derivation.calibrated_ratio_threshold" aria-label="About Calibrated ratio threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
+                <input type="number" id="segRatioThreshold" class="w-sm" value="" min="0" max="1" step="0.05">
+              </div>
+            </div>
+            <p class="field-help"><strong>Validated</strong> is the default. Threshold default 0.75.</p>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <details class="stage-acc" id="acc-track">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Tracking &amp; Lineage</span><span class="stage-acc-meta" id="acc-meta-track"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">Tracking, then lineage reconstruction.</p>
+        <div class="settings-group">
+          <div class="field" id="trackingOptionsField">
+            <label>Tracking options</label>
+            <div class="field">
+              <label>Channels <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="track-channels" data-config-key="tracking.channels" aria-label="About Tracking channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+              <div id="trackChannels" class="check-group"></div>
+              <p class="field-help">Empty = the strain channels (Phase only when it is the only one). Tick Phase to track it too.</p>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="trackMaxDist">Max distance <span class="label-hint">px</span><button type="button" class="param-icon" data-param-help="track-max-dist" data-config-key="tracking.max_distance" aria-label="About Max distance"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-distance"></use></svg></button></label>
+                <input type="number" id="trackMaxDist" class="w-sm" value="" min="1" max="2000" step="1">
+              </div>
+              <div class="field">
+                <label for="trackMaxAngle">Max angle <span class="label-hint">&#176;</span><button type="button" class="param-icon" data-param-help="track-max-angle" data-config-key="tracking.max_angle" aria-label="About Max angle"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-angle"></use></svg></button></label>
+                <input type="number" id="trackMaxAngle" class="w-sm" value="" min="1" max="180" step="1">
+              </div>
+              <div class="field">
+                <label>&nbsp;</label>
+                <label class="check-option" id="trackUseMomentumLabel">
+                  <input type="checkbox" id="trackUseMomentum" checked> Momentum<button type="button" class="param-icon" data-param-help="track-momentum" data-config-key="tracking.use_momentum" aria-label="About Momentum"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-momentum"></use></svg></button>
+                </label>
+              </div>
+              <div class="field" id="trackMomentumWeightField">
+                <label for="trackMomentumWeight">Momentum weight<button type="button" class="param-icon" data-param-help="track-momentum-weight" data-config-key="tracking.momentum_weight" aria-label="About Momentum weight"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-momentum"></use></svg></button></label>
+                <input type="number" id="trackMomentumWeight" class="w-sm" value="" min="0" max="10" step="0.05">
+              </div>
+              <div class="field" id="trackDivisionAreaBandField">
+                <label for="trackDivisionAreaBand">Division area band<button type="button" class="param-icon" data-param-help="track-division-area-band" data-config-key="tracking.division_area_band" aria-label="About Division area band"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-momentum"></use></svg></button></label>
+                <input type="text" id="trackDivisionAreaBand" class="w-sm" value="" placeholder="blank = off">
+              </div>
+              <div class="field">
+                <label>&nbsp;</label>
+                <label class="check-option" id="trackUseGpuLabel">
+                  <input type="checkbox" id="trackUseGpu" checked> Use GPU<button type="button" class="param-icon" data-param-help="track-use-gpu" data-config-key="tracking.use_gpu" aria-label="About Use GPU"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button>
+                </label>
+              </div>
+              <div class="field" id="trackMaxGpuJobsField">
+                <label for="trackMaxGpuJobs">Max GPU jobs<button type="button" class="param-icon" data-param-help="track-max-gpu-jobs" data-config-key="tracking.max_gpu_jobs" aria-label="About Tracking max GPU jobs"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+                <input type="number" id="trackMaxGpuJobs" class="w-sm" value="" min="0" max="64" step="1">
+              </div>
+            </div>
+            <p class="field-help">Defaults: distance 50 px, angle 30°, momentum weight 0.5, area band 0.7–1.3. 0 GPU jobs = the Compute ceiling.</p>
+          </div>
+          <div class="field" id="lineageOptionsField">
+            <label>Lineage options</label>
+            <div class="field">
+              <label>Channels <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="lineage-channels" data-config-key="lineage.channels" aria-label="About Lineage channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+              <div id="lineageChannels" class="check-group"></div>
+              <p class="field-help">Empty = the strain channels, as for tracking (Phase only when it is the only one).</p>
+            </div>
+            <div class="check-group">
+              <label class="check-option">
+                <input type="checkbox" id="linSkipCellProps"> Skip cell properties<button type="button" class="param-icon" data-param-help="lin-skip-cellprops" data-config-key="lineage.skip_cell_props" aria-label="About Skip cell properties"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button>
+              </label>
+            </div>
+            <p class="field-help">Skipping them is for inspecting tracks only: the growth analyses need the cell properties and refuse tables built without them.</p>
+            <p class="field-help">Mother/daughter links written as HDF5 (MIDAP format).</p>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <div class="phase-label">Growth &amp; Analysis</div>
+        <details class="stage-acc" id="acc-growth">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Growth Analysis</span><span class="stage-acc-meta" id="acc-meta-growth"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">Per-cell growth rates, whole chamber and interface.</p>
+        <div class="settings-group">
+          <div class="field" id="growthProximityField">
+            <label>Toggles</label>
+            <div class="check-group cg-pb">
+              <label class="check-option">
+                <input type="checkbox" id="growthCalculateGrowth" checked> Recalculate growth rates<button type="button" class="param-icon" data-param-help="growth-calculate" data-config-key="growth_analysis.calculate_growth" aria-label="About Recalculate growth rates"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-fit"></use></svg></button>
+              </label>
+              <label class="check-option">
+                <input type="checkbox" id="growthTruncateAtJump"> Truncate tracks at jumps<button type="button" class="param-icon" data-param-help="growth-truncate-jump" data-config-key="growth_analysis.truncate_at_jump" aria-label="About Truncate tracks at jumps"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-truncate"></use></svg></button>
+              </label>
+            </div>
+            <p class="field-help"><strong>Truncate</strong> ends a track at its first area jump; off splits it there.</p>
+            <div class="field-row">
+              <div class="field">
+                <label>Pixel size <span class="label-hint">µm/px</span><button type="button" class="param-icon" data-param-help="growth-pixel-size" data-config-key="growth_analysis.pixel_size_um" aria-label="About Pixel size"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-scale"></use></svg></button></label>
+                <div style="display:flex;gap:var(--space-2);align-items:flex-start;">
+                  <div id="growthPixelSizeUmContainer" style="display:flex;align-items:center;font-size:var(--fs);"></div>
+                  <button type="button" id="detectPixelSize">Detect</button>
+                </div>
+                <p class="field-help">Default 0.13 µm/px (100× oil). <strong>Detect</strong> reads the file.</p>
+              </div>
+              <div class="field" id="factorGroupByField">
+                <label for="factorGroupBy">Grouping factor <button type="button" class="param-icon" data-param-help="factor-group-by" data-config-key="analysis.factors.group_by" aria-label="About Grouping factor"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-ring"></use></svg></button></label>
+                <select id="factorGroupBy" class="w-md">
+                  <option value="auto">(auto &#8212; the single varying treatment factor)</option>
+                  <option value="none">(none &#8212; pool every position into one group)</option>
+                </select>
+                <p class="field-help" id="factorGroupByHelp">From <code>Metadata.txt</code>. <em>Auto</em> picks the one varying treatment.</p>
+              </div>
+              <div class="field" id="factorDoseField">
+                <label for="factorDose">Dose factor <span class="label-hint">for IC50 / dose-response</span><button type="button" class="param-icon" data-param-help="factor-dose" data-config-key="analysis.factors.dose" aria-label="About Dose factor"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-ring"></use></svg></button></label>
+                <select id="factorDose" class="w-md">
+                  <option value="auto">(auto &#8212; the single varying numeric sample-sheet column with a unit)</option>
+                  <option value="none">(none &#8212; skip dose-response)</option>
+                </select>
+                <p class="field-help">Numeric and varying. None = no dose-response fits.</p>
+              </div>
+              <div class="field" id="doseSplitsField">
+                <label for="doseSplits">Dose applied in splits <span class="label-hint">blank = unknown</span><button type="button" class="param-icon" data-param-help="factor-dose-splits" data-config-key="analysis.factors.dose_splits" aria-label="About Dose applied in splits"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-splits"></use></svg></button></label>
+                <input type="text" id="doseSplits" class="w-md" placeholder="e.g. starvedDrug">
+                <p class="field-help">Splits that received the treatment, e.g. <code>starvedDrug</code>.</p>
+              </div>
+            </div>
+            <!-- The "Run radius correlation for multiple proximity radii" checkbox and its
+                 pixel table were removed 2026-08-17. They edited `growth_radius_analysis.configs`,
+                 which is the superseded per-PIXEL spelling of `distances_microns` — the same
+                 manual condition list, unioned and deduplicated by condition name — so the panel
+                 offered a second way to say what "Interface distances (µm)" already says. Its
+                 label described semantics the code had stopped implementing: a config row used
+                 to re-run the analysis at a different density radius, and the distance
+                 restructure repurposed it into one manual interaction distance. Worse, the
+                 checkbox derived its state from `configs.length > 0`, so it read OFF while the
+                 feature was on with the 5/10/15 µm defaults. `configs` is still READ by the
+                 runner and still merged by the settings patch, so a config file that names px
+                 radii keeps them; it is simply no longer offered here. -->
+            <div class="field-row">
+              <div class="field">
+                <label for="growthMinImageNumber">Frames per window <span class="label-hint">default 5</span><button type="button" class="param-icon" data-param-help="growth-min-frames" data-config-key="growth_analysis.min_image_number" aria-label="About Frames per window"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+                <input type="number" id="growthMinImageNumber" class="w-sm" value="" min="2" max="1000" step="1">
+                <p class="field-help">Frames in each growth-rate window; a shorter track gets no rate.</p>
+              </div>
+              <div class="field">
+                <label for="growthMinCellsPerFrame">Min cells / frame <span class="label-hint">default 20; 0 = off</span><button type="button" class="param-icon" data-param-help="growth-min-cells" data-config-key="growth_analysis.min_cells_per_frame" aria-label="About Min cells per frame"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+                <input type="number" id="growthMinCellsPerFrame" class="w-sm" value="" min="0" max="100000" step="1">
+                <p class="field-help">Sparser chambers keep their rows but leave level statistics.</p>
+              </div>
+              <div class="field">
+                <label for="growthExcludedPositions">Excluded positions <span class="label-hint">one <code>Pos02: reason</code> per line</span><button type="button" class="param-icon" data-param-help="growth-excluded-positions" data-config-key="growth_analysis.excluded_positions" aria-label="About Excluded positions"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+                <textarea id="growthExcludedPositions" rows="2" spellcheck="false" placeholder="e.g. Pos02: aberrant technical replicate"></textarea>
+                <p class="field-help">Left out of level statistics and fits; its own outputs stay. Reason required.</p>
+              </div>
+              <div class="field">
+                <label for="reporterExcludedPositions">Reporter-only exclusions <span class="label-hint">one <code>Pos02: reason</code> per line</span><button type="button" class="param-icon" data-param-help="reporter-excluded-positions" data-config-key="acquisition.reporter_excluded_positions" aria-label="About Reporter-only exclusions"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-brightness"></use></svg></button></label>
+                <textarea id="reporterExcludedPositions" rows="2" spellcheck="false" placeholder="e.g. Pos02: glow over the field in the reporter channels"></textarea>
+                <p class="field-help">Reporter readout left out of reporter statistics; growth kept. Fluorescence is expression only.</p>
+              </div>
+              <div class="field">
+                <label for="growthSelectedSplits">Restrict to splits <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="growth-splits" data-config-key="growth_analysis.selected_splits" aria-label="About Restrict to splits"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-splits"></use></svg></button></label>
+                <input type="text" id="growthSelectedSplits" class="w-lg" placeholder="all splits">
+                <p class="field-help">Comma-separated split names; blank = every split.</p>
+              </div>
+              <div class="field">
+                <label for="growthTimeBetweenImages">Frame interval <span class="label-hint">min; default 5.0</span><button type="button" class="param-icon" data-param-help="growth-time-between" data-config-key="growth_analysis.time_between_images_min lineage_selection.time_between_images_min" aria-label="About Frame interval"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-interval"></use></svg></button></label>
+                <input type="number" id="growthTimeBetweenImages" class="w-sm" value="" min="0.1" max="600" step="0.1">
+                <p class="field-help">Nominal; recorded frame times win.</p>
+              </div>
+              <div class="field">
+                <label for="growthRsquaredThreshold">R² threshold <span class="label-hint">0–1; default 0.0</span><button type="button" class="param-icon" data-param-help="growth-rsquared" data-config-key="growth_analysis.rsquared_threshold" aria-label="About R-squared threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-fit"></use></svg></button></label>
+                <input type="number" id="growthRsquaredThreshold" class="w-sm" value="" min="0" max="1" step="0.01">
+                <p class="field-help">0 keeps all fits.</p>
+              </div>
+              <div class="field">
+                <label for="growthMaxStepRate">Max step rate <span class="label-hint">h⁻¹; default 1.664</span><button type="button" class="param-icon" data-param-help="growth-max-step-rate" data-config-key="growth_analysis.max_step_growth_rate_per_hour" aria-label="About maximum step growth rate"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-fit"></use></svg></button></label>
+                <input type="number" id="growthMaxStepRate" class="w-sm" min="0" max="100" step="any">
+                <p class="field-help">Faster area jumps are artefacts. 1.664 h⁻¹ = 25-min doubling.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <details class="stage-acc" id="acc-growthtime">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Growth Time Series</span><span class="stage-acc-meta" id="acc-meta-growthtime"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">Growth rates over time.</p>
+        <div class="settings-group">
+          <div class="field">
+            <div class="field-row">
+              <div class="field">
+                <label for="growthTimeMinFrames">Min frames <span class="label-hint">default 3</span><button type="button" class="param-icon" data-param-help="growthtime-min-frames" data-config-key="growth_time_analysis.min_frames" aria-label="About Min frames"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+                <input type="number" id="growthTimeMinFrames" class="w-sm" value="" min="1" max="1000" step="1">
+                <p class="field-help">Tracks with a growth window on fewer frames are dropped.</p>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthTimeSelectedSplits">Restrict to splits <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="growthtime-splits" data-config-key="growth_time_analysis.selected_splits" aria-label="About Restrict to splits"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-splits"></use></svg></button></label>
+                <input type="text" id="growthTimeSelectedSplits" class="w-lg" placeholder="all splits">
+                <p class="field-help">Blank = every split.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <details class="stage-acc" id="acc-growthviz">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Growth Visualization &amp; Statistics</span><span class="stage-acc-meta" id="acc-meta-growthviz"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">Movies, summary plots and significance tests.</p>
+        <div class="settings-group">
+          <div class="field" id="growthVisualsField">
+            <label>Movies &amp; plots</label>
+            <div class="field">
+              <label>Channels <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="growth-movies-channels" data-config-key="growth_movies.channels" aria-label="About Movie channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+              <div id="growthMoviesChannels" class="check-group"></div>
+              <p class="field-help">Empty = the pipeline's channels.</p>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthExptConfig">Cell types<button type="button" class="param-icon" data-param-help="growth-expt-config" data-config-key="general.experiment_type growth_movies.expt_config growth_significance.expt_config single_cell_analysis.expt_config growth_depth_analysis.expt_config interaction_model.expt_config data_quality.expt_config lineage_selection.expt_config growth_radius_movies.expt_config" aria-label="About Cell types"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+                <select id="growthExptConfig" class="w-fit">
+                  <option value="">Roles not declared (green/red)</option>
+                  <option value="ProtAux">Prototroph-GFP + Auxotroph-mCherry</option>
+                  <option value="AuxProt">Prototroph-mCherry + Auxotroph-GFP</option>
+                  <option value="AuxAux">Auxotroph-mCherry + Auxotroph-GFP</option>
+                  <option value="AuxAuxSwapped">Auxotroph-GFP + Auxotroph-mCherry</option>
+                </select>
+                <p class="field-help" id="growthExptConfigProvenance" style="display:none;"></p>
+              </div>
+              <div class="field">
+                <label for="growthExperimentGroup">Experiment group <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="growth-experiment-group" data-config-key="general.experiment_group" aria-label="About Experiment group"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+                <input type="text" id="growthExperimentGroup" class="w-lg" placeholder="derived: sheet composition, or the folder name">
+                <p class="field-help">Blank = derived from the folder and sample sheet.</p>
+              </div>
+              <div class="field">
+                <label for="growthSmoothingWindow">Smoothing window <span class="label-hint">frames; default 3</span><button type="button" class="param-icon" data-param-help="growth-smoothing" data-config-key="growth_movies.movie_smoothing_window growth_movies.movie_smoothing_method growth_movies.movie_smoothing_min_obs growth_radius_movies.movie_smoothing_window growth_radius_movies.movie_smoothing_method growth_radius_movies.movie_smoothing_min_obs" aria-label="About Smoothing"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-smooth"></use></svg></button></label>
+                <input type="number" id="growthSmoothingWindow" class="w-sm" value="" min="1" max="50" step="1">
+              </div>
+              <div class="field">
+                <label for="growthSmoothingMethod">Smoothing method</label>
+                <select id="growthSmoothingMethod" class="w-lg">
+                  <option value="moving_average">Moving average</option>
+                  <option value="median">Median</option>
+                  <option value="ema">EMA</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="growthSmoothingMinObs">Smoothing min obs <span class="label-hint">default 1</span></label>
+                <input type="number" id="growthSmoothingMinObs" class="w-sm" value="" min="1" max="50" step="1">
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthBrightnessMode">Brightness scale <button type="button" class="param-icon" data-param-help="growth-brightness-scale" data-config-key="growth_movies.brightness_scale.mode growth_movies.brightness_scale.range growth_movies.brightness_scale.clamp" aria-label="About Brightness scale"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+                <select id="growthBrightnessMode" class="w-lg">
+                  <option value="hybrid">Hybrid</option>
+                  <option value="percentile">Percentile</option>
+                  <option value="absolute">Absolute (h&#8315;&#185;)</option>
+                  <option value="legacy">Legacy</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="growthBrightnessLo">Range low <span class="label-hint" id="growthBrightnessLoUnit">percentile</span></label>
+                <input type="number" id="growthBrightnessLo" class="w-sm" value="" min="-10" max="100" step="any">
+              </div>
+              <div class="field">
+                <label for="growthBrightnessHi">Range high <span class="label-hint" id="growthBrightnessHiUnit">percentile</span></label>
+                <input type="number" id="growthBrightnessHi" class="w-sm" value="" min="-10" max="100" step="any">
+              </div>
+              <div class="field">
+                <label for="growthBrightnessClampLo">Clamp low <span class="label-hint">h&#8315;&#185;</span></label>
+                <input type="number" id="growthBrightnessClampLo" class="w-sm" value="" min="-10" max="100" step="any">
+              </div>
+              <div class="field">
+                <label for="growthBrightnessClampHi">Clamp high <span class="label-hint">h&#8315;&#185;</span></label>
+                <input type="number" id="growthBrightnessClampHi" class="w-sm" value="" min="-10" max="100" step="any">
+              </div>
+            </div>
+            <p class="field-help"><strong>Hybrid</strong> (default): per-channel percentiles, clamped to the absolute bounds.</p>
+            <p class="field-help field-warn" id="growthBrightnessAbsoluteNote" style="display:none"></p>
+            <p class="field-help">Smooths per-frame rates in growth and radius movies.</p>
+            <div class="check-group cg-tight">
+              <label class="check-option"><input type="checkbox" id="growthSkipMovies"> Skip movie rendering<button type="button" class="param-icon" data-param-help="growth-skip-movies" data-config-key="growth_movies.skip_movies" aria-label="About Skip movie rendering"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+              <label class="check-option"><input type="checkbox" id="growthUnfilteredMovies" checked> Also render unfiltered movies<button type="button" class="param-icon" data-param-help="growth-unfiltered-movies" data-config-key="growth_movies.unfiltered_movies" aria-label="About Unfiltered movies"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            </div>
+          </div>
+          <div class="field">
+            <label>Significance <span class="label-hint">&#8212; ANOVA + Tukey HSD</span></label>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthSigMetric">Metric<button type="button" class="param-icon" data-param-help="growth-sig-metric" data-config-key="growth_significance.metric" aria-label="About Significance metric"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-metric"></use></svg></button></label>
+                <select id="growthSigMetric" class="w-lg">
+                  <option value="both">Both (positive-only + signed)</option>
+                  <option value="growth_rate">growth_rate (positive-only)</option>
+                  <option value="growth_rate_all_windows">growth_rate_all_windows (signed)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="growthSigAlpha">Alpha<button type="button" class="param-icon" data-param-help="growth-sig-alpha" data-config-key="growth_significance.alpha" aria-label="About Alpha"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+                <input type="number" id="growthSigAlpha" class="w-sm" value="" min="0" max="1" step="any">
+              </div>
+              <div class="field">
+                <label for="growthSigDormant">Dormant |growth| &lt;<button type="button" class="param-icon" data-param-help="growth-sig-dormant" data-config-key="growth_significance.dormant_threshold" aria-label="About Dormant threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+                <input type="number" id="growthSigDormant" class="w-sm" value="" min="0" max="1" step="0.005">
+              </div>
+            </div>
+            <p class="field-help">Defaults: both metrics, alpha 0.05.</p>
+          </div>
+          <div class="field">
+            <label>Single-cell analysis <span class="label-hint">&#8212; filamentation, division, heritability</span></label>
+            <div class="field-row">
+              <div class="field">
+                <label for="singleCellFilamentPct">Filament percentile<button type="button" class="param-icon" data-param-help="growth-singlecell-filament" data-config-key="single_cell_analysis.filament_percentile" aria-label="About Filament percentile"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+                <input type="number" id="singleCellFilamentPct" class="w-sm" value="" min="0" max="100" step="1">
+              </div>
+              <div class="field">
+                <label for="singleCellLongCellUm">Long-cell threshold (µm)<button type="button" class="param-icon" data-param-help="growth-singlecell-long-cell" data-config-key="single_cell_analysis.long_cell_threshold_um" aria-label="About Long-cell threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+                <input type="number" id="singleCellLongCellUm" class="w-sm" value="" min="0.1" max="100" step="0.01">
+              </div>
+              <div class="field">
+                <label for="singleCellIntensity">Intensity analysis<button type="button" class="param-icon" data-param-help="growth-singlecell-intensity" data-config-key="single_cell_analysis.intensity_analysis" aria-label="About Intensity analysis"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+                <input type="checkbox" id="singleCellIntensity">
+                <p class="field-help">Off: the marker is constitutive, not quantitative.</p>
+              </div>
+            </div>
+            <p class="field-help">Filamented: above the zero-dose percentile (95). Long: above an absolute length (4.08 µm).</p>
+          </div>
+          <div class="field">
+            <label>Chamber-depth analysis </label>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthDepthBinMicrons">Depth bin (µm)<button type="button" class="param-icon" data-param-help="depth-bin" data-config-key="growth_depth_analysis.depth_bin_microns" aria-label="About Depth bin"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-scale"></use></svg></button></label>
+                <input type="number" id="growthDepthBinMicrons" class="w-sm" value="" min="0.1" max="10000" step="0.5">
+              </div>
+              <div class="field">
+                <label for="chamberWidthMicrons">Chamber width (µm)<button type="button" class="param-icon" data-param-help="chamber-width" data-config-key="chamber.chamber_width_microns" aria-label="About Chamber width"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-crop"></use></svg></button></label>
+                <input type="number" id="chamberWidthMicrons" class="w-sm" value="" min="0.1" max="100000" step="1">
+              </div>
+              <div class="field">
+                <label for="chamberDepthMicrons">Chamber depth (µm)<button type="button" class="param-icon" data-param-help="chamber-depth" data-config-key="chamber.chamber_depth_microns" aria-label="About Chamber depth"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-crop"></use></svg></button></label>
+                <input type="number" id="chamberDepthMicrons" class="w-sm" value="" min="0.1" max="100000" step="1">
+              </div>
+            </div>
+            <p class="field-help">Growth vs depth from the chamber opening. Depth is the closed-end anchor of every depth; width and depth also size the crop box a Crop/Stab click seeds. Width moves no analysis or figure.</p>
+          </div>
+          <div class="field">
+            <label>Lineage selection <span class="label-hint">&#8212; Nozoe–Kussell–Wakamoto</span></label>
+            <div class="field-row">
+              <div class="field">
+                <label for="lineageSelectionBins">Phenotype bins<button type="button" class="param-icon" data-param-help="lineage-selection-bins" data-config-key="lineage_selection.n_phenotype_bins" aria-label="About Phenotype bins"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-metric"></use></svg></button></label>
+                <input type="number" id="lineageSelectionBins" class="w-sm" value="" min="3" max="200" step="1">
+              </div>
+              <div class="field">
+                <label for="lineageSelectionMinTracks">Min tracks / group<button type="button" class="param-icon" data-param-help="lineage-selection-min-tracks" data-config-key="lineage_selection.min_tracks_per_group" aria-label="About Min tracks per group"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+                <input type="number" id="lineageSelectionMinTracks" class="w-sm" value="" min="1" max="100000" step="1">
+              </div>
+              <div class="field">
+                <label for="lineageSelectionBoundaryMargin">Boundary margin (µm)<button type="button" class="param-icon" data-param-help="lineage-selection-boundary-margin" data-config-key="lineage_selection.boundary_margin_um" aria-label="About Boundary margin"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-distance"></use></svg></button></label>
+                <input type="number" id="lineageSelectionBoundaryMargin" class="w-sm" value="" min="0" max="10000" step="0.5">
+              </div>
+              <div class="field">
+                <label for="lineageSelectionEndFrame">End frame T* <span class="label-hint">(blank = auto)</span><button type="button" class="param-icon" data-param-help="lineage-selection-end-frame" data-config-key="lineage_selection.analysis_end_frame" aria-label="About End frame T*"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+                <input type="number" id="lineageSelectionEndFrame" class="w-sm" value="" min="0" max="1000000" step="1">
+              </div>
+              <div class="field">
+                <label for="lineageSelectionIntensity">Intensity phenotype<button type="button" class="param-icon" data-param-help="lineage-selection-intensity" data-config-key="lineage_selection.intensity_phenotype" aria-label="About Intensity phenotype"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-brightness"></use></svg></button></label>
+                <input type="checkbox" id="lineageSelectionIntensity">
+                <p class="field-help">Off: the marker is constitutive.</p>
+              </div>
+            </div>
+            <p class="field-help">Selection strength and fitness landscape per strain × dose. Blank end frame = auto.</p>
+          </div>
+          <div class="field">
+            <label>Data-quality QC </label>
+            <div class="field-row">
+              <div class="field">
+                <label for="dataQualityQcPositions">QC positions<button type="button" class="param-icon" data-param-help="dq-qc-positions" data-config-key="data_quality.qc_positions" aria-label="About QC positions"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-positions"></use></svg></button></label>
+                <input type="number" id="dataQualityQcPositions" class="w-sm" value="" min="0" max="1000" step="1">
+              </div>
+              <div class="field">
+                <label for="dataQualityQcPositionSeed">QC position seed<button type="button" class="param-icon" data-param-help="dq-qc-seed" data-config-key="data_quality.qc_position_seed" aria-label="About QC position seed"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-positions"></use></svg></button></label>
+                <input type="number" id="dataQualityQcPositionSeed" class="w-sm" value="" min="0" max="1000000" step="1">
+              </div>
+              <div class="field">
+                <label for="dataQualityParitySampleFrames">Parity sample frames<button type="button" class="param-icon" data-param-help="dq-parity-frames" data-config-key="data_quality.parity_sample_frames" aria-label="About Parity sample frames"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+                <input type="number" id="dataQualityParitySampleFrames" class="w-sm" value="" min="1" max="1000" step="1">
+              </div>
+              <div class="field">
+                <label for="dataQualityParityRelTol">Parity rel. tol.<button type="button" class="param-icon" data-param-help="dq-parity-tol" data-config-key="data_quality.parity_rel_tol" aria-label="About Parity relative tolerance"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+                <input type="number" id="dataQualityParityRelTol" class="w-sm" value="" min="0" max="1" step="0.0005">
+              </div>
+              <div class="field">
+                <label for="dataQualityMontageNTracks">Montage tracks<button type="button" class="param-icon" data-param-help="dq-montage-tracks" data-config-key="data_quality.montage_n_tracks" aria-label="About Montage tracks"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+                <input type="number" id="dataQualityMontageNTracks" class="w-sm" value="" min="0" max="200" step="1">
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="dataQualityMinTrackFrames">Min track frames<button type="button" class="param-icon" data-param-help="dq-min-track-frames" data-config-key="data_quality.min_track_frames" aria-label="About Min track frames"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+                <input type="number" id="dataQualityMinTrackFrames" class="w-sm" value="" min="1" max="1000" step="1">
+              </div>
+              <div class="field">
+                <label for="dataQualityIdSwitchJumpFactor">ID-switch jump &times;radius<button type="button" class="param-icon" data-param-help="dq-id-switch-jump" data-config-key="data_quality.id_switch_jump_factor" aria-label="About ID-switch jump"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-distance"></use></svg></button></label>
+                <input type="number" id="dataQualityIdSwitchJumpFactor" class="w-sm" value="" min="0.1" max="100" step="0.5">
+              </div>
+              <div class="field">
+                <label for="dataQualityAreaRatioMax">Max area ratio<button type="button" class="param-icon" data-param-help="dq-area-ratio" data-config-key="data_quality.area_ratio_max" aria-label="About Max area ratio"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
+                <input type="number" id="dataQualityAreaRatioMax" class="w-sm" value="" min="1" max="1000" step="0.5">
+              </div>
+            </div>
+            <p class="field-help">Checks per-cell columns against the masks and images. <strong>QC positions</strong>: 0 (default) = all; a small number samples.</p>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <details class="stage-acc" id="acc-radius">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Proximity &amp; interface</span><span class="stage-acc-meta" id="acc-meta-radius"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">Where the two strains meet, and how far a partner's effect reaches.</p>
+        <div class="settings-group">
+          <div class="field">
+            <label>Interface </label>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthDistancesMicrons">Interface distances (µm) <span class="label-hint">default 5, 10, 15</span><button type="button" class="param-icon" data-param-help="radius-distances-microns" data-config-key="growth_radius_analysis.distances_microns" aria-label="About Interface distances"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-distance"></use></svg></button></label>
+                <input type="text" id="growthDistancesMicrons" class="w-md" value="" placeholder="5, 10, 15">
+                <p class="field-help">One interface scope per distance. Blank = whole chamber only.</p>
+                <p class="field-help field-warn" id="growthDistancesNote" role="status" style="display:none"></p>
+              </div>
+              <div class="field">
+                <label for="growthRadiusMoviesThreshold">Interface threshold <span class="label-hint">per distance: 5: 0.1, 10: 0.2, 15: 0.3</span><button type="button" class="param-icon" data-param-help="radiusmovies-threshold" data-config-key="growth_radius_analysis.interface_threshold" aria-label="About Interface threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-interface"></use></svg></button></label>
+                <input type="text" id="growthRadiusMoviesThreshold" class="w-fit" size="26" value="" placeholder="5: 0.1, 10: 0.2, 15: 0.3">
+                <p class="field-help">Share of a cell's circle the partner must cover. One number = same cut everywhere.</p>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label>Radius sweep <span class="label-hint">&#8212; growth vs partner fraction</span></label>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthRadiusRangeMin">Radius min (µm)<button type="button" class="param-icon" data-param-help="radius-range" data-config-key="growth_radius_analysis.radius_range_um" aria-label="About Radius range"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-radii"></use></svg></button></label>
+                <input type="number" id="growthRadiusRangeMin" class="w-sm" value="" min="0.01" max="1000" step="0.1">
+              </div>
+              <div class="field">
+                <label for="growthRadiusRangeMax">Radius max (µm)</label>
+                <input type="number" id="growthRadiusRangeMax" class="w-sm" value="" min="0.01" max="1000" step="0.1">
+              </div>
+              <div class="field">
+                <label for="growthRadiusStep">Step (µm)<button type="button" class="param-icon" data-param-help="radius-step" data-config-key="growth_radius_analysis.radius_step_um" aria-label="About Step"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-radii"></use></svg></button></label>
+                <input type="number" id="growthRadiusStep" class="w-sm" value="" min="0.01" max="100" step="0.1">
+              </div>
+            </div>
+            <p class="field-help">Radii swept, in µm.</p>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthRadiusTolerance">Radius snap tolerance (µm) <span class="label-hint">default 1.0</span><button type="button" class="param-icon" data-param-help="radius-tolerance" data-config-key="growth_radius_analysis.density_radius_tolerance" aria-label="About Radius snap tolerance"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-ring"></use></svg></button></label>
+                <input type="number" id="growthRadiusTolerance" class="w-sm" value="" min="0" max="100" step="0.1">
+                <p class="field-help">Swept radius within this of a target stands in for it.</p>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthRadiusSelectedSplits">Restrict to splits <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="radius-splits" data-config-key="growth_radius_analysis.selected_splits" aria-label="About Restrict to splits"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-splits"></use></svg></button></label>
+                <input type="text" id="growthRadiusSelectedSplits" class="w-lg" placeholder="all splits">
+                <p class="field-help">Comma-separated split names; blank = every split.</p>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthMinPeakCorrelation">Min peak correlation <span class="label-hint">default 0.05</span><button type="button" class="param-icon" data-param-help="radius-min-peak-correlation" data-config-key="growth_radius_analysis.min_peak_correlation" aria-label="About Min peak correlation"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+                <input type="number" id="growthMinPeakCorrelation" class="w-sm" value="" min="0" max="1" step="0.05">
+                <p class="field-help">Below it, no peak radius is reported.</p>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="growthRadiusPrefix">Base name <span class="label-hint">&#8212; table prefix</span><button type="button" class="param-icon" data-param-help="radius-prefix" data-config-key="growth_radius_analysis.output_prefix" aria-label="About Base name"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-radii"></use></svg></button></label>
+                <input type="text" id="growthRadiusPrefix" class="w-lg" value="" placeholder="partner_fraction_radius">
+                <p class="field-help"><code>&lt;prefix&gt;_raw.csv</code>, <code>&lt;prefix&gt;_correlations.csv</code>.</p>
+              </div>
+              <div class="field">
+                <label>Output folder</label>
+                <code id="growthRadiusDirPreview" style="font-size:var(--fs-sm);background:var(--surface-2);padding:3px 7px;border-radius:var(--radius-sm);border:1px solid var(--border);display:inline-block;user-select:all;">whole_chamber/radius_analysis/  (+ distance/manual_&lt;R&gt;um/)</code>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label>Interaction model <span class="label-hint">&#8212; screened diffusion</span></label>
+            <div class="field-row">
+              <div class="field">
+                <label for="interactionFrameStride">Frame stride<button type="button" class="param-icon" data-param-help="interaction-frame-stride" data-config-key="interaction_model.frame_stride" aria-label="About Frame stride"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+                <input type="number" id="interactionFrameStride" class="w-sm" value="" min="1" max="1000" step="1">
+              </div>
+              <div class="field">
+                <label for="interactionLambdaMin"><span>&#8467;<sub>s</sub> min (µm)</span><button type="button" class="param-icon" data-param-help="interaction-ls-range" data-config-key="interaction_model.screening_length_min_um interaction_model.screening_length_max_um" aria-label="About Screening length range"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-distance"></use></svg></button></label>
+                <input type="number" id="interactionLambdaMin" class="w-sm" value="" min="0.001" max="1000" step="0.5">
+              </div>
+              <div class="field">
+                <label for="interactionLambdaMax"><span>&#8467;<sub>s</sub> max (µm)</span></label>
+                <input type="number" id="interactionLambdaMax" class="w-sm" value="" min="0.01" max="10000" step="1">
+              </div>
+            </div>
+            <p class="field-help">Fits the screening length ℓ<sub>s</sub> per strain × dose. ℓ<sub>s</sub> range is the search window.</p>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <details class="stage-acc" id="acc-radiusmovies">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Radius Movies</span><span class="stage-acc-meta" id="acc-meta-radiusmovies"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">Interface cells coloured by growth; the rest in a faint tint of their strain's colour.</p>
+        <div class="settings-group">
+          <div class="field">
+            <div class="check-group cg-tight">
+              <label class="check-option"><input type="checkbox" id="growthRadiusMoviesSkip"> Skip radius movie rendering<button type="button" class="param-icon" data-param-help="radiusmovies-skip" data-config-key="growth_radius_movies.skip_movies" aria-label="About Skip radius movies"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            </div>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <div class="phase-label">Compute</div>
+        <details class="stage-acc" id="acc-compute">
+          <summary class="stage-acc-summary"><svg class="stage-acc-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg><span class="stage-acc-title">Compute &amp; Parallelism</span><span class="stage-acc-meta" id="acc-meta-compute"></span></summary>
+          <div class="stage-acc-body">
+<p class="group-intro">Defaults suit most machines.</p>
+        <div class="settings-group">
+          <div class="field-row">
+            <div class="field">
+              <label for="computeBackend">Backend<button type="button" class="param-icon" data-param-help="compute-backend" data-config-key="compute.backend" aria-label="About Backend"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-layout"></use></svg></button></label>
+              <select id="computeBackend" class="w-fit">
+                <option value="native">Native (default)</option>
+                <option value="thread">Thread (legacy)</option>
+                <option value="process">Process</option>
+                <option value="serial">Serial (debugging)</option>
+              </select>
+              <p class="field-help"><strong>Native</strong> is the default; the others are for debugging.</p>
+            </div>
+            <div class="field">
+              <label for="computeMaxGpuJobs">Max GPU jobs <span class="label-hint">&#8212; segmentation, tracking, lineage</span><button type="button" class="param-icon" data-param-help="compute-max-gpu-jobs" data-config-key="compute.max_gpu_jobs" aria-label="About Max GPU jobs"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+              <input type="number" id="computeMaxGpuJobs" class="w-sm" value="" min="1" max="64" step="1">
+              <p class="field-help">A ceiling; the actual count is sized to free VRAM.</p>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="computeGpuMemPerJobMb">GPU memory per job <span class="label-hint">MiB &#8212; 0 = auto</span><button type="button" class="param-icon" data-param-help="compute-gpu-mem-per-job" data-config-key="compute.gpu_mem_per_job_mb" aria-label="About GPU memory per job"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input type="number" id="computeGpuMemPerJobMb" class="w-sm" value="" min="0" max="131072" step="500">
+              <p class="field-help">Lower to pack more jobs on a big card; raise if jobs run out of memory.</p>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="computeGpuMemHeadroom">GPU memory headroom <span class="label-hint">default 0.15</span><button type="button" class="param-icon" data-param-help="compute-gpu-mem-headroom" data-config-key="compute.gpu_mem_headroom" aria-label="About GPU memory headroom"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input type="number" id="computeGpuMemHeadroom" class="w-sm" value="" min="0" max="0.9" step="0.05">
+              <p class="field-help">Share of each job's VRAM held back.</p>
+            </div>
+            <div class="field">
+              <label for="computeRamHeadroomFrac">RAM headroom fraction <span class="label-hint">default 0.40</span><button type="button" class="param-icon" data-param-help="compute-ram-headroom" data-config-key="compute.ram_headroom_frac" aria-label="About RAM headroom fraction"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input type="number" id="computeRamHeadroomFrac" class="w-sm" value="" min="0" max="1" step="0.05">
+              <p class="field-help">Share of free RAM a run may use. Lower on a shared machine.</p>
+            </div>
+            <div class="field">
+              <label for="computeRamReserveGb">RAM reserve (GiB) <span class="label-hint">default 8</span><button type="button" class="param-icon" data-param-help="compute-ram-reserve" data-config-key="compute.ram_reserve_gb" aria-label="About RAM reserve"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input type="number" id="computeRamReserveGb" class="w-sm" value="" min="0" max="4096" step="1">
+              <p class="field-help">RAM left free for others. Raise on a shared machine.</p>
+            </div>
+            <div class="field">
+              <label for="computeMaxRetries">Max retries <span class="label-hint">on worker OOM/crash</span><button type="button" class="param-icon" data-param-help="compute-max-retries" data-config-key="compute.max_retries" aria-label="About Max retries"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input type="number" id="computeMaxRetries" class="w-sm" value="" min="0" step="1">
+              <p class="field-help">Retries after a worker crash.</p>
+            </div>
+            <div class="field">
+              <label for="computeRetryBackoffS">Retry backoff (s) <span class="label-hint">default 5</span><button type="button" class="param-icon" data-param-help="compute-retry-backoff" data-config-key="compute.retry_backoff_s" aria-label="About Retry backoff"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-interval"></use></svg></button></label>
+              <input type="number" id="computeRetryBackoffS" class="w-sm" value="" min="0" step="1">
+              <p class="field-help">Pause before a retry.</p>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="computeBio2tiffMaxPositions">bio2tiff max positions <span class="label-hint">I/O cap &#8212; 0 = auto</span><button type="button" class="param-icon" data-param-help="compute-bio2tiff-max-positions" data-config-key="compute.bio2tiff_max_positions" aria-label="About bio2tiff max positions"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-positions"></use></svg></button></label>
+              <input type="number" id="computeBio2tiffMaxPositions" class="w-sm" value="" min="0" max="64" step="1">
+              <p class="field-help">Concurrent readers during export. 0 = sized to the storage.</p>
+            </div>
+            <div class="field">
+              <label for="computeBio2tiffReadBatch">bio2tiff read batch <span class="label-hint">frames/read; default 8</span><button type="button" class="param-icon" data-param-help="compute-bio2tiff-read-batch" data-config-key="compute.bio2tiff_read_batch" aria-label="About bio2tiff read batch"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+              <input type="number" id="computeBio2tiffReadBatch" class="w-sm" value="" min="1" max="256" step="1">
+              <p class="field-help">Frames per read. 1 = one read per frame.</p>
+            </div>
+          </div>
+          <div class="group-intro">Allocation ceilings (SLURM/HPC). 0 = auto-detect; set only when detection is wrong.</div>
+          <div class="field-row">
+            <div class="field">
+              <label for="computeMaxCpus">Max CPUs <span class="label-hint">0 = auto</span><button type="button" class="param-icon" data-param-help="compute-max-cpus" data-config-key="compute.max_cpus" aria-label="About Max CPUs"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input type="number" id="computeMaxCpus" class="w-sm" value="" min="0" max="1024" step="1">
+              <p class="field-help">0 = from SLURM / cgroup.</p>
+            </div>
+            <div class="field">
+              <label for="computeMaxRamGb">Max RAM (GiB) <span class="label-hint">0 = auto</span><button type="button" class="param-icon" data-param-help="compute-max-ram" data-config-key="compute.max_ram_gb" aria-label="About Max RAM"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input type="number" id="computeMaxRamGb" class="w-sm" value="" min="0" max="16384" step="1">
+              <p class="field-help">0 = from SLURM / cgroup.</p>
+            </div>
+            <div class="field">
+              <label for="computeMaxGpus">Max GPUs <span class="label-hint">0 = auto</span><button type="button" class="param-icon" data-param-help="compute-max-gpus" data-config-key="compute.max_gpus" aria-label="About Max GPUs"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input type="number" id="computeMaxGpus" class="w-sm" value="" min="0" max="64" step="1">
+              <p class="field-help">0 = from CUDA_VISIBLE_DEVICES / SLURM.</p>
+            </div>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <div id="settingsValidation" style="margin-top:18px;"></div>
+      </div>
+    </section>
+
+    <!-- ── Movies ── -->
+    <section class="section" id="section-movies">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Movies</h2>
+          <div class="section-actions">
+            <span class="save-status" id="saveStatus-movies"></span>
+            <button id="testMovies">Test Movie</button>
+            <button class="primary" id="runMovies">Generate Movies</button>
+          </div>
+        </div>
+        <p class="section-desc">MP4s of the raw channels. Not part of the pipeline.</p>
+        <p class="field-help field-warn" id="moviesSaveAdjusted" role="status" style="display:none"></p>
+        <div class="settings-group">
+        <div class="field">
+          <label>Colour preset </label>
+          <div class="bar" id="moviesPresetButtons">
+            <button class="movies-preset" data-preset="default">Roles not declared</button>
+            <button class="movies-preset" data-preset="ProtAux">Prototroph-GFP + Auxotroph-mCherry</button>
+            <button class="movies-preset" data-preset="AuxProt">Prototroph-mCherry + Auxotroph-GFP</button>
+            <button class="movies-preset" data-preset="AuxAux">Auxotroph-mCherry + Auxotroph-GFP</button>
+            <button class="movies-preset" data-preset="AuxAuxSwapped">Auxotroph-GFP + Auxotroph-mCherry</button>
+          </div>
+          <p class="field-help" id="moviesPresetProvenance" style="display:none;"></p>
+        </div>
+        <div class="field">
+          <label>Channel colours <button type="button" class="param-icon" data-param-help="movies-palette" data-config-key="movies.channels movies.colour_preset" aria-label="About Channel colours"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+          <div id="moviesChannelRows" class="movies-ch-grid"></div>
+        </div>
+        <div class="field" id="moviesPreviewField">
+          <label>Preview <button type="button" class="param-icon" data-param-help="movies-preview" data-config-key="" aria-label="About Preview"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+          <div class="field-row" style="align-items:flex-end;">
+            <div class="field"><label for="moviesPreviewPosition">Position</label>
+              <select id="moviesPreviewPosition" class="w-sm"></select></div>
+            <div class="field"><label>&nbsp;</label>
+              <button type="button" id="moviesPreviewRefresh">Refresh</button></div>
+          </div>
+          <div id="moviesPreviewCanvasWrap" style="margin-top:var(--space-2);position:relative;background:#000;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;min-height:120px;display:flex;align-items:center;justify-content:center;">
+            <img id="moviesPreviewImage" alt="Movie preview frame" style="display:none;max-width:100%;height:auto;">
+            <p class="field-help" id="moviesPreviewPlaceholder" style="margin:var(--space-3);text-align:center;"></p>
+          </div>
+          <p class="field-help" id="moviesPreviewChannels" style="display:none;"></p>
+          <p class="field-help" id="moviesPreviewNotes" style="display:none;"></p>
+        </div>
+        <div class="field">
+          <label>Output settings</label>
+          <div class="field-row">
+            <div class="field"><label for="moviesFps">FPS <span class="label-hint">default 30</span><button type="button" class="param-icon" data-param-help="movies-fps" data-config-key="movies.fps" aria-label="About FPS"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-interval"></use></svg></button></label>
+              <input type="number" id="moviesFps" class="w-sm" value="30" min="1" max="120" step="1"></div>
+            <div class="field"><label for="moviesQuality">Quality <span class="label-hint">0&#8211;100; default 100</span><button type="button" class="param-icon" data-param-help="movies-quality" data-config-key="movies.quality" aria-label="About Quality"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-brightness"></use></svg></button></label>
+              <input type="number" id="moviesQuality" class="w-sm" value="100" min="0" max="100" step="5"></div>
+            <div class="field"><label for="moviesBoostFactor">Boost factor <span class="label-hint">default 1.4</span><button type="button" class="param-icon" data-param-help="movies-boost" data-config-key="movies.boost_factor" aria-label="About Boost factor"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-brightness"></use></svg></button></label>
+              <input type="number" id="moviesBoostFactor" class="w-sm" value="1.4" min="0.1" max="10" step="0.1"></div>
+            <div class="field"><label for="moviesLayout">Layout<button type="button" class="param-icon" data-param-help="movies-layout" data-config-key="movies.layout" aria-label="About Layout"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-layout"></use></svg></button></label>
+              <select id="moviesLayout" class="w-lg">
+                <option value="single">Single position per file</option>
+                <option value="multipanel">Multipanel (all positions)</option>
+              </select></div>
+            <div class="field"><label for="moviesSource">Source<button type="button" class="param-icon" data-param-help="movies-source" data-config-key="movies.tiff_source" aria-label="About Source"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+              <select id="moviesSource" class="w-md">
+                <option value="tiff">TIFFs</option>
+                <option value="lif">LIF / ND2</option>
+              </select></div>
+            <div class="field"><label for="moviesProcessing">Processing<button type="button" class="param-icon" data-param-help="movies-processing" data-config-key="movies.tiff_source" aria-label="About Processing"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+              <select id="moviesProcessing" class="w-lg">
+                <option value="none">No crop/stab</option>
+                <option value="crop_stab">+ Crop/Stab</option>
+                <option value="crop_stab_denoised">+ Crop/Stab + Denoising</option>
+              </select></div>
+            <div class="field"><label for="moviesGpuEncode">Encoder<button type="button" class="param-icon" data-param-help="movies-gpu-encode" data-config-key="movies.gpu_encode" aria-label="About Encoder"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+              <select id="moviesGpuEncode" class="w-md">
+                <option value="auto">Auto (GPU if available)</option>
+                <option value="gpu">GPU (NVENC)</option>
+                <option value="cpu">CPU</option>
+              </select></div>
+          </div>
+          <p class="field-help">Denoising applies to TIFF sources only.</p>
+          <label class="check-option" style="align-items:center;margin-top:var(--space-2);">
+            <input type="checkbox" id="moviesDarkBackground" checked> Dark background around the image<button type="button" class="param-icon" data-param-help="movies-dark-background" data-config-key="movies.dark_background" aria-label="About Dark background"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-layout"></use></svg></button>
+          </label>
+        </div>
+
+        <div id="multipanelGridSection" style="display:none;margin-top:var(--space-4);border-top:1px solid var(--border);padding-top:var(--space-4);">
+          <label style="display:block;margin-bottom:var(--space-3);">Multipanel grid<button type="button" class="param-icon" data-param-help="movies-multipanel-grid" data-config-key="movies.multipanel_rows movies.multipanel_cols movies.multipanel_assignments" aria-label="About Multipanel grid"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+          <div class="field-row" style="margin-bottom:var(--space-4);">
+            <div class="field"><label for="multipanelRows">Rows</label><input type="number" id="multipanelRows" class="w-sm" min="1" max="10" value="2"></div>
+            <div class="field"><label for="multipanelCols">Cols</label><input type="number" id="multipanelCols" class="w-sm" min="1" max="10" value="2"></div>
+            <button type="button" id="buildMultipanelGrid">Rebuild Grid</button>
+          </div>
+          <div id="multipanelGridView" style="display:inline-grid;gap:4px;"></div>
+          <p class="field-help" style="margin-top:var(--space-2);">Empty slots take the colour of the band around the image.</p>
+        </div>
+
+        <!-- LIF direct-read controls (shown only when tiff_source == "lif") -->
+        <div id="lifMoviesSection" style="display:none;margin-top:var(--space-4);border-top:1px solid var(--border);padding-top:var(--space-4);">
+          <div class="field">
+            <label>Frame range <span class="label-hint">&#8212; blank = all</span><button type="button" class="param-icon" data-param-help="movies-lif-frame-range" data-config-key="movies.lif_frame_range" aria-label="About Frame range"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+            <div class="field-row">
+              <div class="field"><label for="lifFrameStart">Start frame</label><input type="number" id="lifFrameStart" class="w-sm" min="1" step="1" placeholder="1"></div>
+              <div class="field"><label for="lifFrameEnd">End frame</label><input type="number" id="lifFrameEnd" class="w-sm" min="1" step="1" placeholder="last"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Timelapse labels: the DISPLAY condition timeline, used by every render
+             path (TIFF and LIF alike), so this block is deliberately OUTSIDE
+             #lifMoviesSection. Not splits.split_ranges — see SPLIT_REFACTOR_PLAN.md. -->
+        <div class="field" style="margin-top:var(--space-3);">
+          <label>Timelapse labels<button type="button" class="param-icon" data-param-help="movies-timelapse-labels" data-config-key="movies.timelapse_labels" aria-label="About Timelapse labels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-splits"></use></svg></button></label>
+          <p class="field-help">The condition shown on each frame.</p>
+          <!-- The overlay toggle governs BOTH render paths (movies.py suppresses the
+               labels on the LIF path too), so it belongs here beside the labels it
+               controls — not in #tiffFrameRangeSection, which is hidden for a LIF
+               source and so used to hide this checkbox from the LIF user entirely. -->
+          <label class="check-option" style="align-items:center;margin-top:var(--space-2);">
+            <input type="checkbox" id="moviesUseSplitRanges" checked> Show the condition label on each frame<button type="button" class="param-icon" data-param-help="movies-use-split-ranges" data-config-key="movies.use_split_ranges" aria-label="About Condition label"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-splits"></use></svg></button>
+          </label>
+          <div id="timelapseLabelsTable" style="margin-top:var(--space-2);"></div>
+          <div class="bar" style="margin-top:var(--space-3);">
+            <button type="button" id="addTimelapseLabel">+ Add label</button>
+          </div>
+        </div>
+
+        <!-- TIFF-based frame range (hidden when tiff_source == "lif") -->
+        <div id="tiffFrameRangeSection" class="field">
+          <div class="field-row">
+            <div id="moviesFrameRangeFields" style="display:flex;gap:var(--space-4);align-items:flex-end;">
+              <div class="field"><label for="moviesFrameStart">Start frame<button type="button" class="param-icon" data-param-help="movies-frame-range" data-config-key="movies.frame_range" aria-label="About Frame range"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label><input type="number" id="moviesFrameStart" class="w-sm" min="1" step="1" placeholder="1"></div>
+              <div class="field"><label for="moviesFrameEnd">End frame</label><input type="number" id="moviesFrameEnd" class="w-sm" min="1" step="1" placeholder="last"></div>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <label>Positions <span class="label-hint">&#8212; blank = all selected</span><button type="button" class="param-icon" data-param-help="movies-positions" data-config-key="movies.positions" aria-label="About Positions"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-positions"></use></svg></button></label>
+          <div id="moviesPositions" class="check-group"></div>
+        </div>
+        </div>
+        <div class="progress-row job-progress" id="moviesJobProgressRow">
+          <div class="progress-track"><div class="progress-fill" id="moviesJobProgressFill"></div></div>
+          <span class="hint" id="moviesJobProgressLabel">0%</span>
+        </div>
+        <div class="terminal-label" id="moviesRunStatus">Movies have not been generated from this webapp session.</div>
+        <div class="terminal-output" id="moviesTerminal" role="log" style="display:none;"></div>
+      </div>
+    </section>
+
+    <!-- ── Optical Flow ── -->
+    <section class="section" id="section-optical-flow">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Optical Flow</h2>
+          <div class="section-actions">
+            <span class="save-status" id="saveStatus-opticalflow"></span>
+          </div>
+        </div>
+        <p class="section-desc">Optional, off by default: optical flow and growth rates from it.</p>
+        <!-- Two settings blocks, each its own autosave container (optflow.js):
+             they save to different endpoints. -->
+        <div class="section-block" id="ofFlowSettings">
+        <div class="phase-label">Flow field</div>
+        <div class="bar" style="padding:var(--space-2) 0;">
+          <label class="check-option"><input type="checkbox" id="ofEnabled"> Enable optical flow<button type="button" class="param-icon" data-param-help="of-enabled" data-config-key="optical_flow.enabled" aria-label="About Enable optical flow"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-flow"></use></svg></button></label>
+        </div>
+        <div class="grid" style="margin-top:10px;">
+          <div class="field">
+            <label for="ofMaskTypes">Mask types <span class="label-hint">&#8212; comma-separated</span><button type="button" class="param-icon" data-param-help="of-mask-types" data-config-key="optical_flow.mask_types" aria-label="About Mask types"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="ofMaskTypes" type="text" placeholder="binary" value="">
+            <span class="hint">binary/shadow need accessory_masks first</span>
+          </div>
+          <div class="field">
+            <label for="ofPairingMode">Pairing mode<button type="button" class="param-icon" data-param-help="of-pairing" data-config-key="optical_flow.pairing_mode" aria-label="About Pairing mode"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-flow"></use></svg></button></label>
+            <select id="ofPairingMode">
+              <option value="paired">Paired (images)</option>
+              <option value="unpaired">Unpaired (masks)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ofDenoisedMethod">Denoised method <span class="label-hint">&#8212; optional, for paired mode</span><button type="button" class="param-icon" data-param-help="of-denoised" data-config-key="optical_flow.denoised_method" aria-label="About Denoised method"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-denoise"></use></svg></button></label>
+            <input id="ofDenoisedMethod" type="text" placeholder="wavelet (leave blank for raw TIFFs)">
+          </div>
+        </div>
+        <div class="bar" style="padding:var(--space-2) 0;">
+          <label class="check-option"><input type="checkbox" id="ofSaveVisualizations"> Save flow visualizations<button type="button" class="param-icon" data-param-help="of-save-viz" data-config-key="optical_flow.save_visualizations" aria-label="About Save visualizations"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-flow"></use></svg></button></label>
+        </div>
+        </div>
+
+        <div class="section-block" id="ofGrowthSettings">
+        <div class="phase-label">Growth rates from the flow</div>
+        <p class="group-intro">Needs the flow field above to have been run.</p>
+        <div class="bar" style="padding:var(--space-2) 0;">
+          <label class="check-option"><input type="checkbox" id="grOfEnabled"> Enable flow growth rates<button type="button" class="param-icon" data-param-help="grof-enabled" data-config-key="growth_of.enabled" aria-label="About Enable flow growth rates"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-flow"></use></svg></button></label>
+          <span class="save-status" id="saveStatus-growthof"></span>
+        </div>
+        <div class="grid" style="margin-top:10px;">
+          <div class="field">
+            <label for="grOfAnalysisType">Analysis type<button type="button" class="param-icon" data-param-help="grof-analysis-type" data-config-key="growth_of.analysis_type" aria-label="About Analysis type"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+            <select id="grOfAnalysisType">
+              <option value="single">Single ROI</option>
+              <option value="multi" selected>Multi ROI (grid)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="grOfFrameInterval">Frame interval (seconds) <button type="button" class="param-icon" data-param-help="grof-frame-interval" data-config-key="growth_of.frame_interval_seconds" aria-label="About Frame interval"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-interval"></use></svg></button></label>
+            <input id="grOfFrameInterval" type="number" min="0.1" step="0.1" placeholder="e.g. 300 for 5 min" style="width:150px;">
+          </div>
+        </div>
+        <div id="grOfSingleRoiSection" style="display:none;margin-top:10px;">
+          <div class="field">
+            <label for="grOfRoi">ROI [x, y, width, height] <span class="label-hint">&#8212; px</span><button type="button" class="param-icon" data-param-help="grof-roi" data-config-key="growth_of.roi" aria-label="About ROI"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-crop"></use></svg></button></label>
+            <input id="grOfRoi" type="text" placeholder="[50, 30, 400, 300]">
+            <span class="hint">All positions; cropped-image pixels.</span>
+          </div>
+        </div>
+        <div id="grOfMultiRoiSection" style="margin-top:10px;">
+          <div class="grid">
+            <div class="field"><label for="grOfHSlices">Horizontal slices <span class="label-hint">1&#8211;10</span><button type="button" class="param-icon" data-param-help="grof-hslices" data-config-key="growth_of.h_slices" aria-label="About Horizontal slices"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+              <input id="grOfHSlices" type="number" min="1" max="10" step="1" value="" style="width:80px;"></div>
+            <div class="field"><label for="grOfVSlices">Vertical slices <span class="label-hint">1&#8211;10</span><button type="button" class="param-icon" data-param-help="grof-vslices" data-config-key="growth_of.v_slices" aria-label="About Vertical slices"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+              <input id="grOfVSlices" type="number" min="1" max="10" step="1" value="" style="width:80px;"></div>
+            <div class="field"><label for="grOfMargin">Margin (px) <span class="label-hint">0&#8211;200</span><button type="button" class="param-icon" data-param-help="grof-margin" data-config-key="growth_of.margin" aria-label="About Margin"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-crop"></use></svg></button></label>
+              <input id="grOfMargin" type="number" min="0" max="200" step="1" value="" style="width:80px;"></div>
+            <div class="field"><label for="grOfFluxLine">Flux line depth <span class="label-hint">0&#8211;0.45</span><button type="button" class="param-icon" data-param-help="grof-flux-line" data-config-key="growth_of.flux_line_depth_frac" aria-label="About Flux line depth"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-crop"></use></svg></button></label>
+              <input id="grOfFluxLine" type="number" min="0" max="0.45" step="0.05" value="" style="width:80px;"></div>
+          </div>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Notifications ── -->
+    <section class="section" id="section-notifications">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Notifications</h2>
+          <div class="section-actions">
+            <span class="save-status" id="saveStatus-notifications"></span>
+          </div>
+        </div>
+        <p class="section-desc">A message after each stage.</p>
+        <div class="bar" style="gap:var(--space-5);padding:var(--space-2) 0;">
+          <div class="field">
+            <label>Services <button type="button" class="param-icon" data-param-help="notif-backend" data-config-key="notifications.backend" aria-label="About the notification services"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <div class="bar" style="gap:var(--space-5);">
+              <label class="check-option" title="Each service still has its own enable switch and credentials below."><input type="checkbox" id="notifUseTelegram" class="notif-service"> Telegram</label>
+              <label class="check-option"><input type="checkbox" id="notifUseDiscord" class="notif-service"> Discord</label>
+              <label class="check-option"><input type="checkbox" id="notifUseEmail" class="notif-service"> Email</label>
+            </div>
+            <span class="hint">Every ticked service sends.</span>
+          </div>
+        </div>
+
+        <div id="notifTelegramGroup">
+          <p class="section-desc">Set <code>FRIENDCHIP_TELEGRAM_TOKEN</code> and <code>FRIENDCHIP_TELEGRAM_CHAT_ID</code>. For one thread per experiment, enable <em>Topics</em> for the bot in <strong>@BotFather</strong>.</p>
+          <div class="bar" style="gap:var(--space-5);padding:var(--space-2) 0;">
+            <label class="check-option"><input type="checkbox" id="notifEnabled"> Enable Telegram notifications<button type="button" class="param-icon" data-param-help="notif-telegram-enabled" data-config-key="notifications.telegram_enabled" aria-label="About Enable Telegram"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+            <label class="check-option" title="Works in a private chat once topic mode is enabled for the bot (BotFather), or a supergroup with Topics enabled where the bot has the 'Manage Topics' admin right."><input type="checkbox" id="notifTopics"> Per-experiment forum topics<button type="button" class="param-icon" data-param-help="notif-telegram-topics" data-config-key="notifications.telegram_topics" aria-label="About Per-experiment forum topics"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+          </div>
+          <div class="grid" style="margin-top:10px;">
+            <div class="field">
+              <label for="notifChatId">Telegram chat ID<button type="button" class="param-icon" data-param-help="notif-telegram-chat-id" data-config-key="notifications.telegram_chat_id" aria-label="About Telegram chat ID"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+              <input id="notifChatId" type="number" placeholder="blank → use env var" style="width:200px;">
+              <span class="hint">Blank = from the env var below. Find it with <code>friendchip notify discover</code>.</span>
+            </div>
+            <div class="field">
+              <label for="notifChatIdEnv">Chat ID env var<button type="button" class="param-icon" data-param-help="notif-telegram-chat-id-env" data-config-key="notifications.telegram_chat_id_env" aria-label="About Chat ID env var"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+              <input id="notifChatIdEnv" type="text" placeholder="FRIENDCHIP_TELEGRAM_CHAT_ID">
+              <span class="hint">Used when the chat ID is blank. Never written to config.</span>
+            </div>
+            <div class="field">
+              <label for="notifTokenEnv">Bot token env var<button type="button" class="param-icon" data-param-help="notif-telegram-token-env" data-config-key="notifications.telegram_bot_token_env" aria-label="About Bot token env var"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input id="notifTokenEnv" type="text" placeholder="FRIENDCHIP_TELEGRAM_TOKEN">
+              <span class="hint">Never written to config.</span>
+            </div>
+            <div class="field">
+              <label for="notifApiIdEnv">API ID env var <button type="button" class="param-icon" data-param-help="notif-telegram-api-id-env" data-config-key="notifications.telegram_api_id_env" aria-label="About the API ID env var"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+              <input id="notifApiIdEnv" type="text" placeholder="FRIENDCHIP_TELEGRAM_API_ID">
+              <span class="hint">Optional: full-size movies over 48 MB. Never written to config.</span>
+            </div>
+            <div class="field">
+              <label for="notifApiHashEnv">API hash env var <button type="button" class="param-icon" data-param-help="notif-telegram-api-hash-env" data-config-key="notifications.telegram_api_hash_env" aria-label="About the API hash env var"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input id="notifApiHashEnv" type="text" placeholder="FRIENDCHIP_TELEGRAM_API_HASH">
+              <span class="hint">A secret. Never written to config.</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="notifDiscordGroup">
+          <p class="section-desc">Channel settings → Integrations → Webhooks → New Webhook; set <code>FRIENDCHIP_DISCORD_WEBHOOK</code> to its URL. One thread per experiment needs a <strong>forum</strong> channel.</p>
+          <div class="bar" style="gap:var(--space-5);padding:var(--space-2) 0;">
+            <label class="check-option"><input type="checkbox" id="notifDiscordEnabled"> Enable Discord notifications<button type="button" class="param-icon" data-param-help="notif-discord-enabled" data-config-key="notifications.discord_enabled" aria-label="About Enable Discord"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+            <label class="check-option" title="Requires the webhook to be on a forum or media channel. On a plain text channel FriendChip posts every stage to the channel root instead."><input type="checkbox" id="notifDiscordThreads"> Per-experiment forum threads<button type="button" class="param-icon" data-param-help="notif-discord-threads" data-config-key="notifications.discord_threads" aria-label="About Per-experiment forum threads"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+          </div>
+          <div class="grid" style="margin-top:10px;">
+            <div class="field">
+              <label for="notifDiscordWebhookEnv">Webhook URL env var <button type="button" class="param-icon" data-param-help="notif-discord-webhook-env" data-config-key="notifications.discord_webhook_url_env" aria-label="About the webhook env var"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+              <input id="notifDiscordWebhookEnv" type="text" placeholder="FRIENDCHIP_DISCORD_WEBHOOK">
+              <span class="hint">Recommended. Never written to config.</span>
+            </div>
+            <div class="field">
+              <label for="notifDiscordWebhookUrl">Webhook URL <button type="button" class="param-icon" data-param-help="notif-discord-webhook" data-config-key="notifications.discord_webhook_url" aria-label="About storing the webhook URL"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input id="notifDiscordWebhookUrl" type="text" placeholder="blank → use env var" style="width:100%;">
+              <span class="hint"><strong>Stored in plaintext.</strong> Prefer the env var.</span>
+            </div>
+          </div>
+        </div>
+        <div id="notifEmailGroup">
+          <p class="section-desc">Mail through your institution's relay — nothing leaves the institution.</p>
+          <div class="field" style="max-width:520px;">
+            <label for="notifEmailTransport">Transport <button type="button" class="param-icon" data-param-help="notif-email-transport" data-config-key="notifications.email_transport" aria-label="About the email transport"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <select id="notifEmailTransport" style="width:260px;">
+              <option value="smtp">SMTP (connect to a relay)</option>
+              <option value="sendmail">sendmail (local MTA binary)</option>
+            </select>
+            <span class="hint"><strong>sendmail</strong> uses this machine's mailer: no host or login. Use it if the relay refuses you.</span>
+          </div>
+          <div class="bar" style="gap:var(--space-5);padding:var(--space-2) 0;">
+            <label class="check-option"><input type="checkbox" id="notifEmailEnabled"> Enable email notifications<button type="button" class="param-icon" data-param-help="notif-email-enabled" data-config-key="notifications.email_enabled" aria-label="About Enable email"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+            <label class="check-option" title="One root Message-ID per experiment, cached beside it; every later stage mail replies to it, so clients collapse the run into a single conversation."><input type="checkbox" id="notifEmailThreads"> Thread each experiment<button type="button" class="param-icon" data-param-help="notif-email-threads" data-config-key="notifications.email_threads" aria-label="About Thread each experiment"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+            <label class="check-option" title="Ignored on port 465, which is implicit TLS by IANA assignment."><input type="checkbox" id="notifSmtpStarttls"> STARTTLS<button type="button" class="param-icon" data-param-help="notif-smtp-starttls" data-config-key="notifications.smtp_starttls" aria-label="About STARTTLS"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+          </div>
+          <div class="grid" style="margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));">
+            <div class="field">
+              <label for="notifEmailTo">To <button type="button" class="param-icon" data-param-help="notif-email-to" data-config-key="notifications.email_to" aria-label="About the recipient list"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+              <input id="notifEmailTo" type="text" placeholder="you@example.org, colleague@example.org" style="width:100%;">
+              <span class="hint">Comma-separated.</span>
+            </div>
+            <div class="field">
+              <label for="notifEmailFrom">From <button type="button" class="param-icon" data-param-help="notif-email-from" data-config-key="notifications.email_from" aria-label="About the From address"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input id="notifEmailFrom" type="text" placeholder="friendchip@your-institution.example" style="width:100%;">
+              <span class="hint"><strong>Must be an address the relay sends as</strong>, or mail lands in spam.</span>
+            </div>
+          </div>
+          <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+            <div class="field" id="notifSendmailPathField">
+              <label for="notifSendmailPath">sendmail path <button type="button" class="param-icon" data-param-help="notif-sendmail-path" data-config-key="notifications.sendmail_path" aria-label="About the sendmail path"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+              <input id="notifSendmailPath" type="text" placeholder="/usr/sbin/sendmail">
+              <span class="hint">sendmail only.</span>
+            </div>
+            <div class="field">
+              <label for="notifSmtpHost">SMTP host <button type="button" class="param-icon" data-param-help="notif-smtp-host" data-config-key="notifications.smtp_host" aria-label="About the SMTP host"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+              <input id="notifSmtpHost" type="text" placeholder="smtp.your-institution.example">
+              <span class="hint">Your institution's relay.</span>
+            </div>
+            <div class="field">
+              <label for="notifSmtpPort">SMTP port <button type="button" class="param-icon" data-param-help="notif-smtp-port" data-config-key="notifications.smtp_port" aria-label="About the SMTP port"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-bits"></use></svg></button></label>
+              <input id="notifSmtpPort" type="number" min="1" max="65535" step="1" placeholder="587" style="width:120px;">
+              <span class="hint">587 STARTTLS, 465 TLS, 25 plain (turn STARTTLS off).</span>
+            </div>
+            <div class="field">
+              <label for="notifSmtpUserEnv">Username env var <button type="button" class="param-icon" data-param-help="notif-smtp-user-env" data-config-key="notifications.smtp_user_env" aria-label="About the username env var"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+              <input id="notifSmtpUserEnv" type="text" placeholder="FRIENDCHIP_SMTP_USER">
+              <span class="hint">Unset = no login.</span>
+            </div>
+            <div class="field">
+              <label for="notifSmtpPasswordEnv">Password env var <button type="button" class="param-icon" data-param-help="notif-smtp-password-env" data-config-key="notifications.smtp_password_env" aria-label="About the password env var"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input id="notifSmtpPasswordEnv" type="text" placeholder="FRIENDCHIP_SMTP_PASSWORD">
+              <span class="hint">Never written to config.</span>
+            </div>
+            <div class="field">
+              <label for="notifSmtpCaBundle">CA bundle (PEM) <button type="button" class="param-icon" data-param-help="notif-smtp-ca-bundle" data-config-key="notifications.smtp_ca_bundle" aria-label="About the CA bundle"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
+              <input id="notifSmtpCaBundle" type="text" placeholder="(system trust store)">
+              <span class="hint">Only for a private institutional CA.</span>
+            </div>
+            <div class="field">
+              <label for="notifEmailMaxAttachmentMb">Attachment budget (MiB) <button type="button" class="param-icon" data-param-help="notif-email-attachment-budget" data-config-key="notifications.email_max_attachment_mb" aria-label="About the attachment budget"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <input id="notifEmailMaxAttachmentMb" type="number" min="0" step="1" placeholder="20" style="width:120px;">
+              <span class="hint">Figures past it are listed by path.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Inspect ── -->
+    <section class="section" id="section-inspect">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Inspect Microscopy File</h2>
+          <div class="section-actions">
+            <button id="inspectScan">Scan Summary</button>
+            <button id="inspectDeep">Deep Inspect</button>
+          </div>
+        </div>
+        <p class="section-desc">Read a .lif/.nd2's metadata without running anything.</p>
+        <div class="bar" style="gap:10px;margin-bottom:10px;">
+          <div class="field" style="flex:1;min-width:280px;">
+            <label for="inspectFileSelect">Microscopy file</label>
+            <select id="inspectFileSelect"><option value="">&#8212; select from source directory &#8212;</option></select>
+          </div>
+        </div>
+        <div class="bar" style="gap:10px;margin-bottom:10px;">
+          <div class="field" style="flex:1;min-width:280px;">
+            <label for="inspectFilePath">Or enter path manually</label>
+            <input id="inspectFilePath" type="text" placeholder="/path/to/experiment.lif" style="width:100%;">
+          </div>
+        </div>
+        <div class="bar" style="gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+          <div class="field">
+            <label for="inspectPosition">Position (for deep inspect)</label>
+            <input id="inspectPosition" type="number" min="1" value="" placeholder="e.g. 1" style="width:100px;">
+          </div>
+          <div class="field">
+            <label for="inspectEngine">Engine</label>
+            <select id="inspectEngine">
+              <option value="auto">auto</option>
+              <option value="bioio">bioio</option>
+              <option value="nd2">nd2 (ND2 only)</option>
+            </select>
+          </div>
+          <label class="check-option"><input type="checkbox" id="inspectFullXml"> Full XML</label>
+        </div>
+        <div class="hint" id="inspectStatus" style="margin-bottom:6px;"></div>
+        <pre id="inspectOutput" style="min-height:200px;max-height:600px;overflow:auto;font-size:12px;white-space:pre-wrap;"></pre>
+      </div>
+    </section>
+
+    <!-- ── HPC / SLURM ── -->
+    <section class="section" id="section-hpc">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">HPC / SLURM</h2>
+          <div class="section-actions">
+            <button id="slurmGenerate">Generate SLURM scripts</button>
+          </div>
+        </div>
+        <p class="section-desc">SLURM scripts for your cluster. Array mode runs positions in parallel.</p>
+
+        <div class="bar" style="gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+          <div class="field" style="flex:2;min-width:260px;">
+            <label for="slurmExpPath">HPC experiment path <span style="color:var(--accent)">*</span><button type="button" class="param-icon" data-param-help="slurm-exp-path" data-config-key="slurm.hpc_experiment_path" aria-label="About HPC experiment path"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="slurmExpPath" type="text" placeholder="/cluster/storage/you/20250101" style="width:100%;">
+            <span class="hint">The experiment's path <strong>on the cluster</strong>. Where the share is mounted on the compute nodes, run in place.</span>
+          </div>
+          <div class="field" style="flex:2;min-width:260px;">
+            <label for="slurmRepoDir">HPC repo parent dir <span style="color:var(--accent)">*</span> <button type="button" class="param-icon" data-param-help="slurm-repo-dir" data-config-key="slurm.hpc_repo_dir" aria-label="About the repo parent dir"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="slurmRepoDir" type="text" placeholder="/cluster/storage/you" style="width:100%;">
+            <span class="hint">The folder <strong>containing</strong> FriendChip: <code>/home/you</code> for <code>/home/you/FriendChip</code>.</span>
+          </div>
+        </div>
+        <div class="bar" style="gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+          <div class="field" style="flex:1;min-width:240px;">
+            <label for="slurmShareLocal">Share root — here <button type="button" class="param-icon" data-param-help="slurm-share-roots" data-config-key="slurm.share_root_local slurm.share_root_hpc" aria-label="About the share roots"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="slurmShareLocal" type="text" placeholder="~/share" style="width:100%;">
+          </div>
+          <div class="field" style="flex:1;min-width:240px;">
+            <label for="slurmShareHpc">Share root — on the cluster</label>
+            <input id="slurmShareHpc" type="text" placeholder="/cluster/storage" style="width:100%;">
+            <span class="hint">Set both, leave the path above blank: each experiment's cluster path is derived.</span>
+          </div>
+        </div>
+        <div class="bar" style="gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+          <div class="field" style="min-width:120px;">
+            <label for="slurmAccount">Account<button type="button" class="param-icon" data-param-help="slurm-account" data-config-key="slurm.account" aria-label="About Account"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="slurmAccount" type="text" value="" placeholder="your default account" style="width:100%;">
+            <span class="hint">The allocation you bill to, not your username. Blank: SLURM's default for you.</span>
+          </div>
+          <div class="field" style="flex:1;min-width:200px;">
+            <label for="slurmEmail">Email (optional)<button type="button" class="param-icon" data-param-help="slurm-email" data-config-key="slurm.email" aria-label="About Email"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="slurmEmail" type="text" placeholder="you@example.com" style="width:100%;">
+          </div>
+          <div class="field" style="min-width:100px;">
+            <label for="slurmCpuPart">CPU partition<button type="button" class="param-icon" data-param-help="slurm-cpu-partition" data-config-key="slurm.cpu_partition" aria-label="About CPU partition"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="slurmCpuPart" type="text" value="cpu" style="width:100%;">
+          </div>
+          <div class="field" style="min-width:100px;">
+            <label for="slurmGpuPart">GPU partition<button type="button" class="param-icon" data-param-help="slurm-gpu-partition" data-config-key="slurm.gpu_partition" aria-label="About GPU partition"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="slurmGpuPart" type="text" value="gpu" style="width:100%;">
+          </div>
+        </div>
+        <div class="bar" style="gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+          <div class="field" style="min-width:140px;">
+            <label for="slurmGres">GPU resource<button type="button" class="param-icon" data-param-help="slurm-gres" data-config-key="slurm.gpu_gres" aria-label="About GPU resource"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="slurmGres" type="text" value="gpu:1" style="width:100%;">
+          </div>
+          <div class="field" style="min-width:120px;">
+            <label for="slurmConcurrency">Array concurrency<button type="button" class="param-icon" data-param-help="slurm-concurrency" data-config-key="slurm.array_concurrency" aria-label="About Array concurrency"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+            <input id="slurmConcurrency" type="number" min="1" max="32" value="2" style="width:100%;">
+          </div>
+          <div class="field" style="min-width:150px;">
+            <label for="slurmPositionsPerTask">Positions per array task<button type="button" class="param-icon" data-param-help="slurm-positions-per-task" data-config-key="slurm.array_positions_per_task" aria-label="About Positions per array task"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-positions"></use></svg></button></label>
+            <input id="slurmPositionsPerTask" type="number" min="1" max="1000" value="1" style="width:100%;">
+            <span class="hint">Raise it when the QoS limits GPUs (e.g. one per group).</span>
+          </div>
+          <div class="field" style="min-width:160px;">
+            <label for="slurmCuda">CUDA module (optional)<button type="button" class="param-icon" data-param-help="slurm-cuda" data-config-key="slurm.cuda_module" aria-label="About CUDA module"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <input id="slurmCuda" type="text" placeholder="blank on a cluster with no module system" style="width:100%;">
+            <span class="hint">Usually blank: the pixi envs ship their own CUDA.</span>
+          </div>
+        </div>
+        <div class="hint" id="slurmStatus" style="margin-bottom:6px;"></div>
+        <pre id="slurmOutput" style="min-height:60px;max-height:300px;overflow:auto;font-size:12px;white-space:pre-wrap;"></pre>
+      </div>
+    </section>
+
+    <!-- ── Tracking Viewer ── -->
+    <section class="section" id="section-tracking-viewer">
+      <div class="section-card section-card--full">
+        <div class="section-head" style="padding:10px 14px;align-items:center;">
+          <h2 class="section-title">Tracking Viewer</h2>
+          <div class="section-actions">
+            <button id="tvScan">Scan Datasets</button>
+            <button id="tvReload">Reload Frame</button>
+          </div>
+        </div>
+
+        <!-- toolbar -->
+        <div class="tv-toolbar">
+          <div class="field" style="min-width:96px;">
+            <label for="tvPos">Position</label>
+            <select id="tvPos"></select>
+          </div>
+          <div class="field" style="min-width:120px;">
+            <label for="tvChannel">Channel</label>
+            <select id="tvChannel"></select>
+          </div>
+          <div class="field" style="min-width:96px;">
+            <label for="tvSplit">Split</label>
+            <select id="tvSplit"></select>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button id="tvPlay" class="tv-play" title="Play / pause timelapse" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#play"></use></svg></button>
+            <button id="tvPrev" class="tv-step" title="Previous frame" aria-label="Previous frame"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#chevron-left"></use></svg></button>
+            <input id="tvSlider" type="range" min="0" max="0" value="0" style="min-width:160px;">
+            <button id="tvNext" class="tv-step" title="Next frame" aria-label="Next frame"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#chevron-right"></use></svg></button>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <label for="tvFrameNum">Frame</label>
+              <input id="tvFrameNum" type="number" min="0" value="0" style="width:64px;" title="Current frame">
+            </div>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <label for="tvFps" title="Playback speed (frames per second)">FPS</label>
+              <select id="tvFps" title="Playback speed (frames per second)">
+                <option value="5">5</option>
+                <option value="15" selected>15</option>
+                <option value="30">30</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <label for="tvZoom">Zoom</label>
+            <input id="tvZoom" type="range" min="0.25" max="8" step="0.25" value="1.75" style="min-width:80px;">
+            <button id="tvZoomOut">&#8722;</button>
+            <button id="tvZoomIn">&#43;</button>
+            <button id="tvZoomReset">Reset</button>
+            <span class="hint" id="tvZoomLabel" style="margin:0;">175%</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="tv-fill-group" style="display:flex;align-items:center;gap:4px;position:relative;">
+              <label for="tvFill" title="Colour cells by a per-cell value">Fill</label>
+              <select id="tvFill"></select>
+              <button type="button" id="tvLegendBtn" class="tv-legend-btn" title="What do the overlay colours mean?" aria-expanded="false" aria-controls="tvLegend">?</button>
+              <div id="tvLegend" class="tv-legend" role="dialog" aria-label="Overlay colour legend" hidden></div>
+            </div>
+            <label class="check-option"><input type="checkbox" id="tvShowImg" checked> Image</label>
+            <label class="check-option" title="Draw an outline around each cell mask"><input type="checkbox" id="tvBorders" checked> Outlines</label>
+            <label class="check-option" title="Draw a marker at each cell centroid"><input type="checkbox" id="tvCentroids" checked> Centroids</label>
+            <label class="check-option" title="Highlight daughter cells when a track is selected"><input type="checkbox" id="tvDaughters" checked> Daughters</label>
+            <label class="check-option" title="Highlight the full ancestor/descendant lineage tree when a track is selected"><input type="checkbox" id="tvLineage" checked> Lineage</label>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <label for="tvAlpha" title="Mask overlay opacity (0 = transparent, 1 = opaque)">Overlay</label>
+              <input id="tvAlpha" type="range" min="0" max="1" step="0.05" value="0.35" style="min-width:80px;" title="Mask overlay opacity">
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <label for="tvTrackId">Track</label>
+            <input id="tvTrackId" type="number" min="0" step="1" style="width:92px;flex:0 0 auto;">
+            <button id="tvJumpDivision" title="Jump to the frame where this cell's daughters appear" style="display:none;white-space:nowrap;"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#corner-down-right"></use></svg>Division</button>
+            <button id="tvClearTrack">Clear</button>
+          </div>
+        </div>
+
+        <!-- body: canvas left, side panel right -->
+        <div class="tv-body">
+          <div class="tv-canvas-area">
+            <canvas id="tvCanvas"></canvas>
+            <div class="tv-empty" id="tvEmpty" hidden></div>
+          </div>
+          <aside class="tv-side">
+            <div class="status" id="tvStatus">Select a dataset to begin.</div>
+            <div>
+              <div class="side-label" style="margin-bottom:4px;">Selection</div>
+              <div class="tv-kv" id="tvSelection"></div>
+            </div>
+            <div>
+              <div class="side-label" style="margin-bottom:4px;">Track</div>
+              <div class="tv-kv" id="tvTrackInfo"></div>
+            </div>
+            <div id="tvTrackPlotWrap" style="display:none;">
+              <div class="side-label" style="margin-bottom:4px;" id="tvPlotLabel">ln(area) vs time</div>
+              <canvas id="tvTrackPlot" width="276" height="170" class="tv-track-plot"></canvas>
+            </div>
+            <div>
+              <div class="side-label" style="margin-bottom:4px;">Lineage</div>
+              <div class="tv-lineage" id="tvLineagePanel"></div>
+            </div>
+            <div>
+              <div class="side-label" style="margin-bottom:4px;">Current Frame</div>
+              <div class="tv-table-wrap">
+                <table id="tvFrameTable"></table>
+              </div>
+            </div>
+            <div>
+              <div class="side-label" style="margin-bottom:4px;">Track History</div>
+              <div class="tv-table-wrap">
+                <table id="tvTrackTable"></table>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Lineage Cladogram ── -->
+    <section class="section" id="section-cladogram">
+      <div class="section-card section-card--full">
+        <div class="section-head" style="padding:10px 14px;align-items:center;">
+          <h2 class="section-title">Lineage Cladogram</h2>
+          <div class="section-actions">
+            <button id="cladoReload">Reload</button>
+          </div>
+        </div>
+        <p class="section-desc" style="padding:0 14px;">3-D family tree; depth is time, colour is
+          mean growth. Drag to rotate, scroll to zoom, click a node to open its track.</p>
+        <div class="tv-toolbar">
+          <div class="field" style="min-width:96px;">
+            <label for="cladoPos">Position</label>
+            <select id="cladoPos"></select>
+          </div>
+          <div class="field" style="min-width:120px;">
+            <label for="cladoChannel">Channel</label>
+            <select id="cladoChannel"></select>
+          </div>
+          <div class="field" style="min-width:96px;">
+            <label for="cladoSplit">Split</label>
+            <select id="cladoSplit"></select>
+          </div>
+          <div class="field" style="min-width:120px;">
+            <label for="cladoScope">Show</label>
+            <select id="cladoScope">
+              <option value="all">All lineages</option>
+              <option value="track">Selected track only</option>
+            </select>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <label for="cladoTrack" title="Restrict to one track's lineage (with 'Selected track only')">Track</label>
+            <input id="cladoTrack" type="number" min="0" step="1" style="width:80px;">
+          </div>
+        </div>
+        <div class="clado-body">
+          <div class="status" id="cladoStatus" style="margin:10px 14px;">Select a dataset to begin.</div>
+          <div id="cladoEmpty" style="margin:0 14px 10px;"></div>
+          <div id="cladoPlot" style="width:100%;min-height:560px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Advanced JSON ── -->
+    <section class="section" id="section-advanced">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Advanced JSON</h2>
+          <div class="section-actions">
+            <button id="validateRawConfig">Validate Raw JSON</button>
+            <button id="saveRawConfig">Save Raw JSON</button>
+          </div>
+        </div>
+        <textarea id="json" aria-label="Raw configuration JSON" spellcheck="false"></textarea>
+      </div>
+      <pre id="advancedMessages"></pre>
+    </section>
+
+  </main><!-- .content -->
+</div><!-- .layout -->
+
+<script type="module" src="/static/app.js"></script>
+<script type="module" src="/static/js/param-help.js"></script>
+<script type="module" src="/static/js/update-notice.js"></script>
+</body>
+</html>

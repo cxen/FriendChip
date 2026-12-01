@@ -1,0 +1,927 @@
+from __future__ import annotations
+
+import dataclasses
+import importlib
+import inspect
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, cast
+
+from friendchip.config.adapters import source_directory
+from friendchip.config.schema import (
+    config_value,
+    missing_stage_requirements,
+    stage_requirements,
+    value_is_missing,
+)
+from friendchip.stages.base import (
+    ConfigIssue,
+    ProgressCallback,
+    ResumePreview,
+    Runner,
+    StagePlan,
+    StageResult,
+    is_disabled,
+    not_counted_note,
+)
+from friendchip.stages.reports import (
+    write_stage_checkpoint,
+    write_stage_result,
+    write_verification_result,
+)
+
+#: The `upstream_path` marker for "the experiment's TIFF root": a NAME, never
+#: joined as written. `validate_stage` resolves it through `_tiff_root`, so a
+#: custom `paths.tiff_directory` is the directory checked.
+TIFF_UPSTREAM = "Tiff"  # tiff-root-exempt: a marker resolved by _tiff_root, not a path
+
+
+@dataclass(frozen=True)
+class StageDefinition:
+    name: str
+    title: str
+    section: str
+    runner_module: str
+    upstream_path: str | None = None
+    #: Whether the stage attaches figures to its notification. Off by default: a
+    #: stage's text message goes out alone. A stage that opts in attaches the
+    #: figures its runner names in `details["notification_plots"]`, never its
+    #: `key_plots`, which stay the full record in the report. Only growth_analysis
+    #: opts in, with its headline figure, one per split (user: one
+    #: reanalysis of a 3-split experiment sent 256 figures in 29 albums, most
+    #: runners passing every PNG they wrote). data_quality was the first stage
+    #: opted out, for its per-position montages (user, 2026-09-08).
+    notify_plots: bool = False
+    #: The pixi environment the stage runs in. `run_pipeline.sh`'s order
+    #: (PIPELINE_STAGE_ORDER) names it too, and a test holds the two equal;
+    #: `batch` and `describe` read it from here.
+    env: str = ""
+    #: Where the stage writes, relative to the experiment directory: ``PosNN`` /
+    #: ``<Channel>`` / ``<scope>`` / ``<split>`` are placeholders and ``[…]`` is
+    #: present only on a split experiment. Declared here so `describe` can say it
+    #: without importing a runner; `OutputRootsMatchTheRunnersTests` holds every
+    #: literal segment to a constant of the runner module.
+    output_root: str = ""
+    #: Whether every selected position needs its cropping AND stabilisation
+    #: rectangles. Every stage after the export crops on the fly or reads the
+    #: crop for depth; a missing pair used to mean a silent full-frame run,
+    #: so `validate_stage` refuses it. Only bio2tiff opts out.
+    requires_rois: bool = True
+    #: The config key that selects this stage's positions when it is not
+    #: ``positions.selected``. The CLI refuses ``--positions`` on such a stage, so
+    #: a run that looks narrowed never exports everything under a narrowed report
+    #: scope. Only bio2tiff sets it, as it exports the positions of the
+    #: selected Mark-and-Find groups. Whether it should honour ``--positions``
+    #: instead is the user's decision.
+    positions_selected_by: str | None = None
+    #: Split-bearing outputs the stage writes besides ``output_root``, spelled like
+    #: it (``[<split>/]`` for a split folder, ``<split>`` in a file name).
+    #: `split_output_roots` adds ``output_root`` itself when it holds a split.
+    extra_split_roots: tuple[str, ...] = ()
+    #: Whether `run_stage` also removes the flat files an unsplit run left beside
+    #: ``output_root``'s split folders once splits are declared
+    #: (`clear_unsplit_root_outputs`), matched against the runner's
+    #: own ``_OUTPUT_GLOBS``, a ``_vs_cm`` dose name also under each factor of
+    #: the sheet. Only for a stage whose run, with splits declared,
+    #: writes nothing flat there: its splits come from the declared door and its
+    #: globs name only its own files.
+    clears_unsplit_root: bool = False
+
+    def split_output_roots(self) -> tuple[str, ...]:
+        """Every output root of this stage that holds one folder or file per split.
+
+        What `run_stage` clears for a split ``splits.split_ranges`` no longer
+        declares (`clear_undeclared_split_outputs`).
+        """
+        own = (self.output_root,) if "[<split>/]" in self.output_root else ()
+        return own + self.extra_split_roots
+
+
+STAGES: dict[str, StageDefinition] = {
+    "bio2tiff": StageDefinition(
+        "bio2tiff",
+        "Bioimage TIFF Export",
+        "bio2tiff",
+        "friendchip.runners.bio2tiff",
+        # tiff-root-exempt: the default layout, shown to the user, never joined
+        output_root="Tiff/PosNN/<Channel>/",
+        env="bioio",
+        requires_rois=False,
+        positions_selected_by="positions.mark_and_find_groups_selection",
+    ),
+    "denoising": StageDefinition(
+        "denoising",
+        "Denoising",
+        "denoising",
+        "friendchip.runners.denoising",
+        upstream_path=TIFF_UPSTREAM,
+        output_root="Denoised_images/<method>_<params>/PosNN/<Channel>/",
+        env="bioio",
+    ),
+    "segmentation": StageDefinition(
+        "segmentation",
+        "Segmentation",
+        "segmentation",
+        "friendchip.runners.segmentation",
+        upstream_path=TIFF_UPSTREAM,
+        output_root="Segmentation_masks/PosNN/<Channel>/",
+        env="omnipose",
+    ),
+    "tracking": StageDefinition(
+        "tracking",
+        "Tracking",
+        "tracking",
+        "friendchip.runners.tracking",
+        upstream_path="Segmentation_masks",
+        output_root="Tracking/PosNN/<Channel>/[<split>/]tracking_output/",
+        env="tracking",
+    ),
+    "optical_flow": StageDefinition(
+        "optical_flow",
+        "Optical Flow",
+        "optical_flow",
+        "friendchip.runners.optical_flow",
+        upstream_path="Segmentation_masks",
+        output_root="Optical_flow_analysis/PosNN/<mask>_<pairing>/<Channel>/",
+        env="bioio",
+    ),
+    "accessory_masks": StageDefinition(
+        "accessory_masks",
+        "Accessory Masks",
+        "accessory_masks",
+        "friendchip.runners.accessory_masks",
+        upstream_path="Segmentation_masks",
+        output_root="Segmentation_masks/PosNN/<Channel>/",
+        env="omnipose",
+    ),
+    # Partner/own fraction per cell-frame at every distances_microns radius, from
+    # masks + tracks alone. Its distances live in the Radius
+    # Correlation section until the config cleanup gives
+    # proximity its own.
+    "proximity": StageDefinition(
+        "proximity",
+        "Proximity",
+        "growth_radius_analysis",
+        "friendchip.runners.proximity",
+        upstream_path="Tracking",
+        output_root="Tracking/PosNN/<Channel>/[<split>/]lineage/",
+        env="bioio",
+    ),
+    "growth_analysis": StageDefinition(
+        "growth_analysis",
+        "Growth Analysis",
+        "growth_analysis",
+        "friendchip.runners.growth_analysis",
+        upstream_path="Tracking",
+        notify_plots=True,
+        output_root="Growth_rates_analysis/<scope>/",
+        env="bioio",
+        extra_split_roots=(
+            "Growth_rates_analysis/<scope>/plots/[<split>/]",
+            "Growth_rates_analysis/<scope>/growth_data_<split>.csv",
+        ),
+    ),
+    "growth_time_analysis": StageDefinition(
+        "growth_time_analysis",
+        "Growth Over Time",
+        "growth_time_analysis",
+        "friendchip.runners.growth_time_analysis",
+        upstream_path="Tracking",
+        output_root="Growth_rates_analysis/<scope>/time_analysis/[<split>/]",
+        env="bioio",
+        clears_unsplit_root=True,
+    ),
+    "growth_radius_analysis": StageDefinition(
+        "growth_radius_analysis",
+        "Radius Correlation",
+        "growth_radius_analysis",
+        "friendchip.runners.growth_radius_analysis",
+        upstream_path="Tracking",
+        output_root="Growth_rates_analysis/whole_chamber/radius_analysis/[<split>/]",
+        env="bioio",
+    ),
+    "growth_of": StageDefinition(
+        "growth_of",
+        "OF Growth Rates",
+        "growth_of",
+        "friendchip.runners.growth_of",
+        upstream_path="Optical_flow_analysis",
+        output_root="Optical_flow_GR/PosNN/<mask>_<pairing>/<Channel>/[<split>/]",
+        env="bioio",
+    ),
+    "lineage": StageDefinition(
+        "lineage",
+        "Lineage",
+        "lineage",
+        "friendchip.runners.lineage",
+        upstream_path="Tracking",
+        output_root="Tracking/PosNN/<Channel>/[<split>/]lineage/",
+        env="tracking",
+    ),
+    "growth_movies": StageDefinition(
+        "growth_movies",
+        "Growth Movies",
+        "growth_movies",
+        "friendchip.runners.growth_movies",
+        upstream_path="Tracking",
+        output_root="Growth_rates_analysis/whole_chamber/movies/[<split>/]",
+        env="bioio",
+    ),
+    "growth_radius_movies": StageDefinition(
+        "growth_radius_movies",
+        "Radius Movies",
+        "growth_radius_movies",
+        "friendchip.runners.growth_radius_movies",
+        upstream_path="Growth_rates_analysis",
+        output_root="Growth_rates_analysis/interface[_both]_<R>um/movies/[<split>/]",
+        env="bioio",
+    ),
+    # Path-driven AND config-driven: the `friendchip growth-model` CLI still fits a
+    # whole study from a path, while `run(config)` fits the one experiment. It is a
+    # registry stage so it reaches `run_pipeline.sh`, `batch pipeline` and the SLURM
+    # `final` case from GROWTH_ANALYSIS_STAGE_ORDER like every sibling — as a
+    # CLI-private adapter it was in none of them and never ran on the rerun.
+    "growth_model": StageDefinition(
+        "growth_model",
+        "Growth Model",
+        "growth_model",
+        "friendchip.runners.growth_model",
+        upstream_path="Growth_rates_analysis",
+        output_root="Growth_rates_analysis/<scope>/growth_model/[<split>/]",
+        env="bioio",
+    ),
+    "growth_significance": StageDefinition(
+        "growth_significance",
+        "Growth Significance",
+        "growth_significance",
+        "friendchip.runners.growth_significance",
+        upstream_path="Growth_rates_analysis",
+        output_root="Growth_rates_analysis/<scope>/significance/[<split>/]",
+        env="bioio",
+    ),
+    "single_cell_analysis": StageDefinition(
+        "single_cell_analysis",
+        "Single-Cell Analysis",
+        "single_cell_analysis",
+        "friendchip.runners.single_cell_analysis",
+        upstream_path="Tracking",
+        output_root="Growth_rates_analysis/whole_chamber/single_cell/[<split>/]",
+        env="bioio",
+    ),
+    "growth_depth_analysis": StageDefinition(
+        "growth_depth_analysis",
+        "Depth Analysis",
+        "growth_depth_analysis",
+        "friendchip.runners.growth_depth_analysis",
+        upstream_path="Tracking",
+        output_root="Growth_rates_analysis/<scope>/depth_analysis/[<split>/]",
+        env="bioio",
+    ),
+    "interaction_model": StageDefinition(
+        "interaction_model",
+        "Interaction Model",
+        "interaction_model",
+        "friendchip.runners.interaction_model",
+        upstream_path="Tracking",
+        output_root="Growth_rates_analysis/whole_chamber/interaction_model/[<split>/]",
+        env="bioio",
+        clears_unsplit_root=True,
+    ),
+    "data_quality": StageDefinition(
+        "data_quality",
+        "Data Quality",
+        "data_quality",
+        "friendchip.runners.data_quality",
+        upstream_path="Tracking",
+        output_root="Growth_rates_analysis/whole_chamber/data_quality/[<split>/]",
+        env="bioio",
+        # A run --positions narrowed writes here instead.
+        extra_split_roots=(
+            "Growth_rates_analysis/whole_chamber/data_quality_selected_positions/[<split>/]",
+        ),
+    ),
+    "lineage_selection": StageDefinition(
+        "lineage_selection",
+        "Lineage Selection",
+        "lineage_selection",
+        "friendchip.runners.lineage_selection",
+        upstream_path="Tracking",
+        output_root="Growth_rates_analysis/whole_chamber/lineage_selection/[<split>/]",
+        env="bioio",
+        clears_unsplit_root=True,
+    ),
+}
+
+#: The stage aliases, each a subcommand the CLI builds from this table and a
+#: word every other stage argument (``verify``, ``validate --stage``,
+#: ``plan --stage``, ``batch``) reads as its stage. Nothing else is
+#: accepted: a stage is spelled with underscores, and the hyphenated commands
+#: that exist (``growth-model``, ...) are other tools.
+ALIASES = {
+    "segment": "segmentation",
+    "track": "tracking",
+}
+
+
+def normalize_stage_name(name: str) -> str:
+    """The registered stage a name or alias stands for.
+
+    Args:
+        name: A stage name as registered, or one of ``ALIASES``; anything else is
+            returned unchanged (``get_stage`` then refuses it).
+    """
+    return ALIASES.get(name, name)
+
+
+def get_stage(name: str) -> StageDefinition:
+    normalized = normalize_stage_name(name)
+    try:
+        return STAGES[normalized]
+    except KeyError as exc:
+        raise KeyError(f"Unknown stage: {name}") from exc
+
+
+#: The stages the config can switch off, each with the switch that turns it on.
+#: accessory_masks has none of its own: it is on when optical flow is and reads
+#: its masks (`_helpers.accessory_masks_not_needed`).
+SWITCHED_STAGES: dict[str, str] = {
+    "optical_flow": "optical_flow.enabled",
+    "growth_of": "growth_of.enabled",
+    "accessory_masks": "optical_flow.enabled",
+}
+
+
+def stage_switched_off(config: Mapping[str, Any], stage_name: str) -> bool:
+    """Whether the config switches *stage_name* off, so a run returns at once.
+
+    The same reading the runner makes before any work; `validate_stage` asks it
+    so a switched-off stage is never refused for the inputs it will not read. A
+    switch that is not a JSON bool reads as on here, and the runner refuses it
+    by name.
+
+    Args:
+        config: The experiment config.
+        stage_name: A registered stage name.
+    """
+    if stage_name not in SWITCHED_STAGES:
+        return False
+    # Lazy and numpy-free, so `friendchip status` runs on a login node whose
+    # numpy cannot import (the maintainers' test suite pins the import cost).
+    from friendchip.runners._helpers import accessory_masks_not_needed, config_switch
+
+    try:
+        if stage_name == "accessory_masks":
+            return accessory_masks_not_needed(config) is not None
+        return not config_switch(config, SWITCHED_STAGES[stage_name])
+    except ValueError:
+        return False
+
+
+def validate_stage(
+    config: Mapping[str, Any],
+    stage_name: str,
+    *,
+    check_upstream: bool = True,
+) -> list[ConfigIssue]:
+    stage = get_stage(stage_name)
+    issues: list[ConfigIssue] = []
+    source_dir_text = source_directory(config)
+    if not source_dir_text:
+        issues.append(
+            ConfigIssue(stage.name, "Config is missing paths.source_directory.", path="paths.source_directory")
+        )
+        return issues
+    source_dir = Path(source_dir_text).expanduser()
+    if not source_dir.exists():
+        issues.append(
+            ConfigIssue(stage.name, f"Source directory does not exist: {source_dir}", path="paths.source_directory")
+        )
+    # A switched-off stage returns at once, rc=0: refusing it for a setting or
+    # an upstream it will not read ended every pipeline run at growth_of when
+    # optical flow was off. A quoted reporter switch is still refused.
+    switched_off = stage_switched_off(config, stage.name)
+    if not switched_off:
+        for requirement in missing_stage_requirements(config, stage.name):
+            issues.append(
+                ConfigIssue(
+                    stage.name,
+                    f"Missing required setting: {requirement.path}",
+                    path=requirement.path,
+                )
+            )
+
+    issue = _reporter_switch_issue(config, stage.name)
+    if issue is not None:
+        issues.append(issue)
+    if switched_off:
+        return issues
+
+    if stage.requires_rois and source_dir.exists():
+        issue = _missing_rois_issue(config, stage.name, source_dir)
+        if issue is not None:
+            issues.append(issue)
+
+    if check_upstream and stage.upstream_path:
+        if stage.upstream_path == TIFF_UPSTREAM:
+            # Lazy, like the ROI check: read-only commands keep their import
+            # cost low (the maintainers' test suite pins it).
+            from friendchip.runners._helpers.scope import _tiff_root
+
+            upstream = _tiff_root(config, source_dir)
+        else:
+            upstream = source_dir / stage.upstream_path
+        if not upstream.exists():
+            issues.append(
+                ConfigIssue(stage.name, f"Required upstream output is missing: {upstream}", path=stage.upstream_path)
+            )
+    return issues
+
+
+def _reporter_switch_issue(
+    config: Mapping[str, Any], stage_name: str
+) -> ConfigIssue | None:
+    """A quoted ``acquisition.fluorescence_is_expression``, refused by name.
+
+    Every stage, because almost every runner reaches the switch through its
+    channel scope (`_resolve_channels`), and a raise from there would name no
+    stage. Refused here, rc=1 before any runner starts. Imported
+    lazily, like the ROI check.
+    """
+    from friendchip.runners._helpers.scope import fluorescence_is_expression
+
+    try:
+        fluorescence_is_expression(config)
+    except ValueError as exc:
+        return ConfigIssue(
+            stage_name, str(exc), path="acquisition.fluorescence_is_expression"
+        )
+    return None
+
+
+def _missing_rois_issue(
+    config: Mapping[str, Any], stage_name: str, source_dir: Path
+) -> ConfigIssue | None:
+    """Name every selected position without both rectangles.
+
+    Exempt: the legacy pre-cropped tree, whose frames need no rectangle.
+    Imported lazily: the read-only commands keep their import cost low (the
+    maintainers' test suite pins it).
+    """
+    from friendchip.runners._helpers.scope import (
+        positions_without_rois,
+        uses_legacy_cropped_tree,
+    )
+
+    if uses_legacy_cropped_tree(config, source_dir):
+        return None
+    missing = positions_without_rois(config)
+    if not missing:
+        return None
+    # "Missing required setting" on purpose: the webapp sidebar reads that prefix
+    # as not-yet-configured (`_NOT_YET_ISSUE`, app.js), which a fresh experiment
+    # with no rectangles drawn is; `validate` and `run_stage` still refuse.
+    return ConfigIssue(
+        stage_name,
+        "Missing required setting: crop_stabilisation.positions — "
+        f"{len(missing)} selected position(s) have no cropping and/or stabilisation "
+        f"rectangle: {', '.join(missing)}. Draw them in the webapp's Crop/Stab tab "
+        "(or Import them), or deselect the positions; without them a position is "
+        "processed on the full, unstabilised frame and its depth is unknown.",
+        path="crop_stabilisation.positions",
+    )
+
+
+def stage_statuses(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    statuses: dict[str, dict[str, Any]] = {}
+    for name, stage in STAGES.items():
+        missing = missing_stage_requirements(config, name)
+        section = config.get(stage.section)
+        has_section_data = isinstance(section, Mapping) and any(
+            value not in ({}, [], "", None) for value in section.values()
+        )
+        has_required_data = any(
+            not value_is_missing(config_value(config, requirement.path))
+            for requirement in stage_requirements(name)
+        )
+        statuses[name] = {
+            "title": stage.title,
+            "complete": not missing,
+            "hasData": has_section_data or has_required_data,
+            "missing": [requirement.path for requirement in missing],
+        }
+    return statuses
+
+
+def _stage_resumes_work(runner_module: str) -> bool:
+    """Does this stage skip work that is already complete?
+
+    Reads the runner's own ``RESUMES_WORK`` declaration. Importing the module is
+    cheap here (``plan`` does no work) and the alternative — inferring from source
+    — is what got this wrong before: ``tracking`` resumes through a LOCAL
+    ``_split_is_complete``, so a grep for the shared ``job_is_complete`` reported it
+    as having no resume support at all.
+
+    A runner that cannot be imported (a stage whose env is not the current one —
+    segmentation lives in ``omnipose``, tracking in ``tracking``) reports False
+    rather than raising: ``plan`` must answer from any environment, and
+    under-reporting is the safe direction. It is only ever a display value.
+    """
+    try:
+        module = importlib.import_module(runner_module)
+    except Exception:  # noqa: BLE001 - probe: plan runs outside the stage's own env
+        return False
+    return bool(getattr(module, "RESUMES_WORK", False))
+
+
+def _stage_resume_preview(
+    runner_module: str, config: Mapping[str, Any], *, expensive: bool = False
+) -> ResumePreview | None:
+    """The NUMBERS behind ``RESUMES_WORK``, when the runner can produce them.
+
+    ``None`` means this runner exposes no ``preview_resume`` yet — a different
+    fact from "nothing to skip", and reported as such rather than as zeros. Same import caveat as ``_stage_resumes_work``: ``plan``
+    must answer from any environment, so a runner whose env is not the current
+    one simply has no numbers.
+
+    A preview that RAISES is also None with the reason attached, never a partial
+    count: half a tally is the status-record lie this whole feature is built to
+    avoid.
+    """
+    try:
+        module = importlib.import_module(runner_module)
+    except Exception:  # noqa: BLE001 - probe: plan runs outside the stage's own env
+        return None
+    preview = getattr(module, "preview_resume", None)
+    if preview is None:
+        return None
+    # An EXPENSIVE preview is one whose answer costs a data read rather than a
+    # directory walk, and it is opt-in. Today only `bio2tiff` is gated whole: its
+    # count opens each raw file's header (78 s on a 20-position experiment, its
+    # own `PREVIEW_COST`). A `plan` that takes minutes by default is a
+    # worse tool than one that answers in a second and says what it left out,
+    # which is what the note below does — the count is never silently absent. A
+    # gated runner names its own cost; the fallback claims no measurement.
+    if getattr(module, "PREVIEW_IS_EXPENSIVE", False) and not expensive:
+        cost = getattr(
+            module,
+            "PREVIEW_COST",
+            "counting this stage reads its input data rather than a directory "
+            "listing",
+        )
+        return ResumePreview(
+            runner_module.rsplit(".", 1)[-1], note=not_counted_note(cost)
+        )
+    # A preview whose cost depends on what is on disk takes the flag itself and
+    # gates only the experiments where its count would read data (growth_analysis
+    # without `Tiff/_frame_times.json` opens the raw files).
+    try:
+        kwargs = (
+            {"count_expensive": expensive}
+            if "count_expensive" in inspect.signature(preview).parameters
+            else {}
+        )
+        result = preview(config, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - besteffort: plan must not fail on a count
+        return ResumePreview(
+            getattr(module, "__name__", runner_module).rsplit(".", 1)[-1],
+            note=f"could not be counted: {exc}",
+        )
+    return result if isinstance(result, ResumePreview) else None
+
+
+def plan_stage(
+    config: Mapping[str, Any],
+    stage_name: str,
+    *,
+    count: bool = True,
+    count_expensive: bool = False,
+) -> StagePlan:
+    """One stage's plan. ``count=False`` skips the resume SKIP/REDO tally.
+
+    The tally is the expensive half — it asks each stage's own resume decision
+    about every job it would dispatch, which stats that stage's input tree. On a
+    local experiment that is milliseconds; over SMB it is the same directory
+    walk the stage itself pays at start-up. `plan --no-count` exists so the
+    cheap answer stays available.
+
+    Args:
+        config: The experiment config; validated for the stage, and its
+            ``source_directory`` named in the plan. Nothing is run or written.
+        stage_name: A registered stage name or alias (``segment``, ``track``);
+            an unknown one, a hyphenated spelling included, raises ``KeyError``.
+        count: Ask the runner's ``preview_resume`` how many jobs it would skip or
+            redo; ``False`` leaves ``resume_preview`` as ``None``.
+        count_expensive: Also count a stage whose preview reads data rather than
+            walking directories (``plan --count-all``); otherwise such a stage
+            gets a "not counted" note instead of numbers.
+    """
+    stage = get_stage(stage_name)
+    source_dir_text = source_directory(config)
+    source_dir = Path(source_dir_text).expanduser() if source_dir_text else None
+    command = ("friendchip", stage.name, "--config", "<config>")
+    checks = tuple(issue.message for issue in validate_stage(config, stage.name))
+    return StagePlan(
+        stage=stage.name,
+        title=stage.title,
+        source_directory=source_dir,
+        runner_module=stage.runner_module,
+        checks=checks,
+        command=command,
+        resumes_work=_stage_resumes_work(stage.runner_module),
+        resume_preview=(
+            _stage_resume_preview(
+                stage.runner_module, config, expensive=count_expensive
+            )
+            if count
+            else None
+        ),
+    )
+
+
+def run_stage(
+    config: Mapping[str, Any],
+    stage_name: str,
+    *,
+    test: bool = False,
+    progress_callback: ProgressCallback | None = None,
+) -> StageResult:
+    # [INV-22] Forget the previous stage's grouping axis. `reanalyse` runs all
+    # stages in ONE process, so a leaked axis would police the wrong stage's
+    # figures — a guard that is wrong is worse than one that is absent. A runner
+    # that plots per level re-declares it via set_active_axis().
+    from friendchip.runners._helpers.plotting import clear_active_axis
+    from friendchip.runners._helpers.scope import forget_sheet_narrowing
+
+    clear_active_axis()
+    # Same reason: each stage's log states its own sheet-declared channel skip
+    # once, instead of only the first stage of a `reanalyse`.
+    forget_sheet_narrowing()
+    stage = get_stage(stage_name)
+    issues = validate_stage(config, stage.name)
+    if issues:
+        result = StageResult(
+            stage.name,
+            1,
+            "\n".join(issue.message for issue in issues),
+        )
+        if not test:
+            write_stage_result(config, result, checkpoint="failed")
+        return result
+    # Test mode writes NO stage record — not the "started" line, not the result, and
+    # not a `--positions` shard. Its outputs go to Verifications/ ([INV-24]), so a
+    # record vouching for a position from a 10-frame test render is exactly the
+    # status-record lie [INV-21] bans: measured 2026-09-06, a `--test --positions
+    # Pos01` shard read `partial … 19 produced NO report` over a verified full run
+    # for a day. The movies side tool made the same decision first.
+    if not test:
+        write_stage_checkpoint(config, stage.name, "started", message="Stage started.")
+    # Pre-create the per-experiment Telegram topic now, while the box is calm,
+    # rather than letting the end-of-stage notification create it under load
+    # (where the create request can time out → silent General-thread fallback).
+    # Never raises; once cached, notify_stage_result reuses it with no network call.
+    from friendchip.notify import ensure_experiment_topic
+
+    ensure_experiment_topic(config)
+    module = importlib.import_module(stage.runner_module)
+    # Every runner module satisfies the Runner protocol (a module-level run() with the
+    # canonical signature); the cast lets the type checker verify the call without
+    # runtime signature introspection. progress_callback is part of the contract so it
+    # is passed unconditionally, and run() returns a StageResult by contract — hence no
+    # int|None return-tolerance shim.
+    runner = cast("Runner", module)
+    result = runner.run(config, test=test, progress_callback=progress_callback)
+    from friendchip.notify import notify_stage_result
+    # The runner's notification set, never `key_plots`: a stage that opts in names
+    # exactly what goes to the phone, and one that names nothing sends text alone.
+    _raw_plots = (
+        result.details.get("notification_plots")
+        if stage.notify_plots and isinstance(result.details, Mapping)
+        else None
+    )
+    from friendchip.runners._helpers.plotting import figure_is_uninformative
+    from friendchip.runners._helpers.scope import logger
+
+    _all_plots = [Path(p) for p in (_raw_plots or []) if isinstance(p, str)]
+    # A figure the runner stamped as carrying no result (a placeholder, a refused
+    # fit, a zero line) stays on disk and in the report, but not on the phone.
+    _plot_paths = [p for p in _all_plots if figure_is_uninformative(p) is None]
+    if len(_plot_paths) != len(_all_plots):
+        logger.info(
+            "%s: %d of %d figure(s) marked uninformative — not attached to the notification",
+            stage.name, len(_all_plots) - len(_plot_paths), len(_all_plots),
+        )
+    if (
+        not test
+        and result.return_code == 0
+        and not is_disabled(result.details)
+        and stage.split_output_roots()
+    ):
+        # A split removed from the config leaves its folders in every scope and its
+        # per-split table, which readers that glob the tables still read.
+        # Cleared after a successful real run only: a switched-off stage ran
+        # nothing and deletes nothing.
+        from friendchip.runners._helpers.scope import clear_undeclared_split_outputs
+
+        removed = clear_undeclared_split_outputs(config, stage.split_output_roots())
+        if removed:
+            result = dataclasses.replace(
+                result,
+                message=(
+                    f"{result.message.rstrip()} Removed {len(removed)} output "
+                    "folder(s) or table(s) of splits splits.split_ranges no longer "
+                    "declares."
+                ).strip(),
+                details={
+                    **dict(result.details or {}),
+                    "undeclared_split_outputs_removed": [str(p) for p in removed],
+                },
+            )
+        if stage.clears_unsplit_root:
+            # The unsplit run's flat files beside the split folders,
+            # matched against the runner's own declaration of what it writes.
+            from friendchip.runners._helpers.scope import clear_unsplit_root_outputs
+
+            flat = clear_unsplit_root_outputs(
+                config,
+                stage.output_root,
+                getattr(module, "_OUTPUT_GLOBS", ()),
+            )
+            if flat:
+                result = dataclasses.replace(
+                    result,
+                    message=(
+                        f"{result.message.rstrip()} Removed {len(flat)} file(s) "
+                        "the unsplit run left from before splits were declared."
+                    ).strip(),
+                    details={
+                        **dict(result.details or {}),
+                        "unsplit_root_outputs_removed": [str(p) for p in flat],
+                    },
+                )
+    notify_stage_result(config, result, plot_paths=_plot_paths)
+    if not test:
+        write_stage_result(config, result)
+    return result
+
+
+# The keys a verifier lists its stale records under: outputs whose own record
+# (a manifest beside them) disagrees with disk or with the current settings.
+_STALE_KEYS = ("stale", "stale_jobs", "stale_records", "stale_record")
+
+
+def _stale_reasons(result_dict: Mapping[str, Any]) -> list[str]:
+    """Every stale reason a verifier reported, in key order.
+
+    A string (one runner joins its per-scope reasons) counts as one reason.
+    """
+    return _listed(result_dict, _STALE_KEYS)
+
+
+# The keys a verifier lists its missing and its empty output files under
+#: accessory_masks spells both after the masks it checks.
+_MISSING_KEYS = ("missing_files", "missing", "missing_binary_masks")
+_EMPTY_KEYS = ("empty_files", "empty_binary_masks")
+
+
+def _listed(result_dict: Mapping[str, Any], keys: Sequence[str]) -> list[str]:
+    """Every entry a verifier listed under ``keys``, in key order.
+
+    A string counts as one entry.
+
+    Args:
+        result_dict: The verdict a runner's verify function returned.
+        keys: The keys to read; an absent or empty one contributes nothing.
+    """
+    entries: list[str] = []
+    for key in keys:
+        value = result_dict.get(key)
+        if not value:
+            continue
+        if isinstance(value, str):
+            entries.append(value)
+        else:
+            entries.extend(str(v) for v in value)
+    return entries
+
+
+def _failure_message(result_dict: Mapping[str, Any]) -> str:
+    """The message of a failed verification, naming every reason it gave.
+
+    Missing or empty files are counted, stale records counted with the first
+    reason quoted, and the verdict's ``error`` quoted as written: a failure carried only by one of these never reads as
+    "0 expected output file(s) missing or empty". An error carries no re-run
+    hint, because some (an unset source directory) are not cured by one.
+
+    Args:
+        result_dict: The verdict a runner's verify function returned.
+    """
+    missing = _listed(result_dict, _MISSING_KEYS) + _listed(result_dict, _EMPTY_KEYS)
+    stale = _stale_reasons(result_dict)
+    errors = [e.rstrip(". ") for e in _listed(result_dict, ("error",))]
+    owed = _listed(result_dict, ("figures_not_drawn",))
+    parts = []
+    if missing:
+        parts.append(f"{len(missing)} expected output file(s) missing or empty")
+    if stale:
+        parts.append(
+            f"{len(stale)} output set(s) stale, first: {stale[0]} "
+            "— re-run the stage"
+        )
+    if errors:
+        parts.append(f"error: {'; '.join(errors)}")
+    if owed:
+        parts.append(
+            f"{len(owed)} job(s) with figures not drawn, first: {owed[0]} "
+            "— re-run the stage"
+        )
+    if not parts:
+        parts.append(
+            "the verifier named no missing file, stale record or error "
+            "(see details.verification)"
+        )
+    return f"Verification failed — {'; '.join(parts)}."
+
+
+def verify_stage(
+    config: Mapping[str, Any],
+    stage_name: str,
+    *,
+    test: bool = False,
+) -> StageResult:
+    """Call the stage's verify function and update the checkpoint without re-running.
+
+    Args:
+        config: The experiment config, passed to the runner's ``verify_outputs``
+            (or ``verify_<stage>_outputs``); the stage report is written under its
+            ``source_directory``.
+        stage_name: A registered stage name. A stage whose runner has no verify
+            function returns rc=2 without writing anything.
+        test: Passed on as ``test=`` when the runner's verify function takes it
+            (test-mode outputs under ``Verifications/``); otherwise the same
+            verification runs. When ``True`` the stage report is not written.
+            Otherwise it is written by ``write_verification_result()``, which
+            keeps what the run that made the outputs recorded: when it ran
+            and its ``process`` block always, its details only when it
+            succeeded.
+    """
+    stage = get_stage(stage_name)
+    module = importlib.import_module(stage.runner_module)
+
+    # Runners with complex verify signatures expose a thin verify_outputs(config) wrapper.
+    # Runners whose existing verify_*_outputs already takes (config, *, test=) match by name.
+    verify_fn = getattr(module, "verify_outputs", None)
+    if verify_fn is None:
+        verify_fn = getattr(module, f"verify_{stage.name}_outputs", None)
+    if verify_fn is None:
+        return StageResult(
+            stage_name,
+            2,
+            f"Stage '{stage_name}' does not support output verification. "
+            "Run the stage normally to re-generate outputs.",
+        )
+    # A verifier resolves the channel scope as its run does, so a quoted reporter
+    # switch is refused here, as `run_stage` refuses it, rather than raised out of
+    # the runner; nothing is written.
+    issue = _reporter_switch_issue(config, stage.name)
+    if issue is not None:
+        return StageResult(stage_name, 1, issue.message)
+
+    sig = inspect.signature(verify_fn)
+    if "test" in sig.parameters:
+        result_dict = verify_fn(config, test=test)
+    else:
+        result_dict = verify_fn(config)
+
+    ok = bool(result_dict.get("ok") or result_dict.get("complete", False))
+
+    if ok:
+        n = len(result_dict.get("found", [])) or result_dict.get("verified_files", 0)
+        message = f"Verification passed — {n} output file(s) present and non-empty."
+        # Figures a verifier names without failing on them (given up after a
+        # redraw, or drawn again by every run) are still said, with the first.
+        named = _listed(result_dict, ("figures_given_up", "figures_not_drawn"))
+        if named:
+            message += (
+                f" {len(named)} job(s) with figures not drawn, first: {named[0]} "
+                "(see details.verification)."
+            )
+    else:
+        message = _failure_message(result_dict)
+
+    stage_result = StageResult(
+        stage_name,
+        0 if ok else 1,
+        message,
+        {"verification": result_dict},
+    )
+    # Same rule as run_stage: a --test verification describes the
+    # Verifications/ outputs, so it must not replace the production record
+    # `status` and `batch` read. A real one keeps what the run that
+    # made the outputs recorded: when it ran and which process ran it, whatever
+    # that run's outcome; its declaration and coupled-gate
+    # details only when it succeeded. With no whole-stage report it
+    # names a producer only when every shard agrees on one.
+    if not test:
+        write_verification_result(config, stage_result)
+    return stage_result

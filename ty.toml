@@ -1,0 +1,17 @@
+[environment]
+root = ["./src"]
+
+[src]
+# The marimo notebook templates run under marimo, with the libraries their PEP 723
+# header names (marimo/polars/altair/wigglystuff), none of which are installed in
+# `bioio`. Type-checking them against the bioio env only produces unresolvable-import
+# noise, so exclude them from `ty check src/` (the `typecheck` pixi task).
+exclude = ["src/friendchip/notebooks/**"]
+
+[rules]
+# GPU deps are platform/env-specific: cupy-cuda12x is a linux-64-only bioio dependency,
+# so `import cupy` resolves on Linux but not macOS. The `# ty: ignore[import-not-found]`
+# on those imports is therefore *used* on macOS but reads as *unused* on Linux. Silence
+# the unused-directive warning so the cross-platform check stays clean — and so nobody
+# removes a directive that is required on the other platform.
+unused-ignore-comment = "ignore"

@@ -1,0 +1,60 @@
+name: FriendChip CI
+
+# Lint, type-check and smoke-test the `bioio` environment on every push and pull
+# request to main, on a GitHub-hosted runner.
+#
+# The smoke test (`scripts/smoke_test.py`) imports the package, runs
+# `friendchip --help` and one CPU-only stage on a tiny synthetic experiment, and
+# checks that no maintainer-only file is in the tree. omnipose and tracking need
+# CUDA hardware, so they are not run here.
+#
+# `cache: true` restores a warm environment rather than building one, so this job
+# cannot catch an install that works only from a warm cache (a missing build
+# dependency, a pinned build a channel has dropped). `cold-install.yml` covers that
+# weekly.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'CITATION.cff'
+      - '.gitignore'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'CITATION.cff'
+      - '.gitignore'
+
+# Cancel a superseded run for the same ref.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Smoke · Lint · Typecheck
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          environments: bioio
+          cache: true
+
+      - name: Smoke test
+        run: pixi run -e bioio smoke --public-copy
+
+      - name: Lint
+        run: pixi run -e bioio lint
+
+      - name: Type-check
+        run: pixi run -e bioio typecheck

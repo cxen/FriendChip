@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to FriendChip are documented here.
+
+---
+
+## [Unreleased]
+
+## [1.0.0] — 2026-12-01
+
+### Highlights
+
+- **First public release.** FriendChip turns a microfluidic timelapse of bacteria (`.lif` or
+  `.nd2`) into single-cell growth rates: it exports the frames, stabilises and crops each chamber,
+  segments and tracks the cells, rebuilds their lineages and measures how fast each cell grew and
+  where in the chamber.
+- **One config per experiment.** The webapp (`friendchip configure`) writes it, a generated script
+  runs every stage in order, and every output lands beside the raw data.
+- **Sized to your machine.** Segmentation (Omnipose) and tracking run on an NVIDIA GPU when there
+  is one and on the CPU when there is not; each stage measures the free memory and cores first.
+- **Monocultures and co-cultures.** With two strains, each cell's growth is read against how much
+  of the partner strain is around it, over the whole chamber and at the interface, each scope in
+  its own folder and each medium period analysed on its own.
+- **Grouped by your sample sheet.** Statistics, dose-response fits and figures group by whatever
+  varies across positions (a dose, a medium, a strain pairing), and every experiment gets a
+  data-quality verdict and a montage of its cells to look at.
+- **Across experiments.** `friendchip study` names the experiments that belong together;
+  `aggregate` and `growth-database` pool them, and `explore` installs marimo notebooks to read
+  them.
+- **Three pixi environments** (`bioio`, `omnipose`, `tracking`) on Linux and macOS (Apple Silicon);
+  `pixi run -e bioio smoke` checks an install.
+
+This is the first release published here. The wiki documents every stage, command and setting.
+
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/cxen/FriendChip/releases/tag/v1.0.0

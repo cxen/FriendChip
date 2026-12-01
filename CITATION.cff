@@ -1,0 +1,55 @@
+# If you use FriendChip in your research, please cite it. GitHub renders this
+# file as a "Cite this repository" button and Zenodo reads it for DOI minting.
+cff-version: 1.2.0
+message: "If you use FriendChip in your research, please cite it as below."
+title: FriendChip
+abstract: >-
+  A config-first Python pipeline for microfluidics image analysis: from raw
+  Leica .lif and Nikon .nd2 timelapse files through cropping/stabilisation,
+  denoising, cell segmentation, tracking and lineage reconstruction, to
+  quantified growth rates, dose-response curves and statistical comparisons.
+type: software
+authors:
+  - family-names: Xenophontos
+    given-names: Constantinos
+    email: c_x_@outlook.com
+    orcid: "https://orcid.org/0000-0001-9340-9566"
+    affiliation: "IRCCS Humanitas Research Hospital"
+version: 1.0.0
+doi: 10.5281/zenodo.22143075
+date-released: "2026-12-01"
+license: MIT
+repository-code: "https://github.com/cxen/FriendChip"
+url: "https://github.com/cxen/FriendChip"
+references:
+  # FriendChip builds on the ideas of this tool (credited by author name only: it
+  # is unpublished; see THIRD_PARTY_NOTICES).
+  - type: software
+    title: Image Analysis Applet
+    authors:
+      - family-names: Vaidyanathan
+        given-names: Abhishek
+    notes: "Unpublished."
+  - type: article
+    title: "STrack: A tool to Simply Track bacterial cells in microscopy time-lapse images"
+    authors:
+      - family-names: Todorov
+        given-names: H.
+      - family-names: Miguel Trabajo
+        given-names: T.
+      - family-names: van der Meer
+        given-names: J. R.
+    year: 2023
+    journal: mSphere
+    volume: 8
+    issue: 2
+    start: e00658-22
+    doi: 10.1128/msphere.00658-22
+    notes: "Open access, CC BY 4.0; Text S1 gives the algorithm's pseudocode. FriendChip's tracking stage builds on its ideas."
+keywords:
+  - microfluidics
+  - image analysis
+  - cell segmentation
+  - cell tracking
+  - bacterial growth rates
+  - dose-response

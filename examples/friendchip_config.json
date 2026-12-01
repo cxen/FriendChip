@@ -1,0 +1,372 @@
+{
+  "schema_version": 12,
+  "last_updated": "2026-12-01T15:06:58.119755+00:00",
+  "friendchip_version": "1.0.0",
+  "general": {
+    "experiment_type": null,
+    "experiment_group": null
+  },
+  "experiment": {
+    "name": "Example_Coculture_FriendChip",
+    "source_directory": ".",
+    "notes": "",
+    "microscope": "Nikon"
+  },
+  "paths": {
+    "source_directory": ".",
+    "origin_directory": "",
+    "working_directory": "",
+    "tiff_directory": "Tiff"
+  },
+  "acquisition": {
+    "digitizer_bits": "16",
+    "contrast_adjustment": true,
+    "fluorescence_is_expression": false,
+    "reporter_excluded_positions": [],
+    "channel_names": [
+      {
+        "name": "Green",
+        "raw": "FITC"
+      },
+      {
+        "name": "Red",
+        "raw": "mCherry"
+      }
+    ]
+  },
+  "chamber": {
+    "chamber_width_microns": 60.0,
+    "chamber_depth_microns": 60.0
+  },
+  "positions": {
+    "selected": [
+      "Pos01"
+    ],
+    "mark_and_find_groups_selection": {
+      "XYPos:0": {
+        "frame_range": [
+          1,
+          27
+        ],
+        "position_range": [
+          1,
+          1
+        ]
+      }
+    },
+    "mark_and_find_groups_detected": {
+      "XYPos:0": [
+        1
+      ]
+    }
+  },
+  "channels": {
+    "selected": [
+      "Phase",
+      "Green",
+      "Red"
+    ]
+  },
+  "splits": {
+    "selected": [],
+    "split_ranges": [],
+    "auto_ends": [],
+    "rationales": {}
+  },
+  "bio2tiff": {
+    "unnamed_raw_channels": [],
+    "detected_raw_channels": [],
+    "detected_channels": [
+      "Phase",
+      "Green",
+      "Red"
+    ],
+    "detected_frame_count": 27,
+    "detected_position_groups": [
+      {
+        "frame_count": 27,
+        "group_id": "XYPos:0",
+        "positions": [
+          1
+        ]
+      }
+    ],
+    "detected_scene_count": 1,
+    "detected_scene_names": [
+      "XYPos:0"
+    ],
+    "reference_file": "Example_Coculture_FriendChip.nd2",
+    "selected_groups": [
+      "XYPos:0"
+    ]
+  },
+  "crop_stabilisation": {
+    "positions": {
+      "Pos01": {
+        "cropping_rect": [
+          287,
+          282,
+          741,
+          646
+        ],
+        "stabilization_rect": [
+          2,
+          696,
+          1024,
+          832
+        ]
+      }
+    }
+  },
+  "movies": {
+    "fps": 30,
+    "quality": 100,
+    "boost_factor": 1.4,
+    "layout": "single",
+    "channels": {},
+    "colour_preset": "default",
+    "gpu_encode": "auto",
+    "frame_range": null,
+    "use_split_ranges": true,
+    "dark_background": true,
+    "tiff_source": "raw",
+    "positions": [],
+    "lif_frame_range": null,
+    "timelapse_labels": null,
+    "multipanel_rows": null,
+    "multipanel_cols": null,
+    "multipanel_assignments": null
+  },
+  "denoising": {
+    "method": "wavelet",
+    "channels": "*",
+    "params": null
+  },
+  "segmentation": {
+    "derive_gfp_from_phase": true,
+    "derive_mcherry_from_phase": true,
+    "use_denoised": false,
+    "max_gpu_jobs": 0,
+    "omnipose": {
+      "mask_threshold": -2.0,
+      "tile": true,
+      "presmooth_sigma": 0.0,
+      "channels": [
+        "Phase"
+      ]
+    },
+    "gfp_derivation": {
+      "identity_rule": "validated",
+      "plane_floor": 0.35,
+      "min_corroborated_cells": 3,
+      "calibrated_ratio_threshold": 0.75
+    }
+  },
+  "tracking": {
+    "channels": [],
+    "max_distance": 50,
+    "max_angle": 30,
+    "use_gpu": true,
+    "use_momentum": true,
+    "momentum_weight": 0.5,
+    "division_area_band": [
+      0.7,
+      1.3
+    ],
+    "max_gpu_jobs": 12
+  },
+  "optical_flow": {
+    "enabled": false,
+    "mask_types": [
+      "binary"
+    ],
+    "pairing_mode": "paired",
+    "denoised_method": null,
+    "save_visualizations": true
+  },
+  "accessory_masks": {},
+  "analysis": {
+    "factors": {
+      "group_by": "auto",
+      "dose": "auto",
+      "dose_splits": []
+    }
+  },
+  "growth_analysis": {
+    "calculate_growth": true,
+    "truncate_at_jump": false,
+    "max_step_growth_rate_per_hour": 1.6635532333438685,
+    "rsquared_threshold": 0.0,
+    "min_image_number": 5,
+    "min_cells_per_frame": 20.0,
+    "excluded_positions": [],
+    "time_between_images_min": 5.0,
+    "pixel_size_um": 0.129617,
+    "selected_splits": null
+  },
+  "growth_time_analysis": {
+    "selected_splits": null,
+    "min_frames": 3
+  },
+  "growth_radius_analysis": {
+    "selected_splits": null,
+    "output_prefix": "partner_fraction_radius",
+    "radius_range_um": [
+      1.3,
+      26.0
+    ],
+    "radius_step_um": 2.6,
+    "density_radius_tolerance": 1.0,
+    "distances_microns": [
+      5.0,
+      10.0,
+      15.0
+    ],
+    "interface_threshold": {
+      "5": 0.1,
+      "10": 0.2,
+      "15": 0.3
+    },
+    "min_peak_correlation": 0.05
+  },
+  "lineage": {
+    "channels": [],
+    "skip_cell_props": false
+  },
+  "growth_movies": {
+    "expt_config": null,
+    "skip_movies": false,
+    "channels": [],
+    "unfiltered_movies": true,
+    "movie_smoothing_window": 3,
+    "movie_smoothing_method": "moving_average",
+    "movie_smoothing_min_obs": 1,
+    "brightness_scale": {
+      "mode": "hybrid",
+      "range": [
+        5.0,
+        95.0
+      ],
+      "clamp": [
+        0.0,
+        0.7
+      ]
+    }
+  },
+  "growth_radius_movies": {
+    "expt_config": null,
+    "skip_movies": false,
+    "movie_smoothing_window": 3,
+    "movie_smoothing_method": "moving_average",
+    "movie_smoothing_min_obs": 1
+  },
+  "growth_significance": {
+    "expt_config": null,
+    "metric": "both",
+    "alpha": 0.05,
+    "dormant_threshold": 0.02
+  },
+  "single_cell_analysis": {
+    "expt_config": null,
+    "filament_percentile": 95.0,
+    "long_cell_threshold_um": 4.08,
+    "intensity_analysis": false
+  },
+  "growth_depth_analysis": {
+    "expt_config": null,
+    "depth_bin_microns": 2.0
+  },
+  "interaction_model": {
+    "expt_config": null,
+    "frame_stride": 10,
+    "screening_length_min_um": 1.0,
+    "screening_length_max_um": 50.0
+  },
+  "data_quality": {
+    "expt_config": null,
+    "qc_positions": 0,
+    "qc_position_seed": 0,
+    "parity_sample_frames": 12,
+    "parity_rel_tol": 0.001,
+    "montage_n_tracks": 8,
+    "min_track_frames": 5,
+    "id_switch_jump_factor": 3.0,
+    "area_ratio_max": 4.0
+  },
+  "lineage_selection": {
+    "expt_config": null,
+    "n_phenotype_bins": 20,
+    "min_tracks_per_group": 50,
+    "time_between_images_min": 5.0,
+    "boundary_margin_um": 5.0,
+    "analysis_end_frame": null,
+    "intensity_phenotype": false
+  },
+  "growth_of": {
+    "enabled": false,
+    "analysis_type": "multi",
+    "roi": null,
+    "h_slices": 1,
+    "v_slices": 5,
+    "margin": 30,
+    "flux_line_depth_frac": 0.3,
+    "frame_interval_seconds": null
+  },
+  "notifications": {
+    "backend": "telegram",
+    "telegram_enabled": true,
+    "telegram_chat_id": null,
+    "telegram_chat_id_env": "FRIENDCHIP_TELEGRAM_CHAT_ID",
+    "telegram_bot_token_env": "FRIENDCHIP_TELEGRAM_TOKEN",
+    "telegram_api_id_env": "FRIENDCHIP_TELEGRAM_API_ID",
+    "telegram_api_hash_env": "FRIENDCHIP_TELEGRAM_API_HASH",
+    "telegram_topics": true,
+    "discord_enabled": false,
+    "discord_webhook_url": null,
+    "discord_webhook_url_env": "FRIENDCHIP_DISCORD_WEBHOOK",
+    "discord_threads": true,
+    "email_enabled": false,
+    "email_to": null,
+    "email_from": null,
+    "email_transport": "smtp",
+    "sendmail_path": "/usr/sbin/sendmail",
+    "smtp_host": null,
+    "smtp_port": 587,
+    "smtp_starttls": true,
+    "smtp_user_env": "FRIENDCHIP_SMTP_USER",
+    "smtp_password_env": "FRIENDCHIP_SMTP_PASSWORD",
+    "smtp_ca_bundle": null,
+    "email_threads": true,
+    "email_max_attachment_mb": 20.0
+  },
+  "outputs": {},
+  "slurm": {
+    "hpc_experiment_path": "",
+    "hpc_repo_dir": "",
+    "share_root_local": "",
+    "share_root_hpc": "",
+    "account": "",
+    "email": "",
+    "cpu_partition": "cpu",
+    "gpu_partition": "gpu",
+    "gpu_gres": "gpu:1",
+    "array_concurrency": 2,
+    "array_positions_per_task": 1,
+    "cuda_module": ""
+  },
+  "compute": {
+    "backend": "native",
+    "max_gpu_jobs": 6,
+    "gpu_mem_per_job_mb": 0,
+    "gpu_mem_headroom": 0.15,
+    "ram_headroom_frac": 0.4,
+    "ram_reserve_gb": 8.0,
+    "max_retries": 1,
+    "retry_backoff_s": 5,
+    "bio2tiff_max_positions": 0,
+    "bio2tiff_read_batch": 8,
+    "max_cpus": 0,
+    "max_ram_gb": 0.0,
+    "max_gpus": 0
+  }
+}

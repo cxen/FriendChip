@@ -1,0 +1,1591 @@
+/* app.css — FriendChip webapp */
+
+/* ── Fonts ─────────────────────────────────────────────────────────────────────
+   Vendored (static/vendor/fonts) because the webapp runs over SSH on boxes with
+   no internet — a Google Fonts <link> would silently fall back and nobody would
+   know. `swap` so a missing file degrades to the system stack, never to blank. */
+@font-face {
+  font-family: "Inter";
+  src: url("/static/vendor/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/static/vendor/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ── Design tokens ─────────────────────────────────────────────────────────── */
+:root {
+  color-scheme: dark;
+  --bg: #0f1117;
+  --surface: #171b26;
+  --surface-2: #1e2333;
+  --surface-3: #252d3d;
+  --border: #2d3748;
+  --text: #eef2f8;
+  --text-muted: #aab6c9;
+  --text-faint: #7e8da1;
+  /* The brand hue. Teal at 178°, in oklch so the SAME hue holds across both
+     themes with only lightness moving. Derived from the GFP green of the mark but
+     pushed 25-30° away from --ok (152°) so "accent" and "complete" never read as
+     one colour, and >=40° from the stabilisation cyan. Measured against every
+     text/background pair in both themes: --accent on --surface
+     9.7:1 dark / 5.6:1 light; white on --accent-solid 5.2:1 dark / 6.1:1 light. */
+  --accent: oklch(0.80 0.11 178);
+  --accent-solid: oklch(0.52 0.10 178);
+  --accent-soft: color-mix(in oklab, var(--accent) 14%, transparent);
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #f87171;
+  --field: #0d1117;
+  --crop: #ff7c00;
+  --stab: #00d4ff;
+  --term-bg: #06080d;
+  --term-fg: #c7d7ff;
+  --term-time: #445566;
+  /* GFP green + mCherry red: the two cells in the mark. Illustration colours,
+     not UI semantics — nothing but the wordmark may use them. */
+  --cell-green: oklch(0.82 0.19 148);
+  --cell-red: oklch(0.66 0.21 22);
+
+  /* Elevation. Shadows say "this floats"; the 1 px border says "this is a
+     boundary". They used to be the same line, so structure and depth were
+     indistinguishable. Layered + transparent so they stack on any surface. */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, .35), 0 2px 10px rgba(0, 0, 0, .25);
+  --shadow-pop: 0 4px 12px rgba(0, 0, 0, .35), 0 12px 32px rgba(0, 0, 0, .35);
+  --shadow-well: inset 0 1px 3px rgba(0, 0, 0, .35);
+
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 6px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+
+  /* Radius scale */
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 8px;
+
+  /* Typography scale */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs: 14px;
+  --fs-md: 15px;
+  --fs-lg: 17px;
+  --fw-strong: 600;
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --surface-3: #e2e8f0;
+  --border: #cbd5e1;
+  --text: #0f172a;
+  --text-muted: #5b6b80;
+  --text-faint: #66758a;
+  --accent: oklch(0.50 0.10 178);
+  --accent-solid: oklch(0.48 0.10 178);
+  /* The old light --ok (#16a34a) and --warn (#d97706) measured 3.3:1 and 3.2:1 as
+     text on white — both used as text. These clear 4.5:1 on --surface and --surface-2. */
+  --ok: oklch(0.52 0.16 148);
+  --warn: oklch(0.54 0.13 68);
+  --bad: #dc2626;
+  --cell-green: oklch(0.62 0.19 148);
+  --cell-red: oklch(0.58 0.21 22);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, .06), 0 2px 10px rgba(15, 23, 42, .08);
+  --shadow-pop: 0 4px 12px rgba(15, 23, 42, .10), 0 12px 32px rgba(15, 23, 42, .12);
+  --shadow-well: inset 0 1px 3px rgba(15, 23, 42, .08);
+  --field: #ffffff;
+  --crop: #cc6200;
+  --stab: #0097aa;
+  --term-bg: #0f172a;
+  --term-fg: #e2e8f0;
+  --term-time: #64748b;
+}
+
+/* ── Reset ─────────────────────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: var(--fs);
+  line-height: 1.5;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* One glyph set (Lucide, static/icons/ui-icons.svg): sized by the text it sits
+   in, coloured by it. Outline is the default; `.icon-fill` is the active state. */
+.icon {
+  width: 1.15em;
+  height: 1.15em;
+  flex: 0 0 auto;
+  display: inline-block;
+  vertical-align: -0.2em;
+  pointer-events: none;
+}
+.icon-fill { fill: currentColor; }
+.mono { font-family: var(--font-mono); font-size: 0.92em; }
+
+/* ── Header ────────────────────────────────────────────────────────────────── */
+header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  z-index: 10;
+}
+
+.header-left { display: flex; align-items: center; gap: 18px; min-width: 0; }
+/* The wordmark: a vector two-cell mark + set type. The 5 MB animated PNG that
+   used to sit here rendered as green/red noise at header size; it stays in the
+   README, where it is the point. */
+.brand-lockup { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; }
+.brand-mark { width: 30px; height: 30px; display: block; }
+h1 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1;
+  color: var(--text);
+}
+/* Experiment identity: the NAME is what the person is here for, so it carries
+   the size; the path is a mono chip with a copy button beside it. */
+.header-exp {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  padding-left: 18px;
+  border-left: 1px solid var(--border);
+}
+.header-exp-name {
+  font-size: 15px;
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.header-exp-name:empty { display: none; }
+.path-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 46vw;
+  padding: 2px 2px 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.path-chip code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.path-chip:has(#path:empty) { display: none; }
+.header-right { display: flex; align-items: center; gap: 12px; }
+
+/* A 28 px icon-only button — for copy / dismiss / expand chrome. */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+}
+.icon-btn:hover { background: var(--surface-3); color: var(--text); }
+.icon-btn .icon { width: 15px; height: 15px; }
+.icon-btn.copied { color: var(--ok); }
+
+/* Status pill: the latest message from any action, in the header where every
+   section can see it, instead of a strip pinned under every section. Click to
+   open the drawer with the full text. */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 34vw;
+  padding: 4px 10px 4px 8px;
+  border: none;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+.status-pill:hover { background: var(--surface-3); color: var(--text); }
+.status-pill[hidden] { display: none; }
+.status-pill .icon { width: 13px; height: 13px; }
+.status-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-pill.is-error { color: var(--bad); }
+.status-pill.is-ok { color: var(--ok); }
+.log-drawer {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 18px;
+  z-index: 40;
+  width: min(640px, calc(100vw - 36px));
+  max-height: 50vh;
+  overflow: auto;
+  padding: 0;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+}
+.log-drawer[hidden] { display: none; }
+.log-drawer pre {
+  max-height: none;
+  background: transparent;
+  padding: var(--space-4) var(--space-5);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+header { position: relative; }
+
+/* ── Theme toggle ──────────────────────────────────────────────────────────── */
+.theme-switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+.theme-switch input[type="checkbox"] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.theme-track {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  width: 66px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--text-muted);
+  font-size: 15px;
+}
+.theme-icon { display: flex; align-items: center; justify-content: center; z-index: 1; }
+.theme-icon .icon { width: 14px; height: 14px; }
+/* The icon under the thumb is the active one: white on the accent-solid thumb,
+   which is what makes it legible in BOTH themes (muted-on-teal was not). */
+.theme-switch input:not(:checked) + .theme-track .theme-icon:first-child,
+.theme-switch input:checked + .theme-track .theme-icon:nth-child(2) { color: #fff; }
+.theme-thumb {
+  position: absolute;
+  top: 3px; left: 3px;
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  background: var(--accent-solid);
+  box-shadow: 0 2px 6px rgba(0,0,0,.35);
+  transition: transform .18s ease;
+}
+.theme-switch input:checked + .theme-track .theme-thumb { transform: translateX(34px); }
+.theme-switch input:focus-visible + .theme-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ── Layout ────────────────────────────────────────────────────────────────── */
+.layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  flex: 1;
+  overflow: hidden;
+}
+
+/* ── Sidebar ───────────────────────────────────────────────────────────────── */
+.sidebar {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 10px 0 16px;
+}
+
+.sidebar-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  padding: 10px 16px 4px;
+}
+
+.sidebar-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 8px 0;
+}
+
+/* ── Nav items (sidebar navigation) ───────────────────────────────────────── */
+.nav-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 16px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
+  text-align: left;
+  transition: background .1s, color .1s;
+}
+.nav-item:hover { background: var(--surface-2); color: var(--text); }
+.nav-item.active { background: var(--surface-2); color: var(--text); }
+.nav-item.active .nav-title { color: var(--accent); font-weight: 600; }
+.nav-item:disabled { opacity: .4; cursor: not-allowed; }
+.nav-item:disabled:hover { background: transparent; color: var(--text-muted); }
+
+.nav-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--border);
+  flex-shrink: 0;
+  margin-top: 4px;
+}
+.nav-dot.done    { background: var(--ok); }
+.nav-dot.running { background: var(--warn); }
+.nav-dot.error   { background: var(--bad); }
+
+.nav-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.nav-title { font-size: 13px; }
+.nav-sub { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── Pipeline status in sidebar ────────────────────────────────────────────────
+   A compact strip — one dot per stage plus the run's overall state — that
+   expands to the per-stage rows on click. Not-run is NEUTRAL and says nothing:
+   on a fresh experiment every stage used to read "1 issue(s)" in red, so red
+   meant nothing by the time a real failure happened. Red is reserved for a
+   report with rc != 0, a run that never finished, or a config error; amber for
+   partial/running; green for done. The dot always pairs with a word, so colour
+   is never the only carrier. */
+/* The strip is the sidebar's FOOTER: margin-top:auto seats it at the bottom of
+   a short column, sticky keeps it there when the nav scrolls, and because it is
+   bottom-anchored it grows UPWARD when expanded. The rows scroll inside a cap
+   so nineteen of them cannot swallow the nav. */
+.stage-strip-wrap {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  padding-bottom: 4px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  z-index: 2;
+}
+.stage-strip-wrap .sidebar-label { padding: 6px 16px 0; }
+/* Update notice: a newer release exists. Sits in the footer above
+   the status label, one accent (the title and the left rule), body text muted;
+   the what's-new bullets fold away so the footer stays short. */
+.update-notice {
+  margin: 6px 12px 2px;
+  padding: 6px 8px 6px 10px;
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.update-notice-head { display: flex; align-items: flex-start; gap: 4px; }
+.update-notice-title { flex: 1; min-width: 0; color: var(--accent); font-weight: 600; }
+.update-notice-head .icon-btn { padding: 2px; }
+.update-notice-news summary { cursor: pointer; padding: 2px 0; }
+.update-notice-news summary:hover { color: var(--text); }
+.update-notice-list {
+  margin: 2px 0 4px;
+  padding-left: 16px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.update-notice-list li { margin: 2px 0; }
+.update-notice-links { display: flex; gap: 12px; padding-top: 2px; }
+.update-notice-links a { color: var(--text-muted); }
+.update-notice-links a:hover { color: var(--text); }
+.stage-strip { padding: 0 16px 2px; }
+.stage-strip-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  width: 100%;
+  padding: 6px 0;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.stage-strip-summary:hover { color: var(--text); }
+.stage-strip-summary .icon { width: 13px; height: 13px; transition: transform .15s ease; }
+.stage-strip[open] .stage-strip-summary .icon { transform: rotate(90deg); }
+.stage-strip-summary .stage-overall { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-strip-summary .stage-overall.bad { color: var(--bad); }
+.stage-strip-summary .stage-overall.warn { color: var(--warn); }
+.stage-strip-summary .stage-overall.ok { color: var(--ok); }
+.stage-strip-summary::-webkit-details-marker { display: none; }
+.stage-dots { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 3px; padding: 0 0 2px 21px; }
+.stage-dot, .stage-row-dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--border);
+}
+.stage-dot.ready, .stage-row-dot.ready { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ok); }
+.stage-dot.ok, .stage-row-dot.ok { background: var(--ok); }
+.stage-dot.warn, .stage-row-dot.warn { background: var(--warn); }
+.stage-dot.running, .stage-row-dot.running { background: var(--warn); animation: stage-pulse 1.2s ease-in-out infinite; }
+.stage-dot.bad, .stage-row-dot.bad { background: var(--bad); }
+@keyframes stage-pulse { 50% { opacity: .35; } }
+.stage-rows { display: flex; flex-direction: column; padding-bottom: 4px; max-height: 38vh; overflow-y: auto; }
+.stage {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr);
+  gap: 3px 8px;
+  align-items: center;
+  padding: 5px 0 5px 4px;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+}
+.stage[data-target] { cursor: pointer; }
+.stage.stage-sub { padding-left: 16px; }
+.stage.stage-sub strong { font-weight: 400; color: var(--text-muted); }
+.stage[data-target]:hover { background: var(--surface-2); }
+.stage strong { font-size: 12px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage .stage-word {
+  grid-column: 2;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+.stage .stage-word:empty { display: none; }
+.stage .stage-word.bad { color: var(--bad); }
+.stage .stage-word.warn { color: var(--warn); }
+.stage .stage-word.ok { color: var(--ok); }
+.stage-time { color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.status { font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
+.ok  { color: var(--ok); }
+.bad { color: var(--bad); }
+
+/* ── Content pane ──────────────────────────────────────────────────────────── */
+.content {
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.section { display: none; flex-direction: column; gap: 12px; }
+.section.active { display: flex; }
+
+/* ── Cards ─────────────────────────────────────────────────────────────────── */
+/* Depth by shadow, structure by border — never both on the same box. The
+   card floats (shadow, no border); the things INSIDE it that are boundaries
+   (a divider, a selected item, a focus ring) keep the 1 px line. Concentric
+   radii: the card is 8 px, anything nested in it is 6 px. */
+.section-card {
+  border: none;
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.section-title { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; text-wrap: balance; }
+.section-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+/* 75ch: a help paragraph ran ~170 characters per line at 1440 wide. */
+.section-desc { margin: 0 0 12px; font-size: 13px; color: var(--text-muted); text-wrap: pretty; max-width: 75ch; }
+
+/* ── Common layout helpers ─────────────────────────────────────────────────── */
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.bar > input { min-width: 260px; flex: 1; }
+.panel { border: none; border-radius: var(--radius); padding: 11px; background: var(--surface-2); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
+/* `align-content: start` is load-bearing, not cosmetic. A `.field` is a grid
+ * ITEM of `.grid`, so it stretches to the tallest column in its row; its own
+ * three auto rows (label / control / hint) then share that surplus height. The
+ * result is that a column with a SHORTER hint renders a TALLER label and a
+ * TALLER input, so controls that should form a line step up and down across
+ * the row. Measured in the Notifications panel: label 20px/20px/27px and input
+ * 32px/32px/39px across three fields with identical computed styles — which is
+ * why it reads as a mystery, and why the fix is here at the one door rather
+ * than as a height on some individual field. */
+.field { display: grid; gap: var(--space-1); align-content: start; }
+.field-help { margin: 0; font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.4; text-wrap: pretty; max-width: 75ch; }
+/* A consequence the user must know before choosing: same size, the warn token. */
+.field-help.field-warn { color: var(--warn); }
+.field-error { margin: var(--space-2) 0 0; font-size: var(--fs); color: var(--bad); line-height: 1.4; }
+.field-error:empty { display: none; }
+/* The status strips render their padding and panel background even with nothing
+ * in them, leaving an empty box under the controls that reads as a broken
+ * element. Same reasoning as `.field-error:empty` above. `inspectOutput` and
+ * `slurmOutput` are deliberately NOT here: they carry an explicit min-height
+ * because reserving the output area is the point there. */
+#messages:empty, #advancedMessages:empty { display: none; }
+.field-row { display: flex; flex-wrap: wrap; gap: var(--space-5); align-items: flex-end; padding: var(--space-3) 0 var(--space-1); }
+.label-hint { font-weight: 400; font-size: var(--fs-sm); color: var(--text-muted); }
+/* The hint gets its own muted line; the title and its help icon stay together on
+ * the first. Inline, the hint ran the label into one sentence ("Grouping factor
+ * the axis every comparison groups across") — reported 2026-08-31. check-option
+ * labels keep their own layout. */
+.field > label:not(.check-option) { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-1); }
+.field > label:not(.check-option) > .label-hint { flex-basis: 100%; order: 10; }
+/* Pipeline Settings: a field row is a GRID of equal tracks, and each field a
+ * subgrid of three rows — label, control, help. As a wrapping flex row, every
+ * field was as wide as its help text, so columns landed anywhere and a lone
+ * field wrapped onto a row of its own; a one-line label beside a two-line one
+ * put the two inputs at different heights ("legos dropped on the floor", user
+ * 2026-10-27). The subgrid gives every field in a row the same label height,
+ * so the controls share one line and the help sits under its own control. */
+.stage-acc-body .field-row {
+  /* The rendered height of a text input (measured: 32px), so a checkbox can
+   * sit on the inputs' line without stretching with a taller neighbour. */
+  --field-control-h: 32px;
+  display: grid;
+  /* Capped tracks: on a wide window 1fr spread one row's fields a third of the
+   * screen apart. Every row shares these tracks, so columns line up. */
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 12.5rem));
+  column-gap: var(--space-6);
+  row-gap: var(--space-4);
+}
+/* `> div > .field`: the denoise method's parameter groups are `display:
+ * contents` wrappers, so their fields are this grid's items too. */
+.stage-acc-body .field-row > .field,
+.stage-acc-body .field-row > div:not(.field) > .field {
+  min-width: 0;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: var(--space-1);
+  align-items: start;
+}
+/* A checkbox in a row of inputs sits on the inputs' line, not on the label's. */
+/* Controls fill at most their track; content-sized selects spilled into the next. */
+.stage-acc-body .field-row :is(input, select, textarea) { max-width: 100%; }
+.stage-acc-body .field-row > .field > .check-option { min-height: var(--field-control-h); justify-self: start; }
+.stage-acc-body .field-row > .field > input[type="checkbox"] {
+  margin-block: calc((var(--field-control-h) - 14px) / 2);
+  justify-self: start;
+}
+/* A wide control takes two tracks rather than being clipped to one. */
+.stage-acc-body .field-row .field:has(> textarea, > select.w-lg, > select.w-fit) { grid-column: span 2; }
+/* A field that holds other fields is a subgroup: a heading over a divider, its
+ * description on the same line — it used to read as one more field label. */
+.stage-acc-body .settings-group > .field:has(> .field-row, > .field) > label:first-child {
+  font-weight: 600;
+  color: var(--text);
+}
+.stage-acc-body .settings-group > .field:has(> .field-row, > .field):not(:first-child) {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-4);
+}
+.stage-acc-body .settings-group > .field:has(> .field-row, > .field) > label:first-child > .label-hint {
+  flex-basis: auto;
+  order: 0;
+}
+/* A select clipped to the fixed token width truncates its own options
+ * ("(auto — the sin…"); let it size to its content within the panel. */
+select.w-sm, select.w-md, select.w-lg { width: auto; max-width: 100%; }
+select.w-sm { min-width: 80px; }
+select.w-md { min-width: 180px; }
+select.w-lg { min-width: 220px; }
+.hint { color: var(--text-muted); font-size: var(--fs); font-variant-numeric: tabular-nums; }
+.hidden { display: none !important; }
+
+/* Inline code — filenames, config keys and above all PATHS.
+ *
+ * There was no rule for `code` at all, so all of them rendered at the browser's
+ * default monospace size against a 13-15px sans body: visibly smaller, and
+ * inconsistent between the paragraphs that use it. Size is relative (`em`), not
+ * a token, so a path inside a .field-help stays proportionate to that paragraph
+ * rather than jumping to a fixed size in one place and not another.
+ *
+ * `anywhere` on the wrap: an experiment path is long and has no spaces, so the
+ * default would push the card wider than the viewport instead of wrapping. */
+code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+/* A path on its own line (JS-injected status text): same skin, but it reads as
+ * a value rather than a word inside a sentence, so it gets room to breathe. */
+code.path { padding: 0.15em 0.4em; }
+
+/* Input width utilities — replace ad-hoc inline style="width:..." */
+.w-sm { width: 80px; }
+.w-md { width: 120px; }
+.w-lg { width: 160px; }
+/* Size a control (esp. a <select>) to its widest content, capped to the row. */
+.w-fit { width: max-content; max-width: 100%; }
+input.w-sm, input.w-md, input.w-lg, select.w-sm, select.w-md, select.w-lg,
+input.w-fit, select.w-fit { flex: 0 0 auto; }
+
+/* Settings group — a vertical stack of fields under a .settings-divider.
+   Provides consistent spacing so per-field margin-top hacks aren't needed. */
+.settings-group { display: grid; gap: var(--space-4); margin-top: var(--space-3); }
+.group-intro {
+  margin: 0 0 var(--space-1);
+  font-size: var(--fs);
+  color: var(--text-muted);
+  line-height: 1.45;
+  text-wrap: pretty;
+  max-width: 75ch;
+}
+
+/* ── Buttons ───────────────────────────────────────────────────────────────── */
+button {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 7px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: background-color .12s ease, border-color .12s ease,
+              filter .12s ease, transform .06s ease;
+}
+button:hover { background: var(--surface-3); }
+button:active:not(:disabled) { transform: scale(0.96); }
+/* Full-width list/nav rows: a horizontal squish reads as distracting, not tactile. */
+.nav-item:active, .pos-item:active { transform: none; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+/* One filled button per view: filled colour reads as "the primary action" from
+   across the room, so a second one makes both mean nothing. Everything else is
+   the neutral default, a ghost, or a link (accent text on a neutral button). */
+button.primary { background: var(--accent-solid); border-color: var(--accent-solid); color: #fff; }
+button.primary:hover { filter: brightness(1.1); }
+button.ghost { background: transparent; border-color: transparent; }
+button.ghost:hover { background: var(--surface-2); border-color: var(--border); }
+button.link { background: transparent; border-color: transparent; color: var(--accent); padding-left: 6px; padding-right: 6px; }
+button.link:hover { background: var(--accent-soft); }
+button .icon { width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px; }
+button .icon:last-child:not(:first-child) { margin-right: 0; margin-left: 4px; }
+
+/* ── Form controls ─────────────────────────────────────────────────────────── */
+label { font-size: 13px; color: var(--text-muted); }
+input, select, textarea {
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  min-width: 0;
+  color: var(--text);
+  background: var(--field);
+  font-size: 13px;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+input:focus, select:focus, textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+textarea { width: 100%; resize: vertical; padding: 10px; }
+#json { min-height: 340px; font: 13px var(--font-mono); }
+#experimentNotes { min-height: 52px; max-height: 120px; font-size: 13px; padding: 8px; }
+select { width: 100%; }
+
+.check-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 6px 0;
+  min-height: 30px;
+}
+.check-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+  user-select: none;
+}
+.check-option input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Range input — styled because the native one cannot show a FULL track.
+   Chrome insets the thumb by half its width at both ends and stops the accent
+   fill at the thumb's centre, so a slider at its maximum reads as "not quite
+   there" (reported on the movies opacity slider, 2026-09-19). The fill here is a
+   background gradient driven by --fill, which JS sets from the value, so 100%
+   paints the whole track. One accent hue, per the design system; the thumb keeps
+   its own inset, which is how a range control is supposed to look. */
+input[type="range"].fc-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"].fc-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background:
+    linear-gradient(var(--accent), var(--accent)) 0 / var(--fill, 0%) 100% no-repeat,
+    var(--border);
+}
+input[type="range"].fc-range::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background:
+    linear-gradient(var(--accent), var(--accent)) 0 / var(--fill, 0%) 100% no-repeat,
+    var(--border);
+}
+input[type="range"].fc-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--field);
+  box-shadow: var(--shadow-card);
+}
+input[type="range"].fc-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--field);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: var(--shadow-card);
+}
+input[type="range"].fc-range:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Movies → Channel colours: one GRID shared by every channel row.
+   Each row is a subgrid over the same column tracks — name | colour | natural |
+   opacity | display range + paint — so a control sits at the same x in every
+   row, whatever the channel's name. Every child of a row is one of the cells
+   below; a control appended straight to the row (the range and paint controls
+   were, as a wrapping flex row) lands wherever there is room and the panel
+   falls apart, so a layout test in the maintainers' suite refuses one. The range and
+   paint cell takes a line of its own under the colour controls, unless the
+   panel is wide enough for the whole row on one line. */
+.movies-ch-grid {
+  container: movies-ch / inline-size;
+  display: grid;
+  grid-template-columns:
+    minmax(6.5rem, max-content) max-content max-content max-content minmax(0, 1fr);
+  column-gap: var(--space-5);
+  row-gap: var(--space-4);
+  margin-top: var(--space-2);
+}
+/* The no-channels note and the empty state span the grid, not the name column. */
+.movies-ch-grid > :not(.movies-ch-row) { grid-column: 1 / -1; }
+.movies-ch-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  row-gap: var(--space-2);
+  align-items: center;
+}
+.movies-ch-row > .movies-ch-name { max-width: 12rem; overflow-wrap: anywhere; }
+.movies-ch-row > .movies-ch-name > input { flex: 0 0 auto; }
+.movies-ch-row > .movies-ch-cell-natural { white-space: nowrap; }
+.movies-ch-row > :is(.movies-ch-cell-colour, .movies-ch-cell-opacity, .movies-ch-levels) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.movies-ch-row > .movies-ch-levels { grid-column: 2 / -1; flex-wrap: wrap; }
+@container movies-ch (min-width: 78rem) {
+  .movies-ch-row > .movies-ch-levels { grid-column: auto; }
+}
+/* Fixed control widths: the base `select { width: 100% }` stretched the paint
+   selects across the panel. */
+.movies-ch-row select { width: auto; flex: 0 0 auto; }
+.movies-ch-row input[type="number"] { width: 4.5rem; flex: 0 0 auto; }
+.movies-ch-row .movies-ch-colour {
+  width: 38px;
+  height: 32px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.movies-ch-row .movies-ch-colour-text { width: 150px; font-family: var(--font-mono); font-size: 12px; }
+.movies-ch-row .movies-ch-opacity { width: 110px; }
+/* A channel's experiment-wide readings under its row: small and
+   quiet, under the range controls, bars faint and the range lines in the accent. */
+.movies-ch-grid > .movies-ch-hist { grid-column: 2 / -1; margin-top: calc(-1 * var(--space-2)); }
+.movies-ch-hist .movies-hist-svg { display: block; width: 100%; max-width: 24rem; height: auto; overflow: visible; }
+.movies-ch-hist .movies-hist-bar { fill: var(--text-faint); opacity: .7; }
+.movies-ch-hist .movies-hist-axis { stroke: var(--border); stroke-width: 1; }
+.movies-ch-hist .movies-hist-mark { stroke: var(--accent); stroke-width: 1.5; }
+.movies-ch-hist .movies-hist-tick { fill: var(--text-faint); font-size: 8px; font-variant-numeric: tabular-nums; }
+.movies-ch-hist .movies-hist-label { fill: var(--accent); font-size: 8px; font-variant-numeric: tabular-nums; }
+.movies-ch-hist .movies-hist-caption { margin: var(--space-1) 0 0; }
+/* Draggable range lines: the grab area is invisible; the line thickens
+   under the pointer or keyboard focus. */
+.movies-ch-hist .movies-hist-svg { cursor: ew-resize; touch-action: none; }
+.movies-ch-hist .movies-hist-handle { fill: transparent; outline: none; }
+.movies-ch-hist .movies-hist-handle:focus-visible { fill: var(--accent); opacity: .18; }
+.movies-ch-hist .movies-hist-hover { margin: var(--space-1) 0 0; min-height: 1.2em; font-variant-numeric: tabular-nums; }
+.movies-ch-row .movies-ch-opacity-value {
+  width: 38px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 20px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-faint);
+}
+.settings-divider::before,
+.settings-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* check-group spacing utilities (replace inline style="padding:…") */
+.check-group.cg-pb { padding-bottom: var(--space-3); }
+.check-group.cg-tight { padding: var(--space-1) 0; }
+
+/* ── Settings accordion (per-stage progressive disclosure) ─────────────────── */
+/* A phase header groups several stage accordions; trailing rule, left-aligned. */
+.phase-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 22px 0 10px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+}
+.phase-label::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.phase-label:first-of-type { margin-top: 4px; }
+/* Consecutive settings blocks in one section card (Optical Flow: the flow
+   field, then the growth rates from it) — the second heading keeps its gap. */
+.section-block + .section-block { margin-top: 22px; }
+
+/* The stage accordions are ROWS of the settings card, separated by dividers,
+   not a card each inside a card: nested 1 px boxes are what made the settings
+   screen read as noise. The phase label above a run of rows is its heading. */
+.stage-acc {
+  border: none;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  margin: 0;
+  overflow: hidden;
+}
+.phase-label + .stage-acc { border-top: none; }
+.stage-acc-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 11px 14px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-strong);
+  transition: background-color .12s ease;
+}
+.stage-acc-summary::-webkit-details-marker { display: none; }
+.stage-acc-summary:hover { background: var(--surface-2); border-radius: var(--radius); }
+.stage-acc-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.stage-acc[open] > .stage-acc-summary { border-radius: var(--radius) var(--radius) 0 0; }
+
+.stage-acc-chevron {
+  flex: 0 0 auto;
+  width: 13px; height: 13px;
+  color: var(--text-muted);
+  transition: transform .15s ease;
+}
+.stage-acc[open] > .stage-acc-summary .stage-acc-chevron { transform: rotate(90deg); }
+
+.stage-acc-title { flex: 0 0 auto; }
+.stage-acc-meta {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.stage-acc-body { padding: 2px 14px 16px; }
+/* Opening content fades and settles 4 px instead of popping. */
+@media (prefers-reduced-motion: no-preference) {
+  .stage-acc[open] > .stage-acc-body { animation: acc-in .15s ease-out both; }
+}
+@keyframes acc-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: none; }
+}
+.stage-acc-body > .group-intro:first-child { margin-top: var(--space-3); }
+
+.acq-row { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-6); align-items: flex-end; }
+.acq-row > .check-option { min-height: var(--field-control-h); }
+.acq-row > .check-option.is-off { opacity: 0.55; cursor: not-allowed; }
+.acq-row select { width: auto; }
+
+/* ── Bio2TIFF ─────────────────────────────────────────────────────────────────
+   One part per question, in the order they are answered: what to read, what to
+   call it, how to write it, then run. */
+.b2t-part { margin-top: var(--space-6); }
+.b2t-part-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-2); }
+.b2t-part-title { margin: 0; font-size: var(--fs); font-weight: 600; }
+.b2t-part .range-table { margin-top: 0; }
+.b2t-notice { margin: var(--space-3) 0 0; font-size: var(--fs-sm); color: var(--warn); line-height: 1.4; text-wrap: pretty; }
+.b2t-notice:empty { display: none; }
+.b2t-notice.is-quiet { color: var(--text-muted); }
+.b2t-run { padding-top: var(--space-5); border-top: 1px solid var(--border); }
+#bio2tiffScanSummary:not(:empty) { margin-top: var(--space-1); }
+.range-sep { align-self: center; color: var(--text-muted); font-size: var(--fs-sm); }
+.channel-table th { white-space: nowrap; }
+.channel-table th:first-child { width: 88px; }
+.channel-table th:nth-child(2) { width: 24%; }
+.channel-table th:nth-child(3) { width: 28%; }
+.channel-table td:nth-child(2) { overflow-wrap: anywhere; }
+.channel-table input[type="text"] { width: 100%; max-width: 240px; }
+.channel-table input[type="checkbox"] { width: 14px; height: 14px; accent-color: var(--accent); }
+.channel-table input[type="checkbox"]:not(:disabled) { cursor: pointer; }
+.channel-status { color: var(--text-muted); font-size: var(--fs-sm); text-wrap: pretty; }
+.channel-status.needs-name { color: var(--warn); }
+
+/* ── Progress bar ──────────────────────────────────────────────────────────── */
+.progress-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 10px; align-items: center; margin-top: 12px; }
+.progress-track { background: var(--field); border: 1px solid var(--border); border-radius: 999px; height: 12px; overflow: hidden; }
+.progress-fill { width: 0%; height: 100%; background: var(--accent-solid); transition: width .25s ease; }
+.progress-fill.complete { background: var(--ok); }
+.progress-fill.has-failures { background: var(--warn); }
+/* Live job progress (SSE-driven); hidden until a dispatch reports. */
+.progress-row.job-progress { display: none; }
+
+/* ── Auto-save indicator ──────────────────────────────────────────────────────
+   Per-section (#saveStatus-*) + global (#globalSaveStatus) auto-save feedback.
+   Empty by default (renders nothing) so it stays quiet until a save happens. */
+/* inline-flex + align-self:center so the small-text indicator sits vertically
+   centred against the taller buttons beside it, regardless of the flex row's
+   own align-items (e.g. .section-actions stretches, .acq-row is flex-end). */
+.save-status { display: inline-flex; align-items: center; align-self: center; line-height: 1; font-size: var(--fs-xs, 12px); color: var(--muted); white-space: nowrap; transition: opacity .2s ease; }
+.save-status:empty { opacity: 0; }
+.save-status.saving { color: var(--muted); }
+.save-status.saved  { color: var(--ok); }
+.save-status.error  { color: var(--warn); cursor: help; }
+#globalSaveStatus { min-width: 4.5em; text-align: right; }
+
+/* ── Terminal output ──────────────────────────────────────────────────────── */
+.terminal-label {
+  display: block;
+  background: var(--term-bg);
+  border: none;
+  border-radius: var(--radius);
+  padding: 5px 14px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  margin-top: var(--space-3);
+}
+.terminal-label.with-terminal {
+  border-bottom: none;
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.terminal-label.with-terminal + .terminal-output {
+  margin-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.terminal-output {
+  min-height: 90px;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--term-bg);
+  border: none;
+  box-shadow: var(--shadow-well);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  font: 12px/1.6 var(--font-mono);
+  margin-top: var(--space-3);
+}
+.term-line { padding: 0; }
+.term-time { color: var(--term-time); margin-right: 8px; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.term-info    .term-msg { color: var(--term-fg); }
+.term-success .term-msg { color: var(--ok); }
+.term-warning .term-msg { color: var(--warn); }
+.term-error   .term-msg { color: var(--bad); }
+.term-line .term-msg { color: var(--term-fg); }
+
+/* ── Misc list and display ─────────────────────────────────────────────────── */
+.pos-list { border: none; border-radius: var(--radius); background: var(--field); box-shadow: var(--shadow-well); max-height: 360px; overflow: auto; }
+.pos-list:empty { display: none; }
+.pos-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 9px 12px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.pos-item:last-child { border-bottom: 0; }
+.pos-item:hover { background: var(--surface-2); }
+
+pre {
+  white-space: pre-wrap;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 12px;
+  border-radius: 6px;
+  max-height: 180px;
+  overflow: auto;
+  font: 12px var(--font-mono);
+  margin: 0;
+}
+
+/* ── Range table ───────────────────────────────────────────────────────────── */
+.range-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+.range-table th, .range-table td { border-bottom: 1px solid var(--border); padding: 7px 8px; text-align: left; vertical-align: middle; }
+.range-table th { color: var(--text-muted); font-weight: 700; font-size: 11px; }
+.range-table input { width: 82px; }
+.range-fields { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ── Crop tool ─────────────────────────────────────────────────────────────── */
+.crop-picker { display: grid; gap: 12px; }
+.crop-picker-head { display: grid; grid-template-columns: minmax(0,1fr) minmax(200px,380px) auto; gap: 12px; align-items: center; }
+.pos-badge-list { display: flex; flex-wrap: wrap; gap: 5px; max-height: 66px; overflow: auto; }
+.pos-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  min-height: 28px;
+  padding: 4px 9px;
+  font-size: 12px;
+  background: var(--surface-2);
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--text);
+}
+.pos-badge.current { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.pos-badge .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); }
+.pos-badge.saved .dot { background: var(--ok); }
+
+.crop-layout { display: grid; grid-template-columns: minmax(0,1fr) 250px 280px; gap: 12px; min-height: 600px; }
+.crop-stage { display: flex; align-items: flex-start; justify-content: center; padding: 12px; overflow: auto; }
+.preview-column { display: grid; gap: 12px; align-content: start; }
+.preview-card { border: none; border-radius: var(--radius-lg); padding: 10px; background: var(--surface-2); }
+.preview-box { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.preview-box canvas { display: block; width: 100%; height: auto; background: var(--field); }
+
+.picker-side { padding: 12px; overflow: auto; }
+/* minmax(0, 1fr): equal columns whatever the labels, so stacked rows line up
+   (a bare 1fr grows to its longest label, and "Remove chamber" pushed its row's
+   columns off the chamber switcher's above it). */
+.mode-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+/* A label wider than its half-column ("Remove chamber", 113 px of text in a 122 px
+   button in the 280 px sidebar) spilled past the right edge under the global nowrap,
+   so it sat off-centre: wrap it inside the button instead (a grid row keeps both
+   buttons the same height). */
+.mode-buttons button { white-space: normal; text-wrap: balance; }
+#cropChamberSwitch { margin-bottom: 8px; }  /* only while shown: none takes no room */
+.mode-buttons button.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+button.movies-preset.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.coord-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.coord-field { display: grid; gap: 2px; }
+.coord-field input { font-family: var(--font-mono); }
+.side-group { margin-bottom: 14px; }
+.side-label { color: var(--text-muted); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 7px; }
+.side-hint { font-size: 11px; color: var(--text-faint); margin-bottom: 12px; line-height: 1.4; }
+
+.legend { display: grid; gap: 7px; color: var(--text-muted); font-size: 13px; }
+.legend-row { display: flex; align-items: center; gap: 8px; }
+.swatch { display: inline-block; width: 18px; height: 12px; border-radius: 3px; }
+.swatch.crop { background: var(--crop); }
+.swatch.stab { background: var(--stab); }
+
+canvas { max-width: 100%; border: 1px solid var(--border); background: #000; touch-action: none; }
+
+/* ── Multipanel grid ───────────────────────────────────────────────────────── */
+.multipanel-slot {
+  padding: 6px 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 12px;
+  background: var(--field);
+  color: var(--text);
+  text-align: center;
+  min-width: 90px;
+  cursor: pointer;
+}
+.multipanel-slot:focus { outline: 2px solid var(--accent); }
+
+/* ── Tracking Viewer ────────────────────────────────────────────────────────── */
+.section-card--full { padding: 0; overflow: hidden; }
+.tv-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  /* Bottom-align so the stacked Position/Channel/Split fields (label above the
+     select) line their selects up with the inline button/slider controls. */
+  align-items: flex-end;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--field);
+}
+.tv-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  min-height: 480px;
+}
+.tv-canvas-area {
+  overflow: auto;
+  padding: 10px;
+  background: var(--field);
+}
+#tvCanvas { display: block; cursor: crosshair; max-width: none; }
+.tv-side {
+  border-left: 1px solid var(--border);
+  padding: 10px;
+  overflow-y: auto;
+  max-height: 680px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+.tv-kv {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 3px 8px;
+  font-size: 12px;
+}
+.tv-kv div:nth-child(odd) { color: var(--text-muted); }
+.tv-table-wrap {
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.tv-table-wrap table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.tv-table-wrap th { position: sticky; top: 0; background: var(--field); color: var(--text-muted); font-weight: 600; padding: 3px 5px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.tv-table-wrap td { padding: 3px 5px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.tv-table-wrap tr.tv-selected td { background: var(--surface-3); }
+
+/* Lineage panel — clickable mother / daughter / lineage chips */
+.tv-lineage { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+.tv-lin-row { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 4px 8px; align-items: start; }
+.tv-lin-row > span { color: var(--text-muted); }
+.tv-lin-row > div { display: flex; flex-wrap: wrap; gap: 4px; }
+.tv-chip {
+  font-size: 11px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--text);
+  cursor: pointer;
+}
+.tv-chip:hover { background: var(--surface-3); border-color: var(--accent); }
+
+/* Fill legend — "?" popover explaining overlay colours */
+.tv-legend-btn {
+  width: 18px; height: 18px; padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 11px; font-weight: 700; line-height: 1;
+  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.tv-legend-btn:hover { background: var(--surface-3); color: var(--text); border-color: var(--accent); }
+.tv-legend-btn[aria-expanded="true"] { background: var(--surface-3); color: var(--text); border-color: var(--accent); }
+.tv-legend {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: 260px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: none;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  color: var(--text);
+}
+.tv-legend[hidden] { display: none; }
+.tv-legend-title { font-weight: 600; margin: 0 0 6px; }
+.tv-legend-row { display: grid; grid-template-columns: 18px minmax(0,1fr); gap: 8px; align-items: start; margin: 5px 0; }
+.tv-legend-sw {
+  width: 14px; height: 14px; margin-top: 1px;
+  border-radius: 3px;
+  border: 1px solid rgba(255,255,255,.25);
+  flex-shrink: 0;
+}
+.tv-legend-row span { line-height: 1.35; }
+.tv-legend-note { margin: 8px 0 0; color: var(--text-muted); line-height: 1.4; }
+
+/* Play button reads as the primary playback control — accent-filled, so it is
+   visually distinct from the (outline-only) prev/next step buttons. */
+.tv-play {
+  min-width: 34px;
+  background: var(--accent-solid);
+  color: #fff;
+  border-color: var(--accent-solid);
+  font-size: 13px;
+}
+.tv-play .icon, .tv-step .icon { margin: 0; }
+.tv-play:hover { background: var(--accent); border-color: var(--accent); }
+.tv-step {
+  min-width: 26px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.tv-step:hover { background: var(--surface-3); color: var(--text); }
+
+/* ln(area)-vs-time mini plot for the selected track */
+.tv-track-plot {
+  display: block;
+  max-width: 100%;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+/* ── Responsive ────────────────────────────────────────────────────────────── */
+@media (max-width: 1100px) {
+  body { overflow: auto; }
+  .layout { grid-template-columns: 1fr; overflow: visible; flex: none; }
+  .sidebar { flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--border); padding: 8px; gap: 0; overflow: visible; }
+  .sidebar-label, .sidebar-divider, .stage-strip-wrap, .nav-sub { display: none; }
+  /* The stepper is NOT hidden here. It used to be listed above and the rule
+     never applied: `.stepper.visible { display: flex }` sits outside this query
+     with higher specificity, and app.js adds `visible` on every Workflow
+     section at any width — so the compact layout silently kept the desktop row. Hiding it for real would take the workflow navigation and the
+     run command away on a narrow or zoomed page, so it WRAPS instead: the steps
+     become a reflowing set and the run block keeps its own line. */
+  .stepper.visible { flex-wrap: wrap; row-gap: var(--space-1); }
+  .stepper.visible .step { flex: 0 1 auto; min-width: 0; white-space: normal; }
+  .stepper.visible .step-run { flex-basis: 100%; }
+  .stepper.visible .run-cmd { min-width: 0; overflow-x: auto; }
+  .nav-item { width: auto; padding: 6px 11px; border-radius: 6px; }
+  .nav-dot { display: none; }
+  .content { height: auto; overflow: visible; }
+  .crop-picker-head, .crop-layout { grid-template-columns: 1fr; }
+}
+
+/* ── Parameter help: inline concept icon + click-to-expand popover ──────────────
+   A small SVG glyph beside a field label (see js/param-help.js + icons/param-icons.svg)
+   that opens a popover with a larger diagram + explanation. Theme-safe via currentColor. */
+.param-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin-left: 4px;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: help;
+  flex-shrink: 0;
+  vertical-align: -4px;
+  border-radius: var(--radius-sm);
+  transition: color .12s ease, transform .06s ease;
+}
+/* Extend the tap/hover target to ~36px without affecting layout (min hit area). */
+.param-icon::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+.param-icon:hover { background: none; color: var(--accent); }
+.param-icon:active:not(:disabled) { transform: scale(0.96); }
+.param-icon[aria-expanded="true"] { color: var(--accent); }
+.param-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.param-icon svg { width: 18px; height: 18px; display: block; }
+
+.param-pop {
+  position: absolute;
+  z-index: 60;
+  max-width: 300px;
+  width: max-content;
+  padding: var(--space-4);
+  background: var(--surface-2);
+  border: none;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  /* Grows out of the trigger: origin set by param-help.js to the corner that
+     touches it (top-left below the icon, bottom-left when flipped above). */
+  transform-origin: var(--pop-origin, top left);
+  color: var(--text);
+  font-size: var(--fs);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.param-pop[hidden] { display: none; }
+.param-pop-fig {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 96px;
+  margin-bottom: var(--space-3);
+  color: var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.param-pop-fig svg { width: 84px; height: 84px; }
+.param-pop-title { font-weight: var(--fw-strong); margin-bottom: var(--space-1); }
+.param-pop-body { color: var(--text-muted); margin: 0; }
+.param-pop-body strong { color: var(--text); font-weight: var(--fw-strong); }
+.param-pop-why { margin: var(--space-2) 0 0; }
+.param-pop-why[hidden] { display: none; }
+.param-pop-why-lead { font-weight: var(--fw-strong); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .param-pop {
+    transition: opacity .12s cubic-bezier(0.2, 0, 0, 1),
+                transform .12s cubic-bezier(0.2, 0, 0, 1),
+                display .12s allow-discrete;
+  }
+  .param-pop[hidden] { opacity: 0; transform: scale(0.96); }
+  @starting-style {
+    .param-pop:not([hidden]) { opacity: 0; transform: scale(0.96); }
+  }
+}
+
+/* ── Config-staleness advisory banner ────────────────────────────────────
+   Advisory, not an error: a stale config still runs, it just silently uses
+   runner-inline defaults for keys added since. Amber (--warn), dismissible. */
+.config-health-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  font-size: var(--fs-sm);
+}
+.config-health-banner .chb-text { flex: 1; }
+.config-health-banner .chb-dismiss {
+  background: none;
+  border: none;
+  line-height: 1;
+  padding: 4px;
+  cursor: pointer;
+  color: inherit;
+  opacity: 0.7;
+}
+.config-health-banner .chb-dismiss .icon { margin: 0; }
+.config-health-banner .chb-dismiss:hover { opacity: 1; }
+
+/* ── Workflow stepper ──────────────────────────────────────────────────────────
+   The Workflow tabs already run in pipeline order and later ones stay disabled
+   until the earlier ones have produced their outputs — but the only cue was a
+   greyed nav item, so the README had to explain the order in prose. The stepper
+   is that same state (state.bio2tiffReady / state.cropReady / the readiness
+   issues), drawn: done / current / locked, ending in the run_pipeline.sh command
+   — because the pipeline runs from that script, not from the webapp. Shown on
+   the four Workflow sections only. */
+.stepper {
+  display: none;
+  align-items: stretch;
+  gap: 0;
+  padding: 0 4px;
+}
+.stepper.visible { display: flex; }
+.step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: max-content;      /* a step keeps its name; the command chip shrinks */
+  padding: 8px 12px 8px 4px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+.step:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.step:disabled { cursor: not-allowed; opacity: .55; }
+.step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-strong);
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-3);
+  color: var(--text-muted);
+}
+.step-num .icon { width: 13px; height: 13px; }
+.step.done .step-num { background: var(--ok); color: #0f1117; }
+.step.current { color: var(--text); }
+.step.current .step-num { background: var(--accent-solid); color: #fff; }
+.step-label { overflow: hidden; text-overflow: ellipsis; }
+.step-sub { font-weight: 400; color: var(--text-faint); font-size: var(--fs-xs); }
+/* Connector between steps. */
+.step::after {
+  content: "";
+  flex: 1 1 12px;
+  height: 1px;
+  min-width: 12px;
+  margin-left: 6px;
+  background: var(--border);
+}
+.step.done::after { background: var(--ok); }
+.step-run {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 6px 8px 6px 4px;
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+.step-run .step-num { background: var(--surface-3); }
+.step-run.ready { color: var(--text); }
+.step-run.ready .step-num { background: var(--accent-solid); color: #fff; }
+.run-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 26vw;
+  padding: 2px 2px 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.run-cmd code { background: none; padding: 0; font-size: inherit; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step-run.ready .run-cmd { color: var(--text); }
+.step-run.flash { animation: run-flash .9s ease-out 2; }
+/* The strip's overall word, echoed where the run is launched. */
+.step-run-word { font-weight: 400; color: var(--text-faint); font-size: var(--fs-xs); }
+.step-run-word:empty { display: none; }
+.step-run-word.bad { color: var(--bad); }
+.step-run-word.warn { color: var(--warn); }
+.step-run-word.ok { color: var(--ok); }
+@keyframes run-flash { 30% { background: var(--accent-soft); } }
+
+/* ── Empty state ─────────────────────────────────────────────────────────────
+   One line saying why there is nothing here, plus a button to the step that
+   produces it. A bare sentence ("No options detected yet") tells you what is
+   missing and leaves you to guess where to go. */
+.empty-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.empty-state p { margin: 0; flex: 1 1 24ch; min-width: 0; text-wrap: pretty; }
+.empty-state button { flex: 0 0 auto; }
+.empty-state.is-error { color: var(--bad); }
+.empty-state.is-error p { color: var(--bad); }
+/* The Tracking Viewer's canvas area: a black box with a sentence in the side
+   panel was the empty state; now the message sits where the image would be. */
+.tv-canvas-area { position: relative; }
+.tv-empty {
+  position: absolute;
+  inset: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tv-empty[hidden] { display: none; }
+.tv-empty .empty-state { max-width: 420px; background: var(--surface); box-shadow: var(--shadow-card); padding: 14px 16px; }
+.tv-canvas-area.is-empty canvas { visibility: hidden; }
