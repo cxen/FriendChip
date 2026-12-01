@@ -5646,7 +5646,26 @@ def _(pl, position_name, re):
         # lineage-door-exempt: template copy (cannot import FriendChip)
         movie = root / "track_output_strack.csv"
         if cut_dir is None:
-            return None, ("not cut yet: run growth_analysis" if movie.is_file() else "")
+            if not movie.is_file():
+                return None, ""
+            # `split_left_uncut`: a split growth_analysis.selected_splits leaves
+            # out is never cut; the stages skip it, named.
+            try:
+                _cfg = json.loads(
+                    (experiment_path / "friendchip_config.json").read_text("utf-8")
+                )
+            except (OSError, ValueError):
+                _cfg = {}
+            _ga = _cfg.get("growth_analysis") if isinstance(_cfg, dict) else None
+            _sel = _ga.get("selected_splits") if isinstance(_ga, dict) else None
+            _picked = {
+                _key(v) for v in _sel if v is not None and str(v).strip()
+            } if isinstance(_sel, (list, tuple)) else set()
+            if _picked and _key(split) not in _picked:
+                return None, (
+                    "not cut, growth_analysis.selected_splits leaves it out: skipped"
+                )
+            return None, "not cut yet: run growth_analysis"
         recut = "; re-run growth_analysis"
         try:
             cut = json.loads((cut_dir / "_split_cut.json").read_text("utf-8"))

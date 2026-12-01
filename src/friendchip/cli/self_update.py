@@ -35,6 +35,11 @@ is not a nightly update).
   verify-env`` for each, and ``check-lock`` in ``bioio`` against the commit it
   moved from (did the release move any package backwards). A failed step stops the
   command, names the step and prints the ones still to run.
+- **Then the launcher.** When ``~/.local/bin/friendchip`` (the command the
+  installer writes) names this checkout, the release's own ``install.sh
+  --launcher-only`` rewrites it, so a change to the launcher reaches an install
+  the way the code does. A launcher naming another install, or none, is left
+  alone; a failed rewrite is a warning, the update itself having succeeded.
 - **Then what changed:** the old and new versions, and the new release's
   Highlights from the checkout's own ``CHANGELOG.md``. ``--dry-run`` fetches
   (that is how it learns the latest release), says what it would do, and changes
@@ -48,6 +53,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tomllib
@@ -66,6 +72,9 @@ RELEASE_TAG = re.compile(r"^v\d+(?:\.\d+)*$")
 LOCK_CHECK_ENV = "bioio"
 #: The name of the last step, the lock check, whose failure is the release's.
 LOCK_STEP = "check the lock"
+
+#: The command the installer writes; ``_installed_at=`` in it names its checkout.
+LAUNCHER = Path("~/.local/bin/friendchip")
 
 _VERSION_LINE = re.compile(r'(?m)^__version__\s*=\s*["\']([^"\']+)["\']')
 
@@ -321,6 +330,30 @@ def _steps(plan: Plan, pixi: str) -> list[tuple[str, list[str]]]:
     return steps
 
 
+def launcher_for(root: Path) -> Path | None:
+    """The installed ``friendchip`` launcher when it names the checkout at ``root``,
+    else ``None`` (no launcher, an unreadable one, or one for another install).
+
+    Args:
+        root: The checkout.
+    """
+    launcher = LAUNCHER.expanduser()
+    try:
+        text = launcher.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(r"(?m)^_installed_at=(.+)$", text)
+    if match is None:
+        return None
+    try:
+        named = shlex.split(match.group(1))
+    except ValueError:
+        return None
+    if len(named) != 1:
+        return None
+    return launcher if Path(named[0]).resolve() == root.resolve() else None
+
+
 def release_highlights(changelog: str, version: str) -> list[str]:
     """The ``### Highlights`` bullets of ``version``'s CHANGELOG section, as text.
 
@@ -375,6 +408,9 @@ def self_update(root: Path, *, dry_run: bool) -> int:
         print_info(f"  check out the release tag {plan.tag} (a detached HEAD at the release)")
         for name, cmd in steps:
             print_info(f"  {name}: {' '.join(cmd)}")
+        launcher = launcher_for(plan.root)
+        if launcher is not None:
+            print_info(f"  rewrite the launcher {launcher}: bash install.sh --launcher-only")
         print_info("Nothing was changed (--dry-run); the fetch updated the remote's refs only.")
         return 0
     print_info(
@@ -406,6 +442,15 @@ def self_update(root: Path, *, dry_run: bool) -> int:
             for _, left in steps[i:]:
                 print_error(f"  {' '.join(left)}")
             return 1
+    launcher = launcher_for(plan.root)
+    if launcher is not None:
+        print_info(f"· rewrite the launcher {launcher}")
+        refresh = ["bash", str(plan.root / "install.sh"), "--launcher-only"]
+        if _run_step(refresh, plan.root) != 0:
+            print_warning(
+                f"The update is installed, but {launcher} was not rewritten: run "
+                f"`{' '.join(refresh)}` to bring it up to date."
+            )
     print_success(f"FriendChip {plan.current} -> {plan.latest}")
     print_info(
         f"The checkout is at the release tag {plan.tag}, a detached HEAD: that is the "

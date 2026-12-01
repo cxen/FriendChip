@@ -722,9 +722,10 @@ def _selections_after_add(
 def _movies_grid_after_first_add(base: dict[str, Any], image: str, first: str) -> list[str]:
     """Give a Movies grid slot naming ``image`` to its chamber 1, ``first``.
 
-    An image cut into chambers is rendered as its chambers, so a
-    ``movies.multipanel_assignments`` slot naming the image was drawn blank. On the image's first Add chamber, chamber 1 keeps the image's
-    rectangles, so the slot names it: the inverse of `_movies_after_remove`
+    An image cut into chambers is rendered as its chambers; a
+    ``movies.multipanel_assignments`` slot still naming the image draws it uncut
+    (before, blank). On the image's first Add chamber,
+    chamber 1 keeps the image's rectangles, so the slot names it instead: the inverse of `_movies_after_remove`
     naming the image for the chamber folded back into it. Every other slot
     keeps its place. Edits ``base`` in place; returns the notes.
 

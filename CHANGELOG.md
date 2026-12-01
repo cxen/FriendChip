@@ -6,6 +6,57 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.0.4] — 2026-12-01
+
+### Highlights
+
+- **`friendchip --help` is readable**: the commands in groups, one plain line each, the stages in
+  pipeline order.
+- **No pixi banner**: the installed `friendchip` command prints only FriendChip's own output.
+- **`friendchip self-update` now also updates the `friendchip` command itself**, from this
+  release on. Coming from 1.0.3 or earlier, run the installer once more after updating (or
+  `bash <your install>/install.sh --launcher-only`).
+- **No change to the pipeline.** Outputs, commands and settings are as in 1.0.3.
+
+### Changed
+
+- **`friendchip --help` lists the commands in groups, one plain line each**, in pipeline order
+  for the stages, in place of every command name run together on one line; each command's own
+  `--help` is unchanged.
+- **The installed `friendchip` launcher no longer prints pixi's task banner** before the output
+  (it runs `pixi run -q`).
+- **`friendchip self-update` rewrites the launcher after a move** when
+  `~/.local/bin/friendchip` names the install it updated, with the release's own
+  `install.sh --launcher-only` (new); a launcher for another install, or none, is left alone, and
+  a failed rewrite only warns. The update that brings this in runs the previous release's
+  self-update, so the launcher it leaves is rewritten from the next update on.
+
+### Added
+
+- **The README opens with a growth movie of the demo co-culture**: every cell
+  outlined, the two strains in their colours, each cell brighter the faster it grows, rendered
+  by `growth_movies` from the example dataset.
+
+### Fixed
+
+- **`friendchip status` no longer blames a stage's report on the coupled gate when the report
+  only lost its run's details.** A verification that failed after a run, then one
+  that passed, leaves a report holding only that verification; `status` now names such stages
+  as having lost their details, in their own warning (`--json`: `details_lost`), and asks for
+  the same re-run, instead of saying they ran before the coupled replicate gate existed.
+- **`growth_time_analysis` verification lists nothing missing when its outputs are only stale**; it used to report one phantom missing file beside the stale records.
+- **Wording that lagged two earlier fixes:** the webapp's Movies grid labels a slot
+  naming an image since cut into chambers "drawn uncut" (it is, not blank), and the explore
+  notebook names a split `growth_analysis.selected_splits` leaves out as skipped, as the stages
+  do, instead of "not cut yet".
+- **The Movies page's grid rows and columns rows** say that a blank box chooses the grid from the
+  number of panels, and that the webapp saves a typed 0 as 1.
+
+### Upgrading from 1.0.3
+
+- After `friendchip self-update`, run `bash <your install>/install.sh --launcher-only` once (the
+  installer's default install is `~/.local/share/friendchip`), or the installer again.
+
 ## [1.0.3] — 2026-12-01
 
 ### Highlights
@@ -77,7 +128,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/cxen/FriendChip/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/cxen/FriendChip/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/cxen/FriendChip/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/cxen/FriendChip/compare/v1.0.0...v1.0.1

@@ -731,10 +731,11 @@ function renderMultipanelGrid(rows, cols, config, assignments) {
     sel.append(optionEl("", "— empty —"), ...availPos.map(p => optionEl(p)));
     const stored = (assignments && assignments[i]) ? String(assignments[i]) : "";
     // A stored name with no option keeps one, or the select reads "" and the
-    // next save empties the slot; an image cut into chambers is said to draw blank.
+    // next save empties the slot; an image cut into chambers draws uncut
+    // (`_uncut_slot_images`), and says so.
     if (stored && !availPos.includes(stored)) {
       sel.append(optionEl(stored, chambered[stored]
-        ? `${stored} (cut into chambers: drawn blank)` : stored));
+        ? `${stored} (cut into chambers: drawn uncut)` : stored));
     }
     sel.value = stored;
     container.appendChild(sel);

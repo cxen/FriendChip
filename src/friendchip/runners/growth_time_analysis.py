@@ -1960,7 +1960,11 @@ def _verify_scope_root(
         return {
             "ok": False,
             "found": [str(p) for p in found],
-            "missing": missing or [str(analysis_dir / "*all_positions*.csv")],
+            # The pattern stands for "no table at all"; a stale record with every
+            # file present lists nothing missing.
+            "missing": missing or (
+                [] if csv_found else [str(analysis_dir / "*all_positions*.csv")]
+            ),
             "stale_records": stale,
         }
 

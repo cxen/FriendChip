@@ -328,6 +328,11 @@ together*). Where it is armed (a prototroph / auxotroph pair is bound and a dose
 it ran before that gate existed, so its level statistics may still hold a chamber whose partner
 is below the gate. Re-run them. `--json` lists them as `coupled_gate_stale`.
 
+A report can lose its run's details: a verification that fails after the run, followed by one
+that passes, leaves a report holding only that verification. Which exclusions and gates the run
+applied can then no longer be read, so `status` names those stages in their own warning, never as
+having run before a gate, and asks you to re-run them. `--json` lists them as `details_lost`.
+
 ### A generated SLURM script older than this FriendChip
 
 The two scripts `friendchip generate-slurm` writes into the experiment directory
@@ -563,6 +568,7 @@ raised while the verdicts are read goes to stderr (as with `montage-review --jso
 | `declaration_error` | why the declaration cannot be read, or `null` |
 | `declaration_stale` | `{stage, ran_under}`: reports success but ran under another declaration (`ran_under` is the `{position: reason}` it used) |
 | `coupled_gate_stale` | stages that report success but ran before the coupled replicate gate, where the gate is armed for this experiment (re-run them) |
+| `details_lost` | stages whose report holds only a verification, not their run's details, so the exclusions and gates they applied cannot be read (re-run them) |
 | `reporter_exclusions` | `{position, reason}` for each `acquisition.reporter_excluded_positions` entry, when the experiment has reporters |
 | `reporter_exclusion_stale` | `{stage, ran_under}`: a reporter stage that reports success but ran under another reporter-only set |
 | `montage_review` | `{state, n_strips, reviewer, reviewed_at, counts, changed, record, sheet}` once `data_quality` has succeeded, else `null`; `state` is `not_reviewed`, `stale`, `reviewed`, `checked` (drawn before the record existed) or `no_montage` |

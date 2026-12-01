@@ -633,6 +633,7 @@ def _status_json(path: Path, verdicts: dict[str, Any]) -> dict[str, Any]:
         # Reports success but ran BEFORE the coupled replicate gate, which is
         # armed for this experiment: re-run the stage.
         "coupled_gate_stale": list(verdicts["declaration"]["coupled_stale"]),
+        "details_lost": list(verdicts["declaration"].get("details_lost", [])),
         # `acquisition.reporter_excluded_positions`: a position's
         # reporter readout left out of every reporter statistic, its growth kept;
         # and the reporter-mode stages that ran under another such set.
@@ -1136,6 +1137,14 @@ def _status_report(args: argparse.Namespace) -> int:
             "below growth_analysis.min_cells_per_frame leaves every level "
             "statistic for BOTH), and these stages ran before it "
             "existed — re-run them: " + ", ".join(declaration["coupled_stale"])
+        )
+    if declaration.get("details_lost"):
+        print_warning("")
+        print_warning(
+            "! These stages' reports hold only a verification, not their run's "
+            "details (a verification failed after the run), so which exclusions "
+            "and gates they applied cannot be read — re-run them: "
+            + ", ".join(declaration["details_lost"])
         )
     if verdicts["suspect"]:
         print_warning("")
@@ -4008,20 +4017,125 @@ class _VersionAction(argparse.Action):
         parser.exit(0)
 
 
+#: One line per stage for the top-level help, in plain words.
+STAGE_SUMMARIES: dict[str, str] = {
+    "bio2tiff": "export the frames of a .lif or .nd2 recording to TIFFs",
+    "denoising": "denoise frames before segmentation (optional)",
+    "segmentation": "outline every cell (Omnipose)",
+    "tracking": "follow each cell from frame to frame",
+    "lineage": "rebuild lineages and measure every cell",
+    "proximity": "partner and own-strain density around each cell",
+    "growth_analysis": "the growth rate of every cell",
+    "data_quality": "check the tables against the masks; a montage to look at",
+    "growth_time_analysis": "growth over time",
+    "growth_radius_analysis": "growth against partner density, by distance",
+    "growth_depth_analysis": "growth against depth in the chamber",
+    "growth_significance": "statistics across the levels of your sample sheet",
+    "single_cell_analysis": "division, size and filamentation, cell by cell",
+    "interaction_model": "the length scale of the interaction between strains",
+    "lineage_selection": "selection measured on lineages",
+    "growth_movies": "movies coloured by growth rate",
+    "growth_radius_movies": "movies of the interface between strains",
+    "growth_model": "dose-response fit",
+    "optical_flow": "optical-flow fields (optional, off by default)",
+    "accessory_masks": "the masks optical flow reads (optional)",
+    "growth_of": "growth from optical flow (optional)",
+}
+
+#: The top-level help's other groups: (heading, ((command, summary), ...)). With
+#: the stage groups `_command_groups` adds, every command `build_parser` registers
+#: is listed exactly once; an alias (``segment``, ``track``) is not
+#: (``TopLevelHelpListsEveryCommandTests``).
+OTHER_COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("Set up and check an experiment", (
+        ("configure", "open the webapp to set up an experiment's config"),
+        ("status", "what each stage did, and what looks wrong"),
+        ("plan", "print the stages a run would execute"),
+        ("validate", "check a config"),
+        ("migrate", "add config keys introduced since the experiment was set up"),
+        ("montage-review", "look at data_quality's montage and record it"),
+        ("cleanup", "remove what a killed run left behind"),
+    )),
+    ("Run many stages or experiments", (
+        ("reanalyse", "rerun every analysis stage after lineage"),
+        ("batch", "one stage, or the whole pipeline, over many experiments"),
+        ("verify", "re-check a stage's outputs without rerunning it"),
+        ("generate-slurm", "scripts to run the pipeline on a SLURM cluster"),
+    )),
+    ("Across experiments", (
+        ("study", "the experiments that belong together"),
+        ("aggregate", "pool growth rates across experiments"),
+        ("growth-database", "a DuckDB database of many experiments"),
+        ("growth-significance-multi", "statistics across replicates"),
+        ("growth-model", "dose-response fit across replicates"),
+        ("explore", "install the marimo notebooks that read the results"),
+    )),
+    ("Movies, notifications and this install", (
+        ("movies", "timelapse movies of the raw channels"),
+        ("single-track-movie", "a movie of one tracked cell"),
+        ("notify", "send queued notifications"),
+        ("describe", "stages, commands and settings, as text or JSON"),
+        ("completion", "a shell completion script"),
+        ("self-update", "move this install to the latest release"),
+    )),
+)
+
+
+def _command_groups() -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+    """Every group of the top-level help, the stages placed by pipeline order."""
+    analyses = tuple(stage for _env, stage in GROWTH_ANALYSIS_STAGE_ORDER)
+    optional = ("optical_flow", "accessory_masks", "growth_of")
+    processing = tuple(
+        name for name in STAGES if name not in analyses and name not in optional
+    )
+
+    def rows(names: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+        return tuple((name, STAGE_SUMMARIES.get(name, "")) for name in names)
+
+    first, *rest = OTHER_COMMAND_GROUPS
+    return (
+        first,
+        ("Processing stages, in order", rows(processing)),
+        ("Analysis stages, in the order reanalyse runs them", rows(analyses)),
+        ("Optical flow (optional)", rows(optional)),
+        *rest,
+    )
+
+
+def _top_level_help() -> str:
+    """The grouped command list shown under ``friendchip --help``."""
+    width = max(len(name) for _h, rows in _command_groups() for name, _s in rows)
+    blocks = []
+    for heading, rows in _command_groups():
+        lines = [f"{heading}:"]
+        lines += [f"  {name:<{width}}  {summary}" for name, summary in rows]
+        blocks.append("\n".join(lines))
+    return (
+        "\n\n".join(blocks)
+        + "\n\nRun `friendchip <command> --help` for a command's options."
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="friendchip",
-        description="Unified config-first CLI for FriendChip image-analysis pipelines.",
+        usage="friendchip [-h] [--version] <command> [<args>]",
+        description=(
+            "FriendChip: from a microfluidic timelapse to single-cell growth rates."
+        ),
+        epilog=_top_level_help(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--version",
         action=_VersionAction,
         default=argparse.SUPPRESS,
-        help="Print the installed FriendChip version and the latest release "
-             "(checked at most once a day; off under FRIENDCHIP_NO_UPDATE_CHECK=1, "
-             "DO_NOT_TRACK=1 or SLURM), then exit.",
+        help="Print the installed version and the latest release, then exit.",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    # The grouped list in the epilog replaces argparse's one-line dump of every name.
+    sub = parser.add_subparsers(
+        dest="command", required=True, metavar="<command>", help=argparse.SUPPRESS
+    )
 
     p_configure = sub.add_parser("configure", help="Open the unified config webapp")
     _add_config_arg(p_configure)

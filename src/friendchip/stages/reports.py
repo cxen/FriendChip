@@ -1371,7 +1371,12 @@ def declaration_status(
     their report lacks ``details["coupled_excluded"]``, so their level
     statistics still hold a chamber whose partner is below the gate. A report is
     read, never a decision made from it ([INV-21]); a stage that skipped
-    (``details.skipped``) applied nothing and is not judged.
+    (``details.skipped``) applied nothing and is not judged. ``details_lost``
+    names the stages whose report holds nothing but a verification: a
+    verification that failed after the run, then one that passed, leaves the
+    run's details behind (`write_verification_report`), so which gates the run
+    applied cannot be read; such a stage is not judged as stale for any gate,
+    which would name a cause status cannot know.
 
     Args:
         config: The experiment config: ``growth_analysis.excluded_positions`` and
@@ -1410,11 +1415,12 @@ def declaration_status(
         error = ""
     except DeclaredExclusionError as exc:
         return {"declared": {}, "error": str(exc), "stale": [], "coupled_stale": [],
-                "reporter_declared": {}, "reporter_stale": []}
+                "reporter_declared": {}, "reporter_stale": [], "details_lost": []}
     armed = coupling_armed(gate)
     stale: list[tuple[str, dict[str, str]]] = []
     coupled_stale: list[str] = []
     reporter_stale: list[tuple[str, dict[str, str]]] = []
+    details_lost: list[str] = []
     for row in rows:
         if row["stage"] not in DECLARATION_STAGES or row["status"] != STATUS_OK:
             continue
@@ -1425,6 +1431,9 @@ def declaration_status(
             continue
         details = data.get("details") if isinstance(data, Mapping) else None
         if not isinstance(details, Mapping) or details.get("skipped"):
+            continue
+        if not set(details) - {"verification"}:
+            details_lost.append(row["stage"])
             continue
         if (
             armed
@@ -1450,7 +1459,7 @@ def declaration_status(
     return {
         "declared": declared, "error": error, "stale": stale,
         "coupled_stale": coupled_stale, "reporter_declared": reporter_declared,
-        "reporter_stale": reporter_stale,
+        "reporter_stale": reporter_stale, "details_lost": details_lost,
     }
 
 

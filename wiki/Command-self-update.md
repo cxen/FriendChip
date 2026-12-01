@@ -23,8 +23,10 @@ branch. Installed some other way, update it the way you installed it.
    release it would move to, from which version, and every Pixi command it would run.
 3. Run `friendchip self-update`. It checks out the latest release, then for each environment the
    checkout already has it runs `pixi install --locked`, then `verify-env`, then `check-lock` in
-   `bioio` (did the release move any package to an older version than the one you had). It ends
-   with the old and new versions and the release's highlights.
+   `bioio` (did the release move any package to an older version than the one you had). When the
+   installer's `friendchip` command (`~/.local/bin/friendchip`) belongs to this install, it then
+   rewrites that command with the release's own `install.sh --launcher-only`. It ends with the
+   old and new versions and the release's highlights.
 4. Read the release's *Upgrading* notes in `CHANGELOG.md` before re-running anything: they say
    which stages the release asks you to re-run, if any.
 
@@ -36,6 +38,8 @@ branch. Installed some other way, update it the way you installed it.
   it again (see *What it refuses* below).
 - **A step failed:** the code is already at the new release; the message names the step and
   prints the commands still to run. Fix what the failed step printed, then run those commands.
+- **It says the launcher was not rewritten:** the update is installed; run the command it names
+  to bring `friendchip` up to date.
 - **Only the lock check failed:** the update is installed and verified, but the release's lock
   moved a package older than you had or holds a known incompatibility. That is the release's to
   fix: report it with what the check printed.

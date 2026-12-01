@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://doi.org/10.5281/zenodo.24727731"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24727731-blue" alt="DOI"></a>
-  <a href="https://github.com/cxen/FriendChip/releases"><img src="https://img.shields.io/badge/version-1.0.3-informational" alt="version"></a>
+  <a href="https://github.com/cxen/FriendChip/releases"><img src="https://img.shields.io/badge/version-1.0.4-informational" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://www.python.org"><img src="https://img.shields.io/badge/python-3.11%2B-blue?logo=python&logoColor=white" alt="Python 3.11+"></a>
   <a href="#the-three-environments"><img src="https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey" alt="Platform: linux | macOS"></a>
@@ -18,6 +18,11 @@ it the raw recording, and it exports, stabilises, segments and tracks the cells 
 their lineages. It then measures how fast each cell grew, where in the chamber it grew, and, in a
 co-culture, how much its neighbours had to do with it. It builds on the Image Analysis Applet by
 Abhishek Vaidyanathan (see [Acknowledgements](#acknowledgements)).
+
+<p align="center">
+  <img src="wiki/images/growth-movie.gif" alt="The demo co-culture over two hours: every cell outlined, the two strains in blue and orange, each cell brighter the faster it grows" width="640">
+  <br><sub>The demo co-culture over two hours: the two strains in blue and orange, each cell brighter the faster it grows.</sub>
+</p>
 
 It is built for microbiologists who grow bacteria in family machine chips, with one strain or
 two, and who want the same analysis on every experiment without writing it again. The analyses
@@ -264,7 +269,7 @@ separate `omnipose` environment and is not shipped with FriendChip.
 If FriendChip contributed to published work, please cite it. GitHub's **"Cite this repository"**
 button reads [`CITATION.cff`](CITATION.cff).
 
-> Xenophontos, C. (2026) *FriendChip* (version 1.0.3) [Computer program]. Zenodo. https://doi.org/10.5281/zenodo.24727731
+> Xenophontos, C. (2026) *FriendChip* (version 1.0.4) [Computer program]. Zenodo. https://doi.org/10.5281/zenodo.24727731
 
 Update the version to match the release you used. The DOI above resolves to the latest
 version; each release also has its own on [Zenodo](https://doi.org/10.5281/zenodo.24727731).
