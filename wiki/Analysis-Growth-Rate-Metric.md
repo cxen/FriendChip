@@ -7,6 +7,87 @@ interaction — is built on the per-cell growth rate. Understanding how it's def
 difference between the *positive-only* and *signed* trajectories, is the key to reading any FriendChip
 result correctly.
 
+## What you do with it
+
+Every growth analysis rests on two per-cell rates that `growth_analysis` writes into each scope's
+`growth_data.csv` ([[Analysis Growth Analysis]]); this page says how they are made and which to
+read.
+
+- Read **`growth_rate_all_windows`** (the signed rate) first: it is the headline, for any net
+  effect of a treatment (dose–response, IC50/MIC, "did the drug work").
+- Read **`growth_rate`** (positive windows only) for how fast the growing cells grow, knowing that
+  it leaves out stalled cells and reads high for a slow channel (*Which one should I use?* below).
+- Check the **biomass-weighted** twin of each rate, and on the whole chamber the **cell-number**
+  rate, before trusting a difference: they say whether cell size is steering the reported rate.
+
+## Reading the figures
+
+`growth_analysis` draws them into each scope's `plots/[<split>/]` folder.
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `growth_rates_bw_all_windows_<scope>[_<split>].png`, `growth_rates_bw_positive_only_<scope>[_<split>].png` | A box-and-whisker figure of each rate; its name, title and y-label say which | Read the signed figure first: flat positive-only boxes are not the whole story while the signed rate carries the effect |
+| `growth_rate_biomass_weighted_agreement_<scope>[_<split>].png` | The biomass-weighted rate against the reported one, one point per position × channel, with the identity line and a band of `BIOMASS_WEIGHTED_GAP_PER_HOUR` either side; the gap below | A point outside the band is named: cell size or filamentation is steering that position's rate. A hollow point is a channel below `min_cells_per_frame`, not a replicate |
+| `growth_rate_cell_number_agreement_whole_chamber[_<split>].png` (whole chamber only) | The whole-channel biomass rate (x) against the cell-number rate (y), one point per position × channel; below, the gap with each channel's median as a line | Read the median, not a single point: over a short split one position's slope is noisy, and no per-point error is drawn |
+
+## How to interpret
+
+1. **Know which rate you are reading.** Every figure and file names its metric. Start from
+   `growth_rate_all_windows`: it averages every window, so it is the net rate of the cells that
+   were there, stalled and shrinking ones included. `growth_rate` averages the non-negative windows
+   only: it says how fast cells grow while they grow, and it reads high wherever noise or arrest
+   produces negative windows. A large gap between the two means a large share of the windows is
+   negative; the dormant fraction ([[Analysis Growth Significance]]) puts a number on it
+   (*Which one should I use?*).
+2. **`NaN` is no measurement, `0.0` is no positive growth.** A `NaN` rate means the position ×
+   channel × split had no window at all, and the statistics leave it out. A `growth_rate` of `0.0`
+   with cells present means every window was negative; read `growth_rate_all_windows` for how
+   negative (*Empty vs arrested*).
+3. **Check the biomass-weighted twin before trusting a difference.** Where
+   `growth_rate_biomass_weighted_all_windows` lies within `BIOMASS_WEIGHTED_GAP_PER_HOUR` of
+   `growth_rate_all_windows`, cell size is not steering the reported rate. A position outside that
+   band (named on the agreement figure, and by `data_quality` as an advisory) holds cells of very
+   different sizes, often filaments, and its reported rate counts each of them once whatever its
+   biomass (*The biomass-weighted check*).
+4. **Read the cell-number rate against the whole-channel biomass rate.** On the identity line the
+   mean cell size held steady; above it the cells divided faster than they grew and got smaller;
+   below it they grew without dividing. The gap is `−mean_cell_area_log_slope`. Read each channel's
+   median gap, not a single position, and never compare the number rate with an interface scope's
+   rate (*The cell-number growth rate*).
+5. **Read the jump-gate sidecar before comparing runs.** Its `policy` must be the same across
+   everything you compare. `steps_over_gate` says how much the gate cut, and `gate_to_noise` how
+   close the gate sits to the area noise: where it is low, a fast channel's rate reads low
+   (*How much it costs depends on the noise*). A high cut with a low `gate_to_noise` is noise
+   meeting the gate, not by itself evidence of bad masks.
+6. **Check which clock timed the fit.** The sidecar's `frame_times.source` is `acquisition` when
+   the recorded frame times were used and `constant` (with its `reason`) otherwise. A split the
+   irregular-interval guard names had a catch-up or delayed cycle in it; the fit already uses the
+   real times there, but a split that starts on one may be better started later
+   (*Time between frames*).
+7. **A position mean is a cell-hour mean.** Each window counts once, so a cell seen for longer
+   weighs more. The per-track summaries (`per_track_*`) give the per-cell view for comparison
+   ([[Analysis Growth Analysis]] → *How to interpret* 5).
+8. **The unit is h⁻¹ in natural log.** Divide by ln 2 (≈ 0.693) for doublings per hour before
+   comparing with a tool that reports log₂ rates.
+
+## Next step
+
+Read the rates where they are made and tested, starting from [[Analysis Growth Analysis]]:
+
+- **[[Guide Growth Elongation and Division]]**: a task-first guide for stressed or filamenting
+  cells, using the biomass-weighted check and the cell-number rate to tell growth, elongation and
+  division apart.
+- **[[Analysis Growth Analysis]]** — produces these columns in `growth_data.csv`.
+- **[[Analysis Growth Significance]]** / **[[Analysis Two-Way ANOVA]]** — test differences in these
+  means across dose/strain.
+- **[[Analysis Growth Model]]** — fits the dose–response of these means (and is where the IC50 /
+  positive-only "no IC50" issue is most visible).
+- **[[Analysis Growth Significance]]** — the **dormant fraction** (the share of sliding-window
+  observations with |growth| below `dormant_threshold`, whole chamber only) is a direct readout of
+  the stalled windows the positive-only metric hides.
+- **[[Analysis Single-Cell Physiology]]** — `fraction_with_lag`, the share of validated births
+  seen dormant (a measured lag before the first growing window, or never growing again).
+
 ## Background
 
 ### What question it answers
@@ -100,16 +181,8 @@ Cell-number rate (whole channel, one split)
   rate estimates d ln B/dt, and σ̂ estimates d ln ā/dt. No division is counted.
 - The gate's default equals the historic per-frame constant 0.2·ln 2 ≈ 0.139 at 5-minute frames
   (*The jump gate* below).
-- The fixed numbers in these formulas are module constants, checked against the code:
-
-| Constant | Value |
-|---|---|
-| `friendchip.runners.growth_analysis.MIN_IMAGE_NUMBER_FLOOR` | 2 (frames) |
-| `friendchip.runners.growth_analysis.WINDOW_RATE_DECIMALS` | 2 (decimals: 0.01 h⁻¹) |
-| `friendchip.runners.growth_analysis.R_SQUARED_DECIMALS` | 4 (decimals) |
-| `friendchip.runners._helpers.scope.CELL_NUMBER_MIN_FRAMES` | 3 (frames) |
-| `friendchip.runners._helpers.scope.BIOMASS_WEIGHTED_GAP_PER_HOUR` | 0.01 h⁻¹ |
-| `friendchip.io.frame_times.IRREGULAR_INTERVAL_FRACTION` | 0.25 (a quarter of the nominal interval) |
+- The fixed numbers in these formulas are module constants (*Constants*, under
+  Reference).
 
 > **Units matter.** FriendChip uses **ln(area)**, so λ is in h⁻¹ (e-foldings per hour). If you ever
 > see "doublings per hour" (log₂), that's a different base: λ = doublings per hour × ln 2
@@ -132,7 +205,9 @@ Cell-number rate (whole channel, one split)
   transient and a steady state together ([[Analysis Growth Over Time]] → *Reading a split that
   follows a medium switch*).
 
-## The fit and its settings
+## Reference
+
+### The fit and its settings
 
 Each window is one sample: a position's reported rate is the **mean over its windows** (see *The
 two trajectories* below), not a per-track summary. Summaries built from each track's median slope
@@ -165,11 +240,12 @@ columns are absent from a table where no window was fitted.
 | `r_squared`, `rmse` | the same window's ln(area) fit: its R² (rounded to `R_SQUARED_DECIMALS` decimals) and its residual standard error (blank for a 2-frame window) |
 | `growth_rate_perHour` | the median of the track's unrounded window rates, rounded like the window rates, on every row of a track whose median is ≥ 0; blank on the other tracks |
 | `growth_rate_perHour_neg` | the same median for a track whose median is negative; the column exists only when such a track does |
+| `shared_disturbance_frames` | the shared disturbances the window on this row holds; blank for none, `not assessed` when nobody could look ([[Analysis Growth Analysis]] → *Windows that hold a shared disturbance*). It changes no rate |
 | `source_trackID`, `segment_index` | where a jump-gate segment came from (see *`source_trackID` and `segment_index`* below) |
 
 After a jump-gate split, each kept segment has its own `trackID` and is a track for these columns.
 
-## Which frames are analysed
+### Which frames are analysed
 
 No stage has a frame range of its own. The frames analysed are the frames `bio2tiff` exported
 (the Mark-and-Find group's frame range, else the experiment's top-level `frame_range`), and
@@ -179,7 +255,7 @@ comparing against another tool or an older run — if the two cover different fr
 differ for reasons that have nothing to do with the method. Match on the **absolute** TIFF frame
 number (see [[Analysis Stage Commands]]), not on each side's local 0-based index.
 
-## Time between frames: recorded, not assumed
+### Time between frames: recorded, not assumed
 
 The slope is per **hour**, so every window needs the time between its frames. FriendChip takes it
 from the acquisition itself: `bio2tiff` writes `Tiff/_frame_times.json` — when each frame of each
@@ -227,7 +303,7 @@ growth rates move by at most one 0.01 h⁻¹ rounding step.
   times, but such a window is worth a look (a catch-up right at a split start is usually a reason
   to start the split later).
 
-## The jump gate
+### The jump gate
 
 A single frame-to-frame area change larger than `growth_analysis.max_step_growth_rate_per_hour`
 (default **1.664 h⁻¹**, a 25-minute doubling) is treated as an artefact rather than biology.
@@ -251,7 +327,7 @@ the gap unless its rate over the gap is itself over the ceiling. Two rows with t
 have no elapsed time and are always cut, counted as `steps_nonincreasing_frame` in the
 `*_jump_gate.json` sidecar.
 
-### Which figure shows which metric
+#### Which figure shows which metric
 
 Both rates get their own box-and-whisker figure, and each says so in its name, title and y-label:
 `growth_rates_bw_positive_only_<scope>[_<split>].png` and `growth_rates_bw_all_windows_<scope>[_<split>].png`
@@ -263,7 +339,7 @@ run deletes every `growth_rates_*.png` in each scope's `plots/` before drawing, 
 replaces it there with the two tokened figures. A copy from before scopes, directly under
 `Growth_rates_analysis/plots/`, is left in place.
 
-### What happens when it fires
+#### What happens when it fires
 
 | `truncate_at_jump` | Behaviour |
 |---|---|
@@ -299,7 +375,7 @@ gate value, and what the gate cost (`tracks_eligible` / `tracks_with_jump` /
 `tracks_discarded_whole`). Check it when you are unsure which policy an existing output came from;
 output from an older FriendChip version with no sidecar was written under the truncate policy.
 
-### How much it costs depends on the noise, not only on the threshold
+#### How much it costs depends on the noise, not only on the threshold
 
 The gate is a statement about **biology**: at its default it is faster than any cell in these
 chambers grows. It says
@@ -349,13 +425,15 @@ Two practical consequences:
   fast channel's rate as low where its sidecar's `gate_to_noise` is under 2 — in the measured
   experiments a fast `baseline` split, not the slower `starvedDrug` one (~3.8).
 
-### `source_trackID` and `segment_index`
+#### `source_trackID` and `segment_index`
 
 Splitting renumbers `trackID` per segment, so the per-cell tables carry two provenance columns:
 
 - **`source_trackID`** — the original lineage track id. `trackID_mother` / `trackID_d1` /
   `trackID_d2` name *pre-split* tracks, so **anything walking the genealogy must key on this**;
-  it resolves 100% of links, against 90–98% for the renumbered `trackID`.
+  it resolves 100% of links, against 90–98% for the renumbered `trackID`. On a whole-movie tree
+  both ids repeat in every split's table: group by the split as well when joining two splits'
+  tables ([[Pipeline Stage Commands]] → `lineage`).
 - **`segment_index`** — `0` is the segment before the first jump, `-1` a segment too short to
   keep. A later segment may describe a **merged mask**: its growth rate is still right, but it is
   not one cell.
@@ -367,7 +445,7 @@ deliberate exception: it builds the whole lineage forest, so it reads **every** 
 mother would turn her subtree into founders) and blanks the phenotype (growth rate, intensity) on
 the rows after the first jump instead.
 
-## The two trajectories: positive-only vs signed
+### The two trajectories: positive-only vs signed
 
 For each cell at each window, the slope can be **positive** (growing) or **negative** (shrinking —
 the cell's measured area is decreasing, e.g. under drug stress, lysis, or photodamage). FriendChip
@@ -396,7 +474,7 @@ its growth windows **negative**:
 exactly the cells the drug is affecting. The signed metric is the honest measure of population-level
 effect.
 
-### Empty vs arrested — `NaN` and `0.0` mean different things
+#### Empty vs arrested — `NaN` and `0.0` mean different things
 
 Two cases look similar in the output and are deliberately distinguished:
 
@@ -410,7 +488,7 @@ a warning, so an empty position is excluded from group means and dose–response
 being counted as a genuine zero — which would exaggerate the apparent dose response. If a whole
 position comes out NaN, the stage names it in its summary as having produced no data.
 
-## Which one should I use?
+### Which one should I use?
 
 **The signed `growth_rate_all_windows` is the headline.** Both are
 still carried: the statistics default to both and run the signed metric first (the
@@ -434,7 +512,7 @@ noise pushes below zero keeps the upper tail, and it bites hardest where the tru
 
 When a result surprises you, the first thing to check is **which trajectory you're looking at**.
 
-## The biomass-weighted check
+### The biomass-weighted check
 
 Both trajectories count **every cell-frame once**. A filament that holds the biomass of three
 cells therefore counts as one cell, however much it grows. Beside each trajectory `growth_analysis`
@@ -478,7 +556,7 @@ The weighting is spelled out in full everywhere. Two shorter spellings are alrea
 `weighted_per_track_*` is the mean of the per-track medians weighted by each track's window count,
 and `bw` is the box-and-whisker figure.
 
-## The cell-number growth rate
+### The cell-number growth rate
 
 Every rate above measures how fast cells **grow in size**. How fast their **number** grows is a
 different quantity, and the two agree only while the mean cell size holds steady. Counting
@@ -547,58 +625,15 @@ Where it appears:
   `growth-significance-multi` tests it only when asked (`--metric
   growth_rate_cell_number_all_windows`, whole chamber only); `both` never includes it.
 
-## How to interpret
+### Constants
 
-1. **Know which rate you are reading.** Every figure and file names its metric. Start from
-   `growth_rate_all_windows`: it averages every window, so it is the net rate of the cells that
-   were there, stalled and shrinking ones included. `growth_rate` averages the non-negative windows
-   only: it says how fast cells grow while they grow, and it reads high wherever noise or arrest
-   produces negative windows. A large gap between the two means a large share of the windows is
-   negative; the dormant fraction ([[Analysis Growth Significance]]) puts a number on it
-   (*Which one should I use?*).
-2. **`NaN` is no measurement, `0.0` is no positive growth.** A `NaN` rate means the position ×
-   channel × split had no window at all, and the statistics leave it out. A `growth_rate` of `0.0`
-   with cells present means every window was negative; read `growth_rate_all_windows` for how
-   negative (*Empty vs arrested*).
-3. **Check the biomass-weighted twin before trusting a difference.** Where
-   `growth_rate_biomass_weighted_all_windows` lies within `BIOMASS_WEIGHTED_GAP_PER_HOUR` of
-   `growth_rate_all_windows`, cell size is not steering the reported rate. A position outside that
-   band (named on the agreement figure, and by `data_quality` as an advisory) holds cells of very
-   different sizes, often filaments, and its reported rate counts each of them once whatever its
-   biomass (*The biomass-weighted check*).
-4. **Read the cell-number rate against the whole-channel biomass rate.** On the identity line the
-   mean cell size held steady; above it the cells divided faster than they grew and got smaller;
-   below it they grew without dividing. The gap is `−mean_cell_area_log_slope`. Read each channel's
-   median gap, not a single position, and never compare the number rate with an interface scope's
-   rate (*The cell-number growth rate*).
-5. **Read the jump-gate sidecar before comparing runs.** Its `policy` must be the same across
-   everything you compare. `steps_over_gate` says how much the gate cut, and `gate_to_noise` how
-   close the gate sits to the area noise: where it is low, a fast channel's rate reads low
-   (*How much it costs depends on the noise*). A high cut with a low `gate_to_noise` is noise
-   meeting the gate, not by itself evidence of bad masks.
-6. **Check which clock timed the fit.** The sidecar's `frame_times.source` is `acquisition` when
-   the recorded frame times were used and `constant` (with its `reason`) otherwise. A split the
-   irregular-interval guard names had a catch-up or delayed cycle in it; the fit already uses the
-   real times there, but a split that starts on one may be better started later
-   (*Time between frames*).
-7. **A position mean is a cell-hour mean.** Each window counts once, so a cell seen for longer
-   weighs more. The per-track summaries (`per_track_*`) give the per-cell view for comparison
-   ([[Analysis Growth Analysis]] → *How to interpret* 5).
-8. **The unit is h⁻¹ in natural log.** Divide by ln 2 (≈ 0.693) for doublings per hour before
-   comparing with a tool that reports log₂ rates.
+The fixed numbers in these formulas are module constants, checked against the code:
 
-## How it relates to other analyses
-
-- **[[Guide Growth Elongation and Division]]**: a task-first guide for stressed or filamenting
-  cells, using the biomass-weighted check and the cell-number rate to tell growth, elongation and
-  division apart.
-- **[[Analysis Growth Analysis]]** — produces these columns in `growth_data.csv`.
-- **[[Analysis Growth Significance]]** / **[[Analysis Two-Way ANOVA]]** — test differences in these
-  means across dose/strain.
-- **[[Analysis Growth Model]]** — fits the dose–response of these means (and is where the IC50 /
-  positive-only "no IC50" issue is most visible).
-- **[[Analysis Growth Significance]]** — the **dormant fraction** (the share of sliding-window
-  observations with |growth| below `dormant_threshold`, whole chamber only) is a direct readout of
-  the stalled windows the positive-only metric hides.
-- **[[Analysis Single-Cell Physiology]]** — `fraction_with_lag`, the share of validated births
-  seen dormant (a measured lag before the first growing window, or never growing again).
+| Constant | Value |
+|---|---|
+| `friendchip.runners.growth_analysis.MIN_IMAGE_NUMBER_FLOOR` | 2 (frames) |
+| `friendchip.runners.growth_analysis.WINDOW_RATE_DECIMALS` | 2 (decimals: 0.01 h⁻¹) |
+| `friendchip.runners.growth_analysis.R_SQUARED_DECIMALS` | 4 (decimals) |
+| `friendchip.runners._helpers.scope.CELL_NUMBER_MIN_FRAMES` | 3 (frames) |
+| `friendchip.runners._helpers.scope.BIOMASS_WEIGHTED_GAP_PER_HOUR` | 0.01 h⁻¹ |
+| `friendchip.io.frame_times.IRREGULAR_INTERVAL_FRACTION` | 0.25 (a quarter of the nominal interval) |

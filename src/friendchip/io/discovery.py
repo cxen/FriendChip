@@ -6,7 +6,22 @@ from typing import Any
 
 from friendchip.io.tempnames import is_temp_name
 
-MICROSCOPY_EXTENSIONS = (".lif", ".nd2")
+#: What `friendchip import-tiffs` writes: a JSON list of which TIFF is which position,
+#: channel and frame, read as a raw recording (`io.tiff_set.open_raw_image`).
+TIFF_SET_SUFFIX = ".tiffset"
+MICROSCOPY_EXTENSIONS = (".lif", ".nd2", TIFF_SET_SUFFIX)
+
+
+def no_raw_files_message(image_dir: object) -> str:
+    """What every reader of the raw files says when there is none.
+
+    Args:
+        image_dir: The folder that was searched.
+    """
+    return (
+        f"No .lif or .nd2 files found in {image_dir}. If TIFFs are all you have, bring "
+        "them in with friendchip import-tiffs"
+    )
 
 
 def is_real_data_file(path: Path) -> bool:
@@ -54,7 +69,7 @@ def iter_microscopy_files(image_dir: str | Path) -> Iterator[Path]:
 
     Args:
         image_dir: The directory holding the raw acquisition (``~`` expanded). Only
-            its top level is searched, for ``.lif`` / ``.nd2`` all lower or all
+            its top level is searched, for ``.lif`` / ``.nd2`` / ``.tiffset`` all lower or all
             upper case (``.LIF``; a mixed ``.Lif`` is not found);
             sidecars and temps are skipped (`is_real_data_file`).
     """

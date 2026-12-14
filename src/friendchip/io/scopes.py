@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -324,6 +324,11 @@ INTERFACE_PROTOTROPH_KEY = "interface_prototroph"
 #: takes ``interface_prototroph``.
 INTERFACE_PROTOTROPH_BY_POSITION_KEY = "interface_prototroph_by_position"
 
+#: ``growth_scopes.json`` key: the position numbers ``--positions`` narrowed the
+#: run to; absent after a run over every position the config selects. The scope
+#: tables then hold those positions alone.
+POSITIONS_NARROWED_TO_KEY = "positions_narrowed_to"
+
 #: What :func:`unselected_channel` answers for a position the default interface
 #: scope does not cover: the caller writes no rows for it there.
 NOT_IN_SCOPE = "<position not in scope>"
@@ -444,13 +449,60 @@ def resolve_unselected(
     return value
 
 
-def unselected_channel_record(analysis_dir: Path, scope: str) -> str | dict | None:
+def positions_not_recorded(
+    analysis_dir: Path, positions: Iterable[int]
+) -> list[int]:
+    """The positions ``growth_scopes.json`` does not know, sorted.
+
+    Such a position is left out of every ``interface_<R>um`` scope, like one
+    recorded without a prototroph/auxotroph pair, but for another reason:
+    ``growth_analysis`` never looked at it (it was selected since, or that run was
+    narrowed by a version that recorded only the positions it ran). Empty when no
+    ``interface_<R>um`` scope was written, and for a record without the
+    per-position map, whose one channel stands for every position.
+
+    Args:
+        analysis_dir: The ``Growth_rates_analysis/`` directory holding
+            ``growth_scopes.json``; a missing or unreadable record reads as empty.
+        positions: The position numbers the caller reads.
+    """
+    by_position = _scope_record(analysis_dir).get(INTERFACE_PROTOTROPH_BY_POSITION_KEY)
+    if not isinstance(by_position, dict):
+        return []
+    families = {p.family for s in scopes_available(analysis_dir) if (p := parse_scope(s))}
+    if FAMILY_INTERFACE not in families:
+        return []
+    return sorted({int(p) for p in positions if str(int(p)) not in by_position})
+
+
+def scopes_a_narrowed_run_left_out(analysis_dir: Path) -> tuple[list[int], list[str]]:
+    """``(positions, scopes)`` of a last ``growth_analysis`` run ``--positions``
+    narrowed: what it ran over, and the scopes the experiment has that it wrote no
+    rows for. Both empty after a run over every selected position.
+
+    Args:
+        analysis_dir: The ``Growth_rates_analysis/`` directory holding
+            ``growth_scopes.json``; a missing or unreadable record reads as empty.
+    """
+    record = _scope_record(analysis_dir)
+    positions = record.get(POSITIONS_NARROWED_TO_KEY) or []
+    if not positions:
+        return [], []
+    written = set(scopes_available(analysis_dir))
+    wanted = [str(s) for s in record.get("scopes_wanted") or [] if is_scope(str(s))]
+    return [int(p) for p in positions], [s for s in wanted if s not in written]
+
+
+def unselected_channel_record(
+    analysis_dir: Path, scope: str, positions: Iterable[int] = ()
+) -> str | dict | None:
     """What a resume record states about ``scope``'s unselected channel: the
     shared channel as a string, the form an older record holds, so an unchanged
     experiment's records stay current, when EVERY position keeps it, else the
     per-position map. A position without a pair makes it a map too: it changes
     which rows the scope holds, so a record that kept the string would certify
-    tables that still carry that position.
+    tables that still carry that position. So does one of ``positions`` the record
+    does not know: the scope's tables lack it until the record names it.
 
     Args:
         analysis_dir: The ``Growth_rates_analysis/`` directory holding
@@ -459,6 +511,7 @@ def unselected_channel_record(analysis_dir: Path, scope: str) -> str | dict | No
             shared channel) raises ``ValueError``.
         scope: The scope asked about; any family other than ``interface_<R>um``
             gives ``None``.
+        positions: The position numbers the caller's tables are built from.
     """
     parsed = parse_scope(scope)
     if parsed is None or parsed.family != FAMILY_INTERFACE:
@@ -466,7 +519,8 @@ def unselected_channel_record(analysis_dir: Path, scope: str) -> str | dict | No
     by_position = _scope_record(analysis_dir).get(INTERFACE_PROTOTROPH_BY_POSITION_KEY)
     if isinstance(by_position, dict) and by_position:
         values = set(by_position.values())
-        if len(values) == 1 and None not in values:
+        unknown = any(str(int(p)) not in by_position for p in positions)
+        if len(values) == 1 and None not in values and not unknown:
             return str(next(iter(values)))
         return dict(sorted(by_position.items()))
     return unselected_channel(analysis_dir, scope)

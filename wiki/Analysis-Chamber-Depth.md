@@ -8,6 +8,95 @@ Correlates each cell's per-window growth rate against its **chamber depth** — 
 chamber opening along the trap. A spatial
 dose–response analysis alongside [[Analysis Radius Correlation]], computed entirely in **microns**.
 
+## What you do with it
+
+Ask *does a cell's growth change with how far it sits from the chamber's one opening, and how does
+that change through the timelapse?* The stage needs the crop and stabilisation rectangles (they say
+which edge is open) and `growth_analysis`'s table. Run it:
+
+```bash
+pixi run -e bioio friendchip growth_depth_analysis --config <exp>/friendchip_config.json
+```
+
+Then open, under `Growth_rates_analysis/whole_chamber/depth_analysis/`, each split's growth-vs-depth
+profile (`[<split>/]depth_profile_<channel>_whole_chamber[_<split>].png`), and at the folder's root
+the depth × time growth map of each channel, which follows the whole movie across every medium
+switch.
+
+## Reading the figures
+
+Every file name ends `_<scope>[_<split>]` (*The outputs* below). Depth is in µm from the opening,
+assuming the chamber depth you set (`chamber.chamber_depth_microns`), and the figures say so on the
+depth axis.
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `depth_profile_<channel>` | Mean growth against depth, one line per level, per split | The shape a single correlation hides; the band is t₀.₉₇₅·SD/√k over the k positions in the bin (*The mathematics* below). A sparse, coupled or declared-excluded chamber is not drawn in its level |
+| `depth_pearson_correlation_vs_{axis}`, `depth_spearman_correlation_vs_{axis}` | Each channel's depth↔growth correlation against the grouping level, mean ± 95% CI across positions | The sign of r says which way growth changes from the opening to the closed end, not why. Drawn only on a numeric grouping axis |
+| `depth_time_map_<channel>_<value>` | Depth (opening at the top) against time over the whole movie, one panel per group (a grid of positions when not grouped), colour the median value per frame and depth bin | Read edges that hold across many frames, not single bins. Grey is "no data", never a low value. A white line marks each medium switch; the bar above a panel shows `data_quality`'s steady, settling and drifting intervals |
+| `depth_time_edges_<channel>` | Where the maps change: the growth edge (black), each position's edge (thin grey), each reporter's peak depth, and each split's steady-state depth (a wide translucent bar) | A triangle at the bottom is a frame whose growth never halves within the measured depth |
+| `depth_exit_speed_<channel>` | How fast the cells at each depth move toward the exit, per split: each group's median bold, its positions thin | Positive is toward the exit; read a profile over several bins and positions, not one bin |
+
+With `acquisition.fluorescence_is_expression` on, the maps also draw each reporter against each
+background, and its promoter activity (*Promoter activity* below). The webapp and the `explore`
+notebooks do not draw the maps or their edges: open them from disk.
+
+## How to interpret
+
+1. **Depth is a position, not a cause.** It is the distance from the chamber's one exit, and a
+   growth-depth correlation says how growth changes along it, not why. Like every
+   single-experiment statistic here it is descriptive when the grouping is assigned by position block.
+2. **Read the depth × time maps for edges, not single bins.** A bin is one frame of one depth band,
+   so single bins are noisy (the per-window rate, the same one the profiles use); what carries
+   information is a boundary that holds across many frames: a zone that stops growing, an edge that
+   moves deeper as the chamber fills, a band that forms after a switch. Grey is "no data" (too few
+   cells, or untracked frames), never a low value.
+3. **Compare groups on one figure.** Every panel of a figure shares one colour scale, so the same
+   colour means the same value across groups and across splits; figures of different values (growth,
+   each reporter) have their own scales.
+4. **A reporter map shows protein the cells hold, not what they make now.** A growing cell dilutes
+   its protein, so there the brightness follows recent expression; where cells stopped growing it
+   records the past. Check the growth map at the same depth before reading a bright band as current
+   activity. The backgrounds are separate figures; none is established as right, and no
+   bleed-through correction is applied. A depth gradient on the gap and outside maps that the local
+   map lacks is the field, not the cells. The local map is not free of the field either: where the
+   field is steep, near the opening, it still reads the bright end low and the dim end high by part
+   of the gradient, so read a trend along depth on it against a no-cell control before calling it
+   the cells'.
+5. **An edge is a summary of the map, read it against the map.** `growth_edge_um` is where growth
+   falls to half of what the shallowest cells do, so it moves when the mouth's rate moves too. A
+   blank depth with `censored_beyond_chamber` means "deeper than measured", not "no edge":
+   `deepest_bin_um` beside it bounds it. Compare levels on their steady-state depths
+   (`depth_time_edges_steady_state.csv`), within one split only.
+6. **Promoter activity is what is made, and it is noisy and late.** Read it beside the reporter
+   map: a bright band with activity near zero is protein made earlier and held; activity high where
+   the reporter map is still dim is expression starting. It is a derivative, so it is noisy; it lags
+   the promoter by the protein's maturation time, more for the red protein than the green, so never
+   order the two reporters' onsets by less than that gap.
+7. **A reporter peak is where the protein is held, not where it is made.** A peak at or beyond the
+   growth edge, where cells have slowed or stopped, can be protein left from earlier expression;
+   check the growth edge on the same figure. `at_deepest_bin` is a peak the chamber may hide.
+8. **The bars are data_quality's, and they are pointers.** Settling, transition and drift are
+   judged on the depth profile against fixed thresholds that point, not certify
+   ([[Analysis Data Quality]], *Medium switches and steady state*, says where they
+   come from). A slow change can
+   stay within tolerance and read steady; confirm on the map itself.
+9. **Read the speed as how far a cell has come, not as growth.** A reporter seen at one depth was
+   made deeper, by about the depth travelled over the time taken; the speed at a depth is what
+   turns one into the other. It is the depth component of the centroid's motion, so a cell that
+   only elongates moves its centroid too, and it is a derivative of a position, so read a profile
+   that holds over several bins and positions, not one bin. A negative bin is cells moving deeper.
+   A split's speed is the median over all its frames, settling after a medium switch included: read
+   it beside the depth × time growth map before comparing splits, and compare levels within one
+   split.
+
+## Next step
+
+For how depth, partner density and own density act together, read `partner_effect` on
+[[Analysis Growth Analysis]]; for whether the anchor is right, check the rectangles with
+[[Guide Draw Crop and Stabilisation Rectangles]]; for the steady-state intervals behind the bars,
+[[Analysis Data Quality]].
+
 ## Background
 
 ### What question it answers
@@ -91,7 +180,9 @@ the orientation and the anchor are under *How depth is derived*; what the anchor
 - **The profile's uncertainty within a chamber.** `sem_growth_rate` treats overlapping windows as
   independent, so it is narrower than the real uncertainty.
 
-## How depth is derived
+## Reference
+
+### How depth is derived
 
 Depth is measured per position from the **crop** and **stabilisation** rectangles you set on the
 Crop/Stab tab (they are guaranteed not to overlap). The chamber opening is the edge **away from**
@@ -109,7 +200,7 @@ gives its first value). A position whose orientation can't be resolved
 is skipped with a warning; if **no** position can be oriented the stage stops with a message pointing
 you at the Crop/Stab config.
 
-### Anchoring to the closed end
+#### Anchoring to the closed end
 
 The crop excludes the chamber **entrance** (the mouth, at depth 0), so the within-crop depth is then
 **anchored to the closed end**: each position's depth is shifted up by
@@ -120,13 +211,13 @@ shift is a per-position **constant**, the depth↔growth correlation is unchange
 depths become **comparable across positions** — every position is on one closed-end reference (the
 applied `depth_offset_um` is recorded in both CSVs).
 
-### One depth, everywhere
+#### One depth, everywhere
 
 **Zero is the true chamber opening in every analysis that reports a depth**: this stage, the
 `depth_um` term of `partner_effect` (see [[Analysis Growth Analysis]]) and `single_cell_analysis`'s
 track depths. `single_cell_analysis` writes no per-track depth: its depths reach you as averages, the
 `mean_depth_um_<group>` and `depth_um_bias` columns of its cycle-completion, heritability-decay and
-growth-autocorrelation summaries ([[Analysis Single Cell Physiology]]). They share one helper, so they
+growth-autocorrelation summaries ([[Analysis Single-Cell Physiology]]). They share one helper, so they
 agree to the last bit.
 `single_cell_analysis`'s *exited* test is the one exception, on purpose: a track counts as exited
 when it vanishes within 3 µm of the **imaged** edge, because that is where it leaves the picture.
@@ -139,7 +230,17 @@ edge of the bright entrance band. Whether that is the phase halo or a chamber ne
 settled, so read depths near the mouth with a ~2 µm tolerance. A crop that stops short of the
 end wall is placed too deep by the gap.
 
-## The outputs
+### Important caveat — the anchoring assumes the crop reaches the closed end
+
+Depth 0 is the chamber **opening**; the reported depth is an estimate of true distance from the mouth,
+obtained by assuming each position's crop **reaches the chamber's closed end** (depth =
+`chamber_depth_microns`). That assumption is what lets depths be compared across positions. If a
+position's crop stops short of the closed end, its depths are anchored too deep by the shortfall — so
+set `chamber_depth_microns` to the real chamber depth and keep the crop consistent across positions.
+The imaged region is the crop you drew, `Y µm` tall with `Y < chamber_depth_microns` (the crop
+height, never assumed square); its width plays no part in any depth.
+
+### The outputs
 
 Every file name ends `_<scope>[_<split>]`: the scope token first (`_whole_chamber` included), then
 the split token on a split experiment. So the whole chamber's table is
@@ -198,7 +299,7 @@ The maps and their edges are seen only as these files, opened from disk: the web
 `explore` notebooks do not draw them, and `friendchip status` has no line of its own for them
 ([[Configuration and the Webapp]], *What the webapp does not show*).
 
-### Depth over time: the depth × time maps
+#### Depth over time: the depth × time maps
 
 A depth profile averages over time, so it cannot show a gradient forming after a medium switch,
 an edge moving deeper as a chamber fills, or a zone that stops growing. A depth × time map can: one
@@ -212,7 +313,14 @@ colour the median of the value in each (frame, depth bin).
   clock from `Tiff/_frame_times.json`, so a pause in the acquisition keeps its length.
 - **Nothing is pooled across a split**: every bin is one frame. A stretch no lineage table holds
   (the frames between a medium switch and a split that starts later, for example) is drawn blank and
-  labelled "not tracked". A split's settling can only be seen where its frames were tracked.
+  labelled "not tracked"; on a tree tracked over the whole movie, frames between two splits read
+  "in no split". Each panel is labelled from its own positions (a group's: the ones its median rests
+  on, which its title counts; a position the gate left out of it does not count). A position tracked
+  over fewer frames than the others reads "not tracked" in its own panel where its table has none; on
+  a tree re-tracked over the whole movie at only some positions, a position still tracked per split
+  reads "not tracked" there, and a group's panel reads "in no split" where any of its positions was
+  tracked over the whole movie.
+  A split's settling can only be seen where its frames were tracked.
 - **Grouped**: one column of panels, one per level of the grouping factor, each the median of its
   positions. Each position counts once, whatever its cell count, so one crowded chamber does not
   outvote the others. A group bin needs `MIN_POSITIONS_PER_GROUP_BIN` positions with a value (or all of the group's positions, when it has fewer),
@@ -224,12 +332,12 @@ colour the median of the value in each (frame, depth bin).
   order (`Pos2` before `Pos10`).
 - **Values**: the per-window growth rate (`growth_rate_sliding_window`, the rate the depth profiles
   use) for every experiment, one figure per tracked channel; with
-  `acquisition.fluorescence_is_expression` on, also each reporter minus the gap, the outside and the
-  local background, one figure each, every reporter figure saying that no bleed-through
+  `acquisition.fluorescence_is_expression` on, also each reporter minus the gap, the outside, the
+  local and the band background, one figure each, every reporter figure saying that no bleed-through
   correction is applied; and each reporter's **promoter activity** against each background (below),
-  three more figures. The gap and outside backgrounds are one number per frame, so a field that
-  brightens along the chamber shows on their maps as a depth gradient; the local one follows the
-  field ([[Pipeline Stage Commands]] → *When fluorescence measures expression*). A lineage table without the reporter columns gets no reporter maps, and the run
+  four more figures. The gap and outside backgrounds are one number per frame, so a field that
+  brightens along the chamber shows on their maps as a depth gradient; the local and band ones
+  follow the field ([[Pipeline Stage Commands]] → *When fluorescence measures expression*). A lineage table without the reporter columns gets no reporter maps, and the run
   says why (`details.depth_time_map_notes`).
 - **One colour scale per figure**, spanning the `COLOUR_PERCENTILES` of each split's values (the
   widest of them), so one bright chamber cannot set it and a short split is not saturated by a long
@@ -242,7 +350,7 @@ colour the median of the value in each (frame, depth bin).
   | `friendchip.runners._helpers.depth_time.MIN_POSITIONS_PER_GROUP_BIN` | 2 |
   | `friendchip.runners.growth_depth_analysis.COLOUR_PERCENTILES` | (2.0, 98.0) |
 - **Steady-state bars**: from `data_quality`'s steady-state record (its verdict's
-  `steady_state`, see [Data quality](Analysis-Data-Quality), *Medium switches and steady state*), a
+  `steady_state`, see [[Analysis Data Quality]], *Medium switches and steady state*), a
   bar above each panel shows the intervals (near-black steady, `S1`, `S2`, …; orange settling or
   transition; purple drifting or a disturbance), its short name written in a box wide enough to hold
   it. Every interval, however narrow, is also named in words with its hours since its segment began
@@ -261,22 +369,22 @@ colour the median of the value in each (frame, depth bin).
   the rows of a position whose reporter readout you declared out (below), kept out of every
   reporter value's group median but not the growth one. The rows stay. The
   values are `growth`, `<reporter>_minus_gap`, `<reporter>_minus_outside`, `<reporter>_minus_local`,
-  `activity_<reporter>_minus_gap`, `activity_<reporter>_minus_outside` and
-  `activity_<reporter>_minus_local`.
+  `<reporter>_minus_band`, `activity_<reporter>_minus_gap`, `activity_<reporter>_minus_outside`,
+  `activity_<reporter>_minus_local` and `activity_<reporter>_minus_band`.
 - The run-level record (`_depth_run.json`) lists the maps it wrote (`maps_written`), and `verify`
   reports any of them that has gone. The edge tables and figures are listed there too. The whole
   chamber's record also fingerprints what the maps were drawn from, every split's lineage tables
   and the measurement settings with the clock among them, so `verify` reads them stale after a
   re-timed export or a re-lineaged position. A record from before that fingerprint is read as before.
 
-### Promoter activity: what the cells make, not what they hold
+#### Promoter activity: what the cells make, not what they hold
 
 A reporter map shows the protein a cell holds, a concentration. Growth dilutes it, so it lags the
 promoter, and where cells stopped growing it is frozen at a past value. With
 `acquisition.fluorescence_is_expression` on, the stage also draws what the cells make: the promoter
 activity per unit cell volume, one figure per reporter and background
 (`depth_time_map_<channel>_activity_<reporter>_minus_gap.png`, `…_minus_outside.png`,
-`…_minus_local.png`).
+`…_minus_local.png`, `…_minus_band.png`).
 
 For one cell-frame, with c its concentration and λ its growth rate:
 
@@ -321,7 +429,7 @@ can disagree, and none is established as right; no bleed-through correction is a
 | `friendchip.runners.growth_depth_analysis._TEST_MAX_POSITIONS` | 2 (requested tracked positions a `--test` run reads) |
 | `friendchip.runners._helpers.depth_time.MATURATION_NOTE` | Reporter onsets are not directly comparable: red proteins mature slower than green ones, by a factor that depends on the green variant (maturation t50 in E. coli at 37 C: mCherry-L about 37 min, sfGFP about 14 min, 2.7x, GFPmut3 about 4 min, 9x; Balleza et al. 2018, Nat Methods 15:47), so red onsets lag green ones by tens of minutes even for simultaneous induction, and the matured fraction of each protein also depends on the growth rate. |
 
-### The edges of the maps
+#### The edges of the maps
 
 A map shows an edge; these files put a number on it, per frame, for every panel of the map (each
 position, and each group's median when the experiment is grouped).
@@ -357,7 +465,7 @@ position, and each group's median when the experiment is grouped).
   of every group's reporter peaks; its growth edge is not); `growth_edge_um`, `growth_edge_status`, `mouth_band_rate`,
   `mouth_band_start_um`, `mouth_band_end_um`, `n_mouth_bins`, `deepest_bin_um`; and per reporter
   value (`<reporter>_minus_<bg>` and `activity_<reporter>_minus_<bg>` for each background `gap`,
-  `outside`, `local`) `<value>_peak_um`, `<value>_peak`, `<value>_peak_status`
+  `outside`, `local`, `band`) `<value>_peak_um`, `<value>_peak`, `<value>_peak_status`
   and `<value>_peak_n_bins`.
 - `growth_edge_status`: `edge` (found); `censored_beyond_chamber` (growth never falls to half within
   the measured depth: the depth is blank, never the chamber length, and `deepest_bin_um` says how
@@ -377,12 +485,12 @@ position, and each group's median when the experiment is grouped).
   depth down from the opening against time with each medium switch drawn. The black line is the
   panel's growth edge, a triangle at the bottom a frame where it is censored; thin grey lines are
   each position's growth edge (dotted where the gate left the position out); each reporter's peak
-  depth is a wide pale line (minus the gap background), a dashed one (minus the outside) and a
-  dotted one (minus the local); a wide
+  depth is a wide pale line (minus the gap background), a dashed one (minus the outside), a
+  dotted one (minus the local) and a dash-dot one (minus the band); a wide
   translucent bar marks a split's steady-state depth over its steady frames. A group-median figure
   names what the gate left out, like the maps.
 
-### Speed toward the exit
+#### Speed toward the exit
 
 Cells move toward the chamber's one exit, so a cell at a given depth carries protein it made
 deeper in the chamber. The stage measures that movement from the tracks, so a depth profile of a
@@ -434,7 +542,7 @@ t            = the position's own clock in hours (the same clock as the promoter
 | `n_positions` | a group row's positions with a median in the bin |
 | `left_out` | the replicate gate kept this position out of its group's median |
 
-### The table columns
+#### The table columns
 
 The level column is named after the bound factor, as in every table here: `cm_concentration` on
 the default `Cm` axis (or with nothing bound), the factor's slug otherwise (`medium`, …), `pooled`
@@ -503,66 +611,76 @@ Neither is adjusted for anything: depth is entangled with local cell density and
 partner sits, and this r does not separate them. The `depth_um` term of `partner_effect`, fitted
 beside partner and own density, is the adjusted reading ([[Analysis Growth Analysis]] → *Related output*).
 
-## How to interpret
+### Config
 
-1. **Depth is a position, not a cause.** It is the distance from the chamber's one exit, and a
-   growth-depth correlation says how growth changes along it, not why. Like every
-   single-experiment statistic here it is descriptive when the grouping is assigned by position block.
-2. **Read the depth × time maps for edges, not single bins.** A bin is one frame of one depth band,
-   so single bins are noisy (the per-window rate, the same one the profiles use); what carries
-   information is a boundary that holds across many frames: a zone that stops growing, an edge that
-   moves deeper as the chamber fills, a band that forms after a switch. Grey is "no data" (too few
-   cells, or untracked frames), never a low value.
-3. **Compare groups on one figure.** Every panel of a figure shares one colour scale, so the same
-   colour means the same value across groups and across splits; figures of different values (growth,
-   each reporter) have their own scales.
-4. **A reporter map shows protein the cells hold, not what they make now.** A growing cell dilutes
-   its protein, so there the brightness follows recent expression; where cells stopped growing it
-   records the past. Check the growth map at the same depth before reading a bright band as current
-   activity. The backgrounds are separate figures; none is established as right, and no
-   bleed-through correction is applied. A depth gradient on the gap and outside maps that the local
-   map lacks is the field, not the cells. The local map is not free of the field either: where the
-   field is steep, near the opening, it still reads the bright end low and the dim end high by part
-   of the gradient, so read a trend along depth on it against a no-cell control before calling it
-   the cells'.
-5. **An edge is a summary of the map, read it against the map.** `growth_edge_um` is where growth
-   falls to half of what the shallowest cells do, so it moves when the mouth's rate moves too. A
-   blank depth with `censored_beyond_chamber` means "deeper than measured", not "no edge":
-   `deepest_bin_um` beside it bounds it. Compare levels on their steady-state depths
-   (`depth_time_edges_steady_state.csv`), within one split only.
-6. **Promoter activity is what is made, and it is noisy and late.** Read it beside the reporter
-   map: a bright band with activity near zero is protein made earlier and held; activity high where
-   the reporter map is still dim is expression starting. It is a derivative, so it is noisy; it lags
-   the promoter by the protein's maturation time, more for the red protein than the green, so never
-   order the two reporters' onsets by less than that gap.
-7. **A reporter peak is where the protein is held, not where it is made.** A peak at or beyond the
-   growth edge, where cells have slowed or stopped, can be protein left from earlier expression;
-   check the growth edge on the same figure. `at_deepest_bin` is a peak the chamber may hide.
-8. **The bars are data_quality's, and they are pointers.** Settling, transition and drift are
-   judged on the depth profile with thresholds set by eye on two experiments
-   ([Data quality](Analysis-Data-Quality), *Medium switches and steady state*). A slow change can
-   stay within tolerance and read steady; confirm on the map itself.
-9. **Read the speed as how far a cell has come, not as growth.** A reporter seen at one depth was
-   made deeper, by about the depth travelled over the time taken; the speed at a depth is what
-   turns one into the other. It is the depth component of the centroid's motion, so a cell that
-   only elongates moves its centroid too, and it is a derivative of a position, so read a profile
-   that holds over several bins and positions, not one bin. A negative bin is cells moving deeper.
-   A split's speed is the median over all its frames, settling after a medium switch included: read
-   it beside the depth × time growth map before comparing splits, and compare levels within one
-   split.
+| Key | Section | Effect |
+|---|---|---|
+| `depth_bin_microns` | `growth_depth_analysis` | width (µm) of the growth-vs-depth profile bins (default 2.0). Must be positive: the stage stops with rc=1 on 0 or a negative value, and the webapp clamps what you type to 0.1–10000 µm |
+| `expt_config` | `growth_depth_analysis` | colour/label preset of the figures: which channel carries which cell type (`ProtAux`, `AuxProt`, `AuxAux`, `AuxAuxSwapped`). Default blank: `general.experiment_type`, then the sample sheet. A value that contradicts the sample sheet is used, with a warning in the log. Figures only: no table changes |
+| `pixel_size_um` | `growth_analysis` | the experiment's one µm per pixel (default 0.13, also used when the value is unset, not a number or not positive). Scales every depth, crop height and depth offset; a changed value makes each split's tables stale |
+| `chamber_width_microns` | `chamber` | nominal chamber width (µm); moves no depth, statistic or figure, only the size of the crop box a Crop/Stab click seeds (default 60) |
+| `chamber_depth_microns` | `chamber` | nominal chamber depth (µm) — sets the depth-axis extent **and** the closed-end anchor for the per-position depth offset (default 60) |
 
-## Important caveat — the anchoring assumes the crop reaches the closed end
+> `chamber_depth_microns` sets both the depth-axis extent (0 → nominal) **and** the closed-end anchor
+> for the per-position depth offset (see above), so it shifts the depth *scale* — but never the
+> *correlation* (a constant per-position shift is shift-invariant). `chamber_width_microns` is
+> read by no analysis and no figure: with `chamber_depth_microns` it sizes the crop box a click on
+> the Crop/Stab tab seeds (width × depth ÷ pixel size, until one position has a crop, whose size is
+> then copied), and that box is only a proposal you save or redraw. If anchored depth falls outside `[0, nominal]` (a crop taller than the chamber),
+> the axis auto-widens to the data and a warning is logged; no datum is ever clipped.
 
-Depth 0 is the chamber **opening**; the reported depth is an estimate of true distance from the mouth,
-obtained by assuming each position's crop **reaches the chamber's closed end** (depth =
-`chamber_depth_microns`). That assumption is what lets depths be compared across positions. If a
-position's crop stops short of the closed end, its depths are anchored too deep by the shortfall — so
-set `chamber_depth_microns` to the real chamber depth and keep the crop consistent across positions.
-The imaged region is the crop you drew, `Y µm` tall with `Y < chamber_depth_microns` (the crop
-height, never assumed square); its width plays no part in any depth.
+> Grouping **fails fast on partial level metadata** — judged against the positions this run was
+> asked for, never against everything on disk. The level comes from the sample sheet
+> (`Metadata.txt` / `samples.csv`), and the error names the bound factor and that sheet.
+> `cm_concentrations.csv` is a file this pipeline *writes*; editing it changes nothing.
 
+### What the run is scoped to
 
-## Re-running: superseded files are removed
+The stage reads one effective scope from config, and `verify` reads the same one:
+
+- **positions** — `positions.selected` (empty = every position discovered under `Tracking/`).
+  A narrowed selection narrows the aggregate, the metadata coverage check and `--test` alike;
+  `--test` takes the first `growth_depth_analysis._TEST_MAX_POSITIONS` **requested** positions,
+  not the first ones on disk, and writes
+  under `Growth_rates_analysis/Verifications/<scope>/depth_analysis/` instead of the real tree;
+  `verify --test` checks that tree.
+- **channels** — the strain channels in `channels.selected`, under whatever names the experiment
+  gives them: Phase is dropped on a co-culture, but where it is all that is left (a label-free
+  experiment, or one whose fluorescence is a reporter, `acquisition.fluorescence_is_expression`)
+  Phase is profiled. An empty selection falls back to `GFP` and `mCherry`. A channel the sample
+  sheet declares absent at every selected position is dropped, with one log line. This is the one
+  rule every growth analysis uses ([[Analysis Growth Analysis]]).
+- **splits** — `growth_analysis.selected_splits`, the same selection the `_updated.csv` tables
+  this analysis reads were produced under. Empty = every split discovered for the requested
+  positions and channels. A de-selected split's `depth_analysis/<split>/` folder is left
+  untouched and is **not** reported missing by `verify`.
+
+### Scopes
+
+One tree per analysis scope `growth_analysis` wrote:
+`whole_chamber/depth_analysis/` over every cell-frame, and `<scope>/depth_analysis/` for
+each interface scope — `interface_<R>um` (the auxotroph within R µm of the prototroph, the prototroph over the whole chamber; the default) and `interface_both_<R>um` (both strains within R µm of the partner); a cell-frame is within R when `partner_fraction_<R>um` ≥
+`growth_radius_analysis.interface_threshold`, from the `proximity` table — the same selection the
+growth table's interface scopes use). The scope sits before the split in every name
+(`depth_correlations_interface_5um_starveddrug.csv`). Never pool them: the interface subset is by
+construction nearer the partner, and the partner's position is itself entangled with depth (the
+chamber has one exit), so compare a scope's profile with the whole chamber's side by side rather
+than reading the difference as a depth effect. A changed interface threshold makes the interface
+trees' records stale. Its notification carries no figures (see [[Command notify]]).
+
+**An interface scope needs the proximity table growth_analysis read.** The scopes and their
+distances come from what `growth_analysis` recorded, but the cell-frames at the interface are looked
+up afresh in each position's `proximity_strack.csv`. If that table has since been deleted, or
+`proximity` was re-run without that distance, the scope's selected channel is skipped at that
+position, and the run says so: a warning naming the scope, each position and channel, and the
+missing table or `partner_fraction_<R>um` column, the same items in `details.skipped_scopes`, and a
+line in the stage's message (a position with only one channel's lineage has no partner and is
+not named). When that leaves an `interface_both_<R>um` scope with no rows at any
+position it writes no folder, and `verify` reports it missing (rc=0); `interface_<R>um` keeps only
+the whole-chamber strain's rows there. Re-run
+`growth_analysis` after any `proximity` run (`reanalyse` runs them in that order), then this stage.
+
+### Re-running: superseded files are removed
 
 Each run clears its own previous output files from the directory it is about to write into,
 then writes the new set. Without this, anything that changes an output *name* — the grouping
@@ -606,54 +724,10 @@ So narrowing `positions.selected` (or `--positions`) or `channels.selected` and 
 replaces the earlier results for the positions and channels you left out; it does not keep
 them beside the new ones. To get them back, widen the selection and run again: the stage
 always recomputes. Left untouched: the folder of a split the run did not select (see *What the
-run is scoped to* below), and, under `--test`, the real tree (a test run writes only under
+run is scoped to* above), and, under `--test`, the real tree (a test run writes only under
 `Verifications/`).
 
-## Config
-
-| Key | Section | Effect |
-|---|---|---|
-| `depth_bin_microns` | `growth_depth_analysis` | width (µm) of the growth-vs-depth profile bins (default 2.0). Must be positive: the stage stops with rc=1 on 0 or a negative value, and the webapp clamps what you type to 0.1–10000 µm |
-| `expt_config` | `growth_depth_analysis` | colour/label preset of the figures: which channel carries which cell type (`ProtAux`, `AuxProt`, `AuxAux`, `AuxAuxSwapped`). Default blank: `general.experiment_type`, then the sample sheet. A value that contradicts the sample sheet is used, with a warning in the log. Figures only: no table changes |
-| `pixel_size_um` | `growth_analysis` | the experiment's one µm per pixel (default 0.13, also used when the value is unset, not a number or not positive). Scales every depth, crop height and depth offset; a changed value makes each split's tables stale |
-| `chamber_width_microns` | `chamber` | nominal chamber width (µm); moves no depth, statistic or figure, only the size of the crop box a Crop/Stab click seeds (default 60) |
-| `chamber_depth_microns` | `chamber` | nominal chamber depth (µm) — sets the depth-axis extent **and** the closed-end anchor for the per-position depth offset (default 60) |
-
-> `chamber_depth_microns` sets both the depth-axis extent (0 → nominal) **and** the closed-end anchor
-> for the per-position depth offset (see above), so it shifts the depth *scale* — but never the
-> *correlation* (a constant per-position shift is shift-invariant). `chamber_width_microns` is
-> read by no analysis and no figure: with `chamber_depth_microns` it sizes the crop box a click on
-> the Crop/Stab tab seeds (width × depth ÷ pixel size, until one position has a crop, whose size is
-> then copied), and that box is only a proposal you save or redraw. If anchored depth falls outside `[0, nominal]` (a crop taller than the chamber),
-> the axis auto-widens to the data and a warning is logged; no datum is ever clipped.
-
-> Grouping **fails fast on partial level metadata** — judged against the positions this run was
-> asked for, never against everything on disk. The level comes from the sample sheet
-> (`Metadata.txt` / `samples.csv`), and the error names the bound factor and that sheet.
-> `cm_concentrations.csv` is a file this pipeline *writes*; editing it changes nothing.
-
-## What the run is scoped to
-
-The stage reads one effective scope from config, and `verify` reads the same one:
-
-- **positions** — `positions.selected` (empty = every position discovered under `Tracking/`).
-  A narrowed selection narrows the aggregate, the metadata coverage check and `--test` alike;
-  `--test` takes the first `growth_depth_analysis._TEST_MAX_POSITIONS` **requested** positions,
-  not the first ones on disk, and writes
-  under `Growth_rates_analysis/Verifications/<scope>/depth_analysis/` instead of the real tree;
-  `verify --test` checks that tree.
-- **channels** — the strain channels in `channels.selected`, under whatever names the experiment
-  gives them: Phase is dropped on a co-culture, but where it is all that is left (a label-free
-  experiment, or one whose fluorescence is a reporter, `acquisition.fluorescence_is_expression`)
-  Phase is profiled. An empty selection falls back to `GFP` and `mCherry`. A channel the sample
-  sheet declares absent at every selected position is dropped, with one log line. This is the one
-  rule every growth analysis uses ([[Analysis Growth Analysis]]).
-- **splits** — `growth_analysis.selected_splits`, the same selection the `_updated.csv` tables
-  this analysis reads were produced under. Empty = every split discovered for the requested
-  positions and channels. A de-selected split's `depth_analysis/<split>/` folder is left
-  untouched and is **not** reported missing by `verify`.
-
-## What `verify` actually proves
+### What `verify` actually proves
 
 Each split's record (`_job.json`, written beside that split's tables) carries a fingerprint of
 **the lineage tables the split read** and of **every parameter that moves a depth number** — the
@@ -698,28 +772,3 @@ position reads.
 > **Split-aware:** a multi-split timelapse is analysed separately per split, into
 > `depth_analysis/<split>/` subfolders (e.g. `depth_analysis/baseline/`, `depth_analysis/starved/`). Each file also carries the split token after its scope token (`depth_correlations_whole_chamber_starved.csv`), so it still says which split it describes once it leaves the folder — the one `<analysis>/<split>/<name>_<scope>_<split>.ext` layout every split-aware analysis uses.
 > An unsplit experiment writes flat to `depth_analysis/` and drops only the split folder and the split token: its files keep the scope token (`depth_correlations_whole_chamber.csv`).
-
-## Scopes
-
-One tree per analysis scope `growth_analysis` wrote:
-`whole_chamber/depth_analysis/` over every cell-frame, and `<scope>/depth_analysis/` for
-each interface scope — `interface_<R>um` (the auxotroph within R µm of the prototroph, the prototroph over the whole chamber; the default) and `interface_both_<R>um` (both strains within R µm of the partner); a cell-frame is within R when `partner_fraction_<R>um` ≥
-`growth_radius_analysis.interface_threshold`, from the `proximity` table — the same selection the
-growth table's interface scopes use). The scope sits before the split in every name
-(`depth_correlations_interface_5um_starveddrug.csv`). Never pool them: the interface subset is by
-construction nearer the partner, and the partner's position is itself entangled with depth (the
-chamber has one exit), so compare a scope's profile with the whole chamber's side by side rather
-than reading the difference as a depth effect. A changed interface threshold makes the interface
-trees' records stale. Its notification carries no figures (see [[Command notify]]).
-
-**An interface scope needs the proximity table growth_analysis read.** The scopes and their
-distances come from what `growth_analysis` recorded, but the cell-frames at the interface are looked
-up afresh in each position's `proximity_strack.csv`. If that table has since been deleted, or
-`proximity` was re-run without that distance, the scope's selected channel is skipped at that
-position, and the run says so: a warning naming the scope, each position and channel, and the
-missing table or `partner_fraction_<R>um` column, the same items in `details.skipped_scopes`, and a
-line in the stage's message (a position with only one channel's lineage has no partner and is
-not named). When that leaves an `interface_both_<R>um` scope with no rows at any
-position it writes no folder, and `verify` reports it missing (rc=0); `interface_<R>um` keeps only
-the whole-chamber strain's rows there. Re-run
-`growth_analysis` after any `proximity` run (`reanalyse` runs them in that order), then this stage.

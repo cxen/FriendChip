@@ -47,6 +47,7 @@ from friendchip.runners._helpers import (
     SEGMENTATION_DIR_NAME,
     TRACKING_BUDGET,
     TRACKING_OUTPUT_DIR,
+    ConfigRefusedError,
     GpuExecutionPlan,
     ProgressCallback,
     ResumeDecision,
@@ -1633,11 +1634,13 @@ def _division_area_band(options: Mapping[str, Any]) -> tuple[float, float] | Non
     try:
         lo, hi = (float(raw[0]), float(raw[1]))
     except (TypeError, ValueError, IndexError) as exc:
-        raise ValueError(
+        raise ConfigRefusedError(
             f"tracking.division_area_band must be [lo, hi], got {raw!r}"
         ) from exc
     if not (0 < lo < hi):
-        raise ValueError(f"tracking.division_area_band needs 0 < lo < hi, got {raw!r}")
+        raise ConfigRefusedError(
+            f"tracking.division_area_band needs 0 < lo < hi, got {raw!r}"
+        )
     return (lo, hi)
 
 
@@ -1649,7 +1652,7 @@ _TRACKING_LIMITS: dict[str, tuple[int, str]] = {
 
 
 def _tracking_limit(tracking: Mapping[str, Any], key: str, *, warn: bool) -> int:
-    """``tracking.<key>`` as the whole number the tracker uses, or ValueError.
+    """``tracking.<key>`` as the whole number the tracker uses, or ConfigRefusedError.
 
     A number >= 0 is valid, as an int, a float or a numeric string; a fraction is
     cut down to a whole number, said once in the log when ``warn``. Anything else
@@ -1660,13 +1663,13 @@ def _tracking_limit(tracking: Mapping[str, Any], key: str, *, warn: bool) -> int
     raw = tracking.get(key, default)
     problem = f"tracking.{key} must be a number >= 0, got {raw!r}"
     if raw is None or isinstance(raw, bool):
-        raise ValueError(problem)
+        raise ConfigRefusedError(problem)
     try:
         value = float(raw)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(problem) from exc
+        raise ConfigRefusedError(problem) from exc
     if not math.isfinite(value) or value < 0:
-        raise ValueError(problem)
+        raise ConfigRefusedError(problem)
     whole = int(value)
     if warn and whole != value:
         logger.warning(
@@ -1689,7 +1692,8 @@ def _tracking_limits(
             so a run says it once).
 
     Raises:
-        ValueError: naming the first invalid key and its value.
+        ConfigRefusedError: (a ValueError) naming the first invalid key and its
+            value, so a verify says the config is refused and judges nothing.
     """
     tracking = _section(config, "tracking")
     limits = (

@@ -4,6 +4,7 @@
 
 **Guides**
 - [[Guide Process a New Experiment]]
+- [[Guide Start from TIFF Files]]
 - [[Guide Draw Crop and Stabilisation Rectangles]]
 - [[Guide Is My Experiment Done]]
 - [[Guide Read the Headline Result]]
@@ -20,6 +21,7 @@
 
 **Commands**
 - [[Command configure]]
+- [[Command import tiffs]]
 - [[Command validate plan verify]]
 - [[Command status]]
 - [[Command montage-review]]

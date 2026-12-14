@@ -71,6 +71,7 @@ from friendchip.io.names import parse_position_index, position_name
 
 from .scope import (
     ANALYSIS_DIR_NAME,
+    ConfigRefusedError,
     _parse_position_index,
     _section,
     _tiff_root,
@@ -566,7 +567,9 @@ def _channels_from_pack(row: dict[str, str], channel_hint: list[str]) -> list[st
 # The resolver
 # ---------------------------------------------------------------------------
 
-def load_strains(source_dir: Path, extra_path: Path | None = None) -> dict[str, dict[str, str]]:
+def load_strains(
+    source_dir: Path, extra_path: Path | None = None, *, quiet: bool = False
+) -> dict[str, dict[str, str]]:
     """Strain properties keyed by the sheet's value **verbatim**.
 
     The label is opaque on purpose: ``E. coli StrainA-GFP-resistant`` packs organism,
@@ -581,6 +584,9 @@ def load_strains(source_dir: Path, extra_path: Path | None = None) -> dict[str, 
         extra_path: A strain registry file tried before those two; ``None`` uses only
             the default locations. The first file that exists wins, and an unreadable
             one gives an empty registry.
+        quiet: True logs neither the number of strains loaded nor that the file
+            could not be read: for a secondary read, whose stage logs both through
+            its own (`load_factors`).
     """
     for candidate in (extra_path, source_dir / STRAINS_FILENAME,
                       source_dir / ANALYSIS_DIR_NAME / STRAINS_FILENAME):
@@ -588,7 +594,8 @@ def load_strains(source_dir: Path, extra_path: Path | None = None) -> dict[str, 
             try:
                 _, rows = _read_delimited(candidate)
             except (OSError, UnicodeDecodeError, csv.Error) as exc:
-                logger.warning("Could not read %s: %s", candidate, exc)
+                if not quiet:
+                    logger.warning("Could not read %s: %s", candidate, exc)
                 return {}
             registry: dict[str, dict[str, str]] = {}
             for row in rows:
@@ -599,7 +606,8 @@ def load_strains(source_dir: Path, extra_path: Path | None = None) -> dict[str, 
                         k: v for k, v in row.items()
                         if k.lower() not in ("label", "strain_label", "name")
                     }
-            logger.info("Loaded %d strain(s) from %s", len(registry), candidate)
+            if not quiet:
+                logger.info("Loaded %d strain(s) from %s", len(registry), candidate)
             return registry
     return {}
 
@@ -1091,7 +1099,8 @@ def load_factors(
     ``quiet`` keeps the sheet's warnings on ``table.warnings`` without logging
     them: for a SECONDARY read (`growth_channels` asking which channels exist)
     whose stage reports the sheet through its own read, so one stage does not log
-    the same per-position warning once per call.
+    the same per-position warning once per call. The strain registry's
+    lines are not logged either (`load_strains`).
 
     Args:
         source_dir: The experiment's source directory holding the sample sheet
@@ -1151,7 +1160,9 @@ def load_factors(
             "column becomes a factor you can bind to `analysis.factors.group_by`."
         )
 
-    warnings.extend(_apply_strain_registry(factors, load_strains(source_dir, strains_path)))
+    warnings.extend(_apply_strain_registry(
+        factors, load_strains(source_dir, strains_path, quiet=quiet)
+    ))
 
     group = _group_factor_from_config(config)
     if group is not None:
@@ -1640,7 +1651,9 @@ def group_axis(source_dir: Path, config: dict | None = None) -> GroupAxis:
     )
 
 
-def dose_axis(source_dir: Path, config: dict | None = None) -> GroupAxis | None:
+def dose_axis(
+    source_dir: Path, config: dict | None = None, *, quiet: bool = False
+) -> GroupAxis | None:
     """The bound ``dose`` factor, or None when dose-response does not apply.
 
     None means *refuse*, not *guess*: an IC50 fitted against five medium names is
@@ -1651,8 +1664,11 @@ def dose_axis(source_dir: Path, config: dict | None = None) -> GroupAxis | None:
         source_dir: The experiment's source directory holding the sample sheet.
         config: The experiment config, or ``None``; ``analysis.factors.dose`` picks the
             factor.
+        quiet: True logs nothing: neither the sheet's warnings (`load_factors`) nor
+            the line saying a constant dose factor does not apply. For a VERIFIER,
+            whose stage logged them when it ran.
     """
-    table = load_factors(source_dir, config)
+    table = load_factors(source_dir, config, quiet=quiet)
     factor = table.role("dose")
     if factor is None or not factor.numeric:
         return None
@@ -1660,6 +1676,8 @@ def dose_axis(source_dir: Path, config: dict | None = None) -> GroupAxis | None:
         # A curve through a single x is not a fit. Cm=0 everywhere is exactly the
         # case of one study: a dose column exists, but there is no dose
         # RANGE, and an IC50 from it would be fabricated.
+        if quiet:
+            return None
         logger.info(
             "dose factor %r is constant (%s) — dose-response does not apply",
             factor.name, factor.levels[0] if factor.levels else "empty",
@@ -1859,7 +1877,7 @@ DECLARED_REASON_COLUMN = "declared_exclusion_reason"
 #: the WHOLE position, both strains, whatever a table calls its channels.
 ANY_CHANNEL = "*"
 
-class DeclaredExclusionError(ValueError):
+class DeclaredExclusionError(ConfigRefusedError):
     """``growth_analysis.excluded_positions`` cannot be read as written. Raised,
     never defaulted: a declaration the code half-understands is the silent
     partial metadata the repo refuses (fail fast)."""
@@ -1876,7 +1894,9 @@ def format_position(position: int) -> str:
     return position_name(position)
 
 
-def declared_exclusions(config: Mapping[str, Any] | None) -> dict[int, str]:
+def declared_exclusions(
+    config: Mapping[str, Any] | None, *, quiet: bool = False
+) -> dict[int, str]:
     """THE resolver for ``growth_analysis.excluded_positions``:
     ``{position number: reason}``.
 
@@ -1894,17 +1914,22 @@ def declared_exclusions(config: Mapping[str, Any] | None) -> dict[int, str]:
     run, not the experiment, so it is not what the entry is checked against.
     When the file selects none, a position the tree on disk does not hold is
     WARNED about, never refused (`unknown_declared_positions`). An
-    entry naming an image cut into chambers excludes each of its chambers that
-    has no entry of its own, and the log says so.
+    entry naming an image cut into chambers excludes each of its SELECTED
+    chambers that has no entry of its own, one selected later included, and the
+    log says so; with none of them selected it is refused by the image's name.
 
     Args:
         config: The experiment config, or ``None`` (nothing excluded);
             ``growth_analysis.excluded_positions`` is read and checked against
             the file's ``positions.selected`` when that list is not empty, else
             against the positions on disk (a warning; no tree, no check).
+        quiet: True logs neither note (an image's entry handed to its chambers,
+            a position not on disk), for a VERIFIER whose stage logged them when
+            it ran; a later read in the same process still logs them. What is refused is refused either way.
     """
     return _position_reasons(
-        config, "growth_analysis", "excluded_positions", DeclaredExclusionError
+        config, "growth_analysis", "excluded_positions", DeclaredExclusionError,
+        quiet=quiet,
     )
 
 
@@ -1913,6 +1938,8 @@ def _position_reasons(
     section: str,
     key: str,
     error: type[DeclaredExclusionError],
+    *,
+    quiet: bool = False,
 ) -> dict[int, str]:
     """``{position number: reason}`` from a ``[{"position", "reason"}]`` list at
     ``<section>.<key>``: the one parser of a declared position list, shared by
@@ -1921,8 +1948,9 @@ def _position_reasons(
     a position named twice, or one the file's ``positions.selected`` does not
     list (`_file_positions_int`: never a run's ``--positions``); with none
     selected, warns about one the tree on disk does not hold. An entry
-    naming an image cut into chambers is read as its chambers', before the check
-    (`_hand_images_to_chambers`)."""
+    naming an image cut into chambers is read as its selected chambers', before
+    the check (`_hand_images_to_chambers`). ``quiet``
+    logs neither of its two notes."""
     name = f"{section}.{key}"
     form = f'{name} is a list of {{"position": "Pos02", "reason": "<why>"}}'
     raw = _section(config or {}, section).get(key)
@@ -1951,17 +1979,17 @@ def _position_reasons(
         if pos in out:
             raise error(f"{name} names {format_position(pos)} twice")
         out[pos] = " ".join(reason.split())
-    out = _hand_images_to_chambers(name, out, config or {})
     from .scope import _file_positions_int  # one resolver
 
     selected = _file_positions_int(config or {})
+    out = _hand_images_to_chambers(name, out, config or {}, selected, quiet=quiet)
     unknown = unknown_declared_positions(out, selected)
     if unknown:
         raise error(
             f"{name} names {', '.join(map(format_position, unknown))}, not one of "
             f"this experiment's positions ({', '.join(map(format_position, selected))})"
         )
-    if out and not selected:
+    if out and not selected and not quiet:
         _warn_declared_positions_not_on_disk(name, out, config or {})
     return out
 
@@ -1972,54 +2000,76 @@ _WARNED_CHAMBER_HANDOFF: set[tuple[str, str, str, tuple[str, ...]]] = set()
 
 
 def _hand_images_to_chambers(
-    name: str, declared: Mapping[int, str], config: Mapping[str, Any]
+    name: str,
+    declared: Mapping[int, str],
+    config: Mapping[str, Any],
+    selected: Iterable[int],
+    *,
+    quiet: bool = False,
 ) -> dict[int, str]:
-    """*declared* with each image cut into chambers handed to its chambers.
+    """*declared* with each image cut into chambers handed to its selected chambers.
 
     An image cut into chambers is not itself a position, its chambers are (user
-    decision): its entry excludes each chamber without an entry of
-    its own, its reason copied verbatim, and the image's own entry goes. A
-    chamber's own entry wins. The rule the webapp's save applies when it
-    rewrites the list, here for a config never saved
-    since: with no positions selected its chambers were pooled, silently. The
-    reason is the image's as written, so a stage's job record
-    (`replicate_gate_record`) is the one that save's config gives, and a save
-    turns no stage stale. Named in the log once per process.
+    decision): its entry excludes each SELECTED chamber without an
+    entry of its own, its reason copied verbatim, and the image's own entry
+    goes. A chamber's own entry wins. Selected is *selected*, the positions the
+    config file selects (`_file_positions_int`), read at every run, so a chamber
+    ticked after the entry was written takes it with no save in between (user
+    2026-12-07); an empty selection selects every chamber. An
+    unselected chamber takes nothing, so it is never refused by a name the user
+    never typed. An image none of whose chambers is selected keeps its own
+    entry, which the caller refuses by the image's name, as the webapp's
+    Pipeline Settings save does: that save keeps the image's line as typed. A
+    config an older save rewrote into a line per chamber gives the same map,
+    so a stage's job record (`replicate_gate_record`) is the one either
+    spelling gives. Named in the log once per process, and not at all when
+    ``quiet``, which leaves the naming to a later read.
 
     Args:
         name: The key, ``<section>.<key>``, for the log line.
         declared: ``{position number: reason}`` as the list declares it.
         config: The experiment config; its chambers are
             `scope.chambered_images`'s.
+        selected: The position numbers the config file selects, chambers
+            expanded; empty means every position.
+        quiet: True hands the entries over without naming them in the log.
     """
     images = chambered_images(config) if declared else {}
+    chosen = {int(n) for n in selected}
     out = dict(declared)
     for image, chambers in images.items():
         image_n = _parse_position_index(image)
         if image_n is None or int(image_n) not in out:
             continue
+        numbered = [
+            (chamber, int(n)) for chamber in chambers
+            if (n := _parse_position_index(chamber)) is not None
+        ]
+        if chosen and not any(n in chosen for _c, n in numbered):
+            continue  # refused by the caller, naming the image
         reason = out.pop(int(image_n))
         handed: list[str] = []
         own: list[str] = []
-        for chamber in chambers:
-            n = _parse_position_index(chamber)
-            if n is None:
-                continue
-            if int(n) in declared:
+        unselected: list[str] = []
+        for chamber, n in numbered:
+            if n in declared:
                 own.append(chamber)
-                continue
-            out[int(n)] = reason
-            handed.append(chamber)
+            elif chosen and n not in chosen:
+                unselected.append(chamber)
+            else:
+                out[n] = reason
+                handed.append(chamber)
         from friendchip.config.adapters import source_dir_path
 
         key = (name, str(source_dir_path(config)), image, tuple(handed))
-        if key in _WARNED_CHAMBER_HANDOFF:
+        if quiet or key in _WARNED_CHAMBER_HANDOFF:
             continue
         _WARNED_CHAMBER_HANDOFF.add(key)
         logger.warning(
-            "%s: %s is cut into chambers, so its entry excludes %s (reason: %s)%s",
+            "%s: %s is cut into chambers, so its entry excludes %s (reason: %s)%s%s",
             name, image, ", ".join(handed) or "none of them", reason,
             f"; a chamber's own entry kept: {', '.join(own)}" if own else "",
+            f"; not selected: {', '.join(unselected)}" if unselected else "",
         )
     return out
 
@@ -2302,14 +2352,14 @@ class ReplicateGate(NamedTuple):
 
 
 def _experiment_roles(
-    config: Mapping[str, Any] | None, *, allow_sheet: bool = True
+    config: Mapping[str, Any] | None, *, allow_sheet: bool = True, quiet: bool = False
 ) -> dict[int, dict[str, str]]:
     """``{position: {channel: role}}`` for the coupled gate: the identity record
     the analyses were drawn by, else — only when ``allow_sheet`` — the sheet now
-    (the door ``cell_identity``, which WARNS about a sheet it cannot read; the
-    record is a quiet JSON read, so a gate built where no dose split is declared,
-    every ``status`` call, never reads the sheet). Empty when the config names no
-    source directory."""
+    (the door ``cell_identity``, which WARNS about a sheet it cannot read unless
+    ``quiet``; the record is a quiet JSON read, so a gate built where no dose
+    split is declared, every ``status`` call, never reads the sheet). Empty when
+    the config names no source directory."""
     from friendchip.config.adapters import source_dir_path
 
     if not config:
@@ -2326,7 +2376,7 @@ def _experiment_roles(
     if not allow_sheet:
         return {}
     try:
-        identity = cell_identity(src, dict(config))
+        identity = cell_identity(src, dict(config), quiet=quiet)
     except (OSError, ValueError):
         return {}
     return {
@@ -2336,7 +2386,7 @@ def _experiment_roles(
 
 
 def replicate_gate(
-    config: Mapping[str, Any] | None, *, read_sheet: bool = True
+    config: Mapping[str, Any] | None, *, read_sheet: bool = True, quiet: bool = False
 ) -> ReplicateGate:
     """The gate one experiment's runners pass to :func:`drop_sparse_channels` /
     :func:`sparse_channel_pairs`. Raises :class:`DeclaredExclusionError` on an
@@ -2356,11 +2406,20 @@ def replicate_gate(
         read_sheet: False reads only the identity record, never the live sample sheet
             (the status read); True also reads the sheet when there is no record and a
             dose split is declared.
+        quiet: True reads the sheet, where ``read_sheet`` lets it, and the declared
+            exclusions without logging their warnings: the same roles and
+            exclusions, so the same gate, for a VERIFIER whose stage logged them
+            when it ran. ``read_sheet=False`` is not that: with no
+            identity record it leaves the roles empty, a different gate from the
+            one the run recorded.
     """
     splits = dose_splits(config)
     return ReplicateGate(
-        min_cells_per_frame(config), declared_exclusions(config),
-        _experiment_roles(config, allow_sheet=bool(splits) and read_sheet), splits,
+        min_cells_per_frame(config), declared_exclusions(config, quiet=quiet),
+        _experiment_roles(
+            config, allow_sheet=bool(splits) and read_sheet, quiet=quiet
+        ),
+        splits,
         chamber_labels(config) or None,
     )
 
@@ -2542,7 +2601,8 @@ def report_coupled(
 
     Args:
         log: The runner's logger; both warnings go to it.
-        where: The log-line prefix naming the stage (e.g. ``"Depth split"``).
+        where: The log-line prefix naming the stage and split, the split worded by
+            `split_log_phrase` (e.g. ``"Depth analysis, split 'starved'"``).
         key: The entry this split is recorded under in *coupled_excluded* and *notes*
             (the split label, ``"root"`` for an unsplit run).
         verdict: The split's `drop_sparse_channels` verdict (``coupled`` and
@@ -4876,7 +4936,7 @@ _CELL_IDENTITY_CACHE: dict[
 
 
 def cell_identity(
-    source_dir: Path, config: dict | None = None
+    source_dir: Path, config: dict | None = None, *, quiet: bool = False
 ) -> dict[int, dict[str, dict[str, str]]]:
     """``{position: {channel: {"strain", "culture", "role"}}}`` — THE identity
     door.
@@ -4906,6 +4966,10 @@ def cell_identity(
         config: The experiment config, or ``None``; ``channels.selected`` (less Phase)
             are the acquired channels strains are bound to, GFP and mCherry when it
             names none.
+        quiet: True reads the sheet without logging its warnings (`load_factors`),
+            for a verifier whose stage logged them. The answer is the
+            same; a quiet read is not cached, so a later read in the process still
+            says what is wrong with the sheet.
     """
     acquired = _identity_channels(config)
     key = (str(source_dir), acquired, _sheet_stamp(source_dir), _chamber_stamp(config))
@@ -4913,10 +4977,12 @@ def cell_identity(
     if cached is not None:
         return cached
     out: dict[int, dict[str, dict[str, str]]] = {}
-    for pos, (cells, _reason) in _bind_sheet_positions(source_dir, config, acquired).items():
+    bound = _bind_sheet_positions(source_dir, config, acquired, quiet=quiet)
+    for pos, (cells, _reason) in bound.items():
         if cells is not None:
             out[pos] = cells
-    _CELL_IDENTITY_CACHE[key] = out
+    if not quiet:
+        _CELL_IDENTITY_CACHE[key] = out
     return out
 
 
@@ -4987,12 +5053,14 @@ def _identity_channels(config: dict | None) -> tuple[str, ...]:
 
 
 def _bind_sheet_positions(
-    source_dir: Path, config: dict | None, acquired: tuple[str, ...]
+    source_dir: Path, config: dict | None, acquired: tuple[str, ...],
+    *, quiet: bool = False,
 ) -> dict[int, tuple[dict[str, dict[str, str]] | None, str]]:
     """``{position: (cells, "") or (None, reason)}`` for every position the
     sheet declares cells at — the ONE binding rule behind `cell_identity` and
-    `unbound_identity`, so the reason given is the rule that refused."""
-    table = load_factors(source_dir, config)
+    `unbound_identity`, so the reason given is the rule that refused. ``quiet``
+    reads the sheet without logging its warnings."""
+    table = load_factors(source_dir, config, quiet=quiet)
     species = next((f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None)
     culture = next(
         (f for n in _CULTURE_COLUMNS if n not in _SPECIES_COLUMNS

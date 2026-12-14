@@ -9,6 +9,56 @@ this pools **multiple dated replicates** and runs a two-way ANOVA — the scient
 generalise a finding beyond a single experiment day. See [[Command growth-significance-multi]] for
 flags.
 
+## What you do with it
+
+You have several dated acquisitions of one study, pooled by [[Command aggregate]], and want to know
+whether the grouping level changes each cell type's growth in a way that holds across them.
+
+- Pool the acquisitions, then run `growth-significance-multi` on the study (*Prerequisite*, under
+  Reference; flags in [[Command growth-significance-multi]]).
+- Read the level term of each cell type's block ANOVA first, then the CLD letters and the 95% CIs
+  for which levels differ.
+- On a numeric dose with a zero, read `norm_summary`'s per-dose ratio test for whether a dose
+  differs from the drug-free level.
+
+## Reading the figures
+
+Each figure is written for both metrics (`{metric}_`-tokened) into
+`<scope>/growth_significance_multi/[<split>/]`; the `norm_` copy only on a numeric dose axis with a
+zero.
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `raw_vs_<axis>_<CellType>_<metric>_<scope>[_<split>].png`, `norm_vs_<axis>_<CellType>_<metric>_<scope>[_<split>].png` | A box and strip plot per level for one cell type, with the CLD letters | Levels that share a letter do not differ. In the `norm_` figure level 0 is a point at 1 with no error bar: it is the reference, and the tests compare the dosed levels |
+| `raw_effect_sizes_<metric>_<scope>[_<split>].png`, `norm_effect_sizes_<metric>_<scope>[_<split>].png` | Partial η² per cell type, one bar per block-ANOVA term | The level bar is the result; a large replicate bar says the acquisitions differ in overall level, which the block already charges |
+| `growth_rate[_all_windows]_raw_growth_rates_<scope>[_<split>].png`, `growth_rate[_all_windows]_norm_growth_rates_<scope>[_<split>].png` (numeric dose with a zero only) | Each acquisition as a faint dotted line under the per-level mean ± SD across acquisitions for each cell type | An effect that holds across acquisitions shows as dotted lines following the mean; one line departing from the rest is the acquisition driving the spread |
+
+## How to interpret
+
+1. **The level term is the result.** A significant level effect means the bound factor changes
+   growth for *that cell type*, with between-acquisition variation already charged to the block.
+2. **The replicate term is bookkeeping.** A large one says the acquisitions differ in overall
+   level — usually worth knowing, never the finding. It is in the model to shrink the error.
+3. **Comparing the two strains is a comparison ACROSS tables**, not a term inside one. Read each
+   cell type's rows of the summary CSV and its CLD; where the levels a cell type covers differ, say so rather than
+   reading the two rankings as if they were one test.
+4. **Look at the CLD + CIs** to see *which* levels drive a significant term.
+5. **Both metrics** — as everywhere, a result that appears only in the signed metric points at the
+   stalled subpopulation (see [[Analysis Growth Rate Metric]]).
+6. **Read the `norm_*` tests as dosed levels against each other, plus one test per dose against
+   the baseline.** Level 0 is each acquisition's own reference (its ratio is 1 by construction), so
+   it is not a group in the normalised ANOVA, Tukey or block ANOVA. "Does this dose differ from the
+   drug-free level?" is `norm_summary`'s per-dose `ratio_test_p_holm`; the `raw_*` tests still
+   include level 0 as a group. See [[Command growth-significance-multi]].
+
+## Next step
+
+- To fit the dose-response across the same acquisitions, run `growth-model --base-dir` on the study
+  ([[Analysis Growth Model]]).
+- For the flags, the output files and what a run leaves out, see
+  [[Command growth-significance-multi]].
+- To compare with one experiment's own tests, see [[Analysis Growth Significance]].
+
 ## Background
 
 ### What question it answers
@@ -122,7 +172,9 @@ Holm          sort the cell type's m tested p-values p₍₁₎ ≤ … ≤ p₍
   degrees of freedom; two or three acquisitions detect only large effects.
 - **Splits and scopes are never pooled**: each is its own analysis (see *Re-running*).
 
-## What it reports
+## Reference
+
+### What it reports
 
 - **Two-way ANOVA table**, per cell type — F, p and df for the grouping level and for the replicate
   block. No strain term, no interaction term.
@@ -141,26 +193,7 @@ Holm          sort the cell type's m tested p-values p₍₁₎ ≤ … ≤ p₍
   dose axis with a zero only, a **replicate overlay**: each acquisition as a faint dotted line on one
   axis, under the per-level mean ± SD across acquisitions for each cell type.
 
-## How to interpret
-
-1. **The level term is the result.** A significant level effect means the bound factor changes
-   growth for *that cell type*, with between-acquisition variation already charged to the block.
-2. **The replicate term is bookkeeping.** A large one says the acquisitions differ in overall
-   level — usually worth knowing, never the finding. It is in the model to shrink the error.
-3. **Comparing the two strains is a comparison ACROSS tables**, not a term inside one. Read each
-   cell type's rows of the summary CSV and its CLD; where the levels a cell type covers differ, say so rather than
-   reading the two rankings as if they were one test.
-4. **Look at the CLD + CIs** to see *which* levels drive a significant term.
-5. **Both metrics** — as everywhere, a result that appears only in the signed metric points at the
-   stalled subpopulation (see [[Analysis Growth Rate Metric]]).
-6. **Read the `norm_*` tests as dosed levels against each other, plus one test per dose against
-   the baseline.** Level 0 is each acquisition's own reference (its ratio is 1 by construction), so
-   it is not a group in the normalised ANOVA, Tukey or block ANOVA. "Does this dose differ from the
-   drug-free level?" is `norm_summary`'s per-dose `ratio_test_p_holm`; the `raw_*` tests still
-   include level 0 as a group. See [[Command growth-significance-multi]].
-
-
-## Re-running: superseded files are removed
+### Re-running: superseded files are removed
 
 Each run clears its own previous output files from the directory it is about to write into,
 then writes the new set. Without this, anything that changes an output *name* — the grouping
@@ -172,7 +205,7 @@ present, and has no opinion about extra ones.
 Only this analysis's own file families are touched — a file you put in the directory yourself
 is left alone — and the clear runs only once the run has something to write, so a request that
 cannot be run (a metric column missing from the table, no values in it, missing level metadata,
-members whose splits differ) never deletes a previous good result.
+acquisitions that share no split) never deletes a previous good result.
 
 The one way to narrow a run is `--metric`: a run on one metric leaves the other metric's files
 alone. Nothing else narrows it. Acquisitions, positions, channels, splits and
@@ -198,7 +231,7 @@ The other metric's files are never touched by these clears. None of these verdic
 run: every scope and split is reached, so none keeps an earlier result its data no longer
 supports.
 
-## Prerequisite
+### Prerequisite
 
 Pool your dated experiments first:
 

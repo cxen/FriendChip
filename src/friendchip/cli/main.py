@@ -272,6 +272,12 @@ _STAGE_CHOICE: dict[str, Any] = {
 }
 
 
+def _import_tiffs_command(args: argparse.Namespace) -> int:
+    from friendchip.cli.import_tiffs import import_tiffs
+
+    return _stdout_is_json(lambda a: bool(a.json))(import_tiffs)(args)
+
+
 def _batch_command(args: argparse.Namespace) -> int:
     from friendchip.batch import main_batch
 
@@ -332,8 +338,9 @@ def _status_verdicts(config: dict[str, Any]) -> dict[str, Any]:
         "checkouts": report_checkouts(rows),
         "stale_slurm_scripts": _stale_slurm_scripts(config),
         "generator_revision": GENERATOR_REVISION,
-        "suspect": suspect_downstream(rows),
-        "stale": stale_downstream(rows),
+        # The config turns on the movies' cell-paint reads.
+        "suspect": suspect_downstream(rows, config),
+        "stale": stale_downstream(rows, config),
         "running": [r for r in rows if r["status"] == STATUS_RUNNING],
         "problems": problems,
         "never_finished": [
@@ -366,6 +373,11 @@ def _status_verdicts(config: dict[str, Any]) -> dict[str, Any]:
         # lineage is built: nothing reads them, `friendchip cleanup`
         # removes them. Not a problem for the exit code: disk, not a verdict.
         "superseded_tracking_folders": _superseded_tracking_folders(config),
+        # Stale split cuts of splits growth_analysis.selected_splits leaves out
+        #: every stage refuses them and none cuts them again;
+        # `friendchip cleanup` removes them. Not a problem for the exit code:
+        # the refusing stage's own report says so.
+        "left_out_stale_cuts": _left_out_stale_cuts(config),
         # An image cut into chambers still holding outputs under its own name
         #: named, never deleted. Advisory, not a problem for the exit
         # code: nothing reads them once the image has chambers.
@@ -544,6 +556,28 @@ def _superseded_tracking_folders(config: Mapping[str, Any]) -> list[dict[str, An
     ]
 
 
+def _left_out_stale_cuts(config: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The stale split cuts `friendchip cleanup` would remove.
+
+    `find_left_out_stale_cuts` over the real ``Tracking/`` tree, every position
+    on disk (the cleanup's own scope, so the two name the same cuts), each as
+    ``{folder: PosNN/<Channel>/lineage/splits/<split>, bytes, reason}``.
+    Read-only.
+    """
+    from friendchip.runners._helpers.cleanup import find_left_out_stale_cuts
+
+    source = _source_dir_from_config(config)
+    if source is None:
+        return []
+    tracking_root = source / "Tracking"
+    found = find_left_out_stale_cuts(config, tracking_root)
+    return [
+        {"folder": path.relative_to(tracking_root).as_posix(),
+         "bytes": found.sizes[path], "reason": found.reasons[path]}
+        for path in found.found
+    ]
+
+
 def _outbox_pending(config: Mapping[str, Any]) -> list[dict[str, Any]]:
     from friendchip.notify import outbox
 
@@ -666,6 +700,10 @@ def _status_json(path: Path, verdicts: dict[str, Any]) -> dict[str, Any]:
         # Per-split tracking folders superseded by a whole-movie tracking whose
         # lineage is built: `{folder, bytes}`, which `friendchip cleanup` removes.
         "superseded_tracking_folders": verdicts.get("superseded_tracking_folders", []),
+        # Stale split cuts of splits growth_analysis.selected_splits leaves out:
+        # `{folder, bytes, reason}`, which every stage refuses and `friendchip
+        # cleanup` removes.
+        "left_out_stale_cuts": verdicts.get("left_out_stale_cuts", []),
         # Images cut into chambers that still hold outputs under their own name
         #: from before the cut, read by nothing, never deleted.
         "chambered_image_outputs": verdicts.get("chambered_image_outputs", []),
@@ -713,7 +751,7 @@ def _print_checkouts(checkouts: list[dict[str, Any]]) -> None:
 def _print_data_quality_verdict_status(dq: dict[str, Any] | None) -> None:
     """data_quality's verdict when it needs a look: REVIEW NEEDED,
     or a trustworthy verdict that predates the gaps gating it; and its advisory
-    medium-switch and steady-state lines whatever it says."""
+    medium-switch, followed-cells, steady-state and shared-disturbance lines whatever it says."""
     if not dq:
         return
     timeline = dq.get("timeline") or []
@@ -1211,6 +1249,22 @@ def _status_report(args: argparse.Namespace) -> int:
             f"nothing reads them: {names}{more}. `friendchip cleanup --config "
             f"{path}` lists them; add --apply to remove them."
         )
+    left_out_cuts = verdicts.get("left_out_stale_cuts", [])
+    if left_out_cuts:
+        shown = 5
+        names = ", ".join(entry["folder"] for entry in left_out_cuts[:shown])
+        more = (
+            f" and {len(left_out_cuts) - shown} more"
+            if len(left_out_cuts) > shown else ""
+        )
+        print_warning("")
+        print_warning(
+            f"! {len(left_out_cuts)} stale split cut(s) of split(s) "
+            "growth_analysis.selected_splits leaves out, which every stage that "
+            f"reads them refuses and no stage cuts again: {names}{more}. "
+            f"`friendchip cleanup --config {path}` lists them; add --apply to "
+            "remove them, so the splits are skipped."
+        )
     collision_note = radius_bundle_collision_note({
         entry["bundle"]: [entry["measured_um"], *entry["unmeasured_um"]]
         for entry in verdicts.get("distance_name_collisions", [])
@@ -1376,21 +1430,36 @@ def _print_identity_issues(config: dict[str, Any]) -> bool:
 def _print_frame_interval_warnings(config: dict[str, Any]) -> None:
     """The irregular-interval guard. Advisory — never changes the exit code.
 
-    Reads ``Tiff/_frame_times.json`` only; it never opens a raw file, so
-    ``validate`` stays cheap. Silent when every analysis window is regular.
+    Reads ``Tiff/_frame_times.json`` and, without one, only whether a raw file is
+    there; it never opens one, so ``validate`` stays cheap. Silent when every
+    analysis window is regular.
     """
+    from friendchip.config.adapters import image_source_directory
+    from friendchip.io.discovery import iter_microscopy_files
     from friendchip.io.frame_times import (
         FRAME_TIMES_NAME,
         irregular_interval_warnings,
         read_frame_times,
     )
-    from friendchip.runners._helpers import _resolve_split_ranges, _tiff_root
+    from friendchip.runners._helpers import (
+        _resolve_split_ranges,
+        _tiff_root,
+        frame_interval_min,
+    )
 
     src = _source_dir_from_config(config)
     if src is None:
         return
     record = read_frame_times(_tiff_root(config, src))
     if record is None:
+        if not any(iter_microscopy_files(image_source_directory(config) or src)):
+            # TIFFs placed by hand: nothing to read the times from.
+            print_warning(
+                f"growth_analysis: no Tiff/{FRAME_TIMES_NAME} and no raw file to read "
+                "the frame times from: growth is timed on the constant "
+                "growth_analysis.time_between_images_min"
+            )
+            return
         print_warning(
             f"growth_analysis: no Tiff/{FRAME_TIMES_NAME} yet — the next growth_analysis "
             "run backfills it from the raw files (bio2tiff writes it on export)"
@@ -1400,9 +1469,11 @@ def _print_frame_interval_warnings(config: dict[str, Any]) -> None:
         windows = {name: (lo, hi) for name, lo, hi in _resolve_split_ranges(config)}
     except ValueError:
         return
-    nominal = float(
-        (config.get("growth_analysis") or {}).get("time_between_images_min") or 0
-    )
+    try:
+        nominal = frame_interval_min(config)
+    except ValueError as exc:  # every stage timed on it refuses it too
+        print_warning(f"growth_analysis: {exc}")
+        return
     for line in irregular_interval_warnings(record, windows, nominal):
         print_warning(f"growth_analysis: {line}")
 
@@ -2204,8 +2275,8 @@ def _reanalyse_post_flight(config: dict) -> None:
 
         rows = read_stage_reports(config)
         problems = [r for r in rows if r["status"] not in (STATUS_OK, STATUS_MISSING)]
-        suspect = suspect_downstream(rows)
-        stale = stale_downstream(rows)
+        suspect = suspect_downstream(rows, config)
+        stale = stale_downstream(rows, config)
         if not problems and not suspect and not stale:
             return
         print_warning(
@@ -2326,7 +2397,9 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
     complete, so no batch will re-segment them; this is the door that clears them.
     It also takes the per-split tracking folders a re-track over the whole movie left
     beside the new tree, once that tree's lineage is built: about 11 GB on
-    one experiment, and nothing reads them.
+    one experiment, and nothing reads them. And the stale split cuts
+    (``lineage/splits/<split>/``) of splits ``growth_analysis.selected_splits``
+    leaves out, which every stage refuses and none cuts again.
 
     Dry-run by default; ``--apply`` deletes.
 
@@ -2338,13 +2411,15 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
         config_path: Path to one experiment's ``friendchip_config.json``
             (``--config``); ``None`` sweeps the temp frame directories only. With
             one, that experiment's no-strain channel directories, macOS junk,
-            orphaned writer temps, a killed run's staging directories and the
-            superseded per-split tracking folders are swept too; the temps are
-            listed but never removed while a live run holds the config, and the
-            tracking folders are held back the same way.
+            orphaned writer temps, a killed run's staging directories, the
+            superseded per-split tracking folders and the stale cuts of splits
+            growth_analysis leaves out are swept too; the temps are listed but
+            never removed while a live run holds the config, and the tracking
+            folders and the cuts are held back the same way.
     """
     from friendchip.runners._helpers.cleanup import (
         cleanup,
+        sweep_left_out_stale_cuts,
         sweep_macos_junk,
         sweep_orphan_temps,
         sweep_superseded_tracking,
@@ -2355,6 +2430,7 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
     junk = None
     temps = None
     superseded = None
+    left_out_cuts = None
     live_pid: int | None = None
     if config_path:
         from friendchip.runners.segmentation import sweep_absent_channel_masks
@@ -2378,13 +2454,20 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
             superseded = sweep_superseded_tracking(
                 experiment_root / "Tracking", apply=apply and live_pid is None
             )
+            # A live run may be growth_analysis cutting them, or a stage
+            # refusing them: listed, none removed.
+            left_out_cuts = sweep_left_out_stale_cuts(
+                config, experiment_root / "Tracking",
+                apply=apply and live_pid is None,
+            )
 
     if (
         report.empty
-        and not (absent and absent.found)
+        and not (absent and (absent.found or absent.skipped))
         and not (junk and (junk.found or junk.skipped))
         and not (temps and (temps.found or temps.skipped))
         and not (superseded and (superseded.found or superseded.skipped))
+        and not (left_out_cuts and (left_out_cuts.found or left_out_cuts.skipped))
     ):
         print_success("Nothing to clean up.")
         return 0
@@ -2398,6 +2481,8 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
         _print_orphan_temps(temps, apply=apply, live_pid=live_pid)
     if superseded is not None:
         _print_superseded_tracking(superseded, apply=apply, live_pid=live_pid)
+    if left_out_cuts is not None:
+        _print_left_out_stale_cuts(left_out_cuts, apply=apply, live_pid=live_pid)
     if not report.empty:
         if report.failures:
             print_warning(report.summary())
@@ -2417,14 +2502,18 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
         or (junk and junk.failures)
         or (temps and temps.failures)
         or (superseded and superseded.failures)
+        or (left_out_cuts and left_out_cuts.failures)
     )
     return 1 if failed else 0
 
 
 def _print_absent_channels(absent: Any, *, apply: bool) -> None:
-    """No-strain channel directories: each one found, what was removed, what was not."""
+    """No-strain channel directories: each one found, what was removed, what was not,
+    and what was left because a symbolic link reaches it."""
     for d, n in absent.found:
         print_info(f"  no strain:   {d}  ({n} file(s))")
+    for d, why in absent.skipped:
+        print_warning(f"  left: {d}/  ({why})")
     if not absent.found:
         return
     what = "(masks, TIFFs, denoised) for channel(s) with no declared strain"
@@ -2514,6 +2603,42 @@ def _print_superseded_tracking(found: Any, *, apply: bool, live_pid: int | None)
         print_error(f"  could not remove: {path}/  ({reason})")
 
 
+def _print_left_out_stale_cuts(
+    found: Any, *, apply: bool, live_pid: int | None
+) -> None:
+    """Stale split cuts of splits growth_analysis leaves out: each with why a stage
+    refuses it, what was held back and why."""
+    shown = 20
+    for path in found.found[:shown]:
+        print_info(f"  stale cut:   {path}/  ({found.reasons[path]})")
+    if len(found.found) > shown:
+        print_info(f"  ... and {len(found.found) - shown} more")
+    what = (
+        "stale split cut(s) of split(s) growth_analysis.selected_splits leaves "
+        "out, which every stage refuses and no stage cuts again"
+    )
+    if found.found:
+        if live_pid is not None:
+            print_warning(
+                f"{len(found.found)} {what}, listed, none removed: a run is live for "
+                f"this config (pid {live_pid}). Re-run when it ends."
+            )
+        elif apply:
+            line = (
+                f"Removed: {len(found.removed)} of {len(found.found)} {what}; the "
+                "stages now skip those splits"
+            )
+            (print_warning if found.failures else print_success)(line)
+        else:
+            print_success(f"Would remove: {len(found.found)} {what}")
+    for path, why in found.skipped[:shown]:
+        print_warning(f"  left: {path}/  ({why})")
+    if len(found.skipped) > shown:
+        print_warning(f"  ... and {len(found.skipped) - shown} more left")
+    for path, reason in found.failures:
+        print_error(f"  could not remove: {path}/  ({reason})")
+
+
 def _print_macos_junk(junk: Any, *, apply: bool) -> None:
     """One experiment's macOS junk: a capped list, a count per kind, what was left."""
     shown = 20
@@ -2561,7 +2686,31 @@ def run_verify_command(args: argparse.Namespace) -> int:
         print_success(result.message)
     else:
         print_error(result.message)
+    if (result.details or {}).get("config_refused"):
+        _log_refused_verify(config, stage.name, result.message)
     return min(result.return_code, 1)
+
+
+def _log_refused_verify(config: dict[str, Any], stage_name: str, message: str) -> None:
+    """Keep a refused verification's reason in ``Logs/<time>_verify_<stage>.log``.
+
+    No stage report is written for one, so nothing else on disk says it happened. To the file only: the terminal has just been told.
+    """
+    source_dir = _source_dir_from_config(config)
+    if not source_dir or not source_dir.is_dir():
+        return
+    try:
+        handler = open_file_log(source_dir, f"verify_{stage_name}")
+    except OSError as exc:  # a read-only experiment can still be verified
+        print_warning(f"No log file written: {exc}")
+        return
+    try:
+        handler.handle(logging.makeLogRecord({
+            "name": "friendchip.verify", "levelno": logging.WARNING,
+            "levelname": "WARNING", "msg": message,
+        }))
+    finally:
+        close_file_log(handler)
 
 
 #: How many directories up from a table `growth-model --growth-data` looks for
@@ -3975,8 +4124,9 @@ def _add_config_arg(
 _FORCE_HELP = (
     "Recompute from scratch, ignoring any output a stage would otherwise reuse: "
     "every resumable stage (bio2tiff, segmentation, tracking, lineage, "
-    "optical_flow, data_quality, growth_analysis, growth_radius_analysis, "
-    "growth_movies, growth_radius_movies) "
+    "optical_flow, data_quality, growth_analysis, growth_time_analysis, "
+    "growth_radius_analysis, growth_significance, single_cell_analysis, "
+    "interaction_model, growth_movies, growth_radius_movies) "
     "re-runs each job whatever its resume record says, and logs it as forced. "
     "Use after changing how those files are produced."
 )
@@ -4049,6 +4199,7 @@ STAGE_SUMMARIES: dict[str, str] = {
 OTHER_COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("Set up and check an experiment", (
         ("configure", "open the webapp to set up an experiment's config"),
+        ("import-tiffs", "start from TIFFs when the .lif or .nd2 file is gone"),
         ("status", "what each stage did, and what looks wrong"),
         ("plan", "print the stages a run would execute"),
         ("validate", "check a config"),
@@ -4158,6 +4309,59 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_configure.set_defaults(func=configure)
 
+    p_import = sub.add_parser(
+        "import-tiffs",
+        help="Bring a folder of TIFFs into an experiment, then export them like a raw recording.",
+        description=(
+            "Map every TIFF in a folder to a position, a channel and a frame by its name, "
+            "set the experiment up from them and run the bio2tiff export. The TIFFs are "
+            "copied, never changed. Start with --dry-run: it prints the mapping and writes "
+            "nothing. Without --pattern it prints the names it found and the patterns that fit."
+        ),
+    )
+    _add_config_arg(p_import)
+    p_import.add_argument("--source-dir", type=Path, default=None)
+    p_import.add_argument(
+        "--from", dest="folder", type=Path, required=True, metavar="FOLDER",
+        help="The folder holding the TIFFs, subfolders included.",
+    )
+    p_import.add_argument(
+        "--pattern", default=None,
+        help=(
+            'How a file is named inside the folder, e.g. "{pos}/{channel}/t{frame}.tif". '
+            "Parts: {pos}, {channel}, {frame}, {z}, and {any} for text that does not matter. "
+            "Leave {frame} out when each file is a whole timelapse."
+        ),
+    )
+    p_import.add_argument(
+        "--channel", action="append", metavar="RAW=NAME",
+        help="What a channel in the names is, e.g. --channel w1=Phase. Repeat per channel.",
+    )
+    p_import.add_argument(
+        "--leave-out", action="append", metavar="NAME",
+        help="A position (Pos03) or a channel (as in the names) to leave out. Repeat, or separate with commas.",
+    )
+    p_import.add_argument(
+        "--pixel-size-um", type=float, default=None,
+        help="Micrometres per pixel. Needed unless the files say it.",
+    )
+    p_import.add_argument(
+        "--interval-min", type=float, default=None,
+        help="Minutes between two frames. Needed unless the files say it.",
+    )
+    p_import.add_argument(
+        "--name", default=None,
+        help="What the exported files are called after; default: the folder's name.",
+    )
+    p_import.add_argument(
+        "--dry-run", action="store_true", help="Print the mapping and write nothing."
+    )
+    p_import.add_argument(
+        "--json", action="store_true", help="With --dry-run: the mapping as JSON."
+    )
+    p_import.add_argument("--force", action="store_true", help=_FORCE_HELP)
+    p_import.set_defaults(func=_import_tiffs_command)
+
     p_cleanup = sub.add_parser(
         "cleanup",
         help="Reap the temp dirs a killed run left behind (never a process)",
@@ -4174,7 +4378,9 @@ def build_parser() -> argparse.ArgumentParser:
               "temp files of a killed write (*.partial, tmp*.tmp, .tmp.mp4; listed, "
               "never removed, while a live run holds this config), and for the "
               "per-split tracking folders superseded by a whole-movie tracking "
-              "whose lineage is built (listed the same way during a live run)"),
+              "whose lineage is built, and for the stale split cuts of splits "
+              "growth_analysis.selected_splits leaves out (both listed the same "
+              "way during a live run)"),
     )
     p_cleanup.set_defaults(func=lambda a: run_cleanup_command(
         apply=bool(a.apply), config_path=getattr(a, "config", None)))
@@ -4183,8 +4389,9 @@ def build_parser() -> argparse.ArgumentParser:
         "batch",
         help=(
             "Run one stage (or the whole pipeline) over a list of experiments, one at a "
-            "time; a stage is done when its whole-run report reads ok or partial (not the "
-            "--positions shards `friendchip status` folds in), never on the exit code alone; "
+            "time; a stage is done when its report, read with its --positions runs as "
+            "`friendchip status` reads it, says ok for every position (or partial for a "
+            "whole run), never on the exit code alone; "
             "refuses to start inside a SLURM array task"
         ),
     )
@@ -4869,7 +5076,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Move this git install to its latest release (a release tag, never a "
              "branch's newest commit), then reinstall and verify its environments. "
              "Says 'up to date' at or past the latest release; refuses changed files, "
-             "unreleased commits of your own, a live run or a SLURM job, and says why.",
+             "unreleased commits of your own, a live run or a SLURM job, and says why. "
+             "First asks to update pixi, and uv and marimo when the installer "
+             "installed them (recommended; Enter means yes).",
     )
     p_self_update.add_argument(
         "--dry-run", action="store_true",

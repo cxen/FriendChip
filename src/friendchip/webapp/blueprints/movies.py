@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 from flask.typing import ResponseReturnValue
 
 from friendchip.config.store import apply_config_patch
 from friendchip.runners._helpers import parse_colour, with_chambers
 from friendchip.webapp import server as srv
-from friendchip.webapp.blueprints._base import current_state
+from friendchip.webapp.blueprints._base import current_state, json_object
 from friendchip.webapp.settings_patches import _movies_settings_patch
 
 bp = Blueprint("movies", __name__)
@@ -24,7 +24,9 @@ def api_movies_run_status() -> ResponseReturnValue:
 @bp.route("/api/movies/settings", methods=["POST"])
 def api_movies_settings() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     adjusted: list[str] = []
     patch, error = _movies_settings_patch(state.config, payload, adjusted=adjusted)
     if error or patch is None:
@@ -52,8 +54,10 @@ def api_movies_colours() -> ResponseReturnValue:
     its vocabulary, not the browser's, which also reads `oklch(...)`,
     `color(...)` and `inherit`: a colour only the browser read was saved white. A value that is not a string is left out of the answer.
     """
-    payload = request.get_json(silent=True) or {}
-    asked = payload.get("colours") if isinstance(payload, dict) else None
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
+    asked = payload.get("colours")
     colours = [c for c in asked if isinstance(c, str)] if isinstance(asked, list) else []
     return jsonify({"readable": {c: parse_colour(c) is not None for c in colours}})
 
@@ -112,7 +116,9 @@ def api_movies_preview() -> ResponseReturnValue:
     from friendchip.runners.movies import PREVIEW_MAX_SIDE, preview_frame
 
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     pos_name = str(payload.get("position") or "").strip()
     if not pos_name or ".." in pos_name or "/" in pos_name or "\\" in pos_name:
         return jsonify({"error": "Expected a position name"}), 400

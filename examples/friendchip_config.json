@@ -1,7 +1,7 @@
 {
   "schema_version": 12,
-  "last_updated": "2026-12-01T21:33:37.192491+00:00",
-  "friendchip_version": "1.0.4",
+  "last_updated": "2026-12-14T00:19:34.266665+00:00",
+  "friendchip_version": "1.1.0",
   "general": {
     "experiment_type": null,
     "experiment_group": null
@@ -116,7 +116,8 @@
           832
         ]
       }
-    }
+    },
+    "image_rotation_deg": {}
   },
   "movies": {
     "fps": 30,
@@ -151,6 +152,10 @@
       "mask_threshold": -2.0,
       "tile": true,
       "presmooth_sigma": 0.0,
+      "min_size": 30,
+      "flow_threshold": 0.0,
+      "model_phase": "",
+      "model_fluorescence": "",
       "channels": [
         "Phase"
       ]

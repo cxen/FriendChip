@@ -12,9 +12,12 @@ track with the highest growth score. The score is one of: the per-track median
 fitted full-track log2(area) slope per hour — the first of those that any candidate
 has, chosen once for the whole scan.
 
-Reads (root dataset if present, else EVERY split's — they are tracked
-independently, so a trackID is only unique within one of them; a pinned split
-is read from its own directory, root or not):
+Reads (with splits declared on a channel tracked over the whole movie, EVERY
+declared split's cut, ``lineage/splits/<split>/``, with the root's stack, unless
+growth_analysis does not read the channel and so never cuts it; else the root
+dataset if present, else EVERY split's — they are tracked independently, so a
+trackID is only unique within one of them; a pinned split is read from its own
+directory, root or not):
   <source>/Tracking/PosNN/<Channel>/[<split>/]lineage/track_output_strack_updated.csv
   <source>/Tracking/PosNN/<Channel>/[<split>/]lineage/tracking_strack.h5
 
@@ -71,6 +74,7 @@ from friendchip.io.splits import (
     VERIFICATIONS_DIR_NAME,
     sanitize_split_label,
     split_file_suffix,
+    undeclared_split_folder,
 )
 from friendchip.runners._helpers import (
     PLOT_DPI,
@@ -86,9 +90,10 @@ from friendchip.runners._helpers import (
     _resolve_positions,
     _resolve_split_ranges,
     _save_figure_atomic,
-    _section,
     channel_lineages,
+    frame_interval_min,
     friendchip_tempdir,
+    growth_channels,
     label_stack_ids,
     lineage_files,
     load_frame_index,
@@ -209,12 +214,9 @@ def _position_requested(position: str, requested: str | None) -> bool:
 
 
 def _lineage_table_path(lineage_dir: Path | SplitLineage) -> Path | None:
-    """The updated lineage table, else the raw one, else None."""
-    lin = lineage_files(lineage_dir)
-    for candidate in (lin.updated_csv, lin.raw_csv):
-        if candidate.exists():
-            return candidate
-    return None
+    """The updated lineage table while it is current, else the raw one, else None."""
+    table = lineage_files(lineage_dir).updated_or_raw()
+    return table if table.exists() else None
 
 
 def _offered_lineage_dirs(
@@ -228,7 +230,12 @@ def _offered_lineage_dirs(
 ) -> Iterator[tuple[str, str, Path, Path]]:
     """Yield ``(position, split token, table, stack)`` for each complete dataset.
 
-    A root lineage dir is the whole run, so when one exists it is the only dataset
+    With splits declared, a channel tracked over the whole movie offers each
+    declared split's cut: its root runs across every medium switch, so one slope
+    over it is no split's growth. A channel growth_analysis does not
+    read (`growth_channels`: Phase beside the strains) is never cut, so it keeps
+    its root, said once in the log. Any other root lineage dir is the
+    whole run, so when one exists it is the only dataset
     offered for that position (its splits would offer the same cell twice).
     Otherwise every split is offered, separately — never concatenated. A pinned
     split is looked for among every split directory, the root's shadow aside: it
@@ -237,30 +244,47 @@ def _offered_lineage_dirs(
     token an output filename carries finds its directory too. A pinned split that
     matches nothing offers nothing: a refusal, not a fall-back to the root.
 
-    With ``config``, a pinned split's cut of a whole-movie tree is read only while
+    With ``config``, a split's cut of a whole-movie tree is read only while
     it is the cut of the current movie table over the window the config declares
     now: otherwise ValueError names it, every position's at once, before any
-    dataset is offered (`stale_cut_refusal`, as every reader of a cut is held). Without one (a caller holding no config) a moved split is not
+    dataset is offered (`stale_cut_refusal`, as every reader of a cut is held). Without one (a caller holding no config) no split is known to be
+    declared, so an unpinned scan offers the root, and a moved split is not
     caught; a cut of a rebuilt movie table is still left out by the door.
     """
     pinned = (requested_split or "").strip()
     pinned_token = sanitize_split_label(pinned)
-    if pinned and config is not None:
-        refusal = _pinned_cut_refusal(
-            config, tracking_root, channel, positions, requested_pos, pinned_token
+    declared: list[str] = []
+    never_cut = uncut_said = False
+    if config is not None:
+        declared = [name for name, _lo, _hi in _resolve_split_ranges(config)]
+        never_cut = bool(declared) and channel not in growth_channels(config)
+        # A pin that names no split at all ("--split !") matches nothing below.
+        unread = pinned_token is None if pinned else never_cut
+        refusal = None if unread else _cut_refusal(
+            config, tracking_root, channel, positions, requested_pos,
+            declared, pinned_token,
         )
+        if refusal and never_cut:
+            refusal = (
+                f"no current cut of split {pinned} on channel {channel}: "
+                "growth_analysis does not read that channel, so it never cuts it "
+                "per split; leave --split out to use its whole movie"
+            )
         if refusal:
             raise ValueError(refusal)
     for position in positions:
         if not _position_requested(position, requested_pos):
             continue
         # ``""`` for the root lineage dir, else the split folder's own name.
-        # A pinned split of a whole-movie tree is its cut.
+        # A split of a whole-movie tree is its cut; the cut of a
+        # split no longer declared is read by no stage.
         found = [
             (lin, lin.split or "")
             for lin in channel_lineages(
-                tracking_root / position, channel, cuts=bool(pinned)
+                tracking_root / position, channel,
+                cuts=bool(pinned) or (bool(declared) and not never_cut),
             )
+            if pinned or not (lin.is_cut and undeclared_split_folder(lin.split, declared))
         ]
         if pinned:
             offered = [
@@ -273,6 +297,16 @@ def _offered_lineage_dirs(
         else:
             roots = [entry for entry in found if entry[1] == ""]
             offered = roots[:1] if roots else found
+            if (
+                never_cut and not uncut_said
+                and any(lin.layout.whole_movie for lin, _token in offered)
+            ):
+                uncut_said = True
+                logger.warning(
+                    "%s is not cut per split (growth_analysis does not read that "
+                    "channel): its whole movie is scanned, so a track may run across "
+                    "a medium switch", channel,
+                )
         for lin, token in offered:
             table = _lineage_table_path(lin)
             stack = lin.tracks_h5
@@ -291,24 +325,26 @@ def _offered_lineage_dirs(
             yield position, token, table, stack
 
 
-def _pinned_cut_refusal(
+def _cut_refusal(
     config: Mapping[str, Any],
     tracking_root: Path,
     channel: str,
     positions: list[str],
     requested_pos: str | None,
+    declared: list[str],
     pinned_token: str | None,
 ) -> str | None:
-    """Why a pinned split's cuts cannot be read, every position's named, or None.
+    """Why a split's cuts cannot be read, every position's named, or None.
 
-    The pinned split's handles at each requested position, listed with the cuts
+    The splits' handles at each requested position, the pinned split's alone
+    when ``pinned_token`` names one, listed with the cuts
     that have no window and the declared splits not cut yet (``unfinished``), so
     `stale_cut_refusal` can name a cut of an earlier window or an earlier movie
-    table. A per-split tree has no cut, and passes.
+    table. A per-split tree has no cut, and passes: beside a fit of an
+    earlier lineage run the table lineage wrote is read, with a warning
+    (`_lineage_table_path`). It has no rate column, so its tracks are scored only
+    when no table of the scan has one (`_pick_score_source`).
     """
-    if pinned_token is None:
-        return None
-    declared = [name for name, _lo, _hi in _resolve_split_ranges(config)]
     handles = [
         lin
         for position in positions
@@ -317,9 +353,10 @@ def _pinned_cut_refusal(
             tracking_root / position, channel, cuts=True, unfinished=True,
             declared=declared,
         )
-        if lin.split and sanitize_split_label(lin.split) == pinned_token
+        if pinned_token is None
+        or (lin.split and sanitize_split_label(lin.split) == pinned_token)
     ]
-    return stale_cut_refusal(config, handles)
+    return stale_cut_refusal(config, handles, rates=False)
 
 
 def _offered_datasets(
@@ -338,8 +375,8 @@ def _offered_datasets(
     dataset used to be skipped as missing a column, and the run then said no track
     was found. The check reads the table lineage wrote, so an
     ``_updated`` table an earlier run left beside it, which this runner would
-    otherwise read, does not hide it. ``config`` reaches the stale-cut refusal of
-    a pinned split (`_offered_lineage_dirs`).
+    otherwise read, does not hide it. ``config`` names the declared splits and
+    reaches their stale-cut refusal (`_offered_lineage_dirs`).
     """
     offered = list(
         _offered_lineage_dirs(
@@ -437,8 +474,8 @@ def _choose_track(
 ) -> _ChosenTrack:
     """Pick the track to render; raises ValueError / RuntimeError with the reason.
 
-    ``config`` holds a pinned split's cut to the window it declares
-    (`_offered_lineage_dirs`); ``run`` always passes it.
+    ``config`` names the declared splits and holds each one's cut to the window
+    it declares (`_offered_lineage_dirs`); ``run`` always passes it.
     """
     # The messages keep the pre-rename keyword spelling: they are user-visible
     # contract text (§5.1 of the rewrite's spec); a rename is a
@@ -1074,8 +1111,9 @@ def _choose_triple(
 
     Each dataset (position × split) is searched on its own, normalised on its own
     tracks, and the dataset with the highest combination score wins (ties: position
-    then split, as strings). Datasets are never concatenated. ``config`` holds a
-    pinned split's cut to the window it declares (`_offered_lineage_dirs`).
+    then split, as strings). Datasets are never concatenated. ``config`` names the
+    declared splits and holds each one's cut to the window it declares
+    (`_offered_lineage_dirs`).
     """
     if min_frames < 1:
         raise ValueError("min_track_length must be >= 1")
@@ -1408,11 +1446,14 @@ def run(
 ) -> StageResult:
     """Render a single-track log2(area) movie for the highest-growth eligible track.
 
-    ``split`` pins one split directory, also where a root ``lineage/`` sits beside
-    it; left unset, each position's root ``lineage/`` is scanned when it has one,
-    else every split, and the winner's split is carried into the message and the
+    ``split`` pins one split directory (refused on a channel growth_analysis does
+    not read: it has no cut), also where a root ``lineage/`` sits beside
+    it; left unset, every declared split's cut is scanned on a channel tracked over
+    the whole movie (one not cut yet refuses the run, naming growth_analysis);
+    otherwise each position's root ``lineage/`` when it has one, else every split.
+    The winner's split is carried into the message and the
     output filename — a trackID is only unique within one independently-tracked
-    split.
+    split, and in two cuts of one movie it has two scores.
 
     ``multi_track`` draws the three-track figure instead (module docstring). There
     ``min_frames`` defaults to ``min_shared_frames`` and ``max_frames`` to no
@@ -1436,8 +1477,9 @@ def run(
         split: Only scan this split directory, matched as a split token (case and
             separators aside, so a filename's token finds it), also
             where the position has a root `lineage/` beside its splits; `None`
-            scans each position's root `lineage/` when it has one, else every
-            split.
+            scans every declared split's cut of a channel tracked over the whole
+            movie, else each position's root `lineage/` when it has one, else
+            every split.
         track_id: Draw this trackID instead of the highest-scoring track. It must
             still pass the frame-count and growth-score filters, and where several
             scanned positions or splits hold it the best-scoring one is drawn
@@ -1479,11 +1521,10 @@ def run(
 
     channel = _normalise_channel_name(channel)
     if time_between_images_min is None:
-        time_between_images_min = float(
-            _section(config, "growth_analysis").get(
-                "time_between_images_min", NOMINAL_INTERVAL_MIN
-            )
-        )
+        try:
+            time_between_images_min = frame_interval_min(config)
+        except ValueError as exc:
+            return StageResult(STAGE, 1, str(exc))
 
     positions = _discover_positions(tracking_root, _resolve_positions(config), config=config)
     if not positions:

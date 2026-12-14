@@ -11,6 +11,93 @@ and the SLURM `final` job end with `accessory_masks`, `optical_flow` and `growth
 enabled they run with the rest of the pipeline; off, each returns at once (exit 0) with no
 notification and no row in `friendchip status`.
 
+## What you do with it
+
+- Colonies too dense for reliable single-cell tracking.
+- As an independent sanity check on the segmentation→track→lineage growth numbers.
+- When you care about **bulk biomass dynamics** rather than per-cell physiology.
+
+Most users leave these off and rely on the lineage-based growth ([[Analysis Growth Analysis]]); turn
+them on when the per-cell pipeline struggles or you want the cross-check.
+
+To use them, turn `optical_flow.enabled` and `growth_of.enabled` on (the webapp's Optical Flow
+page), draw each position's crop and stabilisation rectangles (they say which edge of the chamber
+is open), and run the three stages in order once segmentation is done; `accessory_masks` writes the
+`binary` masks optical flow reads by default (`optical_flow.mask_types`):
+
+```bash
+pixi run -e omnipose friendchip accessory_masks --config <exp>/friendchip_config.json
+pixi run -e bioio friendchip optical_flow --config <exp>/friendchip_config.json
+pixi run -e bioio friendchip growth_of --config <exp>/friendchip_config.json
+```
+
+Then open each job's `flux_decomposition.png` and `growth_rate_plot.png` under
+`Optical_flow_GR/PosNN/{mask}_{pairing}/{channel}/[<split>/]`, and the kymograph under
+`Optical_flow_analysis/PosNN/{mask}_{pairing}/{channel}/visualizations/`.
+
+## Reading the figures
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `flow_analysis_frames_<prev>-<curr>.png` | One frame pair: the frame, the flow vectors over it, speed, local production, and outflow speed and production against distance from the opening, with a time strip | Read the *Outflow vs depth* panel first: it should rise from about zero at the closed end to a peak inside the chamber, then fall toward the opening. Flat, or negative over the body of the chamber, means the flow is not tracking the cells |
+| `kymograph_<channel>_farneback.png` | Outflow speed and production as depth against time, the flux line drawn on both | Shows whether the outflow ramp stands still or drifts; inflow at the mouth shows as its own colour, not as slow |
+| `mean_magnitude_<channel>_farneback.png` | Mean speed over the whole run, with the opening and the flux line | The outflow funnel; it says nothing about when |
+| `flow_analysis_<channel>_farneback.mp4` | The per-frame sheets as a movie (with `optical_flow.save_visualizations` on, as the sheets) | As the sheet |
+| `flux_decomposition.png` | The flux across each ROI edge, the counted edge in colour and the walls in grey, and the rate split into accumulation and export | In a packed chamber export is nearly the whole rate and accumulation sits near zero; a wall with a large persistent flux is optical flow failing at a frame border |
+| `growth_rate_plot.png` (`…_xROI` in `multi` mode) | The rate over time, its distribution, and the percentage of frames below zero | A dead-end chamber cannot shrink, so the share of frames below zero is this measurement's health metric |
+| `roi_visualization.png` | The ROI, the opening edge, the flux line and the enclosed control volume | The geometry the number depends on |
+
+Each figure is described in full under *Reference* below.
+
+## How to interpret
+
+- **Growth without tracking.** The big advantage: you get a growth-rate field even where individual-cell
+  segmentation/tracking is unreliable (dense colonies, poor contrast). It measures bulk expansion
+  rather than per-cell elongation.
+- **Divergence = local growth, away from the opening.** Positive flow divergence in a region = that
+  region is expanding (growing biomass); convergence/negative = shrinking or being pushed. This is
+  the one product optical flow gives that tracking does not: a spatially resolved growth map.
+  Across the body of the chamber it reads small and positive, and it swings sharply NEGATIVE in
+  a band at the opening (*What the advice above rests on*, under Reference) — that band is an
+  artifact, not biology,
+  because cells leave the field of view there and the flow sees them vanish rather than move.
+  Ignore it, and note it is the same border zone that makes a flux line drawn at
+  `flux_line_depth_frac` 0.10 read low.
+- **Cross-check against tracked growth.** On real data the rate tracks the biomass-weighted
+  segmentation rate and which chamber grows faster; against the segmentation rate of the region
+  the flux line encloses it runs somewhat above it, so read it as tracking that rate, not as
+  unbiased (*How the rate compares with tracked growth* below). It
+  uses no tracking and only uses segmentation to say which pixels are biomass, so it is an
+  independent check.
+- **Compare it against ALL channels, weighted by biomass — not against one channel.** Optical flow
+  on Phase sees every strain in the chamber. Comparing it to the GFP rate alone in a co-culture
+  manufactures a several-fold "discrepancy" that is purely the mCherry biomass being left out of the
+  expectation. Weight each channel's rate by its share of the biomass first.
+- **A short split is not usable.** On a split of a few dozen frames the per-frame scatter swamps
+  the signal; a split of a few hundred frames brings it down to a fraction. Judge a split by its
+  length before reading its number.
+- **Where the flux line sits matters, and the default is calibrated.**
+  `growth_of.flux_line_depth_frac` (default 0.30) draws it 30% of the analysed ROI's height in from
+  the opening — the ROI is the field inset by `growth_of.margin` on each side (or `growth_of.roi`
+  in `single` mode), not the chamber's true depth, since the crop leaves out the entrance — and the growth rate is that of the biomass it *encloses*. Drawn much closer to the
+  opening it falls into the frame-border zone where optical flow is attenuated and reads well below
+  the segmentation rate; drawn much deeper it encloses only the slow
+  deep end and reports that instead. `0` takes the flux at the ROI's opening edge instead of a
+  line inside it (all four edges only where the orientation is unresolved, below). Values are
+  clamped without a message: `flux_line_depth_frac` to 0–0.45, `h_slices` and `v_slices` to
+  1–10, `margin` to 0–200 px. The margin is a pixel value and is not scaled by the pixel size
+  ([[Configuration and the Webapp]] → *Settings that are in pixels*).
+- **Orientation must be resolvable.** If a position has no usable crop/stabilisation rectangles the
+  stage falls back to summing all four edges and says so in the log. That fallback includes the
+  chamber walls, where Farneback puts a large spurious convergent flow — on real data it was enough
+  to drive the reported rate negative in a chamber that was packed and growing. Draw the rectangles.
+
+## Next step
+
+Compare the rate with the tracked growth rates of every channel, weighted by biomass, from
+[[Analysis Growth Analysis]] (its biomass-weighted rate), and the depth bands with
+[[Analysis Chamber Depth]]'s profile.
+
 ## Background
 
 ### What question it answers
@@ -39,7 +126,7 @@ no cell to be followed: segmentation is used only to say which pixels are biomas
 estimate independent of tracking, so it can check the tracked growth rates, and usable where
 tracking is unreliable (dense colonies, poor contrast). Farnebäck's method gives a vector at every
 pixel and is the robust choice for the small frame-to-frame displacements of packed bacteria. When
-the stages are worth turning on is in [When to use it](#when-to-use-it).
+the stages are worth turning on is in [What you do with it](#what-you-do-with-it).
 
 ### The mathematics
 
@@ -129,7 +216,9 @@ The ratio ΔM/M_prev is a relative change over one pair, not a slope of ln(area)
 - **A rate for a chamber whose orientation is unknown.** Without crop/stabilisation rectangles
   the walls are counted, and their spurious flow can drive the rate negative (*How to interpret*).
 
-## `optical_flow`
+## Reference
+
+### `optical_flow`
 
 - **Method:** dense Farneback optical flow between consecutive frames, over the whole frame. The
   segmentation masks do not clip the field: they set its low-speed cut (below) and decide which
@@ -190,7 +279,7 @@ The ratio ΔM/M_prev is a relative change over one pair, not a slope of ln(area)
   and its sheets, kymograph, mean-speed map and movie stay as drawn; re-run `optical_flow` with
   `--force` to redraw them.
 
-### What `optical_flow` writes
+#### What `optical_flow` writes
 
 Each job directory holds `data/` and `visualizations/`; the resume record, `_job.json`, sits
 inside `data/`. In `data/`, six fields of
@@ -217,7 +306,7 @@ and every skipped pair with its reason (`gap`, `missing_image`, `unreadable_imag
 `flow_failed` when Farneback raised on the pair). `visualizations/` holds the figures and movie
 described below.
 
-### Re-running a stage clears what it supersedes
+#### Re-running a stage clears what it supersedes
 
 `optical_flow` removes its own previous output for a job it is about to redo — after the resume
 check, so a job that is already complete is never touched. `growth_of` has no resume check: it
@@ -232,7 +321,7 @@ to. And `growth_of`'s single- and multi-ROI modes write to the *same* directory 
 filenames, so changing `growth_of.analysis_type` would otherwise leave both rate files — and both
 per-position summaries — side by side, each internally consistent and disagreeing.
 
-## `growth_of`
+### `growth_of`
 
 - **Method:** biomass-flux continuity — `mu = (dM + Phi) / M_prev`, where `Phi` is the biomass flux
   leaving the ROI, for a single ROI or multiple ROIs. `dM` is the change in mask pixels over one
@@ -331,7 +420,7 @@ per-position summaries — side by side, each internally consistent and disagree
   masks, and smaller than them wherever a crop was configured. Re-run any flow that version computed
   from a denoised source with a crop or a non-zero shift.)
 
-## The per-frame diagnostic sheet
+### The per-frame diagnostic sheet
 
 One `flow_analysis_frames_<prev>-<curr>.png` per frame pair, numbered by the two frames. Six panels plus a time strip. Top row: the current frame with a 10 µm scale bar, the flow vectors
 over it, and speed (µm/h, clipped to biomass). Second row: local production, and two profiles
@@ -380,7 +469,7 @@ measurements on single experiments, not one calibrated width. Read it off your o
 A profile that is flat, or negative over the body of the chamber, means
 the flow is not tracking the cells and that position's growth rate should not be trusted.
 
-## Run-level summaries
+### Run-level summaries
 
 Two figures per job (position, mask type, channel), in `visualizations/` beside the frames. They
 are drawn even with `save_visualizations` off:
@@ -415,7 +504,7 @@ are drawn even with `save_visualizations` off:
 - **`mean_magnitude_<channel>_farneback.png`** — mean speed over the whole run in µm/h, with the
   opening, the flux line and a scale bar. It shows the outflow funnel; it says nothing about when.
 
-## Movies
+### Movies
 
 Each visualisation set is also assembled into `flow_analysis_<channel>_farneback.mp4`, at a fixed
 5 frames per second (`movies.fps` is not read). Encoding goes
@@ -450,7 +539,7 @@ A job recorded by a version that did not yet note its figures is read against th
 drawn, so verify lists it under `figures_not_drawn` and a plain re-run redraws them from the
 stored fields. A job with no record at all is never listed.
 
-## ROIs: one chamber, or slices of it
+### ROIs: one chamber, or slices of it
 
 `growth_of.analysis_type` is `single` (the whole chamber) or `multi` (the whole chamber **plus**
 slices). Both report the same whole-chamber number — `multi` adds slices, it does not change the
@@ -484,7 +573,7 @@ the border-attenuation zone, and including it drops the correlation from +0.65 t
 also only usable on a channel with enough biomass: on the sparse strain the near-opening band goes
 0.54 → 2.62 → 6.78 as bands thin, which is flux divided by an ever-smaller mass.
 
-### What `growth_of` writes
+#### What `growth_of` writes
 
 Per job, in `Optical_flow_GR/PosNN/{mask}_{pairing}/{channel}/[<split>/]`. On a split run every
 table and figure name below takes the split suffix, the sanitised split token after any `_xROI`
@@ -520,7 +609,7 @@ row. At `Optical_flow_GR/`, each run adds a
 `<timestamp>_analysis_metadata.json` (`_xROI` in `multi` mode) with the analysis type, ROI, slice
 counts, margin, frame interval, the 1/h scaling, positions, splits and which clock the jobs used.
 
-## `growth_of`'s figures
+### `growth_of`'s figures
 
 Three per (position, channel, split), each name with the split suffix on a split run, and the
 first is the one to look at when a number surprises you:
@@ -555,19 +644,21 @@ optical-flow field is dropped and counted, with a warning naming how many and wh
 instead would produce a full-length series of which most rows are fabricated — in one measured
 case, 261 growth rates from 40 frames of flow.
 
-## How to interpret
+### What the advice above rests on
 
-- **Growth without tracking.** The big advantage: you get a growth-rate field even where individual-cell
-  segmentation/tracking is unreliable (dense colonies, poor contrast). It measures bulk expansion
-  rather than per-cell elongation.
-- **Divergence = local growth, away from the opening.** Positive flow divergence in a region = that
-  region is expanding (growing biomass); convergence/negative = shrinking or being pushed. This is
-  the one product optical flow gives that tracking does not: a spatially resolved growth map.
-  On one experiment it reads +0.02..+0.04 across the body of the chamber and swings
-  sharply NEGATIVE in the first ~50-80 px at the opening — that band is an artifact, not biology,
-  because cells leave the field of view there and the flow sees them vanish rather than move.
-  Ignore it, and note it is the same border zone that makes a flux line drawn at
-  `flux_line_depth_frac` 0.10 read low.
+The numbers behind *How to interpret*, each from one experiment:
+
+- **The opening band.** The divergence reads +0.02..+0.04 across the body of the chamber and
+  swings sharply negative in the first ~50-80 px at the opening.
+- **Biomass weighting.** Comparing the Phase rate with the GFP rate alone in a co-culture gave a
+  4–8x "discrepancy", all of it the mCherry biomass left out of the expectation.
+- **Split length.** On a 28-frame split the per-frame scatter was sd 0.10–0.22; on a 260-frame
+  split it was 0.05.
+- **The flux line's depth.** A line at `flux_line_depth_frac` 0.10 gave 0.52 of the segmentation
+  rate, against 0.88 at 0.25–0.30.
+
+### How the rate compares with tracked growth
+
 - **Cross-check against tracked growth — validated.** Measured on one experiment over 19 positions
   spanning both chamber orientations and both monoculture and co-culture (one split), the Phase OF rate
   is **0.97x (sd 0.13) of the biomass-weighted segmentation rate** (p = 0.24 against 1), and it
@@ -579,34 +670,3 @@ case, 261 growth rates from 40 frames of flow.
   the closed-end margin band: on an exact synthetic outflow field, leaving that band out read 1.11x
   the truth, and the estimate reads 1.003x. That makes it a genuine independent check: it uses no tracking and only uses
   segmentation to say which pixels are biomass.
-- **Compare it against ALL channels, weighted by biomass — not against one channel.** Optical flow
-  on Phase sees every strain in the chamber. Comparing it to the GFP rate alone in a co-culture
-  manufactures a 4–8x "discrepancy" that is purely the mCherry biomass being left out of the
-  expectation. Weight each channel's rate by its share of the biomass first.
-- **A short split is not usable.** On a 28-frame split the per-frame scatter (sd 0.10–0.22) swamps
-  the signal; on a 260-frame split it is 0.05. Judge a split by its length before reading its
-  number.
-- **Where the flux line sits matters, and the default is calibrated.**
-  `growth_of.flux_line_depth_frac` (default 0.30) draws it 30% of the analysed ROI's height in from
-  the opening — the ROI is the field inset by `growth_of.margin` on each side (or `growth_of.roi`
-  in `single` mode), not the chamber's true depth, since the crop leaves out the entrance — and the growth rate is that of the biomass it *encloses*. Drawn much closer to the
-  opening it falls into the frame-border zone where optical flow is attenuated (0.10 gives 0.52 of
-  the segmentation rate against 0.88 at 0.25–0.30); drawn much deeper it encloses only the slow
-  deep end and reports that instead. `0` takes the flux at the ROI's opening edge instead of a
-  line inside it (all four edges only where the orientation is unresolved, below). Values are
-  clamped without a message: `flux_line_depth_frac` to 0–0.45, `h_slices` and `v_slices` to
-  1–10, `margin` to 0–200 px. The margin is a pixel value and is not scaled by the pixel size
-  ([[Configuration and the Webapp]] → *Settings that are in pixels*).
-- **Orientation must be resolvable.** If a position has no usable crop/stabilisation rectangles the
-  stage falls back to summing all four edges and says so in the log. That fallback includes the
-  chamber walls, where Farneback puts a large spurious convergent flow — on real data it was enough
-  to drive the reported rate negative in a chamber that was packed and growing. Draw the rectangles.
-
-## When to use it
-
-- Colonies too dense for reliable single-cell tracking.
-- As an independent sanity check on the segmentation→track→lineage growth numbers.
-- When you care about **bulk biomass dynamics** rather than per-cell physiology.
-
-Most users leave these off and rely on the lineage-based growth ([[Analysis Growth Analysis]]); turn
-them on when the per-cell pipeline struggles or you want the cross-check.

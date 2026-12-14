@@ -3,6 +3,55 @@
 Manage **pipeline notifications**. FriendChip can push a message after every stage completes —
 useful for long unattended runs. This command verifies and sets up that integration.
 
+## When to use it
+
+- First-time setup of a backend (Telegram, Discord or email), and checking it delivers before a
+  long unattended run.
+- Sending the movies a full `movies` run queued for Telegram, or one position's growth-rate or
+  interface movie.
+- On a cluster, the per-stage summary of an array stage, which the generated SLURM scripts run for
+  you ([[Command generate-slurm]]).
+
+## Do this
+
+1. Pick the services and fill in their settings in `notifications` (the webapp's
+   Notifications page; *Choosing a backend* below), and turn each one's enable switch on.
+2. For Telegram, message your bot once, then run `notify discover` to learn the chat ID.
+3. Run `notify test` and read its outcome (below).
+4. After a full `movies` run, run `notify send` to post the queued movies.
+
+```bash
+pixi run -e bioio friendchip notify discover
+pixi run -e bioio friendchip notify test --config <exp>/friendchip_config.json
+pixi run -e bioio friendchip notify send --config <exp>/friendchip_config.json
+```
+
+Has four subcommands (`discover`, `test`, `array-summary`, `send`); one is required.
+
+## How to judge
+
+`notify test` names one of three outcomes:
+
+- **sent**, naming the backend it went through;
+- **disabled**: the backend is off, or `backend` is `none`; nothing was sent, exit 0;
+- **enabled but unconfigured**: it names what is missing (a chat ID or bot token, a webhook URL,
+  an SMTP host, a From address, a recipient, …) and exits **1**. Fill it in and test again. An SMTP
+  username without a password is the one exception: that mail is still sent, without a login.
+
+"Sent" means only that the message was handed to the backend, so when every selected backend can
+send, live checks follow and ask the real endpoint. A **failure** (the backend cannot deliver)
+exits 1; an **advisory** (for example per-experiment topics or threads cannot take effect here, so
+messages go to the chat or channel itself) does not: messages still arrive (*`notify test`* below).
+
+## Next step
+
+Run the pipeline: each stage's message arrives in the experiment's own thread
+([[Guide Process a New Experiment]]). On a cluster, see [[Command generate-slurm]] → *Notifications*.
+
+## Reference
+
+### What a notification holds
+
 **Which figures are attached.** Only `growth_analysis` attaches any: its headline figure, the
 whole chamber's signed mean growth rate per level, `growth_rates_all_windows_whole_chamber[_<split>].png`,
 one per split (three on a three-split experiment). Every other stage sends its text message
@@ -40,15 +89,7 @@ is the thread's first mail, with the subject `[FriendChip] <thread name> — new
 `notify test` sends an ordinary stage message for a stage called `test`, whose text is
 *FriendChip notification test — pipeline is ready.*
 
-```bash
-pixi run -e bioio friendchip notify discover
-pixi run -e bioio friendchip notify test --config <exp>/friendchip_config.json
-pixi run -e bioio friendchip notify send --config <exp>/friendchip_config.json
-```
-
-Has four subcommands (`discover`, `test`, `array-summary`, `send`); one is required.
-
-## Choosing a backend
+### Choosing a backend
 
 `notifications.backend` selects the service — or **services**. It takes a single name,
 **`telegram`** (the default), **`discord`**, **`email`**, **`none`**, *or a list*:
@@ -98,7 +139,7 @@ It is *not* about reachability. Outbound HTTPS from cluster compute nodes often 
 cluster `api.telegram.org` answered 302 and `discord.com` 200 from inside a job), so chat
 notifications can reach out from SLURM jobs. Pick email for confidentiality, not because the others cannot get out.
 
-### Where each credential and address is read from
+#### Where each credential and address is read from
 
 All in the `notifications` section, and on the webapp's **Notifications** page. A key ending in
 `_env` holds the **name** of an environment variable, never its value, so the secret itself stays
@@ -126,7 +167,7 @@ out of the config file:
 | `notifications.smtp_password_env` | `FRIENDCHIP_SMTP_PASSWORD` | Variable holding the SMTP password. Under `email_transport: smtp`, a username without a password is a configuration problem that does not stop the mail: it is sent without a login, so a relay that accepts unauthenticated submission delivers it and one that requires a login refuses it. A run warns once and `notify test` says the same, both naming the variable to set; `notify test` then exits on its live check of the relay (0 if the relay accepts the recipient without a login, 1 if it refuses). `email_transport: sendmail` uses no login, so a username there is not reported |
 | `notifications.email_threads` | `true` | Thread an experiment's mails together: one root `Message-ID` per experiment and recipient list is kept in `<experiment>/.friendchip/email_thread.json`, and every stage mail refers to it. Off, each mail stands alone |
 
-### Email setup, in full
+#### Email setup, in full
 
 **1. Ask IT for three things** — the relay's hostname, whether it accepts unauthenticated submission
 from your machines, and a From address it is willing to **originate**. The third one matters more
@@ -208,7 +249,7 @@ failure, and those do not bounce. The receiving side files the mail as spam or d
 and nothing here can see that. This is why `notify test` reports success **and then tells you to
 check the mailbox anyway**. If it is not there, change `email_from`.
 
-### Discord setup, in full
+#### Discord setup, in full
 
 There is no bot, no token and no discovery step — the webhook URL is the destination.
 
@@ -269,7 +310,7 @@ A test message should appear. On a forum channel the **first** stage of a given 
 a post named after that experiment's source file and puts an intro message in it; every later stage
 lands in the same post.
 
-### If you already made the webhook on a text channel
+#### If you already made the webhook on a text channel
 
 Two things have to change, and the second is easy to miss:
 
@@ -284,7 +325,7 @@ Two things have to change, and the second is easy to miss:
    decision belongs to and a different URL invalidates it. Deleting it is the reliable move if you
    are unsure.)
 
-## `notify discover`
+### `notify discover`
 
 ```bash
 pixi run -e bioio friendchip notify discover
@@ -308,7 +349,7 @@ and an SMTP recipient list *are* the destination — so under any other backend 
 **When to use:** first-time Telegram setup — you message your bot once, then run `discover` to learn
 the chat ID FriendChip should send to.
 
-## `notify test`
+### `notify test`
 
 ```bash
 pixi run -e bioio friendchip notify test --config <exp>/friendchip_config.json
@@ -337,7 +378,7 @@ It distinguishes three outcomes rather than always claiming success:
 
 **When to use:** right after filling in the config, to verify end-to-end delivery.
 
-### It also asks the real endpoint, not just our own payload
+#### It also asks the real endpoint, not just our own payload
 
 **Sending is not evidence.** The send path never raises by contract, so "sent" means only that the
 message was handed to the backend. Every HTTP backend is unit-tested by patching `urlopen`, which
@@ -395,7 +436,7 @@ silently, with no bounce. The command says so rather than implying otherwise.
 > check nobody remembers to run is no check at all, and `notify test` is already the command you reach for when you want to know whether
 > notifications work. One obvious command beats a second script.
 
-## `notify array-summary`
+### `notify array-summary`
 
 ```bash
 friendchip notify array-summary --config <exp>/friendchip_config.json \
@@ -429,7 +470,7 @@ reporter look broken in `squeue`.
 
 See [[Command generate-slurm]] → *Notifications* for the surrounding mail-option split.
 
-## `notify send`
+### `notify send`
 
 ```bash
 friendchip notify send --config <exp>/friendchip_config.json            # one pass
@@ -467,7 +508,7 @@ over MTProto when you have set that up (next section); otherwise it is re-encode
 copy for the phone (CPU, two threads, never the GPU encoder), and the full file stays on disk; a
 movie that still does not fit is named in its caption by its path.
 
-### Full-size large movies (optional, MTProto)
+#### Full-size large movies (optional, MTProto)
 
 Telegram's own protocol, MTProto, takes uploads of up to 2 GB from a bot. `notify send` uses it for a
 movie over 48 MB when all of these hold, and otherwise shrinks it as above:
@@ -536,7 +577,7 @@ run by `batch`, `cleanup` or the concurrent-run guard.
 - An experiment worked on in a local copy keeps its queue through **Finish working locally**: a
   queued movie copied back to the origin is re-pointed there, one left in the working
   directory keeps its path, and a record the working directory replaced before sending is not
-  left behind at the origin ([Work locally](Work-Locally)).
+  left behind at the origin ([[Work Locally]]).
 - The outbox holds, per album, `<key>.json` (what to send, written once; a copy carried home
   from a working directory has its movie paths re-pointed and gains `rerooted_from`),
   `<key>.state.json` (what has been sent) and a `<key>/` work directory (placeholder stills and shrunk copies, removed
@@ -544,7 +585,7 @@ run by `batch`, `cleanup` or the concurrent-run guard.
   after every movie, so a lock not refreshed for 15 minutes was left by a killed sender and is
   taken over.
 
-## How notifications behave during runs
+### How notifications behave during runs
 
 - Each experiment's stage messages route into a **per-experiment thread** (a Telegram forum topic, a
   Discord forum post, or an email conversation), named after the experiment, so multiple experiments
@@ -594,7 +635,7 @@ run by `batch`, `cleanup` or the concurrent-run guard.
 
 Configure the details in the webapp's **Notifications** tab.
 
-### Email-specific behaviour
+#### Email-specific behaviour
 
 - **Attachments are budgeted, and the shortfall is named.** A relay caps the *whole message*, often
   at 10–25 MB — tighter than Telegram's 50 MB per file — and exceeding it rejects the mail along

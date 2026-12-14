@@ -1,6 +1,6 @@
 /* movies.js — Movies tab */
 
-import { storedOn, api, log, escapeText, _shipped, availablePositions, renderPositionBoxes, chamberBoxValues, chambersByImage, availableChannels, renderEmptyState, elsewhereNote, setTerminalLines, _splitRow, wireAutosave, autoSave, debounce, saveAdjustedNote, showSaveAdjusted, fillSelect, optionEl, presetLabel, hasUnsavedEdits } from './utils.js';
+import { storedOn, api, log, escapeText, _shipped, availablePositions, renderPositionBoxes, chamberBoxValues, chambersByImage, availableChannels, renderEmptyState, elsewhereNote, setTerminalLines, _splitRow, wireAutosave, autoSave, debounce, saveAdjustedNote, showSaveAdjusted, fillSelect, optionEl, presetLabel, hasUnsavedEdits, asTyped } from './utils.js';
 import { state } from './state.js';
 
 // Auto-save the movies settings section. Used both by the debounced section
@@ -220,7 +220,7 @@ function _channelEls(ch) {
 // `movies.channels.*.range_unit`. A saved value is read against the
 // WHOLE list: the reload once knew only gap and outside, so a saved local came
 // back as gap and was saved over.
-const PAINT_BACKGROUNDS = ["gap", "outside", "local"];
+const PAINT_BACKGROUNDS = ["gap", "outside", "local", "band"];
 const RANGE_UNITS = ["counts", "percentile"];
 // What a percentile range starts at when the unit is switched with the fields
 // empty: the bright tail, leaving the dim bulk dark. The histogram under the row
@@ -687,14 +687,23 @@ function _wireLabelRowRemoval(container, save) {
   });
 }
 
+/** One timelapse label row as the save sends it, `null` when its start is blank.
+ *  The start goes as typed (`asTyped`): a 12.5, a 0 or a word reaches the save,
+ *  which drops the label and says so, where a parseInt sent 12.5 as 12 and the
+ *  page dropped a 0 without a word. */
+export function timelapseLabelRow(nameRaw, startRaw) {
+  const startFrame = asTyped(startRaw);
+  if (startFrame === null) return null;
+  return { name: String(nameRaw ?? "").trim() || null, startFrame };
+}
+
 function collectTimelapseLabelRows() {
   const rows = document.querySelectorAll("#timelapseLabelsTable tbody tr");
   const splits = [];
   for (const row of rows) {
     const inputs = row.querySelectorAll("input");
-    const name = inputs[0]?.value?.trim() || null;
-    const startFrame = parseInt(inputs[1]?.value);
-    if (!isNaN(startFrame) && startFrame > 0) splits.push({ name, startFrame });
+    const sent = timelapseLabelRow(inputs[0]?.value, inputs[1]?.value);
+    if (sent) splits.push(sent);
   }
   return splits.length ? splits : null;
 }
@@ -767,24 +776,26 @@ function getMoviesSettings() {
     layout, tiffSource, colourPreset: activePreset, useSplitRanges,
     darkBackground: document.getElementById("moviesDarkBackground")?.checked,
     gpuEncode: document.getElementById("moviesGpuEncode")?.value,
-    frameRangeStart: (useSplitRanges === false && frameStart) ? parseInt(frameStart, 10) : null,
-    frameRangeEnd: (useSplitRanges === false && frameEnd) ? parseInt(frameEnd, 10) : null,
+    // The frame boxes go as typed too, so the save refuses a 12.5 that was cut
+    // to 12 here before.
+    frameRangeStart: useSplitRanges === false ? asTyped(frameStart) : null,
+    frameRangeEnd: useSplitRanges === false ? asTyped(frameEnd) : null,
     positions: chamberBoxValues("moviesPositions", _moviesImageChambers),
     channels: getMoviesChannels(),
   };
   if (srcType === "lif") {
     const lfs = document.getElementById("lifFrameStart")?.value;
     const lfe = document.getElementById("lifFrameEnd")?.value;
-    settings.lifFrameRangeStart = lfs ? parseInt(lfs, 10) : null;
-    settings.lifFrameRangeEnd = lfe ? parseInt(lfe, 10) : null;
+    settings.lifFrameRangeStart = asTyped(lfs);
+    settings.lifFrameRangeEnd = asTyped(lfe);
   }
   // Both render paths (TIFF and LIF) consume the condition overlay, so this is
   // collected unconditionally — it used to sit inside the `lif` branch, which is
   // why a TIFF-source movie could never save one.
   settings.timelapseLabels = collectTimelapseLabelRows();
   if (layout === "multipanel") {
-    settings.multipanelRows = parseInt(document.getElementById("multipanelRows")?.value || "2", 10);
-    settings.multipanelCols = parseInt(document.getElementById("multipanelCols")?.value || "2", 10);
+    settings.multipanelRows = asTyped(document.getElementById("multipanelRows")?.value || "2");
+    settings.multipanelCols = asTyped(document.getElementById("multipanelCols")?.value || "2");
     settings.multipanelAssignments = collectMultipanelAssignments();
   }
   return settings;

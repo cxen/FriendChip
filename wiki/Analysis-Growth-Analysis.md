@@ -8,6 +8,72 @@ The foundational analysis. It reads the lineage tables and produces the canonica
 growth dataset plus the basic dose–response views. Everything statistical downstream consumes its
 output.
 
+## What you do with it
+
+You have lineage tables for every position and want each strain's growth rate at each level of
+the grouping factor (usually the drug dose), in each split.
+
+- Run `proximity`, then the `growth_analysis` stage ([[Analysis Stage Commands]]). It writes each
+  scope's `growth_data.csv`, one row per position × channel (*Key output*, under Reference), and
+  the figures below into `<scope>/plots/[<split>/]`.
+- Open the signed-rate figure, `growth_rates_all_windows_<scope>[_<split>].png`, the headline, in
+  each scope: an interface scope keeps only the cells with enough of the partner nearby, the whole
+  chamber every cell (*Scopes*, under Reference). [[Guide Read the Headline Result]] reads them in
+  turn.
+- Read each split and each scope on its own: they are never pooled.
+- Before quoting a number, check that `data_quality` has called the experiment trustworthy
+  ([[Analysis Data Quality]]).
+
+## Reading the figures
+
+Each figure is drawn once per scope and once per split, the scope and then the split at the end of
+its name (an unsplit experiment has no split folder or suffix). The four summary figures are read
+from the split's `growth_data.csv` rows, one per position × channel, so their SD and box spread
+are **across positions**, the replicates; a position the sparse gate, the pair rule or your
+declaration leaves out is not among them.
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `growth_rates_all_windows_<scope>[_<split>].png` | Mean ± SD of the signed rate (`growth_rate_all_windows`) per level, per channel | The headline: how each strain's growth changes across the levels |
+| `growth_rates_positive_only_<scope>[_<split>].png` | The same for the positive-only `growth_rate` | Always at or above the signed figure; a large gap between the two is a stalled or shrinking subpopulation ([[Analysis Growth Rate Metric]]) |
+| `growth_rates_bw_all_windows_<scope>[_<split>].png`, `growth_rates_bw_positive_only_<scope>[_<split>].png` | Box and whisker plots of the same two rates | The spread of the positions at a level, and an outlying position |
+| `PosNN_sliding_window_distribution_whole_chamber[_<split>].png` | One position's histogram of its sliding-window rates, whole chamber only | A chamber's own mixture: a negative tail, or two peaks, behind its one mean |
+| `growth_rate_biomass_weighted_agreement_<scope>[_<split>].png` | Each position × channel's reported rate against its biomass-weighted twin, with a band of ±`BIOMASS_WEIGHTED_GAP_PER_HOUR` | A point outside the band is named: there the per-window mean and the biomass growth disagree. A hollow point is a channel too sparse to be a replicate |
+| `growth_rate_cell_number_agreement_whole_chamber[_<split>].png` | The biomass-weighted rate against the cell-number rate, whole chamber only | Above the identity line the cells divided faster than they grew; below it they elongated ([[Guide Growth Elongation and Division]]) |
+| `partner_effect_<Channel>_<R>um_whole_chamber.png` | β_partner with its 95% CI, one panel per split; drawn by `growth_radius_analysis` from this stage's tables | Compare the sign and the trend across panels, never the heights: each panel has its own axis |
+
+## How to interpret
+
+1. **Look at the dose–response shape.** A strain whose growth falls with the dose is being inhibited; a flat
+   line means the dose does not change its growth. Compare the two channels.
+2. **Compare positive-only vs signed.** A divergence between them flags a large stalled/shrinking
+   subpopulation — see [[Analysis Growth Rate Metric]].
+3. **Treat this as the input to statistics**, not the final word — significance testing
+   ([[Analysis Growth Significance]]) and the model fit ([[Analysis Growth Model]]) quantify whether
+   the differences you see are real and what the IC50/MIC are.
+4. **A split that follows a medium switch may not have one growth rate to report.** Each row here
+   is a mean over a whole split, and a split beginning with a re-adaptation averages the transient
+   with the steady state that follows. Whether it does differs from split to split, so check before
+   quoting a switch split's mean, and prefer its trajectory. Procedure, numbers and the tool:
+   [[Analysis Growth Over Time]] → *Reading a split that follows a medium switch*.
+5. **This is a per-cell-hour mean, not a per-cell mean.** Rates are aggregated over sliding windows,
+   uniformly per cell-frame, so a cell observed for 40 frames contributes ~4× the weight of one
+   observed for 10. In a chamber with a single exit, how long a cell is observed is not random —
+   mouth-adjacent cells wash out soonest — so the pooled mean leans toward deep, long-resident cells.
+   Read the number as *what the average cell-hour in this chamber did*, which is the right quantity
+   for productivity and dose response. It is not the same as the average cell's rate. For the
+   single-cell view (and explicit columns saying how skewed each censored subset is), see
+   [[Analysis Single-Cell Physiology]].
+
+## Next step
+
+- Which level differences are statistically real: [[Analysis Growth Significance]].
+- The dose-response fit, IC50 and MIC: [[Analysis Growth Model]].
+- How the rate moves within a split, and whether a split has one rate to report:
+  [[Analysis Growth Over Time]].
+- What the two rates measure, and the jump gate: [[Analysis Growth Rate Metric]].
+- The whole reading, from the table to the headline figure: [[Guide Read the Headline Result]].
+
 ## Background
 
 ### What question it answers
@@ -94,24 +160,10 @@ partner_effect (per split × cell group × level × R, over every window row v o
   fractions, and depth is the µm from the chamber opening at the cell's centroid
   ([[Analysis Chamber Depth]]). A row with any non-finite value is dropped. A track is keyed by the
   original track id, so jump-gate segments of one cell share a cluster.
-- The scaling (per `_DENSITY_SCALE` of density, per `_DEPTH_SCALE` µm of depth) keeps each slope
-  inside the observed range. A group that cannot be fitted is a row of NaNs.
-- The fixed numbers this page uses are module constants, checked against the code; the text names
-  them:
-
-| Constant | Value |
-|---|---|
-| `friendchip.runners._helpers.stats._DENSITY_SCALE` | 0.1 (partner / own fraction) |
-| `friendchip.runners._helpers.stats._DEPTH_SCALE` | 10.0 (µm) |
-| `friendchip.runners.growth_radius_analysis._VIF_UNRELIABLE_THRESHOLD` | 10.0 |
-| `friendchip.runners._helpers.scope.PRESENCE_SMOOTHING_FRAMES` | 9 (frames) |
-| `friendchip.runners._helpers.scope.MIN_CORROBORATED_CELLS` | 3 (cells) |
-| `friendchip.runners._helpers.factors.MIN_CELLS_PER_FRAME` | 20 (cells per frame) |
-| `friendchip.runners._helpers.factors.SENSITIVITY_MIN_CELLS` | 40 (cells per frame) |
-| `friendchip.runners._helpers.plotting._LEFT_OUT_NAMED_MAX` | 6 (chambers) |
-| `friendchip.runners._helpers.scope.BIOMASS_WEIGHTED_GAP_PER_HOUR` | 0.01 h⁻¹ |
-| `friendchip.runners.growth_analysis.WINDOW_RATE_DECIMALS` | 2 (decimals: 0.01 h⁻¹) |
-| `friendchip.runners.growth_analysis.R_SQUARED_DECIMALS` | 4 (decimals) |
+- The scaling (slopes per a fixed step of density and per a fixed step of depth in µm) keeps each
+  slope inside the observed range. A group that cannot be fitted is a row of NaNs.
+- The fixed numbers in these formulas and in the text are module constants (*Constants*, under
+  Reference).
 
 ### What it cannot tell you
 
@@ -121,14 +173,16 @@ partner_effect (per split × cell group × level × R, over every window row v o
   `interface_kept_share` beside the rate.
 - **`partner_effect` is a within-chamber association.** `partner_significant` says only that the
   interval excludes zero; positions in one experiment share a medium supply and are technical
-  replicates. Where partner and own density are nearly redundant (`vif` at or above
-  `_VIF_UNRELIABLE_THRESHOLD`), quote only the
-  sign (*Related output* below).
+  replicates. Where partner and own density are nearly redundant (`vif` at or above the
+  redundancy threshold, *Constants* under Reference), quote only the sign (*Related output*
+  below).
 - **The interval does not cover everything.** A window rate spans `min_image_number` frames, but
   its partner density is the middle frame's, and mother and daughter tracks count as separate
   clusters (*Each chamber has its own intercept* below).
 
-## Scopes: whole chamber and the interface
+## Reference
+
+### Scopes: whole chamber and the interface
 
 The growth tables and figures describe a **scope** — which cells
 they are about — and sit one level down, in `Growth_rates_analysis/<scope>/`:
@@ -182,7 +236,10 @@ no position at all. The time and depth
   analyses select by it, per position, and the verifier checks exactly those scopes and reports the run stale when the configured
   distances or the prototroph have changed since. A scope directory the run no longer produces
   (the experiment type or a distance changed) is removed, with everything later stages wrote in it,
-  and the verifier refuses one left behind.
+  and the verifier refuses one left behind. The record covers every position the config selects, also
+  after a run over `--positions`, which adds `positions_narrowed_to`: the growth tables then hold
+  those positions alone, and `friendchip verify growth_analysis` says so until the stage runs again
+  without the flag.
 
 **The headline rate is the whole population.** No proximity filter is applied to it. A filter
 that counts an auxotroph window only where its own-strain density is low selects cells near a
@@ -201,19 +258,19 @@ the root) reports *"growth_data.csv not found … run growth_analysis"* until it
 re-analysed (`friendchip reanalyse`), and `unified_explore.py` counts a study member left with
 only a root table as *no longer analysed*, as `friendchip study status` does.
 
-## What it computes
+### What it computes
 
 For every tracked cell it derives the growth rate from the ln(area) trajectory (see
 [[Analysis Growth Rate Metric]]), then aggregates to per-position, per-channel, per-dose summaries.
 
-### Co-culture and monoculture
+#### Co-culture and monoculture
 
 A two-strain co-culture (GFP + mCherry) yields one row per channel per position (per split). A **monoculture**
 (a single strain channel — only a `GFP/` *or* only an `mCherry/` folder) is fully supported:
 `growth_analysis` processes whichever channel(s) are present and only fails a position when *neither*
 exists. The interface scopes need a partner, so a monoculture writes `whole_chamber/` only.
 
-### Which channels a growth analysis reads
+#### Which channels a growth analysis reads
 
 Every growth stage reads `Tracking/PosNN/<channel>/`, and **which channels** comes from
 `channels.selected` in the config, not from a fixed list of fluorophore names:
@@ -272,7 +329,7 @@ blue (`#6FA8DC`) when there is no fluorescence channel at all. Under
 sheet's cell-type colour. Grey stays for `Phase` drawn as the chamber average beside two coloured
 strains, and a co-culture's colours do not follow the Movies tab.
 
-## Key output: `whole_chamber/growth_data.csv`
+### Key output: `whole_chamber/growth_data.csv`
 
 This is the **canonical Tier-0 table** the rest of the pipeline reads. One row per position ×
 channel × split (the per-cell rows are lineage's `track_output_strack_updated.csv`), with:
@@ -291,13 +348,54 @@ channel × split (the per-cell rows are lineage's `track_output_strack_updated.c
 | `declared_excluded`, `declared_exclusion_reason` | your declared exclusion of this row's position (`growth_analysis.excluded_positions`) and its reason; `False` / blank when none — see *A position you exclude* below |
 | `interface_kept_share` | interface tables only (absent from `whole_chamber`): the share of this position × channel × split's cell-frames the interface cut kept; 1.0 on the default `interface_<R>um` scope's prototroph row, which is unselected |
 | `present_first_frame`, `present_last_frame`, `present_n_frames` | the presence window: first and last frame where this channel's tracked-cell count, smoothed by a centred rolling median over `PRESENCE_SMOOTHING_FRAMES` frames (narrower at the ends of the split; a frame with none counting 0), is at least `MIN_CORROBORATED_CELLS`, and how many frames qualify (a stretch below it between them is not counted, so `present_n_frames` can be less than last − first + 1). The smoothing means a lone frame of that many cells in a sparse stretch, or a one-frame dip, does not move it — the direct reading of "the auxotroph lasted until frame N", which a median a late washout does not move cannot give |
+| `shared_disturbance_window_share` | the share of the row's windows that hold a frame where at least half of the positions jumped at once (*Windows that hold a shared disturbance* below). `0` does not rule out a jolt in this chamber alone; NaN when nobody could look |
+| `growth_rate_without_shared_disturbance`, `growth_rate_all_windows_without_shared_disturbance` | `growth_rate` and `growth_rate_all_windows` computed without those windows: a check beside the headline, never a replacement. The headline's own value when no window holds one; NaN when none is left, or nobody could look |
 | `per_track_positive`, `per_track_signed`, `weighted_per_track_positive`, `weighted_per_track_signed`, `n_tracks` | alternative aggregations, for comparison only (no figure of this stage draws them): the mean over tracks of each track's median window rate, the same medians weighted by each track's window count, and the number of tracks with a finite window. A track is the original one: a track the jump gate cut at a growth jump is one cell, its median taken over the windows of all its pieces, and counts once |
 
 The table holds no dose or level column and no per-cell geometry. The grouping level is joined by
 position when the table is read, from the sample sheet through the same factor resolver that writes
 `factors.csv` / `factors.json` (see [[Experiment Factors]]).
 
-### A chamber too sparse to be a replicate
+#### Windows that hold a shared disturbance
+
+When a syringe is swapped or the focus moves, the cells of every chamber can change size between one
+frame and the next, and each window that spans the jump fits a slope through it.
+`growth_analysis` finds those frames and says which windows hold one. **Nothing is dropped and
+no rate changes**: the label, the share and the two rates above stand beside the headline.
+
+- **A shared disturbance** is a frame where at least `DISTURBANCE_SHARE` of the positions (and at
+  least `DISTURBANCE_MIN_POSITIONS`, or all of them when there are fewer) jump at once. It is
+  [[Analysis Data Quality]]'s own search (*Medium switches and steady state*, which also lists the
+  constants), run over the tables lineage wrote, so the two stages name the same frames.
+- **No label means that no shared disturbance was found there, not that the chamber was still.** A
+  jolt in one or two chambers of many is not marked.
+- **The label says that sizes jumped, not why.** It can be a jolt of the focus, which is no growth.
+  It can also be the cells' answer to a new medium: when growth stops at once in every chamber, cells
+  go on dividing, and the median cell gets smaller with no cell having shrunk. The windows there then
+  hold a real change of growth, and the rate without them leaves it out. Look at the frames, or at
+  the elongation in `data_quality`'s medium-switch figure, before you prefer one rate.
+- **Which windows hold it.** A disturbance at frame *f* is the step from *f* − 1 to *f*, so a window
+  holds it when its track has a row on both: a window that starts at *f*, or ends at *f* − 1, does
+  not. A track with no row on *f* itself is not labelled. Nor is a cell whose own area steps past
+  the jump gate at *f* ([[Analysis Growth Rate Metric]]): its track is cut there, so none of its
+  windows spans the jump.
+- **With two to four positions the rule is stricter than half**: `DISTURBANCE_MIN_POSITIONS` of them
+  must jump, or all when there are fewer, so three of four, three of three and two of two.
+- **Every selected position is asked**, also under `--positions` and `--test`: how many positions
+  share a jump depends on how many are read. With one position its own jumps decide, so there the
+  label is a single chamber's; with two, both must jump.
+- **When nobody could look**, because no lineage table is readable or no position has enough
+  consecutive frames to tell a jump from its usual changes, every window reads `not assessed` and the
+  three columns above are NaN. The run's message and `details.shared_disturbances` give the reason.
+
+`Growth_rates_analysis/shared_disturbances.json` records the search: `evaluated` and the `reason`
+when it could not be made, the `frames`, the `disturbances` with how many positions jumped and in
+which signal, the positions and tables read, and the `rule`. It is reused while those are unchanged,
+and made again otherwise or under `--force`. [[Analysis Growth Over Time]] shades its frames, and
+`data_quality` and `friendchip status` count the labelled windows per split and position. Every scope
+has the three columns, over its own windows.
+
+#### A chamber too sparse to be a replicate
 
 A position holding only a handful of cells of one strain still produces a perfectly ordinary growth
 rate, and nothing downstream can tell it apart from a full chamber. Measured on one experiment's
@@ -325,7 +423,7 @@ flag, the three notebooks, and the per-level statistics of `growth_radius_analys
 measured on the same 2-cell chamber (their pages carry the numbers). Every stage that pools lineage
 tables per level gates through it.
 
-### A pair leaves together, and the gain is also read at 40 cells
+#### A pair leaves together, and the gain is also read at a stricter count
 
 The gate above judges each strain alone. In a **dose split** that is not enough for a
 prototroph + auxotroph pair, and a count over a set of experiments found both directions: 2
@@ -381,17 +479,18 @@ with the gate and the declared exclusions.
 **`growth_analysis.min_cells_per_frame` stays at its default 20** (`MIN_CELLS_PER_FRAME`). Over a set of experiments, eleven auxotroph rows sat at 20–39 cells
 per frame and 8 of them were at dose 0, so they set the baseline every gain is divided by; raising
 the threshold would remove dose-0 chambers selectively. Instead the baseline-relative summary also carries
-the same rows counted at **`SENSITIVITY_MIN_CELLS`** (40 cells per frame), through the same door (so the pairing comes with
+the same rows counted at **`SENSITIVITY_MIN_CELLS`** cells per frame, through the same door (so the pairing comes with
 it), as a sensitivity, in the three places a baseline divides a result: `growth-significance-multi`'s
 `norm_summary_*.csv` gains `min_cells_gate`, `min_cells_gate_sensitivity` and, on its per-level `ALL` rows, the
-level mean, n and per-dose ratio test at 40 as **columns** (`*_min_cells_40`); `growth_significance`'s normalised `significance_summary_*.csv` gains the level-0 baseline and the
-level mean at 40 as **columns** on its existing rows; and every `greulich_model_results*.csv` row gains the
-dose-0 baseline at 20 and at 40 (`baseline_level0`, `baseline_level0_min_cells_40`). A normalised figure
-whose baseline moves at 40 says so in one line. No chamber leaves any estimate, fit, test or figure for the
-40, a categorical axis has no baseline and writes none, and a threshold you already set to 40 or more adds
-none.
+level mean, n and per-dose ratio test at that count as **columns** (`*_min_cells_40`); `growth_significance`'s normalised `significance_summary_*.csv` gains the level-0 baseline and the
+level mean at that count as **columns** on its existing rows; and every `greulich_model_results*.csv` row gains the
+dose-0 baseline at 20 and at `SENSITIVITY_MIN_CELLS` (`baseline_level0`,
+`baseline_level0_min_cells_40`). A normalised figure
+whose baseline moves at that count says so in one line. No chamber leaves any estimate, fit, test or
+figure for the sensitivity, a categorical axis has no baseline and writes none, and a threshold you
+already set to `SENSITIVITY_MIN_CELLS` or more adds none.
 
-### Restricting to some splits
+#### Restricting to some splits
 
 **`growth_analysis.selected_splits`** (Pipeline Settings → Growth analysis → *Restrict to splits*,
 comma-separated split names; blank or `null` = every split, the default) limits the growth tables to
@@ -404,8 +503,10 @@ Each name is matched against the split folders tracking wrote, `Tracking/PosNN/<
 an output file carries is not always a valid entry: a folder `starved Drug/` writes files ending
 `_starved-drug`, and `starved-drug` does not find it (`starved drug` or `starveddrug` does). A name that matches no folder is
 named in the log (`Requested splits … not found for <channel> under …`) and that split gives
-no table. To include the unsplit run (an experiment's `lineage/` directly under the channel),
-list `Root (no splits)`.
+no table. `Root (no splits)` names the unsplit run (an experiment's `lineage/` directly under the
+channel) and is accepted only while `splits.split_ranges` declares no split. Once it does, the stage
+refuses the entry and names the declared splits: one growth rate over the whole movie would mix the
+media.
 `proximity` and `growth_depth_analysis` read the same list, so those stages agree on
 the scope. `growth_time_analysis` and `growth_radius_analysis` do not: each has its own
 (`growth_time_analysis.selected_splits`, `growth_radius_analysis.selected_splits`), so narrowing
@@ -425,7 +526,7 @@ silence the note. A folder an older tracking wrote a `+` split into without its 
 lists. With no split declared, every folder is a split as before, and a list you set is
 taken as it stands.
 
-### A position you exclude, with a reason
+#### A position you exclude, with a reason
 
 Sometimes a chamber is ordinary by count and still not a replicate — an aberrant technical replicate
 you have investigated and decided to set aside. **`growth_analysis.excluded_positions`**
@@ -465,11 +566,15 @@ one the experiment does not select (`positions.selected`) is refused by every st
 `positions.selected` lists none, a position with no `PosNN` folder under the TIFF directory
 (`paths.tiff_directory`, default `Tiff/`) or `Tracking/` is a log warning instead, since it
 excludes nothing ([[CLI Common Flags]]). An entry naming an image cut into chambers
-excludes each of its chambers that has no entry of its own (a chamber's own entry wins), and
-every stage reads it so even in a config no Pipeline Settings save has rewritten: the log says
-*Pos02 is cut into chambers, so its entry excludes Pos02-01, Pos02-02*, each with the image's
-reason, as a Pipeline Settings save writes them.
-`acquisition.reporter_excluded_positions` reads an image the same way. Re-run the
+excludes each of its selected chambers that has no entry of its own (a chamber's own entry
+wins), now or later: a chamber you tick after writing the line is excluded with the image's
+reason at the next run, with nothing to save again. With `positions.selected` empty every
+chamber is selected; an unselected chamber takes nothing, and an image none of whose chambers is
+selected is refused by the image's own name. The log says *Pos02 is cut into chambers, so its
+entry excludes Pos02-01, Pos02-02*, each with the image's reason, and names any chamber it skips
+as not selected. A config holding a line per chamber instead (what an earlier Pipeline Settings
+save wrote) excludes the same chambers with the same reasons, so a stage's record does not go
+stale over the spelling. `acquisition.reporter_excluded_positions` reads an image the same way. Re-run the
 analysis stages after changing it; a stage that records its settings reads stale until you do. The
 door is the sparse gate's own (`replicate_gate(config)` → `drop_sparse_channels()` /
 `sparse_channel_pairs()`), so no stage can honour one and not the other.
@@ -488,7 +593,7 @@ run message and in `details.growth_data_files_not_current`; they are not merged 
 sequential **media switches**, so a stale split's rows sitting beside the current ones is a pooled
 table, not a harmless extra.
 
-### Partner and own density come from the `proximity` stage
+#### Partner and own density come from the `proximity` stage
 
 The per-cell-frame densities are the `proximity` stage's table, `proximity_strack.csv` beside each
 channel's lineage outputs: `partner_fraction_<R>um` and `own_fraction_<R>um` at each distance (see
@@ -498,7 +603,7 @@ by the label stack's ids, so join a post-gate table through `source_trackID` whe
 renumbered (the `label_stack_ids()` rule). Why density matters here at all: the chamber has one exit,
 so local density partly encodes a cell's distance from it (see [[Analysis Interaction Model]]).
 
-### `split_provenance.json` — why each split's window starts where it does
+#### `split_provenance.json` — why each split's window starts where it does
 
 Also written into `Growth_rates_analysis/`. One entry per configured split with its `range`,
 `frames_skipped_before`, and an optional `rationale`.
@@ -522,7 +627,7 @@ It is a **hand-edited** key with no form field, because the webapp's splits pane
 rationale means the cut was never stated — not that it was zero. Nothing reads this file back; it is
 reporting only, and it is deleted with the outputs it describes.
 
-## Plots it produces
+### Plots it produces
 
 Written by `growth_analysis` itself into `Growth_rates_analysis/<scope>/plots/`, right after
 that scope's `growth_data.csv` — one set per scope, the scope in each name before the split
@@ -531,7 +636,16 @@ chamber only). The default `interface_<R>um` figures are the chamber-vs-interfac
 comparison — the prototroph's whole-chamber rows against the auxotroph's interface rows, so the
 auxotroph cells near the partner are set beside the partner's whole population. A re-run removes any
 `growth_rates_chamber_<prototroph>_interface_<auxotroph>_*` figures an older FriendChip version
-left:
+left.
+
+**On a plate that mixes orientations** (the prototroph on one channel at some positions and on the
+other channel at others) the figures over positions draw one series per channel **and cell type**,
+named `Prototroph (GFP)`, `Auxotroph (GFP)`, as every per-level statistic does
+([[Analysis Growth Significance]]): the mean ± SD and box figures, and the two agreement figures
+with their per-series medians. Each takes its cell type's colour, the second channel carrying the
+same cell type a darker shade of it; a position the sample sheet does not bind is drawn apart, as
+`GFP (role not declared)`. The per-position histogram names the cells of its own position. File
+names are the same on every plate, and on any other plate the series are the channels.
 
 Each name below sits in `<scope>/plots/[<split>/]`:
 
@@ -561,7 +675,7 @@ position × channel, so the SD and the box spread are **across positions** (the 
 level, not across cells or windows; a position the sparse gate, the pair rule or your declaration
 leaves out is not among them.
 
-### The biomass-weighted agreement figure
+#### The biomass-weighted agreement figure
 
 `growth_analysis` itself adds one figure per split, in **every** scope it writes (interface scopes
 included), to `<scope>/plots/[<split>/]`:
@@ -574,7 +688,7 @@ channel below `min_cells_per_frame` is drawn hollow. The figure is deleted befor
 one on disk is always from the latest run. A `growth_data.csv` written by an older FriendChip
 version, without the columns, expects none.
 
-### The cell-number agreement figure
+#### The cell-number agreement figure
 
 A second figure per split, in the **whole chamber only** (a number rate needs a closed population,
 so an interface scope has none): `whole_chamber/plots/[<split>/]growth_rate_cell_number_agreement_whole_chamber[_<split>].png`.
@@ -587,7 +701,7 @@ the verifier wherever the columns exist.
 How to use the two agreement figures together on cells that filament or divide oddly:
 [[Guide Growth Elongation and Division]].
 
-## Related output: `whole_chamber/radius_analysis/partner_effect_<R>um_whole_chamber.csv`
+### Related output: `whole_chamber/radius_analysis/partner_effect_<R>um_whole_chamber.csv`
 
 **Written by `growth_radius_analysis`.** It fits the `_updated.csv` tables this stage writes, so it
 is described here; running `growth_analysis` alone does not refresh it. The radius stage writes a
@@ -704,7 +818,7 @@ nothing and would mark every row "does not apply"). On an experiment with no gro
 
 **`vif` before you quote a `b_partner`.** In a packed chamber `partner ≈ total − own`, so the two
 predictors can be nearly redundant. Below ~5 the split is trustworthy; at or above
-`_VIF_UNRELIABLE_THRESHOLD` (`vif_unreliable` = 1) only the **sign**, and how it moves across splits, should be quoted. Measured on one experiment: ~4 in the drug split
+`_VIF_UNRELIABLE` (`vif_unreliable` = 1) only the **sign**, and how it moves across splits, should be quoted. Measured on one experiment: ~4 in the drug split
 against ~13 in the supplemented one.
 
 A group that cannot be fitted — too few rows, a predictor that does not vary, exact collinearity —
@@ -719,7 +833,7 @@ record names the distances, pixel size and density definition they were measured
 no usable group removes any earlier `partner_effect*` table and figure rather than leaving it
 standing as this run's answer.
 
-### `partner_effect_<Channel>_<R>um_whole_chamber.png`
+#### `partner_effect_<Channel>_<R>um_whole_chamber.png`
 
 β_partner with its 95% CI, one panel per split, one figure per channel and distance. A point plot, not a line: the grouping axis may be
 **categorical**, and joining levels would assert an order the data does not have.
@@ -730,30 +844,7 @@ a treated split's trend to a dot (on one experiment, the supplemented split span
 drug split spans +0.007).
 Compare **sign and trend** across panels; do not compare heights.
 
-## How to interpret
-
-1. **Look at the dose–response shape.** A strain whose growth falls with the dose is being inhibited; a flat
-   line means the dose does not change its growth. Compare the two channels.
-2. **Compare positive-only vs signed.** A divergence between them flags a large stalled/shrinking
-   subpopulation — see [[Analysis Growth Rate Metric]].
-3. **Treat this as the input to statistics**, not the final word — significance testing
-   ([[Analysis Growth Significance]]) and the model fit ([[Analysis Growth Model]]) quantify whether
-   the differences you see are real and what the IC50/MIC are.
-4. **A split that follows a medium switch may not have one growth rate to report.** Each row here
-   is a mean over a whole split, and a split beginning with a re-adaptation averages the transient
-   with the steady state that follows. Whether it does differs from split to split, so check before
-   quoting a switch split's mean, and prefer its trajectory. Procedure, numbers and the tool:
-   [[Analysis Growth Over Time]] → *Reading a split that follows a medium switch*.
-5. **This is a per-cell-hour mean, not a per-cell mean.** Rates are aggregated over sliding windows,
-   uniformly per cell-frame, so a cell observed for 40 frames contributes ~4× the weight of one
-   observed for 10. In a chamber with a single exit, how long a cell is observed is not random —
-   mouth-adjacent cells wash out soonest — so the pooled mean leans toward deep, long-resident cells.
-   Read the number as *what the average cell-hour in this chamber did*, which is the right quantity
-   for productivity and dose response. It is not the same as the average cell's rate. For the
-   single-cell view (and explicit columns saying how skewed each censored subset is), see
-   [[Analysis Single Cell Physiology]].
-
-## Refitting or reusing the window fits
+### Refitting or reusing the window fits
 
 The window fits are written into each channel's `lineage/track_output_strack_updated.csv`, which
 every later stage reads. Beside it, `lineage/_growth_fit_job.json` records what the table was
@@ -780,10 +871,16 @@ its default.
 `friendchip plan` counts these reuses before a run ([[Command validate plan verify]]). On an
 experiment with no `Tiff/_frame_times.json` (exported before the record existed), the acquisition
 times it needs to compare come from opening every raw `.lif` / `.nd2`, so the count is left out,
-with a note saying so, unless you pass `--count-all`. The run itself writes the record, after which
-the count needs no flag.
+with a note saying so, unless you pass `--count-all`. The same holds while
+`shared_disturbances.json` is absent or not current: the frames it names are part of what a fit is
+compared on, and finding them reads every position's lineage table. The run itself writes both
+records, after which the count needs no flag.
 
-### `track_output_strack_updated.csv`
+An experiment analysed before the windows were labelled refits every table once, also with
+`calculate_growth: false`, to write the labels. The rates come out the same, but the tables are new
+files, so the stages that read them run again once too.
+
+#### `track_output_strack_updated.csv`
 
 Every column of lineage's `track_output_strack.csv`, with the rows the jump gate kept, sorted by
 `trackID` then `frame`, plus:
@@ -795,12 +892,13 @@ Every column of lineage's `track_output_strack.csv`, with the rows the jump gate
 | `rmse`, `r_squared` | that window's fit quality, on the same row: the residual root-mean-square in ln(area) (not rounded; NaN for a 2-frame window) and the R² (rounded to `R_SQUARED_DECIMALS` decimals; 0 when the area does not change) |
 | `growth_rate_perHour` | on every row of a track whose median window rate is ≥ 0: that median (h⁻¹), taken over the track's unrounded window rates and then rounded like them; blank on other tracks |
 | `growth_rate_perHour_neg` | the same for a track whose median is negative; the column exists only when some track's is |
+| `shared_disturbance_frames` | the shared disturbances the window on this row holds, `40` or `40;41` (*Windows that hold a shared disturbance* above). Blank on a window that holds none and on a row with no window; `not assessed` on every window when nobody could look. A label only: no other column depends on it |
 
 The fit columns (all but the first row above) are absent when no window could be fitted (no track of the table reaches
 `min_image_number` rows, say). The growth rates in `growth_data.csv` are built from the stored
 `growth_rate_sliding_window` values, so they carry its rounding.
 
-### Under `--test`
+#### Under `--test`
 
 A `--test` run writes only under `Growth_rates_analysis/Verifications/`, which it empties first
 ([[CLI Common Flags]]). The window fit writes beside its input, so the run first copies each lineage
@@ -810,7 +908,7 @@ directory's `.csv` and `.json` files into a scratch tree,
 of the real lineage directory it came from, so the large `tracking_strack.h5` (an input this stage
 reads, never writes) is read in place rather than copied.
 
-## Side effects
+### Side effects
 
 - Auto-installs the per-experiment **Marimo notebook** (interactive exploration; see
   [[Command explore]]).
@@ -818,3 +916,24 @@ reads, never writes) is read in place rather than copied.
   the output; dose-grouped analyses fail fast if the metadata is only partially present. (The
   legacy `cm_concentrations.csv` is written only for a legacy-schema sheet and is read by nothing
   that has a sample sheet — see [[Experiment Factors]].)
+
+### Constants
+
+The fixed numbers in the formulas under *Background* and in the text are module constants,
+checked against the code; the text names them:
+
+| Constant | Value |
+|---|---|
+| `friendchip.runners._helpers.stats._DENSITY_SCALE` | 0.1 (partner / own fraction) |
+| `friendchip.runners._helpers.stats._DEPTH_SCALE` | 10.0 (µm) |
+| `friendchip.runners._helpers.stats._VIF_UNRELIABLE` | 10.0 |
+| `friendchip.runners._helpers.scope.PRESENCE_SMOOTHING_FRAMES` | 9 (frames) |
+| `friendchip.runners._helpers.scope.MIN_CORROBORATED_CELLS` | 3 (cells) |
+| `friendchip.runners._helpers.factors.MIN_CELLS_PER_FRAME` | 20 (cells per frame) |
+| `friendchip.runners._helpers.factors.SENSITIVITY_MIN_CELLS` | 40 (cells per frame) |
+| `friendchip.runners._helpers.plotting._LEFT_OUT_NAMED_MAX` | 6 (chambers) |
+| `friendchip.runners._helpers.scope.BIOMASS_WEIGHTED_GAP_PER_HOUR` | 0.01 h⁻¹ |
+| `friendchip.runners.growth_analysis.WINDOW_RATE_DECIMALS` | 2 (decimals: 0.01 h⁻¹) |
+| `friendchip.runners.growth_analysis.R_SQUARED_DECIMALS` | 4 (decimals) |
+| `friendchip.runners._helpers.timeline.DISTURBANCE_SHARE` | 0.5 (share of the positions) |
+| `friendchip.runners._helpers.timeline.DISTURBANCE_MIN_POSITIONS` | 3 (positions) |

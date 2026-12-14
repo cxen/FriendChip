@@ -1,6 +1,6 @@
 # Configuration and the Webapp
 
-> Task-first guides: [[Guide Process a New Experiment]] and [[Guide Draw Crop and Stabilisation Rectangles]].
+> Task-first guides: [[Guide Process a New Experiment]], [[Guide Start from TIFF Files]] and [[Guide Draw Crop and Stabilisation Rectangles]].
 
 Everything FriendChip does is driven by one JSON file: **`friendchip_config.json`**. This page
 explains the config, the webapp that edits it, and the rules about where it lives.
@@ -55,6 +55,7 @@ next scan rewrites them.
 | `bio2tiff.detected_channels` | the scan of the raw file; naming a channel (the Bio2TIFF channel table, or a declared name) | The channel names FriendChip uses, in the file's order. The fallback when `channels.selected` is empty |
 | `bio2tiff.unnamed_raw_channels` | the scan of the raw file; naming a channel (the Bio2TIFF channel table, or a declared name) | The raw channels the scan could not name. They are never offered for selection; declaring a name for one selects it and takes it off this list |
 | `bio2tiff.selected_groups` | the Bio2TIFF page's position groups; `configure --template` / `--init-only` | The Mark-and-Find groups taken for export (`--template` / `--init-only` take every group the scan found) |
+| `crop_stabilisation.image_rotation_deg` | **Rotation (degrees)** and **Apply to all images** on the Crop/Stab page | Per exported image (`"Pos02"`), the angle every stage turns its frames by before the crop; its chambers share it. See *Turning a tilted chip* below |
 | `crop_stabilisation.positions.<name>.source` | **Add chamber** / **Remove chamber** on the Crop/Stab page | On a chamber's entry, the exported image it is cut from (`"Pos02"`). See *Several chambers in one image* below |
 | `experiment.source_directory` | `configure` and the webapp's directory picker, together with `paths.source_directory` | A second copy of the experiment directory. When both are set `paths.source_directory` is the one read; under **Work locally** only `paths.source_directory` moves to the working directory, so the two then differ (see *Working on a local disk* below) |
 
@@ -69,7 +70,9 @@ It prints the link to open: a free port the operating system picks each run, plu
 but every request it makes is refused, so nothing loads or saves. It is a Flask app (dark mode by
 default; binds `0.0.0.0` automatically when run over SSH, and the link then names the server's
 address, so you can reach it from your laptop). See
-[[Command configure]] for flags.
+[[Command configure]] for flags. If you script against its endpoints, send each request's body
+as a JSON object: a body that is a list, a string or a number is refused with a 400 that says so,
+and nothing is saved.
 
 ### Layout
 
@@ -145,19 +148,22 @@ How it is checked:
 Two whole-movie results have no place in the webapp: the depth × time maps with their edges, and
 `data_quality`'s medium-switch and steady-state lines. No tab draws them, and the Pipeline Status
 rows of `growth_depth_analysis` and `data_quality` say only whether the stage ran (a row shows a
-stage's message only when it failed, never finished or is partial, and then cut short). The
-`explore` notebooks do not draw them either. Read them from the command line and from the files:
+stage's message only when it failed, never finished or is partial, and then cut short). Of the
+notebooks, `explore.py` marks the recorded switches and steady stretches on its *Growth over time*
+curves ([[Command explore]], *data_quality's marks*); none draws the maps. Read them from the command
+line and from the files:
 
 - **The medium-switch and steady-state lines.** `friendchip status --config
   <experiment>/friendchip_config.json` prints them once `data_quality` has run to success (or
-  partly): one line for the switch and one per declared analysis window ([[Command status]], *Where
-  did the medium switch, and is each window steady?*); `status --json` carries the same lines as the
+  partly): one line for the switch, one per declared switch on the cells followed across it and one
+  per declared analysis window ([[Command status]], *Where did the medium switch, and is each window
+  steady?*); `status --json` carries the same lines as the
   list `data_quality_verdict.timeline`. A `data_quality` run also prints them at the end of its own
   message and writes them to its log, a switch check that could not run included ("not
   evaluated", with the reason), which `status` leaves out. The full blocks are `medium_switch` and
   `steady_state` in `Growth_rates_analysis/whole_chamber/data_quality/data_quality_verdict.json`, and
   `data_quality_medium_switch_whole_chamber.png` beside it draws what the switch detector read
-  ([Data quality](Analysis-Data-Quality), *Medium switches and steady state*).
+  ([[Analysis Data Quality]], *Medium switches and steady state*).
 - **The depth × time maps and their edges.** Files, opened from disk: `depth_time_map*` and
   `depth_time_edges*` at the root of `Growth_rates_analysis/whole_chamber/depth_analysis/`, even on
   a split experiment ([[Analysis Chamber Depth]], *Depth over time*). `friendchip status` has no
@@ -178,7 +184,7 @@ generated from the same help text when the wiki is published, so the two say the
 | **Pipeline Settings** | every stage's parameters, grouped into collapsible accordions (Preparation / Detection / Growth & Analysis / Compute). **Growth analysis → Excluded positions** declares the positions you set aside, one `Pos02: reason` per line (`growth_analysis.excluded_positions`; a reason is required): left out of every level statistic, kept in every per-position output ([[Analysis Growth Analysis]] → *A position you exclude*). **Reporter-only exclusions** beside it declares, the same way, positions whose reporter readout alone is set aside (`acquisition.reporter_excluded_positions`, with *Fluorescence is expression* on): left out of every reporter statistic, their growth kept ([[Pipeline Stage Commands]] → *A position whose reporter readout is wrong*). **Proximity & interface** holds everything about where the strains meet: the interface distances and threshold (which define the `interface_<R>um` scopes), the radius sweep and the interaction model's ℓ<sub>s</sub> window |
 | **Movies** | timelapse movie settings; runs directly |
 | **Optical Flow** | both optional stages, off by default: the flow field (enable, mask types, pairing mode, denoised method, save flow visualisations) and the growth rates computed from it (enable, analysis type, frame interval, ROI, horizontal and vertical slices, margin, flux-line depth). Settings only; both run from the CLI |
-| **Tracking Viewer** | inspect tracked masks frame-by-frame, coloured by growth or any column. Two fluorescence channels of one position and split (any names) also get an overlay: the prototroph draws on top and is the default focus, and each position is tinted by its own sample-sheet row. **Scan Datasets** finds what tracking wrote; pick a position, channel and split; play (5, 15 or 30 frames per second), step or type a frame; zoom; **Fill** picks the column the cells are coloured by (**?** explains the colours); tick the image, outlines, centroids, daughters and lineage on or off and set the overlay opacity. Type a **Track** id (or click a cell) to select it: the side panel shows its values, a plot of it against time, its lineage and its history, and **Division** jumps to the frame its daughters appear |
+| **Tracking Viewer** | inspect tracked masks frame-by-frame, coloured by growth or any column. Two fluorescence channels of one position and split (any names) also get an overlay: the prototroph draws on top and is the default focus, and each position is tinted by its own sample-sheet row. **Scan Datasets** finds what tracking wrote; pick a position, channel and split; play (5, 15 or 30 frames per second), step or type a frame; zoom; **Fill** picks the column the cells are coloured by (**?** explains the colours; after a re-run of `lineage` there is no growth column until `growth_analysis` has run on the new tracks; with splits declared on a channel tracked over the whole movie there is none at all here, because the rates are in each split's own table); tick the image, outlines, centroids, daughters and lineage on or off and set the overlay opacity. Type a **Track** id (or click a cell) to select it: the side panel shows its values, a plot of it against time, its lineage and its history, and **Division** jumps to the frame its daughters appear |
 | **Lineage Cladogram** | interactive 3-D family tree: depth is time, colour is mean growth; drag to rotate, scroll to zoom, click a node to open its track. Pick a position, channel and split; **Show** draws all lineages, or with *Selected track only* the lineage of the **Track** id you type |
 | **Inspect** | reads a `.lif`/`.nd2` file's metadata without running anything. Pick a file from the experiment's raw-image directory or type a path. **Scan Summary** lists each position's frames, size, planes, channels and channel names (for an `.nd2`, also the file-footer diagnostics and the nd2 library's own metadata). **Deep Inspect** adds, for the **Position** you type, the reader's attributes, the OME-XML (the first 2,000 characters unless **Full XML** is ticked) and per-channel statistics of that position's first frame; with no Position it returns the summary. **Engine**: `auto` (both readers on an `.nd2`), `bioio`, or `nd2` (`.nd2` only, and no deep dump). A path must lie under the source directory or, when working locally, the origin; before a source directory is set any `.lif`/`.nd2` is allowed. The answer is shown as raw JSON |
 | **HPC/SLURM** | the twelve `slurm` settings of [[Command generate-slurm]] (cluster paths, share roots, account, email, both partitions, GPU GRES, array concurrency, positions per task, CUDA module) and **Generate SLURM scripts** |
@@ -197,7 +203,8 @@ it stands, an edit not yet saved included, and the config file is not written fo
 still waiting is saved by the usual timer). An edit made to the file outside the webapp is merged in
 as a save would merge it (see below): a field you changed on the page keeps the page's value, and
 every other field takes the file's, even where the page still shows the old one. On Pipeline
-Settings a number box left blank saves the key's default; a number outside the range its box
+Settings a number box left blank saves the key's default (one sent holding something that is not a
+number saves it too, and is named on the line below); a number outside the range its box
 states is saved at the nearest end of that range, a fraction in a whole-number box is saved cut
 to the whole number below it (2.7 saves 2), and a value with more decimal places than its key
 keeps is saved rounded; a line under the page's heading names each such key, what you typed and
@@ -207,8 +214,10 @@ interface distance that is not a positive number, or is beyond any chamber, is l
 list, and one with more than 4 decimal places is saved rounded). A box
 that states no highest value, such as Max retries, takes any number above its lowest. Movies
 does the same with FPS, quality, boost factor and a channel's opacity and blur; the grid's rows
-and columns are raised to 1 when typed below it; a value there that is not a number saves the
-key's default. A channel colour the movies cannot read (one only the browser knows, such as
+and columns are raised to 1 when typed below it and take any count above; a value there that is
+not a number saves the key's default. A channel's display range that is not a number is left
+unset, and a timelapse label whose start frame is not a whole number above 0 is left out; both
+are named. A channel colour the movies cannot read (one only the browser knows, such as
 `oklch(...)`) is marked on the page and the swatch's colour sent instead; one that reaches the save
 anyway is saved white. Its line sits under the tab's heading.
 Two pages are the exceptions:
@@ -250,7 +259,8 @@ through, and a row it left out stays on screen for you to correct:
 - Splits whose ranges share frames are named, with the frames they share, and saved as typed:
   the overlap is yours to remove.
 - A row with no name, no start frame or a start below 1 is not saved (a row with nothing typed in
-  it is passed over without a word).
+  it is passed over without a word), and neither is one whose start or End is not a whole number:
+  a typed `12.5` is named, never saved as 12.
 
 The one thing a save refuses, naming the problem, is a pair of names that would share an output
 folder, or a name with no letter or digit or whose folder name is reserved.
@@ -264,6 +274,25 @@ which the next save keeps as typed: clear an End to make it follow the next star
 it, whenever it is no longer the frame before the next split's start. The last split has no next
 start to compare with: its End is drawn blank while it is listed, and the next save of the table
 runs it to the end of the frame range again, so take its name out of `auto_ends` too.
+
+### Turning a tilted chip
+
+A chip imaged off-axis shows its chambers tilted. **Rotation (degrees)** on the Crop/Stab page
+turns the current image (positive = counter-clockwise, at most `MAX_ROTATION_DEG` either way), saved
+a moment after the last change; **Grid** draws straight guide lines to line the chamber walls up
+with, and **Apply to all images** sets the angle on every exported image. The page then shows the
+turned image, the rectangles are drawn on it, and every stage that crops turns each frame the same
+way before the crop and the stabilisation shift. A rectangle reaching into the empty corners the
+turn leaves is refused at the save and by the stages; turning an image whose rectangles are already
+saved keeps them, and names any that now reach a corner. A turned image needs a crop rectangle: the
+turn fills the empty corners with a mirror of the picture, so a stage that crops refuses, by name, a
+turned position with no crop. The angle is in each stage's record, so
+changing it re-runs every stage from denoising and segmentation on.
+[[Guide Draw Crop and Stabilisation Rectangles]] walks through it.
+
+| Constant | Value |
+|---|---|
+| `friendchip.image.rotation.MAX_ROTATION_DEG` | 10 |
 
 ### Drawing crop/stabilisation rectangles once instead of twenty times
 
@@ -357,15 +386,16 @@ and analysed as a position of its own.
 - The first press on an image makes two chambers. Chamber 1 keeps the rectangles already drawn on
   the image; chamber 2 gets the same stabilisation rectangle and a crop to draw. Each later press
   adds the next chamber, with the stabilisation rectangle of the image's first chamber. An image
-  named in `growth_analysis.excluded_positions` or `acquisition.reporter_excluded_positions` hands
-  its entry, with its reason, to each new chamber in the same save, so the chambers stay excluded;
-  on the first press the chambers' entries take the image's place, and the message names them.
-  An earlier release left the image's entry where it was, the chambers with none, and every
-  Pipeline Settings save was then refused; such a save now does what a press does today, each
-  chamber without an entry of its own taking a copy of the image's in its place, and the save's
-  *Changed on save* line names them. The same holds for an image name you type into either list.
-  A stage reading a config no save has rewritten reads the image's entry as its chambers' the
-  same way, and says so in its log ([[Analysis Growth Analysis]] → *A position you exclude*).
+  named in `growth_analysis.excluded_positions` or `acquisition.reporter_excluded_positions` keeps
+  its line, and nothing is copied: the image's line excludes every selected chamber of it, now or
+  later, with its reason, so a chamber you add or tick afterwards is excluded with nothing more to
+  save. A Pipeline Settings save keeps an image's line as you typed it; it refuses, by the image's
+  own name, a line with no reason and an image none of whose chambers that save selects. A line
+  naming one chamber wins over its image's line for that chamber. An earlier version wrote a line
+  per chamber in the image's place; a save keeps such lines as they are, and they exclude only the
+  chambers they name, so type the image's line again if chambers ticked later should follow it.
+  The stages read the lists the same way and say so in their log ([[Analysis Growth Analysis]] →
+  *A position you exclude*).
 - A new chamber is a position at once: Pipeline Settings shows its box as soon as it is opened
   again, and the box is ticked as the image was. An empty `positions.selected` (every position)
   and one naming the image select it with nothing written. One naming every earlier chamber of the
@@ -403,8 +433,14 @@ and analysed as a position of its own.
   is refused (an empty selection is shown on Pipeline Settings as every position ticked).
   `growth_analysis.excluded_positions` and `acquisition.reporter_excluded_positions` follow the same
   way: a removed chamber's entry leaves the list (the message names its reason), and the chamber
-  folded back into its image is excluded under the image's name, unless the image has an entry of
-  its own. The Movies tab's lists follow too: `movies.positions` as `positions.selected` does,
+  folded back into its image is excluded under the image's name with its own reason, unless the
+  selection left does not list the image: that line would be refused by every stage and the next
+  save, as the chamber's was, so it goes and the message names its reason. A chamber's
+  own line wins over its image's, so when the image has a line too, that line goes and the message
+  names its reason; an image line with no folded chamber's line beside it stays as typed, unless the
+  removed chamber was the last selected one it covered: an image line with none of its chambers
+  selected is refused by every stage and the next save, so it goes too and the message names its
+  reason. The Movies tab's lists follow too: `movies.positions` as `positions.selected` does,
   except that a Remove emptying it goes ahead and says so (empty there renders the positions
   Pipeline Settings selects), and a `movies.multipanel_assignments` slot holding the removed
   chamber is left empty, so the other slots keep their places.
@@ -658,7 +694,8 @@ These are foot-guns the pipeline guards against, worth understanding when you re
    a box left out of the request, or sent as `null`, saves what it would with the box absent.
    A switch the file already holds as anything else is drawn as the page reads it: `"true"` (any
    case) ticked, anything else unticked. Until it is saved, the Config health banner names it with
-   the value stored; the next save on that box's own tab writes what the box shows and the line
+   the value stored, and says what reads it: the stages refuse it, the notification senders read it
+   as off (or on) as above; the next save on that box's own tab writes what the box shows and the line
    goes. **Update config** leaves such a value as it is.
 
 ### Settings that are in pixels
@@ -673,7 +710,7 @@ check that they still fit before trusting them.
 |---|---|---|
 | `tracking.max_distance` | how far a cell that overlaps nothing in the next frame may move and still be linked, a length (default 50 px) | Pipeline Settings → Tracking & Lineage → *Max distance* |
 | `growth_of.margin` | the inset of the optical-flow growth ROI from every edge of the field, a length (default 30 px) | Optical Flow → *Margin* |
-| Omnipose's smallest object | objects under `OMNIPOSE_MIN_SIZE_PX` px are dropped; an area, counted in pixels | fixed, no setting (value below) |
+| Omnipose's smallest object | objects under `OMNIPOSE_MIN_SIZE_PX` px are dropped; an area, counted in pixels | Pipeline Settings → Segmentation → *Smallest object* (`segmentation.omnipose.min_size`), on the channels *Applies to* covers; the default, below, everywhere else |
 | Omnipose's edge cleaning | a tracked mask within `BOUNDARY_THICKNESS_PX` px of the crop edge is removed, a length | fixed, no setting (value below) |
 | the stabilisation's fallback search | on a frame where the sub-pixel alignment fails, the stabilisation rectangle is looked for up to `_MAX_SHIFT` px on each side of its place, and the shift is capped there, a length | fixed, no setting (value below) |
 
@@ -820,4 +857,4 @@ They are detected from the sample sheet. To override the detection, set `general
 | `analysis.factors.dose_splits` | `[]` | The splits the treatment was applied in (Pipeline Settings → Growth Analysis → *Dose applied in splits*; commas or spaces, any spelling, matched as the analyses spell a split). **Empty means unknown, not "no dose"**: `growth_model` then fits every split, and the rule that takes a prototroph + auxotroph pair out of level statistics together applies in none. See [[Analysis Growth Model]] → *Which splits get fitted*. |
 
 Factors come from `Metadata.txt` (every column), `strains.csv`, and the
-Mark-and-Find group names. Full reference: [[Experiment-Factors]].
+Mark-and-Find group names. Full reference: [[Experiment Factors]].

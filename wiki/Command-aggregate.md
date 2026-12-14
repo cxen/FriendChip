@@ -6,6 +6,18 @@ Merge the growth data from **multiple dated experiments** (biological replicates
 single `unified_growth_data.csv`. This is the prerequisite for any cross-experiment analysis
 (`growth-significance-multi`, `growth-model --base-dir`).
 
+## When to use it
+
+- After running `growth_analysis` on each of several dated replicates of the same study.
+- Whenever you want statistics that treat **replicate** as the unit (the scientifically correct way to
+  generalise beyond a single experiment day).
+
+## Do this
+
+1. Run `growth_analysis` on every dated replicate, with the same `analysis.factors.group_by`
+   bound in each experiment's config.
+2. Aggregate one tree with `--base-dir`, or every microscope's dates with `--study`:
+
 ```bash
 pixi run -e bioio friendchip aggregate --base-dir /studies/StrainA+StrainB   # one tree
 pixi run -e bioio friendchip aggregate --study "<share>/Studies/StrainA+StrainB"  # every microscope
@@ -19,7 +31,38 @@ output lands beside the registry, and `_study_manifest.json` records what it was
 
 Runs in **`bioio`**. → interpretation: [[Analysis Cross-Experiment Aggregation]].
 
-## Flags
+## How to judge
+
+Read the end of the run's output:
+
+- **`N member experiment(s) not yet analysed`**: those members have no
+  `whole_chamber/growth_data.csv` yet; run `growth_analysis` on them and aggregate again.
+- **`Skipped N replicate(s)`**: a member's table could not be read; it is left out and named.
+- **`Split schemes differ: …`**, then `Split <name>: <k> of <n> members (absent from …)`: every
+  split is kept for the members that have it, so a split some members lack rests on fewer
+  acquisitions (*Mismatched splits* below).
+- **A refusal**: the members bound different grouping factors (it names the disagreeing dates),
+  share no split (it names every member's splits), or a member's declared exclusions cannot be
+  read (it names the member). For the first, bind the same `group_by` in each config, or aggregate
+  only the dates that agree (*The grouping axis it records* below).
+
+## Next step
+
+Read what the merged table shows on [[Analysis Cross-Experiment Aggregation]], then run the
+replicate-aware statistics ([[Command growth-significance-multi]]) and the pooled dose
+fit ([[Command growth-model]]):
+
+```bash
+# Replicate-aware two-way ANOVA
+pixi run -e bioio friendchip growth-significance-multi --base-dir /studies/...
+
+# Pooled Greulich dose–response fit
+pixi run -e bioio friendchip growth-model --base-dir /studies/...
+```
+
+## Reference
+
+### Flags
 
 | Flag | Type | Required | What it does |
 |---|---|---|---|
@@ -48,7 +91,11 @@ The biomass-weighted columns `growth_rate_biomass_weighted_positive_only` and
 (`growth_rate_cell_number_all_windows`, `growth_rate_biomass_weighted_whole_channel`,
 `mean_cell_area_log_slope`, `mean_cell_area_um2_start` / `_end`; → *The cell-number growth rate*). A member analysed by an older
 FriendChip version, without them, contributes NaN. If no member has them, the run says so rather than writing a blank check
-that reads as a passed one. Two more columns are added as NaN when no member has them, with a
+that reads as a passed one. The shared-disturbance columns
+(`shared_disturbance_window_share`, `growth_rate_without_shared_disturbance`,
+`growth_rate_all_windows_without_shared_disturbance`; [[Analysis Growth Analysis]] → *Windows that
+hold a shared disturbance*) pass through too, NaN for a member without them and absent when no
+member has them. Two more columns are added as NaN when no member has them, with a
 warning: `cells_per_frame_median` (the sparse-channel gate then cannot run on these replicates;
 re-run `growth_analysis` on them) and `growth_rate_all_windows` (when the members carry only the
 older `growth_rate`).
@@ -97,7 +144,7 @@ Two more columns on every row say where it came from:
 | `experiment_group` | the member's named group, the level above the strain pair: its config's `general.experiment_group`, else derived from the row's `strain_condition` folder name and the member's sample sheet ([[Experiment Factors]] gives the rule). Blank means unknown, not a group of its own. |
 | `source_file` | the path of the member `growth_data.csv` the row was read from (one per scope). `growth-model` and the unified explorer follow it back to the member's config and `factors.json`. |
 
-## What it reads
+### What it reads
 
 Per member experiment (`Growth_rates_analysis/` abbreviated to `A/`):
 
@@ -114,7 +161,7 @@ Per member experiment (`Growth_rates_analysis/` abbreviated to `A/`):
 | `friendchip_config.json` | microscope, colour preset, experiment group, dose splits, declared exclusions |
 | `Metadata.txt` (the sample sheet) | the identity columns without `cell_identity.json`; the colour preset and experiment group when the config does not state them |
 
-## Expected directory layout
+### Expected directory layout
 
 ```
 StrainA+StrainB/                   ← --base-dir
@@ -151,7 +198,7 @@ files of the unsplit run from before, are left out and named in the run's output
 result's `time_course_stale_splits`. With no split declared every folder is read. A member without
 the stage's output is named and left out of it. Where members' split schemes differ it keeps only the splits the CSV keeps. `unified_explore.py` draws it in its **Growth over time** tab.
 
-## The grouping axis it records
+### The grouping axis it records
 
 Each per-date table is merged with that experiment's **bound grouping factor** — whatever its config
 binds to `analysis.factors.group_by`, read from `Growth_rates_analysis/factors.csv`. Alongside the
@@ -201,7 +248,7 @@ the disagreeing dates, as it does when the members share no split. Bind the same
 An aggregate from an older FriendChip version has neither column; it is a study on the default
 `Cm` factor by construction, and every reader falls back to that. See [[Experiment Factors]].
 
-## The data-quality verdict rides along
+### The data-quality verdict rides along
 
 Each row carries **`dq_trustworthy`** — the `data_quality` stage's own verdict for that
 experiment. It is **carried, not filtered**: this file is read by hand, by the unified explorer
@@ -212,7 +259,7 @@ Three-valued: `True`/`False` are the stage's answer, and **empty means the stage
 which is not the same as passing. To match what `growth-database`'s views do, filter on
 `dq_trustworthy != False`; for only vouched-for data, filter on `== True`.
 
-## Which splits are a member's dose splits
+### Which splits are a member's dose splits
 
 Each row also carries **`dose_split`** (True/False): whether the row's split is one of the splits its member
 declares in `analysis.factors.dose_splits` (sanitised, so `starvedDrug` and `starveddrug` meet), re-stamped from the member's
@@ -222,7 +269,7 @@ prototroph + auxotroph pair (a chamber whose partner is below `min_cells_per_fra
 member's dose split only; [[Analysis Growth Analysis]] → *A pair leaves together*). An aggregate built
 before the column applies no coupling and the stage log says so: rebuild it.
 
-## Each member's declared exclusions ride along
+### Each member's declared exclusions ride along
 
 Each row carries **`declared_excluded`** and **`declared_exclusion_reason`** — the member's own
 `growth_analysis.excluded_positions` ([[Analysis Growth Analysis]] → *A position you exclude*),
@@ -234,7 +281,7 @@ every level statistic and name it with its acquisition and reason; the CLI lists
 whose declaration cannot be read (a blank reason, an unselected position) refuses the aggregate,
 naming the member.
 
-## Mismatched splits: every split is kept for the members that have it
+### Mismatched splits: every split is kept for the members that have it
 
 Splits are media switches, so experiments are compared within a split, never across one. When
 the members' splits differ, the aggregate keeps **every** split, each for the members that carry
@@ -253,13 +300,7 @@ Each member is keyed on its **acquisition** (date + instrument). Keyed on the ba
 members imaged on the same date on two instruments would overwrite each other and a genuine
 difference between them would go unseen. The messages name the instrument, when one is recorded, as well as the date.
 
-## When to use it
-
-- After running `growth_analysis` on each of several dated replicates of the same study.
-- Whenever you want statistics that treat **replicate** as the unit (the scientifically correct way to
-  generalise beyond a single experiment day).
-
-## The notebook that reads it
+### The notebook that reads it
 
 A run with `--base-dir` installs **`unified_explore.py`** into that directory, and one with
 `--study` (and no `--base-dir`) into the study directory (replacing an older copy), whatever `--output` says; a run with
@@ -272,14 +313,4 @@ Greulich fit and a comparison canvas; every other analysis is in [[Command growt
 ```bash
 marimo edit --sandbox unified_explore.py    # from the study root — editor
 marimo run  --sandbox unified_explore.py    # app view
-```
-
-## What comes next
-
-```bash
-# Replicate-aware two-way ANOVA
-pixi run -e bioio friendchip growth-significance-multi --base-dir /studies/...
-
-# Pooled Greulich dose–response fit
-pixi run -e bioio friendchip growth-model --base-dir /studies/...
 ```

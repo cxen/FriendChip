@@ -7,6 +7,40 @@ statistics. It pools the `growth_data.csv` tables from several dated experiments
 one `unified_growth_data.csv`, each row tagged with the acquisition it came from (`date` and
 `microscope`). See [[Command aggregate]] for flags and the full column list.
 
+## What you do with it
+
+You have several dated experiments of one study, each analysed by `growth_analysis`, and want
+replicate-aware statistics. `aggregate` pools their `growth_data.csv` tables into one
+`unified_growth_data.csv`, every row still naming its acquisition and scope.
+
+- Run it on the study (*Workflow*, under Reference; flags in [[Command aggregate]]).
+- Check what the pooled table holds before testing it: how many acquisitions, and which splits each
+  one has (*How to interpret* below).
+
+## Reading the figures
+
+`aggregate` draws no figure. The figures of the pooled table are drawn by the commands that read
+it: [[Analysis Two-Way ANOVA]] → *Reading the figures*, and [[Analysis Growth Model]].
+
+## How to interpret
+
+- **Replicate is the unit.** When you read a cross-experiment result, the n that matters is the number
+  of *acquisitions* (date + microscope: one pair imaged on two microscopes on the same day is two),
+  not the number of cells. Effects that hold across acquisitions are the robust ones.
+- **Between-replicate spread** in the pooled data is itself informative — large day-to-day variation
+  means single-experiment conclusions are fragile.
+- The signed vs positive-only distinction ([[Analysis Growth Rate Metric]]) carries through; both
+  columns are aggregated so downstream tools can fit either.
+
+## Next step
+
+Run the replicate-aware statistics on the pooled table, with the study directory as `--base-dir`:
+
+- **[[Analysis Two-Way ANOVA]]** (`growth-significance-multi`): does the level change each cell
+  type's growth across acquisitions.
+- **[[Analysis Growth Model]]** (`growth-model`): the pooled dose-response fit per cell type and
+  scope.
+
 ## Background
 
 ### What question it answers
@@ -61,13 +95,15 @@ The collapse to one value per acquisition, the gates and the statistics all happ
 ### What it cannot tell you
 
 - **A row is a chamber, not a replicate.** Counting rows overstates n; the downstream analyses
-  collapse to acquisitions first (see *How to interpret the pooled data*).
+  collapse to acquisitions first (see *How to interpret*).
 - **It does not check that members are comparable** beyond the grouping factor and the split
   names: a different medium recipe or imaging setup under the same split name is pooled as given.
 - **A stale member stays stale.** Rows are what each member's last `growth_analysis` wrote; a member
   analysed with older settings or before a column existed carries that into the table.
 
-## What it produces
+## Reference
+
+### What it produces
 
 `unified_growth_data.csv` — every member experiment's `growth_data.csv` tables concatenated: the
 whole chamber's and each interface scope's the member recorded, each row carrying its `date` and
@@ -88,17 +124,7 @@ Beside it, `unified_growth_time.parquet` stacks each member's whole-chamber grow
 acquisition's own clock), its splits chosen by the same rule as the CSV's rows; it is absent when
 no member has one.
 
-## How to interpret the pooled data
-
-- **Replicate is the unit.** When you read a cross-experiment result, the n that matters is the number
-  of *acquisitions* (date + microscope: one pair imaged on two microscopes on the same day is two),
-  not the number of cells. Effects that hold across acquisitions are the robust ones.
-- **Between-replicate spread** in the pooled data is itself informative — large day-to-day variation
-  means single-experiment conclusions are fragile.
-- The signed vs positive-only distinction ([[Analysis Growth Rate Metric]]) carries through; both
-  columns are aggregated so downstream tools can fit either.
-
-## Workflow
+### Workflow
 
 ```bash
 # 1. Each dated experiment already has growth_data.csv (from growth_analysis / reanalyse)

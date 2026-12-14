@@ -98,6 +98,7 @@ from friendchip.io.scopes import (
     table_scope,
 )
 from friendchip.io.splits import (
+    refuse_pooled_splits,
     require_within,
     sanitize_split_label,
     split_file_suffix,
@@ -120,6 +121,7 @@ from friendchip.runners._helpers import (
     _apply_plot_style,
     _clear_stale_outputs,
     _emit,
+    _is_fluor_channel,
     _save_figure_atomic,
     active_exclusions,
     active_footnote,
@@ -130,6 +132,7 @@ from friendchip.runners._helpers import (
     cell_type_of,
     cell_type_token,
     channel_color_map,
+    channel_colour,
     channel_display_order,
     declared_positions,
     drop_sparse_channels,
@@ -175,11 +178,22 @@ def _cell_type_colours(frame: pd.DataFrame, expt_config: str | None) -> dict[str
     """Cell type -> colour: the identity record's (`CELL_TYPE_COLOUR_COLUMN`,
     from ``identity_colour``) where the rows carry one, else the preset's colour
     for the type's channel. A type nothing colours is left to matplotlib.
-    Several members' records are reconciled by `study_type_colours`."""
+    Several members' records are reconciled by `study_type_colours`.
+
+    A type the record does not bind (``identity_label`` blank on every row: the
+    ``<channel> (role not declared)`` type) on a fluorescence channel takes its
+    fluorophore's colour, never the preset's: under a preset naming the roles
+    an unbound GFP type was drawn in the prototroph's colour, which
+    `growth_model` and `unified_explore.py` no longer do either."""
     by_channel = channel_color_map(expt_config)
     given: dict[str, list[str]] = {}
     channel_of: dict[str, str] = {}
+    unbound: set[str] = set()
     for cell_type, rows in frame.groupby(CELL_TYPE_COLUMN):
+        if "identity_label" in rows.columns and not (
+            rows["identity_label"].fillna("").astype(str).str.strip().ne("").any()
+        ):
+            unbound.add(str(cell_type))
         given[str(cell_type)] = (
             [c for c in rows[CELL_TYPE_COLOUR_COLUMN].fillna("").astype(str) if c.strip()]
             if CELL_TYPE_COLOUR_COLUMN in rows.columns else []
@@ -189,7 +203,14 @@ def _cell_type_colours(frame: pd.DataFrame, expt_config: str | None) -> dict[str
         )
     out = study_type_colours(given)
     for cell_type, channel in channel_of.items():
-        if cell_type not in out and (colour := by_channel.get(channel)):
+        if cell_type in out:
+            continue
+        colour = (
+            channel_colour(None, channel)
+            if cell_type in unbound and _is_fluor_channel(channel)
+            else by_channel.get(channel)
+        )
+        if colour:
             out[cell_type] = colour
     return out
 
@@ -1594,21 +1615,8 @@ def run_significance_multi(
     # `split_label` at all: `_collapse_to_replicates` groups by
     # (channel, replicate, level) and averaged split identity away, so the SAME
     # two-split frame gave a pooled flat analysis here and one analysis per split
-    # through `run_from_paths`. Splits are sequential MEDIA
-    # SWITCHES (medium, drug and time window all change) — refuse, never pool silently.
-    if "split_label" in df.columns:
-        split_labels = sorted({
-            str(v).strip() for v in df["split_label"].dropna().unique()
-            if str(v).strip()
-        })
-        if len(split_labels) > 1:
-            raise ValueError(
-                "This frame carries more than one split "
-                f"({', '.join(split_labels)}). Splits are sequential media "
-                "switches and must never be pooled: pass one split's rows at a "
-                "time, or call `run_from_paths`, which dispatches them into "
-                "separate per-split analyses."
-            )
+    # through `run_from_paths`. Refuse, never pool silently.
+    refuse_pooled_splits(df)
 
     # The sparse-channel gate, once per frame (one split of one scope), before
     # anything is prepared: it reads cells, not a rate, so every metric sees

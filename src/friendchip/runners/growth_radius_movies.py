@@ -44,10 +44,10 @@ import itertools
 import json
 import logging
 import shutil
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -106,28 +106,27 @@ from friendchip.runners._helpers import (
     experiment_fluor_channels,
     force_recompute,
     friendchip_tempdir,
+    interface_scope_gaps,
     interface_thresholds,
     interface_verdicts,
-    item_fingerprint,
-    item_is_complete,
     job_progress,
     level_key,
-    load_manifest_items,
     log_resume_decision,
     make_dashboard,
-    position_lineages,
     position_styles,
     report_job_progress,
     resolve_expt_config,
     run_jobs_parallel,
-    save_json_atomic,
     skipped_cell_props_refusal,
     slot_style,
     stale_cut_refusal,
     with_figure_colours,
 )
 from friendchip.runners.growth_movies import (
+    MOVIES_MANIFEST_NAME,
     ChannelStack,
+    MovieRecord,
+    MovieRecords,
     _align_channel_stacks,
     _brightness_scale_setting,
     _brightness_window,
@@ -138,7 +137,11 @@ from friendchip.runners.growth_movies import (
     _stitched_split_starts,
     absolute_window_note,
     render_growth_frame,
+    shown_slots,
     smooth_channel_rates,
+)
+from friendchip.runners.growth_movies import (
+    _movie_resume_inputs as _rate_and_stack_inputs,
 )
 from friendchip.stages.base import ResumePreview, StageResult
 
@@ -159,9 +162,6 @@ _TEST_FRAMES_PER_MOVIE = 10
 
 # Per-renderer RAM for probe→size→cap admission (`_RENDER_*` below): the FIXED
 # matplotlib + interpreter footprint dominates; an unadmitted dispatch livelocked.
-#: Per-condition render manifest, co-located with the movies so it is deleted with
-#: them and cannot outlive what it describes ([INV-21]).
-MOVIES_MANIFEST_NAME = "_movies_manifest.json"
 #: The movies' directory inside their scope, as ``whole_chamber/movies/`` is
 #: growth_movies'.
 MOVIES_SUBDIR = "movies"
@@ -629,8 +629,8 @@ def _stale_bundle_dirs(
 
     Asked of growth_radius_analysis's own split door, so the movies render the
     splits that stage swept and name the folders it names. Empty
-    without a Tracking tree, or on a split declaration two folders would share
-    (that stage refuses it by name).
+    without a Tracking tree; the flat bundle alone on a declaration or selection
+    that stage refuses by name.
     """
     from friendchip.runners.growth_radius_analysis import _split_order
 
@@ -646,7 +646,9 @@ def _stale_bundle_dirs(
             positions=_resolve_positions_int(config),
         )
     except ValueError:
-        return set(), []
+        # Splits are declared, so the pre-split flat bundle is never this run's,
+        # a selection listing the unsplit run included.
+        return {radius_root}, []
     return stale_split_output_dirs(radius_root, order, stale), list(stale)
 
 
@@ -1061,124 +1063,13 @@ def _clear_legacy_condition_movies(cond_dir: Path, positions: Collection[str]) -
     return removed
 
 
-#: Schema of an interface movie's resume PARAMS. ``1`` is every record written
-#: before 2026-09-19; ``2`` adds ``scale_population``; ``3`` is the
-#: proximity-table classification: ``radius_tolerance`` leaves
-#: and ``interface_source`` arrives, so every earlier record compares stale and
-#: re-renders once — the frames genuinely changed. Carried in
-#: the condition manifest's ``schema_version`` rather than in the per-item
-#: fingerprint, which holds two hashes and no room for a marker — and every item
-#: in a manifest is rewritten in one pass, so they always share a schema.
-_MOVIE_PARAMS_SCHEMA = 3
+#: What a frame of these movies SHOWS, recorded with each movie; bump it with any
+#: change to how a frame is drawn (`growth_movies.MovieRecords`).
+_OUTPUT_DEFINITION = "per-split-resume-v1"
 
-#: The first manifest ``schema_version`` whose ``items`` were hashed at params
-#: schema 2. Below it the record was written over the narrower params and must be
-#: compared against those — a hash computed over a DIFFERENT key set is absence
-#: of evidence, not evidence of staleness, and calling it "parameters changed"
-#: re-renders every interface movie in the corpus at ~118 s each.
-_MANIFEST_SCHEMA_WITH_SCALE = 5
-#: The first manifest ``schema_version`` whose items were hashed at params schema 3.
-_MANIFEST_SCHEMA_WITH_PROXIMITY = 6
-
-
-def _recorded_params_schema(mdir: Path) -> int:
-    """The params schema this condition's manifest items were hashed under.
-
-    ``0`` when there is no manifest: no record and an OLD record are different
-    facts, the first fingerprinted at the current schema because there is nothing
-    to stay compatible with. Same discipline as lineage's ``_recorded_input_schema``.
-    """
-    try:
-        data = json.loads((mdir / MOVIES_MANIFEST_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(data, dict) or not isinstance(data.get("items"), dict):
-        return 0
-    try:
-        version = int(data.get("schema_version", 1))
-    except (TypeError, ValueError):
-        version = 1
-    if version >= _MANIFEST_SCHEMA_WITH_PROXIMITY:
-        return _MOVIE_PARAMS_SCHEMA
-    return 2 if version >= _MANIFEST_SCHEMA_WITH_SCALE else 1
-
-
-def _compare_params_schema(mdir: Path) -> int:
-    """Which params schema THIS condition's record must be compared against.
-
-    An OLD record is compared under the schema it was written at; an ABSENT one
-    is fingerprinted at the current schema, because there is nothing to stay
-    compatible with. Both ``run`` and ``preview_resume`` ask here, so the preview
-    cannot disagree with the run about what is current ([INV-11]).
-    """
-    recorded = _recorded_params_schema(mdir)
-    return recorded if recorded > 0 else _MOVIE_PARAMS_SCHEMA
-
-
-_ALL_SPLITS: Any = object()
-
-
-def _scale_population(
-    base_specs: Sequence[_BaseSpec],
-    analysis_dir: Path,
-    pair: tuple[str, str],
-    split: Any = _ALL_SPLITS,
-) -> list[list[Any]]:
-    """The comparison population one (position, split)'s interface movies share a ramp over.
-
-    ``split`` limits it to the conditions of that split: the ramp is
-    per split, so a sibling in ANOTHER split does not move this split's colours and
-    must not stale its record. Omitted = every condition (the scope from before
-    the per-split window).
-
-    Every condition the position will be rendered at, with the radius each channel
-    is classified at — the two things that decide which cells are "interface" and
-    therefore which growth values the shared brightness window spans. Identity
-    only; it is hashed, never read back. The same for every position since the
-    radius stopped depending on the position's level.
-
-    Recorded so that ADDING or re-resolving a sibling condition re-renders the
-    whole set rather than leaving one movie on a ramp its siblings do not share. Keyed by the condition's path RELATIVE to the analysis
-    directory, because the same experiment lives at a different absolute path on
-    every machine.
-    """
-    out: list[list[Any]] = []
-    for spec in base_specs:
-        if split is not _ALL_SPLITS and spec.split != split:
-            continue
-        for cond_dir, radius, _cond_name in spec.conditions:
-            out.append(
-                [
-                    _condition_key(cond_dir, analysis_dir),
-                    {ch: round(float(radius), 6) for ch in sorted(pair)},
-                ]
-            )
-    return sorted(out, key=lambda entry: str(entry[0]))
-
-
-def _split_populations(
-    base_specs: Sequence[_BaseSpec], analysis_dir: Path, pair: tuple[str, str]
-) -> dict[str | None, list[list[Any]]]:
-    """``{split: that split's scale population}``: the ONE ramp scope.
-
-    Shared by `run` and `preview_resume` ([INV-11]). The brightness window is per
-    (position, split), so the record of what it spans is too.
-    """
-    return {
-        spec.split: _scale_population(base_specs, analysis_dir, pair, spec.split)
-        for spec in base_specs
-    }
-
-
-def _view_scale_population(
-    population: list[list[Any]], whole_channel: str | None
-) -> list[list[Any]]:
-    """The population a view's ramp is recorded over. The both-strains view's is
-    ``population`` unchanged (its records stay current); the default view keeps its
-    whole-chamber channel's every cell in its ramp, so its record says which."""
-    if whole_channel is None:
-        return population
-    return [["whole_channel", whole_channel], *population]
+#: The manifest's ``schema_version``: 7 since each item names its own split's
+#: inputs and carries its ``output_definition``.
+_MANIFEST_SCHEMA = 7
 
 
 def _condition_key(cond_dir: Path, analysis_dir: Path) -> str:
@@ -1189,136 +1080,36 @@ def _condition_key(cond_dir: Path, analysis_dir: Path) -> str:
         return cond_dir.name
 
 
-def _movie_resume_params(
-    radius_for_channel: Mapping[str, float],
-    threshold: float,
-    smoothing_window: int,
-    smoothing_method: str,
-    smoothing_min_obs: int,
-    *,
-    is_auto: bool = False,
-    radius_sources: Mapping[str, str] | None = None,
-    config: Mapping[str, Any] | None = None,
-    scale_population: Sequence[Any] | None = None,
-    params_schema: int = _MOVIE_PARAMS_SCHEMA,
-    whole_channel: str | None = None,
-) -> dict[str, Any]:
-    """Everything that changes a movie's CONTENT without changing its filename.
-
-    ``whole_channel`` is the default view's: the channel drawn over the
-    whole chamber. Recorded only when set, so a both-strains movie's params — and
-    the 6,330 records on disk — hash exactly as before.
-
-    The radius is the one that matters and the one existence cannot see: the same
-    `<pos>_partner_movie.mp4` is written at whatever radius the ladder resolved
-    that run, which is exactly how a directory of movies from two runs at
-    different radii became distinguishable only by mtime.
-
-    ``cross_level_comparable`` is recorded here rather than only logged because
-    it is a property OF THIS MOVIE that a reader needs months later,
-    and because it rides the burned-in caption - which is frame content, so a
-    movie rendered before the caption existed is genuinely stale and SHOULD
-    re-render rather than be resumed as current.
-
-    ``radius_sources`` rides the caption for the same reason, and it is the half
-    the inputs cannot see: the sources live in the condition's ``manifest.json``,
-    which is not among ``_movie_resume_inputs``, so a ladder that re-resolved the
-    SAME radius by a different rung changed the burned-in provenance and nothing
-    re-rendered. ``interface_source`` names which table classified
-    the cells: the proximity table since params schema 3.
-
-    ``scale_population`` is the SIBLINGS' half, and it is the only entry here that
-    is not a property of this movie alone: the brightness ramp is shared across a
-    position's conditions, so adding or re-resolving a sibling moves THIS movie's
-    colours without touching any of its own inputs. Omitted at
-    params schema 1 so a record written before 2026-09-19 reproduces its hash
-    exactly — see ``_recorded_params_schema``.
-    """
-    params: dict[str, Any] = {
-        "cross_level_comparable": not bool(is_auto),
-        "radius_microns": {k: round(float(v), 6) for k, v in
-                           sorted(radius_for_channel.items())},
-        "radius_sources": dict(sorted((radius_sources or {}).items())),
-        "partner_fraction_threshold": float(threshold),
-        "smoothing_window": int(smoothing_window),
-        "smoothing_method": str(smoothing_method),
-        "smoothing_min_obs": int(smoothing_min_obs),
-        "brightness_scale": _brightness_scale_setting(config),
-        # Frame content: non-interface cells carry a faint channel tint instead of
-        # one grey. Recorded so a movie rendered before it re-renders.
-        "noninterface_tint": True,
-    }
-    if params_schema > 1:
-        params["params_schema"] = int(params_schema)
-        params["scale_population"] = list(scale_population or [])
-    if params_schema > 2:
-        params["interface_source"] = "proximity_table"
-    if whole_channel is not None:
-        params["view"] = VIEW_DEFAULT
-        params["whole_channel"] = str(whole_channel)
-    return params
-
-
 class _PendingMovie(NamedTuple):
-    """One (position × condition) the resume pre-pass decided must be rendered.
+    """One movie of a position that the resume pre-pass decided about."""
 
-    Everything the render path needs is resolved ONCE in the pre-pass and
-    carried here — the radii and each channel's ``radius_source`` — so the
-    caption, the resume record and `_movies_manifest.json` cannot each derive it
-    a little differently.
+    target: _Target
+    #: The channel the default view keeps whole, ``None`` for the both-strains view.
+    whole: str | None
+
+
+def _split_lineages(
+    tracking_root: Path, pos: str, split: str | None, pair: tuple[str, str]
+) -> dict[str, SplitLineage]:
+    """``{channel: its lineage outputs for split}`` for the pair's channels that
+    have any: what the interface verdicts, the rates and the split's frames are
+    read from (`_split_lineage_dir`)."""
+    found = {ch: _split_lineage_dir(tracking_root, pos, ch, split) for ch in pair}
+    return {ch: lin for ch, lin in found.items() if lin is not None}
+
+
+def _movie_resume_inputs(lineages: Iterable[SplitLineage]) -> list[Path]:
+    """The files one split's interface movies are drawn from — identity only.
+
+    The growth movie's (`growth_movies._movie_resume_inputs`: the rates and the
+    label stack with its frame index) and the proximity tables that classify the
+    cells. ``lineages`` are the split's own, never the position's: with every
+    split's files here, a change to one split rendered the others again. The stack is still stitched over every split to be drawn, and no
+    pixel of one split's movie comes from another's: the rates are smoothed and
+    the brightness window is set per split.
     """
-
-    cond_dir: Path
-    base_dir: Path
-    split: str | None
-    radii: dict[str, float]
-    sources: dict[str, str]
-    cond_name: str
-    #: Where its movie and record live, which view, and the channel the default
-    #: view keeps whole (None for the both-strains view).
-    mdir: Path | None = None
-    view: str = VIEW_BOTH
-    whole: str | None = None
-
-
-def _movie_resume_inputs(
-    tracking_root: Path,
-    pos: str,
-    cache: dict[str, list[Path]] | None = None,
-) -> list[Path]:
-    """What a position's interface movies are actually derived from.
-
-    The lineage tables carry the labels and the growth rates; the proximity
-    tables carry the partner fractions the classification reads
-    (the raw radius table is no longer an input). Identity
-    only — ``fingerprint_inputs`` stats these, it does not open them. The
-    condition's radius is in the params, not here.
-
-    Cached per position because the answer does not depend on the CONDITION
-    while the caller asks once per condition: listing every channel's lineage
-    folders through the door and checking which files exist is not free over SMB,
-    where these experiments normally live.
-
-    Every channel's lineage outputs, through the door (`position_lineages`) the
-    render reads them by, never a walk of the position's tree: that walk also
-    found a lineage ``--test`` run's ``Verifications/lineage/`` and re-rendered
-    the position next run. Each group stays in path order and
-    names only files that exist, as the walk did, so a record written before
-    this still matches.
-    """
-    if cache is not None and pos in cache:
-        return cache[pos]
-    out: list[Path] = []
-    lineages = position_lineages(tracking_root / pos, cuts=True)
-    for path_of in (
-        lambda lin: lin.updated_csv,
-        lambda lin: lin.tracks_h5,
-        lambda lin: lin.proximity_csv,
-    ):
-        out.extend(sorted(p for p in map(path_of, lineages) if p.is_file()))
-    if cache is not None:
-        cache[pos] = out
-    return out
+    lineages = list(lineages)
+    return _rate_and_stack_inputs(lineages) + [lin.proximity_csv for lin in lineages]
 
 
 class _BaseSpec(NamedTuple):
@@ -1387,6 +1178,116 @@ class _MovieScope:
     #: growth_analysis wrote (`scopes_available`): the channel kept whole there,
     #: per position. Absent scope = no default-view movie at R.
     default_whole: dict[str, Any] = dataclass_field(default_factory=dict)
+    #: The two strain channels this stage is ABOUT, in draw order (`_draw_pair`).
+    pair: tuple[str, str] = ("", "")
+    expt_config: str | None = None
+    #: Each position's own colours (its sheet row), so a plate whose positions swap
+    #: fluorophores draws every position by its cells. Empty when the
+    #: config declares a preset, which overrides the sheet for every position.
+    position_styles: dict[int, Any] = dataclass_field(default_factory=dict)
+    brightness_scale: dict[str, Any] = dataclass_field(default_factory=dict)
+
+    def style(self, pos: str) -> Any:
+        """Slot A/B coloured by the cells of the channels in them, at ``pos``."""
+        return slot_style(
+            self.position_styles.get(_parse_position_index(pos) or -1)
+            or self.expt_config,
+            dict(zip(RENDERER_SLOTS, self.pair, strict=True)),
+        )
+
+    def caption(self, movie: _PendingMovie) -> str:
+        """The strip burned into the movie's every frame (`_interface_caption`)."""
+        target = movie.target
+        is_auto, sources = self.condition_provenance.get(target.cond_dir, (False, {}))
+        return _interface_caption(
+            target.cond_name, {ch: target.radius for ch in self.pair},
+            _condition_sources(sources, self.pair), is_auto,
+            pair=self.pair, whole_channel=movie.whole,
+        )
+
+    def movies_at(self, pos: str) -> list[_PendingMovie]:
+        """Every movie ``pos`` is owed: none of the default view at a position
+        with no prototroph/auxotroph pair, which growth_analysis left out of
+        ``interface_<R>um``."""
+        return [
+            _PendingMovie(target, whole)
+            for target in self.targets
+            if (whole := self.whole_channel(target, pos)) != NOT_IN_SCOPE
+        ]
+
+    @cached_property
+    def _scale_populations(self) -> dict[tuple[str, str | None], list[list[Any]]]:
+        """``{(view, split): the conditions its brightness ramp spans}``.
+
+        A position's movies of one view and split share one ramp, over the cells
+        each condition selects (its radius and cut), so a condition added or
+        moved recolours its siblings with none of their own inputs changed: they
+        are rendered together rather than left on a ramp of their own. A condition is named by its path under the analysis
+        directory, which reads the same on every machine.
+        """
+        assert self.analysis_dir is not None
+        out: dict[tuple[str, str | None], list[list[Any]]] = {}
+        for t in self.targets:
+            out.setdefault((t.view, t.split), []).append([
+                _condition_key(t.cond_dir, self.analysis_dir),
+                round(float(t.radius), 6), float(self.threshold[t.radius]),
+            ])
+        return {key: sorted(entries) for key, entries in out.items()}
+
+    def records_at(self, pos: str) -> dict[_PendingMovie, MovieRecord]:
+        """``{movie: what it would be drawn from now}`` for `movies_at`.
+
+        The one answer `run`, `preview_resume` and the verifier compare a record
+        with ([INV-11]). The radius is what existence cannot see: a movie's name
+        carries its scope's distance, not how it was resolved, nor the cut, the
+        smoothing or the colours. The caption is frame content too, and names the
+        condition, each channel's radius and its source.
+        """
+        assert self.tracking_root is not None
+        by_split: dict[str | None, dict[str, SplitLineage]] = {}
+        out: dict[_PendingMovie, MovieRecord] = {}
+        style = self.style(pos)
+        for movie in self.movies_at(pos):
+            target = movie.target
+            if target.split not in by_split:
+                by_split[target.split] = _split_lineages(
+                    self.tracking_root, pos, target.split, self.pair
+                )
+            lineages = by_split[target.split]
+            out[movie] = MovieRecord(
+                _movie_resume_inputs(lineages.values()),
+                {
+                    "output_definition": _OUTPUT_DEFINITION,
+                    "view": target.view,
+                    "whole_channel": movie.whole,
+                    "caption": self.caption(movie),
+                    "radius_microns": round(float(target.radius), 6),
+                    "partner_fraction_threshold": float(self.threshold[target.radius]),
+                    "scale_population": self._scale_populations[
+                        target.view, target.split
+                    ],
+                    "slots": shown_slots(style, {
+                        slot: lineages[ch]
+                        for slot, ch in zip(RENDERER_SLOTS, self.pair, strict=True)
+                        if ch in lineages
+                    }),
+                    "smoothing_window": self.smoothing_window,
+                    "smoothing_method": self.smoothing_method,
+                    "smoothing_min_obs": self.smoothing_min_obs,
+                    "brightness_scale": self.brightness_scale,
+                },
+            )
+        return out
+
+    def open_records(self, *, keep: bool = True) -> dict[Path, MovieRecords]:
+        """``{movie directory: its record}`` for every target."""
+        return {
+            t.mdir: MovieRecords(
+                t.mdir, stage="growth_radius_movies",
+                schema_version=_MANIFEST_SCHEMA, keep=keep,
+            )
+            for t in self.targets
+        }
 
     @property
     def targets(self) -> list[_Target]:
@@ -1421,8 +1322,8 @@ def _cell_props_refusal(
     config: Mapping[str, Any], tracking_root: Path, positions: Sequence[str]
 ) -> str | None:
     """The refusal of a lineage table built without its cell properties, over the
-    tables a run stitches its stacks from; shared by `run` and its
-    verifier.
+    tables a run stitches its stacks from; shared by `run`, its
+    preview and its verifier.
 
     Every lineage directory (`channel_lineages`) of the pair's two channels
     (`channel_pair`) at *positions*, as `run` loads them. Such a table has no growth
@@ -1603,7 +1504,15 @@ def _resolve_movie_scope(
     if test:
         positions = positions[:1]
 
+    expt_config = resolve_expt_config(config, source_dir, "growth_radius_movies")
     return _MovieScope(
+        pair=_draw_pair(config, expt_config),
+        expt_config=expt_config,
+        position_styles={
+            pos: with_figure_colours(style, expt_config)
+            for pos, style in position_styles(source_dir, dict(config)).items()
+        } if getattr(expt_config, "table", None) else {},
+        brightness_scale=_brightness_scale_setting(config),
         stale_split_folders=stale_folders,
         source_dir=source_dir,
         tracking_root=tracking_root,
@@ -1695,9 +1604,9 @@ def preview_resume(
 
     Read by ``friendchip plan``. The unit is one movie —
     (position × condition) — which is exactly the unit ``run()``'s own resume
-    pre-pass works in, and it asks the same ``item_is_complete`` against the same
-    ``_movie_resume_params`` / ``_movie_resume_inputs``, from the scope
-    ``_resolve_movie_scope`` builds for both.
+    pre-pass works in, and it asks the same `MovieRecords.item_is_complete` of the
+    same records (`_MovieScope.records_at`), from the scope ``_resolve_movie_scope``
+    builds for both.
 
     Building that scope reads the condition manifests and stats the inputs —
     no data table since the raw radius table stopped being one.
@@ -1732,6 +1641,12 @@ def preview_resume(
                 "stage only clears retired outputs"
             ),
         )
+    # What run() would refuse is no count of movies to render, --force included.
+    scope = _resolve_movie_scope(config, test=test)
+    if not scope.error and scope.tracking_root is not None:
+        refusal = _cell_props_refusal(config, scope.tracking_root, scope.positions)
+        if refusal:
+            return ResumePreview("growth_radius_movies", note=refusal)
     if mode.no_resume:
         return ResumePreview(
             "growth_radius_movies",
@@ -1740,78 +1655,38 @@ def preview_resume(
                 + (f" into {VERIFICATIONS_DIR_NAME}/" if test else "")
             ),
         )
-    scope = _resolve_movie_scope(config, test=test)
     if scope.error:
         return ResumePreview("growth_radius_movies", note=scope.error)
     if not scope.positions:
         return ResumePreview("growth_radius_movies", note="no positions to render")
 
-    targets = scope.targets
-    previous_items = {
-        str(t.mdir): load_manifest_items(t.mdir / MOVIES_MANIFEST_NAME) for t in targets
-    }
-    previous_schema = {str(t.mdir): _compare_params_schema(t.mdir) for t in targets}
-    _inputs_cache: dict[str, list[Path]] = {}
-
+    records_by_dir = scope.open_records()
     skip = redo = 0
     reasons: list[str] = []
-    # [INV-11]: the preview and the run must resolve the SAME pair, or the
-    # records they compare are keyed differently.
-    pair = _draw_pair(
-        config,
-        resolve_expt_config(config, scope.source_dir, "growth_radius_movies")
-        if scope.source_dir is not None
-        else None,
-    )
     for pos in scope.positions:
         if scope.tracking_root is None or not (scope.tracking_root / pos).is_dir():
             continue
-        # One population per (position, SPLIT), shared by every condition of that
-        # split it renders - the ramp is, so the record of it must be ([INV-11]:
-        # run builds the identical value from the identical scope).
-        split_populations = _split_populations(
-            scope.base_specs, scope.analysis_dir or Path(), pair
-        )
-        for target in targets:
-            whole = scope.whole_channel(target, pos)
-            if whole == NOT_IN_SCOPE:
-                continue  # no pair at this position: no default-view movie
-            radius = target.radius
-            is_auto, cond_sources = scope.condition_provenance.get(
-                target.cond_dir, (False, {})
-            )
-            decision = item_is_complete(
-                target.mdir,
-                partner_movie_name(pos, target.split, radius, target.view),
-                previous_items.get(str(target.mdir)),
-                inputs=_movie_resume_inputs(scope.tracking_root, pos, _inputs_cache),
-                params=_movie_resume_params(
-                    {ch: radius for ch in pair}, scope.threshold[radius],
-                    scope.smoothing_window, scope.smoothing_method,
-                    scope.smoothing_min_obs,
-                    is_auto=is_auto,
-                    radius_sources=_condition_sources(cond_sources, pair),
-                    config=config,
-                    scale_population=_view_scale_population(
-                        split_populations[target.split], whole
-                    ),
-                    params_schema=previous_schema[str(target.mdir)],
-                    whole_channel=whole,
-                ),
-                force=mode.no_resume,
+        for (target, _whole), record in scope.records_at(pos).items():
+            decision = records_by_dir[target.mdir].item_is_complete(
+                partner_movie_name(pos, target.split, target.radius, target.view),
+                record, force=mode.no_resume,
             )
             if decision.complete:
                 skip += 1
                 continue
             redo += 1
             if len(reasons) < _PREVIEW_REASON_SAMPLE:
-                reasons.append(
-                    f"{movie_scope(radius, target.view)}/{pos}: {decision.reason}"
-                )
+                reasons.append(f"{_movie_label(pos, target)}: {decision.reason}")
 
     return ResumePreview(
         "growth_radius_movies", skip=skip, redo=redo, reasons=tuple(reasons)
     )
+
+
+def _movie_label(pos: str, target: _Target) -> str:
+    """How the log and the preview name one movie: its scope, position and split."""
+    label = f"{movie_scope(target.radius, target.view)}/{pos}"
+    return f"{label} ({target.split})" if target.split else label
 
 
 def run(
@@ -1854,9 +1729,18 @@ def run(
     if stale_note:
         _emit(progress_callback, stale_note.strip())
 
+    # Positions the default view lacks because growth_analysis did not cover them
+    #: no movie is owed there, and the run says why.
+    scope_gaps = "" if scope.error or scope.source_dir is None else interface_scope_gaps(
+        config, scope.source_dir / ANALYSIS_DIR_NAME,
+        [n for p in scope.positions if (n := _parse_position_index(p)) is not None],
+    )
+
     def _naming_stale(msg: str) -> str:
         # One sentence per message: the note follows a full stop.
-        return msg.rstrip(".") + "." + stale_note if stale_note else msg
+        if stale_note:
+            msg = msg.rstrip(".") + "." + stale_note
+        return f"{msg.rstrip('.')}. {scope_gaps}" if scope_gaps else msg
 
     if scope.error:
         _emit(progress_callback, scope.error) if scope.skip else None
@@ -1875,26 +1759,12 @@ def run(
     smoothing_method = scope.smoothing_method
     smoothing_min_obs = scope.smoothing_min_obs
 
-    expt_config: str | None = resolve_expt_config(
-        config, source_dir, "growth_radius_movies"
-    )
     # The two strain channels this stage is ABOUT, resolved once. Everything
     # below — the stacks, the proximal dicts, the two panels, the caption — is
     # positional in it; nothing spells a fluorophore. Which of
     # the two is the donor stays a fact about the SHEET (`prototroph_channel`),
     # never about the order two directories were listed in.
-    pair = _draw_pair(config, expt_config)
-    # Each position's own colours (its sheet row), with pair[0] in slot A: the
-    # renderer colours a slot by the cells of the channel in it.
-    # A preset the config declares overrides the sheet for every position.
-    pos_styles = (
-        {
-            pos: with_figure_colours(style, expt_config)
-            for pos, style in position_styles(source_dir, dict(config)).items()
-        }
-        if getattr(expt_config, "table", None) else {}
-    )
-    pair_slots = dict(zip(RENDERER_SLOTS, pair, strict=True))
+    pair = scope.pair
     # [INV-11] one mode decision, shared with preview_resume — see `_MovieMode`.
     mode = _effective_movie_mode(config, test=test)
     skip_movies = mode.skip_movies
@@ -2020,45 +1890,15 @@ def run(
     # them stale. Filled at submission, emptied on success or on
     # an empty span (a skip owes nothing), so an exception leaves them in.
     owed_by_condition: dict[str, set[str]] = {}
-    # {condition_dir: {movie filename: {channel: radius_µm}}} — the radius each
-    # movie was actually rendered AT. The condition's own manifest.json carries
-    # radii too, but growth_radius_analysis rewrites it every run, so it names
-    # the CURRENT radii, not the ones these frames were classified with. Without
-    # this a directory holding movies from two runs at different radii is
-    # distinguishable only by mtime.
-    radii_by_movie: dict[str, dict[str, dict[str, float]]] = {}
-    # {condition_dir: {movie filename: {inputs_fingerprint, params_sha256}}} — the
-    # resume record, carried in the SAME manifest so a directory has one record
-    # rather than a verification one and a resume one that can disagree. Seeded
-    # from the previous run's manifest and rewritten whole, so a movie this run
-    # skipped stays recorded — without that `_clear_stale_movies` below would
-    # delete exactly the movies resume just decided were still good.
-    items_by_condition: dict[str, dict[str, dict[str, str]]] = {}
-    # Every per-movie-directory map below is keyed by the directory, one per
-    # (condition, view) since the default view got its own movie.
-    previous_items = {
-        str(t.mdir): load_manifest_items(t.mdir / MOVIES_MANIFEST_NAME) for t in targets
-    }
-    # Which params contract each existing record was written under. A record from
-    # before `scale_population` existed is compared against the params it ACTUALLY
-    # covered — see `_compare_params_schema`.
-    previous_schema = {str(t.mdir): _compare_params_schema(t.mdir) for t in targets}
+    # One record per movie directory (one per (condition, view)), kept
+    # true while the run renders. Neither `--test` nor `skip_movies` writes one.
+    records_by_dir = scope.open_records(keep=not (test or skip_movies))
     resumed: list[str] = []
-    # Movies accepted against a record written under the narrower params contract.
-    # They are resumed, and what that CANNOT prove is that their brightness ramp spans
-    # the current comparison population — so the run says so rather than resuming
-    # quietly, and the record it leaves behind is at the full contract, so the next run
-    # checks properly.
-    legacy_records: list[str] = []
     # Movies that were due (no current record) but not rendered because
     # `skip_movies` is set. Counted so the report can say what it did NOT
     # certify: a skip run once read "Wrote 90" over 90 movies that were all
     # resumed from an earlier run while 90 others were never rendered.
     not_rendered_skip: int = 0
-    # Per-run cache for the input listing: the same position's answer is asked
-    # for once per condition. See `_movie_resume_inputs`.
-    _inputs_cache: dict[str, list[Path]] = {}
-
     # Stage-level dashboard over POSITIONS. Like growth_movies, this stage's
     # parallel fan-out is per frame-chunk inside one position's movie set, so
     # the dashboard run_jobs_parallel builds counts chunks and restarts once
@@ -2094,92 +1934,28 @@ def run(
             # from the siblings it is meant to be compared with — a colour change with
             # every scientific input unmoved.
             scale_only: list[_PendingMovie] = []
-            # One population per (position, split): the ramp is shared across that
-            # split's conditions, so the record of what it spans must be too.
-            split_populations = _split_populations(base_specs, analysis_dir, pair)
-            for target in targets:
-                whole = scope.whole_channel(target, pos)
-                if whole == NOT_IN_SCOPE:
-                    # No prototroph/auxotroph pair at this position: growth_analysis
-                    # left it out of interface_<R>um, so there is no default view.
-                    continue
-                cond_dir, radius, cond_name = target.cond_dir, target.radius, target.cond_name
+            for item, record in scope.records_at(pos).items():
+                target = item.target
                 key = str(target.mdir)
-                radius_for_channel = {ch: radius for ch in pair}
-                movie_name = partner_movie_name(pos, target.split, radius, target.view)
-                label = f"{movie_scope(radius, target.view)}/{pos}"
-                # Same is_auto as the render path below. The pre-pass and
-                # the writer must build this record identically or every
-                # movie reads stale forever — computing it two ways is how a
-                # resume record comes to disagree with itself.
-                is_auto, cond_sources = condition_provenance.get(cond_dir, (False, {}))
-                # Resolved ONCE here and carried in `pending` to the caption
-                # and the manifest.
-                src_for_channel = _condition_sources(cond_sources, pair)
-                view_population = _view_scale_population(
-                    split_populations[target.split], whole
+                movie_name = partner_movie_name(
+                    pos, target.split, target.radius, target.view
                 )
-                # Two params dicts, and the difference is load-bearing. The
-                # first is what this directory's EXISTING record was written
-                # over, which is what it may be compared against; the second
-                # is the full current contract, which is what replaces it.
-                # Writing the comparison one back would make the narrower
-                # check permanent — a sibling change would then never
-                # invalidate anything. Same rule as lineage's record_params.
-                compare_schema = previous_schema.get(key, _MOVIE_PARAMS_SCHEMA)
-                record_params = _movie_resume_params(
-                    radius_for_channel, threshold[radius],
-                    smoothing_window, smoothing_method, smoothing_min_obs,
-                    is_auto=is_auto,
-                    radius_sources=src_for_channel,
-                    config=config,
-                    scale_population=view_population,
-                    params_schema=_MOVIE_PARAMS_SCHEMA,
-                    whole_channel=whole,
-                )
-                params = record_params if compare_schema >= _MOVIE_PARAMS_SCHEMA \
-                    else _movie_resume_params(
-                        radius_for_channel, threshold[radius],
-                        smoothing_window, smoothing_method,
-                        smoothing_min_obs,
-                        is_auto=is_auto,
-                        radius_sources=src_for_channel,
-                        config=config,
-                        params_schema=compare_schema,
-                        whole_channel=whole,
-                    )
-                inputs = _movie_resume_inputs(tracking_root, pos, _inputs_cache)
-                decision = item_is_complete(
-                    target.mdir, movie_name, previous_items.get(key),
-                    inputs=inputs, params=params,
-                    force=no_resume,
+                label = _movie_label(pos, target)
+                decision = records_by_dir[target.mdir].item_is_complete(
+                    movie_name, record, force=no_resume
                 )
                 log_resume_decision(label, decision)
-                item = _PendingMovie(
-                    cond_dir, target.base_dir, target.split,
-                    radius_for_channel, src_for_channel, cond_name,
-                    target.mdir, target.view, whole,
-                )
-                if decision.complete:
-                    # Carry it forward into THIS run's manifest. Without this
-                    # `_clear_stale_movies` deletes the very movies resume
-                    # just decided were good, and the "wrote nothing is not a
-                    # success" guard fails a fully-resumed run.
-                    rendered_by_condition.setdefault(key, []).append(movie_name)
-                    radii_by_movie.setdefault(key, {})[movie_name] = dict(
-                        radius_for_channel
-                    )
-                    items_by_condition.setdefault(key, {})[movie_name] = (
-                        item_fingerprint(inputs=inputs, params=record_params)
-                    )
-                    if params is not record_params:
-                        legacy_records.append(label)
-                    movies_written.append(str(target.mdir / movie_name))
-                    positions_with_movie.add(pos)
-                    resumed.append(label)
-                    scale_only.append(item)
+                if not decision.complete:
+                    pending.append(item)
                     continue
-                pending.append(item)
+                # Named with the rendered ones, or `_clear_stale_movies` deletes the
+                # very movies resume just decided were good, and the "wrote nothing
+                # is not a success" guard fails a fully-resumed run.
+                rendered_by_condition.setdefault(key, []).append(movie_name)
+                movies_written.append(str(target.mdir / movie_name))
+                positions_with_movie.add(pos)
+                resumed.append(label)
+                scale_only.append(item)
 
             if not pending:
                 logger.info("%s: every condition already current — skipping", pos)
@@ -2305,10 +2081,16 @@ def run(
             # hashed with, so they are never drawn in the same pass.
             n_variants = 0
             for view in VIEWS:
-                view_pending = [m for m in pending if m.view == view]
+                view_pending = [m for m in pending if m.target.view == view]
                 if not view_pending:
                     continue
-                view_scale = [m for m in scale_only if m.view == view]
+                # Of the splits being rendered: a ramp is one split's, so a current
+                # movie of another split has no say in it.
+                pending_splits = {m.target.split for m in view_pending}
+                view_scale = [
+                    m for m in scale_only
+                    if m.target.view == view and m.target.split in pending_splits
+                ]
                 # Resolve every condition's interface cells FIRST, then render them
                 # all in one pass. Each condition-movie spans the same label stack
                 # and differs only in which cells are greyed, so a pass per
@@ -2320,9 +2102,6 @@ def run(
                 # the movie directory.
                 variant_keys: list[str] = []
                 variant_splits: list[str | None] = []
-                variant_radii: list[dict[str, float]] = []
-                variant_inputs: list[list[Path]] = []
-                variant_params: list[dict[str, Any]] = []
                 # The population the view's brightness ramp spans: every condition
                 # this position is compared across, not only the ones being
                 # rendered now. Accumulated from the SAME dicts the
@@ -2342,16 +2121,13 @@ def run(
                 whole_slots: dict[str | None, set[str]] = {}
                 for _idx, item in enumerate((*view_pending, *view_scale)):
                     render_this = _idx < len(view_pending)
-                    cond_dir, radius_for_channel = item.cond_dir, item.radii
-                    cond_name = item.cond_name
-                    assert item.mdir is not None
-                    key = str(item.mdir)
-                    # One radius per condition (`_condition_radius`), so either
-                    # channel's entry names it.
-                    cond_radius = next(iter(radius_for_channel.values()))
+                    target = item.target
+                    cond_dir, cond_name = target.cond_dir, target.cond_name
+                    key = str(target.mdir)
+                    cond_radius = target.radius
                     if cond_dir not in iface_cache:
                         iface_cache[cond_dir] = _interface_dicts(
-                            tracking_root, pos, item.split,
+                            tracking_root, pos, target.split,
                             cond_radius, threshold[cond_radius],
                             frame_map, pair=pair,
                         )
@@ -2364,7 +2140,7 @@ def run(
                             skipped.append((key, pos, missing))
                         continue
                     chan_a_proximal, chan_b_proximal = dicts
-                    sp = item.split
+                    sp = target.split
                     scale_a_keys.setdefault(sp, set())
                     scale_b_keys.setdefault(sp, set())
                     idx_seen = [
@@ -2411,7 +2187,7 @@ def run(
                         # is a loss to report, not an output to write.
                         reason = (
                             "the proximity table holds no cell of this split on the "
-                            f"stack at {radius_for_channel}"
+                            f"stack at {cond_radius:g} µm"
                         )
                         if omitted_splits:
                             # Its data may be in a split that is not on the stack.
@@ -2422,49 +2198,23 @@ def run(
                         logger.warning("%s/%s: skipping — %s", cond_name, pos, reason)
                         skipped.append((key, pos, reason))
                         continue
-                    # Read from `item.mdir`, write to `out_dir` — the same
+                    # Read from `target.mdir`, write to `out_dir` — the same
                     # directory on a real run, a Verifications/ mirror under --test.
-                    out_dir = _movie_output_dir(item.mdir, analysis_dir, test=test)
+                    out_dir = _movie_output_dir(target.mdir, analysis_dir, test=test)
                     out_dir.mkdir(parents=True, exist_ok=True)
-                    is_auto = condition_provenance.get(cond_dir, (False, {}))[0]
-                    # Resolved once in the pre-pass.
-                    per_channel_source = item.sources
                     variants.append(
                         (
                             str(out_dir / partner_movie_name(
-                                pos, item.split, cond_radius, item.view
+                                pos, target.split, cond_radius, target.view
                             )),
                             chan_a_proximal,
                             chan_b_proximal,
-                            _interface_caption(
-                                cond_name, radius_for_channel, per_channel_source,
-                                is_auto, pair=pair, whole_channel=item.whole,
-                            ),
+                            scope.caption(item),
                         )
                     )
-                    names.append(f"{movie_scope(cond_radius, item.view)}")
+                    names.append(f"{movie_scope(cond_radius, target.view)}")
                     variant_keys.append(key)
-                    variant_splits.append(item.split)
-                    variant_radii.append(dict(radius_for_channel))
-                    variant_inputs.append(
-                        _movie_resume_inputs(tracking_root, pos, _inputs_cache)
-                    )
-                    variant_params.append(
-                        _movie_resume_params(
-                            radius_for_channel, threshold[cond_radius],
-                            smoothing_window, smoothing_method, smoothing_min_obs,
-                            is_auto=is_auto, radius_sources=per_channel_source,
-                            config=config,
-                            scale_population=_view_scale_population(
-                                split_populations[item.split], item.whole
-                            ),
-                            # A movie being WRITTEN is recorded at the current
-                            # schema; only the comparison above reads an old
-                            # record's contract.
-                            params_schema=_MOVIE_PARAMS_SCHEMA,
-                            whole_channel=item.whole,
-                        )
-                    )
+                    variant_splits.append(target.split)
 
                 # A slot drawn whole spans every rate of the split it is drawn in.
                 for sp, slots in whole_slots.items():
@@ -2484,6 +2234,9 @@ def run(
                     variants, variant_keys, strict=True
                 ):
                     owed_by_condition.setdefault(key_v, set()).add(Path(out).name)
+                    # Nothing vouches for a movie from here until its new file is on
+                    # disk: one that fails, or a run that is killed, is redone.
+                    records_by_dir[Path(key_v)].begin(Path(out).name)
                 _emit(
                     progress_callback,
                     f"{pos}: rendering {len(variants)} {view} movie(s) in one pass",
@@ -2494,11 +2247,7 @@ def run(
                             chan_a_labels,
                             chan_b_labels,
                             variants,
-                            slot_style(
-                                pos_styles.get(_parse_position_index(pos) or -1)
-                                or expt_config,
-                                pair_slots,
-                            ),
+                            scope.style(pos),
                             chan_a_sw_render,
                             chan_b_sw_render,
                             pair=pair,
@@ -2586,9 +2335,8 @@ def run(
                             ) if ok
                         )
                     else:
-                        for (out, _g, _m, _c), key_v, radii, ins, prms, ok in zip(
-                            variants, variant_keys, variant_radii,
-                            variant_inputs, variant_params, produced, strict=True,
+                        for (out, _g, _m, _c), key_v, ok in zip(
+                            variants, variant_keys, produced, strict=True
                         ):
                             if not ok:
                                 # Recording it would put a name in the manifest
@@ -2601,14 +2349,7 @@ def run(
                             rendered_by_condition.setdefault(key_v, []).append(
                                 Path(out).name
                             )
-                            radii_by_movie.setdefault(key_v, {})[Path(out).name] = (
-                                dict(radii)
-                            )
-                            # Written only on the success path, so a render that
-                            # raised leaves no record and is redone next run.
-                            items_by_condition.setdefault(key_v, {})[
-                                Path(out).name
-                            ] = item_fingerprint(inputs=ins, params=prms)
+                            records_by_dir[Path(key_v)].finish(Path(out).name)
                 except Exception as exc:
                     msg = f"{pos}: {view} movies failed: {exc}"
                     logger.error(msg, exc_info=True)
@@ -2629,75 +2370,76 @@ def run(
     # ([INV-21]). Verification reads this instead of globbing for "any mp4",
     # which the previous run's leftovers satisfied — that is how a run that
     # wrote 0 movies came to be recorded `verified` on the 2026-08-04 experiment.
+    # Its entries were kept as the movies were drawn; what is said here is the
+    # rest. The directory holds every position's movie, so what it says of a
+    # position outside this run's scope is carried over.
     stale_removed: list[str] = []
     if not skip_movies and not test:
         for target in targets:
             cond_dir, mdir = target.cond_dir, target.mdir
             key = str(mdir)
             mdir.mkdir(parents=True, exist_ok=True)
-            rendered = sorted(rendered_by_condition.get(key, []))
+            rendered = set(rendered_by_condition.get(key, []))
+            records = records_by_dir[mdir]
+            # Asked for and not produced: no data, no label stack, a failure.
+            records.drop(*(_in_scope_movie_names - rendered))
             if rendered:
                 # A movie this run owed and failed keeps its old file: it is unnamed by
                 # the manifest (stale to verify) and not cleared. Anything
                 # else in scope and unnamed goes.
                 for name in _clear_stale_movies(
                     mdir,
-                    set(rendered) | owed_by_condition.get(key, set()),
+                    rendered | owed_by_condition.get(key, set()),
                     _in_scope_movie_names,
                 ):
                     stale_removed.append(f"{mdir.relative_to(analysis_dir)}/{name}")
-            save_json_atomic(
-                mdir / MOVIES_MANIFEST_NAME,
-                {
-                    # 3: `items` carries the per-movie resume fingerprints. A
-                    # reader that does not know the key is unaffected; a manifest
-                    # written before it simply resumes nothing.
-                    # 4: `radii_measured_microns` — `radii_microns` is the radius
-                    # the condition ASKED for, which the sweep then snaps to the
-                    # nearest measured one, so the two are routinely different
-                    # and only one of them was ever recorded.
-                    # 5: these `items` were hashed at params schema 2, which
-                    # carries `scale_population`. The version is
-                    # what tells a reader which contract an item's hash covers,
-                    # so a record from before it is compared against the narrower
-                    # params instead of being called stale.
-                    # 6: params schema 3 — the proximity table classifies, and
-                    # `radii_measured_microns` is gone: the radius classified at
-                    # IS the condition's.
-                    "schema_version": _MANIFEST_SCHEMA_WITH_PROXIMITY,
-                    "stage": "growth_radius_movies",
-                    "condition": cond_dir.name,
-                    # The radius_analysis condition these movies were rendered
-                    # from (the source of R), relative to Growth_rates_analysis/;
-                    # the movies themselves live in their scope.
-                    "condition_dir": _condition_key(cond_dir, analysis_dir),
-                    # Which view: both strains at the interface, or
-                    # the default one, whose prototroph is the whole chamber —
-                    # the channel(s) it keeps whole, per position where they differ.
-                    "view": target.view,
-                    **(
-                        {"whole_channel": scope.default_whole.get(
-                            movie_scope(target.radius, target.view)
-                        )}
-                        if target.view == VIEW_DEFAULT else {}
-                    ),
-                    "movies": rendered,
-                    "radii_microns": radii_by_movie.get(key, {}),
-                    "interface_source": "proximity_table",
-                    "items": items_by_condition.get(key, {}),
-                    # Both loss causes, each carrying its own reason: "no
-                    # interface data at the resolved radius" and "submitted but
-                    # produced no file". The verifier surfaces these instead of
-                    # demanding a movie that was never rendered.
-                    "skipped": [
-                        {"position": p, "reason": r}
-                        for c, p, r in (skipped + empty_spans) if c == key
-                    ],
-                    "positions_without_labels": positions_without_labels,
-                    # This condition's cut (one per distance).
-                    "partner_fraction_threshold": threshold.get(target.radius),
+            records.close()
+            before = records.extra
+            old_radii = before.get("radii_microns")
+            old_radii = old_radii if isinstance(old_radii, Mapping) else {}
+            records.describe({
+                "condition": cond_dir.name,
+                # The radius_analysis condition these movies were rendered
+                # from (the source of R), relative to Growth_rates_analysis/;
+                # the movies themselves live in their scope.
+                "condition_dir": _condition_key(cond_dir, analysis_dir),
+                # Which view: both strains at the interface, or
+                # the default one, whose prototroph is the whole chamber —
+                # the channel(s) it keeps whole, per position where they differ.
+                "view": target.view,
+                **(
+                    {"whole_channel": scope.default_whole.get(
+                        movie_scope(target.radius, target.view)
+                    )}
+                    if target.view == VIEW_DEFAULT else {}
+                ),
+                # The radius each movie was rendered AT. growth_radius_analysis
+                # rewrites the condition's own manifest every run, so that one names
+                # the CURRENT radii, not the ones these frames were classified with.
+                "radii_microns": {
+                    name: {ch: target.radius for ch in pair}
+                    if name in rendered else old_radii.get(name, {})
+                    for name in sorted(records.items)
                 },
-            )
+                "interface_source": "proximity_table",
+                # Both loss causes, each carrying its own reason: "no
+                # interface data at the resolved radius" and "submitted but
+                # produced no file". The verifier surfaces these instead of
+                # demanding a movie that was never rendered.
+                "skipped": [
+                    e for e in before.get("skipped") or []
+                    if isinstance(e, Mapping) and e.get("position") not in positions
+                ] + [
+                    {"position": p, "reason": r}
+                    for c, p, r in (skipped + empty_spans) if c == key
+                ],
+                "positions_without_labels": [
+                    p for p in before.get("positions_without_labels") or []
+                    if p not in positions
+                ] + positions_without_labels,
+                # This condition's cut (one per distance).
+                "partner_fraction_threshold": threshold.get(target.radius),
+            })
             # back-compat: the copies an older run left in the condition directory,
             # from before the movies moved to their scope (2026-10-26),
             # once per condition.
@@ -2746,13 +2488,6 @@ def run(
         )
         - positions_with_movie
     )
-    if legacy_records:
-        logger.info(
-            "%d movie(s) resumed against a record written before the shared "
-            "brightness population was tracked; their ramp is unverified and the "
-            "record left behind now carries it: %s",
-            len(legacy_records), ", ".join(sorted(legacy_records)[:6]),
-        )
     details = {
         # `movies_written` counts what is PRESENT and current, resumed included,
         # so "wrote 0" keeps meaning "this stage has nothing to say about the
@@ -2763,10 +2498,6 @@ def run(
         "movies_rendered": written_count - len(resumed),
         # Due and not rendered because `skip_movies` is set; 0 otherwise.
         "movies_not_rendered_skip_movies": not_rendered_skip,
-        # Resumed against a record from before `scale_population` was tracked, so
-        # its brightness ramp is unverified rather than verified.
-        # Named, not counted away: it is a gap in what this run can claim.
-        "movies_resumed_on_a_legacy_record": sorted(legacy_records),
         "conditions": n_conditions,
         # Movie directories: each condition in each view that applies.
         "movie_directories": len(targets),
@@ -2865,7 +2596,9 @@ def verify_growth_radius_movies_outputs(
     (`movie_dir`, [INV-21]): every condition in scope must carry a manifest, every
     movie the manifest names must exist, and a manifest naming no movies at all is
     a failure — the run had nothing to say. Positions the run deliberately skipped
-    (no interface data, missing labels) are reported, not demanded.
+    (no interface data, missing labels) are reported, not demanded. A recorded movie
+    a re-run would render again is listed under ``stale_records`` with why, and is
+    not `ok`: the run's own question ([INV-11]).
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
@@ -2989,8 +2722,23 @@ def verify_growth_radius_movies_outputs(
                 if f.name not in names:
                     stale.append(f"{rel}/{f.name} (not in {MOVIES_MANIFEST_NAME})")
 
+    stale_records: list[str] = []
+    if not scope.error and scope.tracking_root is not None:
+        records_by_dir = scope.open_records()
+        for pos in scope.positions:
+            if not (scope.tracking_root / pos).is_dir():
+                continue
+            for (target, _whole), movie_record in scope.records_at(pos).items():
+                name = partner_movie_name(pos, target.split, target.radius, target.view)
+                stale_records += [
+                    f"{name}: {reason}"
+                    for reason in records_by_dir[target.mdir].contradictions(
+                        {name: movie_record}
+                    ).values()
+                ]
+
     out: dict[str, Any] = {
-        "ok": not missing,
+        "ok": not missing and not stale_records,
         "found": found + [
             f"{n_movies} movie file(s) present",
         ],
@@ -2998,6 +2746,8 @@ def verify_growth_radius_movies_outputs(
     }
     if stale:
         out["stale"] = stale
+    if stale_records:
+        out["stale_records"] = stale_records
     if skipped:
         # Surfaced, never demanded: a position with no partner data at the
         # resolved radius is a result, not a missing output.

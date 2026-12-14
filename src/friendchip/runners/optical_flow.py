@@ -47,6 +47,7 @@ from friendchip.runners._helpers import (
     _resolve_frame_range_for_position,
     _resolve_pixel_size_um,
     _resolve_positions,
+    _rotation_record,
     _save_figure_atomic,
     _section,
     _shift_for_frame,
@@ -56,6 +57,7 @@ from friendchip.runners._helpers import (
     config_choice,
     config_switch,
     crop_stab_geometry_refusal,
+    declared_interval_min,
     depth_offset_um,
     encode_pngs_to_mp4,
     find_denoised_root,
@@ -71,6 +73,7 @@ from friendchip.runners._helpers import (
     manifest_contradicts_disk,
     not_acquired_frames,
     optical_flow_job_dir,
+    raw_tiffs_refusal,
     read_job_manifest,
     report_job_progress,
     restore_export_contrast,
@@ -338,7 +341,7 @@ def _position_geometry_refusal(
     return crop_stab_geometry_refusal(
         config, pos,
         frame_shape=lambda: _position_frame_shape(tiff_dir, source_position(config, pos)),
-    )
+    ) or raw_tiffs_refusal(config, pos, tiff_dir, channels)
 
 
 def _sidecar_from_config(
@@ -357,9 +360,16 @@ def _sidecar_from_config(
     roi = _crop_roi_from_config(config, pos)
     if roi is not None:
         crop["roi"] = list(roi)
+    # The image's turn; absent at 0, so an unturned key is unchanged.
+    # A hand-edited angle that is no angle never raises here, on the driver: paired
+    # mode refuses the position first (`_position_geometry_refusal`), and unpaired
+    # mode turns nothing, so the refusal is carried and no shift is resolved for
+    # a turn that cannot be made.
+    rotation = _rotation_record(config, pos)
+    crop.update(rotation)
 
     stab: dict[str, Any] = {}
-    if tiff_root.is_dir():
+    if tiff_root.is_dir() and "rotation_refused" not in rotation:
         # Load the cached ECC shifts (meta/stabilisation_shifts.json) written by
         # crop/stab — matching segmentation/denoising/lineage/movies/data_quality.
         # Was _stab_shifts_from_config, which RECOMPUTES ECC per position over SMB
@@ -397,11 +407,21 @@ def _geometry_key(sidecar: Mapping[str, Any]) -> Any:
     shifts = stab.get("shifts") or []
     return {
         "roi": list(crop.get("roi") or []),
+        **({"rotation_deg": crop["rotation_deg"]} if crop.get("rotation_deg") else {}),
+        **(
+            {"rotation_refused": crop["rotation_refused"]}
+            if crop.get("rotation_refused") else {}
+        ),
         "first_fn": stab.get("first_fn"),
         "frames": list(stab.get("frames") or []),
         "shifts": [[round(float(tx), 3), round(float(ty), 3)] for tx, ty in shifts],
     }
 
+
+
+def _rotation_of(sidecar: Mapping[str, Any]) -> float:
+    """The image's turn carried in the config-derived sidecar, or 0."""
+    return float((sidecar.get("crop") or {}).get("rotation_deg") or 0.0)
 
 
 def _roi_tuple(sidecar: dict[str, Any]) -> tuple[int, int, int, int] | None:
@@ -464,7 +484,9 @@ def _prepare_image(
                 int(stab.get("first_fn", 0)),
             )
             tx, ty = float(shift[0]), float(shift[1])
-        img = _apply_shift_and_crop(img, tx, ty, _roi_tuple(sidecar))
+        img = _apply_shift_and_crop(
+            img, tx, ty, _roi_tuple(sidecar), rotation_deg=_rotation_of(sidecar)
+        )
 
     if img.dtype != np.uint8:
         if global_range is not None:
@@ -1913,7 +1935,10 @@ def _compute_global_range(
         if img is None:
             continue
         if apply_transform:
-            img = _apply_shift_and_crop(img, 0.0, 0.0, _roi_tuple(sidecar))
+            img = _apply_shift_and_crop(
+                img, 0.0, 0.0, _roi_tuple(sidecar),
+                rotation_deg=_rotation_of(sidecar),
+            )
         flat = img[img > 0].ravel().astype(np.float64)
         if flat.size > 0:
             intensities.extend(flat.tolist())
@@ -2702,16 +2727,18 @@ def _resolve_of_scope(config: Mapping[str, Any], *, test: bool = False) -> _OfSc
 
 
 def _of_enabled(config: Mapping[str, Any]) -> bool:
-    """``optical_flow.enabled``, with the stage's other switch checked when on.
+    """``optical_flow.enabled``, with the stage's other switch and the frame
+    interval its figures time their axes by checked when on.
 
     Both through `config_switch`: `bool()` / a truthy test read a
     quoted ``"false"`` as on. Raises `ValueError` naming the key, which run, the
     preview and verify each answer before anything else; a stage switched off is
-    not refused for the switch it does not read.
+    not refused for what it does not read.
     """
     if not config_switch(config, "optical_flow.enabled"):
         return False
     config_switch(config, "optical_flow.save_visualizations")
+    declared_interval_min(config)
     return True
 
 
@@ -3126,9 +3153,7 @@ def run(
             px_um=_resolve_pixel_size_um(config, channels[0] if channels else ""),
             # Depth axes read from the TRUE opening, as every depth does (N4).
             chamber_depth_um=_chamber_depth_um(config),
-            dt_min=float(
-                _section(config, "growth_analysis").get("time_between_images_min") or 0.0
-            ) or None,
+            dt_min=declared_interval_min(config),
             # growth_of's settings, from which the one geometry door draws the line
             # exactly where growth_of measures.
             flux_config={"growth_of": dict(_section(config, "growth_of"))},

@@ -60,7 +60,9 @@ from friendchip.runners._helpers import (
     IDENTITY_COLUMNS,
     MIN_CELLS_PER_FRAME,
     SAMPLE_SHEET_NAMES,
+    SHARED_DISTURBANCE_SHARE_COLUMN,
     SPARSE_CHANNEL_COLUMN,
+    WITHOUT_SHARED_DISTURBANCE,
     DeclaredExclusionError,
     ProgressCallback,
     _emit,
@@ -125,6 +127,15 @@ PARTNER_FLAG_COLUMN = "partner_below_min_cells"
 #: `declared_excluded IS NOT TRUE`. Two columns, not one, because the two reasons
 #: are different facts: a count, and a decision with its reason.
 DECLARED_FLAG_COLUMNS = (DECLARED_FLAG_COLUMN, DECLARED_REASON_COLUMN)
+
+#: The `lineage_selection` table's division verdict per (channel, level): the
+#: status (`ok` / `refused` / `unassessed` / `unvalidated`) and its reason, as
+#: the stage's summary writes them; a refused level has its statistics blank
+#: (the division refusal). Both are text and present on every build,
+#: since a member whose every level passed writes an empty reason, which DuckDB
+#: typed DOUBLE, and a summary from before the verdict has neither column (NULL
+#: here).
+DIVISION_VERDICT_COLUMNS = ("division_metrics_status", "division_status_reason")
 
 # Config sections that describe *analysis parameters* (not volatile fields like
 # last_updated or absolute paths). Two roots with the same data but different
@@ -1080,6 +1091,21 @@ def _normalise_level(df: Any, meta: ExperimentMeta) -> Any:
     return df
 
 
+def _division_verdict_as_text(df: Any) -> Any:
+    """``df`` with `DIVISION_VERDICT_COLUMNS` as text, added empty where absent."""
+    import pandas as pd
+
+    out = df.copy()
+    for column in DIVISION_VERDICT_COLUMNS:
+        if column not in out.columns:
+            out[column] = pd.Series(pd.NA, index=out.index, dtype="string")
+            continue
+        out[column] = out[column].map(
+            lambda v: pd.NA if pd.isna(v) or str(v) == "" else str(v)
+        ).astype("string")
+    return out
+
+
 def _augment(df: Any, meta: ExperimentMeta) -> Any:
     """Prepend provenance keys and normalise the Cm and level columns."""
     df = _normalise_level(_normalise_cm(df.copy()), meta)
@@ -1555,6 +1581,8 @@ def _ingest_root(analysis_root: Path, meta: ExperimentMeta) -> dict[str, Any]:
                     _merge_cm(combined, analysis_root, meta.dose_factor),
                     analysis_root.parent, _load_config(analysis_root.parent),
                 )
+            if spec.table == "lineage_selection":
+                combined = _division_verdict_as_text(combined)
             tables[spec.table] = _augment(combined, meta)
 
     meta.source_files = [str(f) for f in seen_files]
@@ -1600,7 +1628,9 @@ def _build_meta(exp_dir: Path, analysis_root: Path) -> ExperimentMeta:
         f"{microscope}/{strain_condition}/{date}/{params}".encode()
     ).hexdigest()
     dq_trustworthy, dq_verdict = _read_verdict(analysis_root)
-    report_version, commit, commit_dirty = producing_checkout(exp_dir, "growth_analysis")
+    report_version, commit, commit_dirty = producing_checkout(
+        exp_dir, "growth_analysis", config
+    )
     version = report_version or str(
         config.get("friendchip_version") or _friendchip_version
     )
@@ -2039,7 +2069,9 @@ def _create_views(
         )"""
 
     # The half dose's own extrapolation flag is counted, not
-    # averaged; IC50_extrapolated cannot stand in for it.
+    # averaged; IC50_extrapolated cannot stand in for it. Keyed by
+    # the fit's grouping level too: an experiment grouped by a factor apart from
+    # the dose has one fit per level.
     _try(
         "v_ic50_across_dates",
         f"""
@@ -2049,14 +2081,16 @@ def _create_views(
                    {_opt("growth_model_fits", "half_inhibition_dose",
                          alias="half_dose_value")},
                    {_opt("growth_model_fits", "half_inhibition_dose_extrapolated",
-                         alias="half_dose_flag_raw")}
+                         alias="half_dose_flag_raw")},
+                   {_opt("growth_model_fits", "level", alias="fit_level_raw")}
             FROM {_typed("growth_model_fits")}
         ), flagged AS (
             -- The runner's own flag for the half dose past the top dose.
             -- Read through VARCHAR: a mixed-vintage build
             -- holds it as whatever pandas made of True/False/blank.
             SELECT *, TRY_CAST(CAST(half_dose_flag_raw AS VARCHAR) AS BOOLEAN)
-                          AS half_dose_flag
+                          AS half_dose_flag,
+                   CAST(fit_level_raw AS VARCHAR) AS fit_level
             FROM judged
         ), scored AS (
             SELECT *,
@@ -2068,6 +2102,11 @@ def _create_views(
         )
         SELECT strain_condition, split, cell_type,
                {_opt("growth_model_fits", "scope")},
+               -- One fit per level of a grouping factor apart from the dose (a
+               -- medium beside the antibiotic): never averaged across levels.
+               -- NULL on a fit across the whole experiment.
+               {_opt("growth_model_fits", "axis_factor")},
+               fit_level AS level,
                COALESCE(CAST(model_metric AS VARCHAR), 'unknown') AS model_metric,
                count(DISTINCT date) FILTER (WHERE usable) AS n_dates,
                count(*) FILTER (WHERE trusted)            AS n_fits,
@@ -2105,9 +2144,10 @@ def _create_views(
                                                           AS n_half_inhibition_dose_unflagged
         FROM scored
         WHERE IC50 IS NOT NULL
-        GROUP BY strain_condition, split, cell_type,
+        GROUP BY strain_condition, split, cell_type, fit_level,
                  COALESCE(CAST(model_metric AS VARCHAR), 'unknown')\
-{_opt_group("growth_model_fits", "scope")}
+{_opt_group("growth_model_fits", "scope")}\
+{_opt_group("growth_model_fits", "axis_factor")}
         """,
     )
 
@@ -2250,6 +2290,9 @@ def _create_views(
                    {_opt("growth_data", "growth_rate_cell_number_all_windows", "g.")},
                    {_opt("growth_data", "growth_rate_biomass_weighted_whole_channel", "g.")},
                    {_opt("growth_data", "mean_cell_area_log_slope", "g.")},
+                   {_opt("growth_data", SHARED_DISTURBANCE_SHARE_COLUMN, "g.")},
+                   {_opt("growth_data", WITHOUT_SHARED_DISTURBANCE["growth_rate"], "g.")},
+                   {_opt("growth_data", WITHOUT_SHARED_DISTURBANCE["growth_rate_all_windows"], "g.")},
                    {_opt("growth_data", "cells_per_frame_median", "g.")},
                    {_opt("growth_data", SPARSE_FLAG_COLUMN, "g.")},
                    {_opt("growth_data", PARTNER_FLAG_COLUMN, "g.")},

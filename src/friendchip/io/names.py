@@ -46,14 +46,26 @@ def parse_position_index(pos_name: object) -> int | None:
     as the first run its image, either one a silent merge; a ``-`` tail that no
     chamber has (``Pos100-02``) is ``None``, never a number.
 
+    A bare decimal number is a position number written out by a float column
+    (a position column with one blank cell reads back float, and ``str(2.0)`` is
+    ``"2.0"``): ``"2.0"`` is position 2, as the column twin
+    (`_helpers.scope.position_numbers`) and the sample-sheet cell reader read
+    the float 2.0. Its trailing digit run, ``0``, named no position.
+    A fraction other than zero (``"1.5"``) is no position number: ``None``.
+    ``Pos02.2`` is not bare and still reads its trailing run, 2 (a chamber's old
+    shown name, refused where a user writes one).
+
     Args:
         pos_name: A position name such as ``"Pos03"``; any value is read through
-            ``str()`` and stripped, so an int also parses.
+            ``str()`` and stripped, so an int, a float and its text also parse.
     """
     text = str(pos_name).strip()
     dashed = _DASHED_NAME.search(text)
     if dashed is not None:
         return chamber_number(int(dashed.group(1)), int(dashed.group(2)))
+    decimal = _DECIMAL_NUMBER.fullmatch(text)
+    if decimal is not None:
+        return None if decimal.group(2).strip("0") else int(decimal.group(1))
     m = re.search(r"(\d+)$", text)
     return int(m.group(1)) if m else None
 
@@ -77,6 +89,8 @@ MAX_CHAMBERS_PER_IMAGE = CHAMBER_NUMBER_BASE - 1
 MAX_CHAMBERED_IMAGE = CHAMBER_NUMBER_BASE - 1
 #: A name ending in ``Pos<digits>-<digits>``: a chamber's, or no position.
 _DASHED_NAME = re.compile(r"(?i)pos(?:ition)?\s*(\d+)-(\d+)$")
+#: A bare decimal number (``"2.0"``): a position number a float column wrote.
+_DECIMAL_NUMBER = re.compile(r"(\d+)\.(\d+)")
 
 
 def chamber_number(image: int, k: int) -> int | None:

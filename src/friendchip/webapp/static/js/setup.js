@@ -62,7 +62,9 @@ export function bio2TiffRunLabel(data) {
   if (st === "running") return `Running ${mode}extraction. Keep this webapp process open; stop the configure process to interrupt it.`;
   if (st === "succeeded") return data.message || `${mode}extraction completed.`;
   if (st === "failed") return data.message || `${mode}extraction failed.`;
-  return data.message || "Extraction has not started from this webapp session.";
+  // A start refused at the door answers {error}, not the run status's
+  // {message}; the line says the refusal, not "has not started".
+  return data.message || data.error || "Extraction has not started from this webapp session.";
 }
 
 /* `refreshCrop: false` when the caller refreshes the crop positions itself —
@@ -625,7 +627,9 @@ export async function startBio2TiffExtraction(test = false) {
   if (data.log) setTerminalLines("bio2tiffTerminal", data.log);
   if (data.progress) applyBio2TiffProgress(data.progress, true);
   updateBio2TiffRunControls();
-  if (!res.ok) log(data.message || JSON.stringify(data, null, 2));
+  // A start refused before a run answers the run status ({message}); a body
+  // refused at the door answers {error}, as every view does.
+  if (!res.ok) log(data.message || data.error || JSON.stringify(data, null, 2));
   else log(bio2TiffRunLabel(data));
 }
 

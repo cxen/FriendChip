@@ -1,6 +1,6 @@
 # Guide: Draw Crop and Stabilisation Rectangles
 
-**Where:** the webapp's **Crop/Stab** page (`friendchip configure`) · **Env:** `bioio` · **Writes:** `crop_stabilisation.positions` in the config
+**Where:** the webapp's **Crop/Stab** page (`friendchip configure`) · **Env:** `bioio` · **Writes:** `crop_stabilisation.positions` and `crop_stabilisation.image_rotation_deg` in the config
 
 Each position needs two rectangles: a **crop** around the chamber whose cells are analysed, and a
 **stabilisation** rectangle over a fixed feature of the chip, which every frame is registered
@@ -28,7 +28,7 @@ The crop is the region whose cells are segmented, tracked and measured. Draw it:
 
 - **around one chamber only.** A crop holding two chambers mixes them: neighbour densities and
   depths run across the wall between them. When one image holds several chambers, cut it into
-  chambers (section 4) instead of drawing one box round all of them.
+  chambers (section 5) instead of drawing one box round all of them.
 - **from just inside the chamber's opening to its closed end wall.** The bright band at the
   entrance stays outside the crop. The deep edge must reach the end wall: every depth is anchored
   there, so a crop that stops short places its cells too deep by the gap.
@@ -49,7 +49,33 @@ take out the stage's drift. Draw it:
 - **not overlapping the crop, and inside the frame.** The save refuses either, naming the rectangle
   and the frame size.
 
-## 3. Draw them
+## 3. Straighten a tilted chip
+
+A chip placed slightly off-axis shows its chambers tilted, and a rectangle cannot follow a tilted
+chamber: it either cuts into the chamber or takes in the wall and the next chamber. Before drawing,
+turn the image under **Rotation (degrees)**: press **Grid** for straight guide lines, then move the
+slider (or type the angle) until the chamber walls run along them. A positive angle turns the
+picture counter-clockwise; the turn is about the frame's centre and at most
+`MAX_ROTATION_DEG` either way (*Fixed numbers* under *Reference*). **Apply to all images** sets
+the same angle on every position, which is usually right: one chip, one tilt.
+
+The page then shows the turned image and the rectangles are drawn on it. Every stage that crops
+(denoising, segmentation, `lineage`'s intensities, optical flow, movies, `data_quality`) turns each
+frame the same way first, in the same step as the stabilisation shift, so the cells and the masks
+stay on the same pixels. Things to know:
+
+- **The corners the turn leaves empty are black**, and a rectangle reaching into them is refused,
+  at the save and by the stages.
+- **The angle belongs to the image.** Chambers cut from one image (section 5) share it.
+- **Turning interpolates between pixels**, as the stabilisation shift already does, so it smooths
+  intensities slightly. At 0 nothing changes.
+- **Changing the angle after the pipeline has run** re-runs every stage from denoising and
+  segmentation on for that position (their records hold the angle). A full-width stabilisation
+  strip (the one a click seeds) follows the turn, shortened to the imaged width, and returns to
+  full width at 0. Any other rectangle the new angle pushes into a corner is named when you turn,
+  so you can redraw it. The angle is saved when you let go of the slider.
+
+## 4. Draw them
 
 For each position:
 
@@ -69,9 +95,10 @@ looks exactly like a good one. Positions it could not place are listed as skippe
 
 **Rectangles that already exist elsewhere.** **Import** reads both rectangles for every position
 from another FriendChip config or an earlier tool's crop file. They arrive as unsaved proposals,
-reviewed the same way.
+reviewed the same way. A FriendChip config's rectangles were drawn on its own turned images, so a
+position the file turns by another angle than this experiment is skipped, naming the angle to set.
 
-## 4. Several chambers in one image
+## 5. Several chambers in one image
 
 When one image holds two or more chambers side by side, press **Add chamber** under *Chambers*.
 The first press makes two chambers: the first keeps the rectangles already drawn, the second shares
@@ -119,6 +146,14 @@ The rectangles are `crop_stabilisation.positions.<PosNN>.cropping_rect` and
 entry under its own name with `source` naming its image. Editing them by hand is possible; the
 stages that read them refuse a position whose rectangles overlap or leave the frame, by name.
 
+The turn is `crop_stabilisation.image_rotation_deg`, a map from each exported image's name
+(`PosNN`, never a chamber's) to its angle in degrees; an image it does not name is not turned. On a
+turned image the rectangles are in the turned frame's pixels. A turned image needs a crop: the turn
+fills the frame's empty corners with a mirror of the picture, so a stage that applies the turn
+refuses, by name, a turned position with no crop rectangle, and one whose angle is not a number
+within the limit below; the other positions go on. `friendchip verify` of `denoising`,
+`segmentation` and `lineage` lists such a position under `refused`, with why, and fails.
+
 ### Settings
 
 | Key | Default | What it sets |
@@ -131,3 +166,4 @@ stages that read them refuse a position whose rectangles overlap or leave the fr
 | Constant | Value |
 |---|---|
 | `friendchip.roi_template.MIN_LABELLED_POSITIONS` | 3 (positions drawn by hand before Seed will propose the rest) |
+| `friendchip.image.rotation.MAX_ROTATION_DEG` | 10 (degrees either way an image may be turned) |

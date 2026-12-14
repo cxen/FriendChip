@@ -381,6 +381,18 @@
                   <button type="button" id="modeStabilization" data-crop-mode="stabilization">Stabilisation</button>
                 </div>
               </div>
+              <div class="side-group">
+                <div class="side-label">Rotation (degrees)<button type="button" class="param-icon" data-param-help="crop-rotation" data-config-key="crop_stabilisation.image_rotation_deg" aria-label="About Rotation"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-crop"></use></svg></button></div>
+                <div class="field-row">
+                  <input type="range" id="cropRotationSlider" min="-10" max="10" step="0.1" value="0" aria-label="Rotation slider">
+                  <input type="number" id="cropRotation" min="-10" max="10" step="0.1" value="0" aria-label="Rotation in degrees">
+                </div>
+                <div class="mode-buttons">
+                  <button type="button" id="cropRotationAll">Apply to all images</button>
+                  <button type="button" id="cropGridToggle" aria-pressed="false">Grid</button>
+                </div>
+              </div>
+              <div class="side-hint">A chip imaged off-axis: turn the image until the chamber walls line up with the <strong>Grid</strong> (positive turns it counter-clockwise), then draw. The turn belongs to the image, so its chambers share it; every stage turns the frames the same way before cropping. Changing it re-runs the stages from denoising and segmentation on.</div>
               <div class="side-group"><button class="primary" id="saveCrop" disabled>Save & Continue</button></div>
               <div class="side-group"><button id="clearCropRect">Clear Active Rectangle</button></div>
               <div class="side-group"><button id="finishCrop">Finish Cropping</button></div>
@@ -415,7 +427,7 @@
                 <div class="legend-row"><span class="swatch crop"></span><span>Crop</span></div>
                 <div class="legend-row"><span class="swatch stab"></span><span>Stabilisation</span></div>
               </div>
-              <div class="side-hint">Drag to draw. <strong>Click</strong> to auto-seed the active rect: on <em>Crop</em> it drops a chamber-sized box at the click; on <em>Stabilisation</em> it makes a full-width strip over the bright label row at the click's height. Arrow keys nudge 1&nbsp;px (Shift&nbsp;= 10&nbsp;px).</div>
+              <div class="side-hint">Drag to draw. <strong>Click</strong> to auto-seed the active rect: on <em>Crop</em> it drops a chamber-sized box at the click; on <em>Stabilisation</em> it makes a full-width strip over the bright label row at the click's height (on a turned image, as wide as the image reaches). Arrow keys nudge 1&nbsp;px (Shift&nbsp;= 10&nbsp;px).</div>
               <div class="side-group"><button id="seedCropRects">Seed Remaining Positions</button></div>
               <div class="side-hint">Draw a few positions by hand, then <strong>Seed</strong> proposes both rectangles for every position you have not drawn, from the ones you have. Nothing is saved until you act on it &mdash; step through with Next and press Save &amp; Continue on each after checking it (adjusting a proposal also accepts it; unsaved proposals are gone on reload).</div>
               <div class="side-group">
@@ -571,7 +583,34 @@
                 <label for="segPresmoothSigma">Pre-smooth &sigma; (px)<button type="button" class="param-icon" data-param-help="seg-presmooth-sigma" data-config-key="segmentation.omnipose.presmooth_sigma" aria-label="About Pre-smooth sigma"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
                 <input type="number" id="segPresmoothSigma" class="w-sm" value="" min="0" max="3" step="0.1">
               </div>
+              <div class="field" id="segMinSizeField">
+                <label for="segMinSize">Smallest object (px)<button type="button" class="param-icon" data-param-help="seg-min-size" data-config-key="segmentation.omnipose.min_size" aria-label="About Smallest object"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+                <input type="number" id="segMinSize" class="w-sm" value="" min="0" max="100000" step="1">
+              </div>
+              <div class="field" id="segFlowThresholdField">
+                <label for="segFlowThreshold">Flow threshold<button type="button" class="param-icon" data-param-help="seg-flow-threshold" data-config-key="segmentation.omnipose.flow_threshold" aria-label="About Flow threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
+                <input type="number" id="segFlowThreshold" class="w-sm" value="" min="0" max="10" step="0.1">
+              </div>
             </div>
+            <div class="field-row">
+              <div class="field" id="segModelPhaseField">
+                <label for="segModelPhase">Phase model<button type="button" class="param-icon" data-param-help="seg-model-phase" data-config-key="segmentation.omnipose.model_phase" aria-label="About Phase model"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+                <input type="text" id="segModelPhase" class="w-lg" list="segOmniposeModels" placeholder="bact_phase_omni" spellcheck="false">
+              </div>
+              <div class="field" id="segModelFluorescenceField">
+                <label for="segModelFluorescence">Fluorescence model<button type="button" class="param-icon" data-param-help="seg-model-fluorescence" data-config-key="segmentation.omnipose.model_fluorescence" aria-label="About Fluorescence model"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+                <input type="text" id="segModelFluorescence" class="w-lg" list="segOmniposeModels" placeholder="bact_fluor_omni" spellcheck="false">
+              </div>
+              <datalist id="segOmniposeModels">
+                <option value="bact_phase_omni"></option>
+                <option value="bact_fluor_omni"></option>
+                <option value="worm_omni"></option>
+                <option value="worm_bact_omni"></option>
+                <option value="worm_high_res_omni"></option>
+                <option value="cyto2_omni"></option>
+              </datalist>
+            </div>
+            <p class="field-help field-warn" id="segModelNote" role="status" style="display:none"></p>
             <div class="field">
               <label>Applies to<button type="button" class="param-icon" data-param-help="seg-omni-channels" data-config-key="segmentation.omnipose.channels" aria-label="About Omnipose knob channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
               <div id="segOmniChannels" class="check-group"></div>
@@ -1158,7 +1197,7 @@
           <div class="field-row">
             <div class="field">
               <label for="computeGpuMemHeadroom">GPU memory headroom <span class="label-hint">default 0.15</span><button type="button" class="param-icon" data-param-help="compute-gpu-mem-headroom" data-config-key="compute.gpu_mem_headroom" aria-label="About GPU memory headroom"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
-              <input type="number" id="computeGpuMemHeadroom" class="w-sm" value="" min="0" max="0.9" step="0.05">
+              <input type="number" id="computeGpuMemHeadroom" class="w-sm" value="" min="0" max="0.999" step="0.05">
               <p class="field-help">Share of each job's VRAM held back.</p>
             </div>
             <div class="field">
@@ -1305,8 +1344,8 @@
         <div id="multipanelGridSection" style="display:none;margin-top:var(--space-4);border-top:1px solid var(--border);padding-top:var(--space-4);">
           <label style="display:block;margin-bottom:var(--space-3);">Multipanel grid<button type="button" class="param-icon" data-param-help="movies-multipanel-grid" data-config-key="movies.multipanel_rows movies.multipanel_cols movies.multipanel_assignments" aria-label="About Multipanel grid"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
           <div class="field-row" style="margin-bottom:var(--space-4);">
-            <div class="field"><label for="multipanelRows">Rows</label><input type="number" id="multipanelRows" class="w-sm" min="1" max="10" value="2"></div>
-            <div class="field"><label for="multipanelCols">Cols</label><input type="number" id="multipanelCols" class="w-sm" min="1" max="10" value="2"></div>
+            <div class="field"><label for="multipanelRows">Rows</label><input type="number" id="multipanelRows" class="w-sm" min="1" value="2"></div>
+            <div class="field"><label for="multipanelCols">Cols</label><input type="number" id="multipanelCols" class="w-sm" min="1" value="2"></div>
             <button type="button" id="buildMultipanelGrid">Rebuild Grid</button>
           </div>
           <div id="multipanelGridView" style="display:inline-grid;gap:4px;"></div>

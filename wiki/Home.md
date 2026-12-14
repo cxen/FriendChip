@@ -23,6 +23,7 @@ Each guide walks through one task, in order, and says how to tell each step work
 | I want to… | Guide |
 |---|---|
 | process my first experiment, from the raw file to growth rates | **[[Guide Process a New Experiment]]** |
+| process an experiment when all I have is TIFF files | **[[Guide Start from TIFF Files]]** |
 | draw the crop and stabilisation rectangles on every position | **[[Guide Draw Crop and Stabilisation Rectangles]]** |
 | know whether an experiment is done and its numbers can be trusted | **[[Guide Is My Experiment Done]]** |
 | read the main growth figure and the table behind it | **[[Guide Read the Headline Result]]** |
@@ -47,6 +48,7 @@ Every CLI command and every flag, what it does, and when you'd reach for it.
 - **[[Experiment Factors]]** — grouping axes, the `Metadata.txt` schema, `strains.csv`
 - **[[CLI Common Flags]]** — flags shared by every stage command (`--config`, `--test`, …)
 - **[[Command configure]]** — open the config webapp
+- **[[Command import tiffs]]** — start from TIFFs when the `.lif` or `.nd2` file is gone
 - **[[Command validate plan verify]]** — pre-flight checks, checkpoint repair, and `migrate` for configs written by an older FriendChip
 - **[[Command status]]** — what each stage's report says happened; catches a stage that was killed or finished only partly (`--json` for scripts and agents)
 - **[[Command montage-review]]** — list `data_quality`'s montage strips, give each a verdict, and record the look `status` asks for on every new experiment
@@ -131,7 +133,7 @@ Many pages refer to a co-culture experiment to make the interpretation concrete:
   one amino acid, so its only source is what the prototroph **leaks**.
 - **Which channel carries which strain is the sample sheet's to say, never the fluorophore's.** A
   swapped pairing (prototroph on mCherry) is analysed, coloured and grouped by cell type exactly
-  like the usual one — see [Experiment factors](Experiment-Factors).
+  like the usual one — see [[Experiment Factors]].
 - **The drug** (the `Cm` dose factor by default) is an **environmental variable** swept across
   sub-inhibitory doses (a zero and a few doses below the MIC), *not* an MIC assay.
 

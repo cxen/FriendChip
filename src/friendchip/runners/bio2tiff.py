@@ -30,11 +30,14 @@ from friendchip.image.channels import (
 )
 from friendchip.image.contrast import adjust_contrast, convert_digitizer_bits
 from friendchip.io.discovery import (
+    TIFF_SET_SUFFIX,
     is_real_data_file,
     iter_microscopy_files,
     list_microscopy_input_files,
+    no_raw_files_message,
 )
 from friendchip.io.splits import VERIFICATIONS_DIR_NAME
+from friendchip.io.tiff_set import open_raw_image, read_tiff_set
 from friendchip.runners._helpers import (
     NOT_ACQUIRED_KEY,
     ProgressCallback,
@@ -93,6 +96,8 @@ class DetectedPositionGroup:
     group_id: str
     positions: tuple[int, ...]
     frame_count: int
+    #: Later than 1 only for imported TIFFs numbered from later on.
+    first_frame: int = 1
 
 
 @dataclass(frozen=True)
@@ -519,9 +524,7 @@ def build_processing_groups(
 
 
 def _open_bioimage(path: Path) -> Any:
-    import bioio
-
-    return bioio.BioImage(path)
+    return open_raw_image(path)
 
 
 def _write_tiff(path: Path, image: np.ndarray) -> None:
@@ -700,10 +703,10 @@ def not_acquired_message(summary: Mapping[str, Any]) -> str:
     return (
         f"{summary.get('file')}:{summary.get('position')}/{summary.get('channel')}: "
         f"{cadence} ({summary.get('acquired')} of {summary.get('of')} frames); "
-        f"frames {_spell_runs(summary.get('frames') or [])} repeat the previous "
-        "plane byte for byte (slots the microscope did not acquire) and are not "
-        "exported. Segmentation carries each cell's strain onto those Phase "
-        "frames from the frames that have fluorescence."
+        f"frames {_spell_runs(summary.get('frames') or [])} hold no image "
+        "of their own (slots the microscope did not acquire, where a raw file repeats "
+        "the previous plane) and are not exported. Segmentation carries each cell's "
+        "strain onto those Phase frames from the frames that have fluorescence."
     )
 
 
@@ -809,7 +812,20 @@ def _source_identity(path: Path) -> dict[str, Any]:
         size: int | None = Path(path).stat().st_size
     except OSError:
         size = None
-    return {"name": Path(path).name, "size": size}
+    identity: dict[str, Any] = {"name": Path(path).name, "size": size}
+    if Path(path).suffix.lower() == TIFF_SET_SUFFIX:
+        # A list of TIFFs can change and keep its length: its own digest tells
+        # (names, and the size and time of the files it opened).
+        identity["content"] = read_tiff_set(path).get("content")
+    return identity
+
+
+def _unacquired_in_source(img: Any, channel_idx: int) -> frozenset[int]:
+    """Frames the source says the channel has no image for. Only a `.tiffset` knows
+    (a channel imaged every few frames has no file between); empty for a raw file,
+    whose skipped planes are found by reading them (`_plane_defect`)."""
+    missing = getattr(img, "missing_frames", None)
+    return frozenset(missing(channel_idx)) if callable(missing) else frozenset()
 
 
 def _invalidate_changed_entries(
@@ -1077,6 +1093,11 @@ def inspect_bio2tiff_reference(
             scene_names,
             fallback_group_id=_fallback_group_id(path),
         )
+        # Imported TIFFs keep the numbers in their names, so a scene between two of
+        # them may hold nothing, and the frames may start later than 1.
+        present = getattr(img, "position_numbers", None)
+        if present is not None:
+            raw_groups = ((_fallback_group_id(path), tuple(present)),)
         counted: list[tuple[str, tuple[int, ...], int | None]] = []
         warnings: list[str] = []
         for group_id, positions in raw_groups:
@@ -1084,7 +1105,8 @@ def inspect_bio2tiff_reference(
             if positions:
                 try:
                     img.set_scene(int(positions[0]) - 1)
-                    group_frame_count = _frame_count(img)
+                    # Positions of one TIFF set may end at different frames.
+                    group_frame_count = getattr(img, "last_frame", None) or _frame_count(img)
                 except Exception as exc:  # noqa: BLE001 - besteffort
                     # A guessed 1 became `frame_range: [1, 1]` in the patch, and the
                     # next export wrote ONE frame per position for this group with
@@ -1105,6 +1127,7 @@ def inspect_bio2tiff_reference(
                 group_id=group_id,
                 positions=positions,
                 frame_count=frame_count if n is None else n,
+                first_frame=int(getattr(img, "first_frame", 1)),
             )
             for group_id, positions, n in counted
         ]
@@ -1163,7 +1186,7 @@ def bio2tiff_config_patch_from_inspection(
         selected_positions.extend(positions)
         selection[group.group_id] = {
             "position_range": [min(positions), max(positions)],
-            "frame_range": [1, max(1, int(group.frame_count))],
+            "frame_range": [group.first_frame, max(1, int(group.frame_count))],
         }
         detected_group_payload.append(
             {
@@ -1233,7 +1256,7 @@ def discover_bio2tiff_inputs(
             "files": file_payload,
             "reference": None,
             "patch": None,
-            "errors": [f"No .lif or .nd2 files found in {image_dir}"],
+            "errors": [no_raw_files_message(image_dir)],
         }
 
     errors: list[str] = []
@@ -1929,6 +1952,7 @@ def _process_position_for_export(
         # is re-exported in full; a missing frame found to be one is not missing.
         known = known_not_acquired or {}
         not_acq: dict[str, set[int]] = {}
+        unacquired = {name: _unacquired_in_source(img, idx) for idx, name in channel_pairs}
         for _idx, channel_name in channel_pairs:
             prefix = (
                 f"{base_filename}_{pos_name}_{group.start_frame}-{group.end_frame}_"
@@ -1938,7 +1962,7 @@ def _process_position_for_export(
                 set() if force or channel_name in redo
                 else set(known.get((f"{pos_name}/{channel_name}", prefix), ()))
             )
-            not_acq[channel_name] = seeded
+            not_acq[channel_name] = seeded | unacquired[channel_name]
         n_missing_not_acq = {name: 0 for _idx, name in channel_pairs}
         try:
             for block_start in range(frame_start - 1, frame_end, batch):
@@ -2013,6 +2037,8 @@ def _process_position_for_export(
                     pos_in_span = {fi: i for i, fi in enumerate(span_frames)}
                     if checked[channel_name]:
                         for frame_idx in span_frames:
+                            if frame_idx + 1 in unacquired[channel_name]:
+                                continue  # no image to judge
                             prev = last_digest.get(channel_name)
                             defect, digest = _plane_defect(
                                 block[pos_in_span[frame_idx]],
@@ -2236,7 +2262,7 @@ def run_bio2tiff_export(
         return StageResult(
             "bio2tiff",
             1,
-            f"No .lif or .nd2 files found in {image_dir}",
+            no_raw_files_message(image_dir),
         )
 
     # Output names carry the source STEM only (the Tiff/ schema is immutable,
@@ -2847,7 +2873,7 @@ def preview_resume(
                         is_redo = (f"{pos_name}/{channel_name}", prefix) in invalidated
                         # The run's seed: recorded not-acquired slots are neither
                         # expected nor missing.
-                        gone = (
+                        gone = _unacquired_in_source(img, _idx) | (
                             frozenset() if force or is_redo
                             else known.get((f"{pos_name}/{channel_name}", prefix), frozenset())
                         )

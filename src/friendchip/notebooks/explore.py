@@ -668,6 +668,21 @@ def _(alt, curve_fit, json, np, pl, re):
             dtype=pl.String,
         ))
 
+    def as_cell_groups(df, record, number_of):
+        """``df`` keyed on the runner's level-statistic group, as `growth_model`
+        groups one experiment before it fits: ``channel`` becomes
+        `experiment_cell_groups`' group (the channel itself on a usual plate,
+        ``<channel>-<cell type>`` on a plate mixing orientations) and ``fluor``
+        keeps the fluorophore. The grouping level (`dose_frame`) is laid over
+        it after, as the runner lays it. A frame without
+        ``channel`` and ``position`` is returned as it came."""
+        if df is None or df.is_empty() or not {"channel", "position"} <= set(df.columns):
+            return df
+        return experiment_cell_groups(df, record, number_of).with_columns(
+            pl.col("channel").cast(pl.String).alias("fluor"),
+            pl.col("cell_group").alias("channel"),
+        ).drop("cell_group")
+
     def config_phase_is_the_cells(config):
         """Is Phase the cells by the CONFIG alone: the only channel the runners'
         `configured_growth_channels` reads (``channels.selected``, the
@@ -826,7 +841,8 @@ def _(alt, curve_fit, json, np, pl, re):
     def position_number(name):
         """3 from `Pos03`, 10402 from `Pos04-02`, None for no number (a copy of
         `io.names.parse_position_index`): a dash tail no chamber has
-        (`Pos100-02`) is None, never another position's number."""
+        (`Pos100-02`) is None, never another position's number. A bare decimal
+        is a number a float column wrote: `"2.0"` is 2, `"1.5"` None."""
         import re as _door_re
 
         text = str(name).strip()
@@ -836,6 +852,9 @@ def _(alt, curve_fit, json, np, pl, re):
             if 0 < image <= 99 and 0 < k <= 99:
                 return 10000 + image * 100 + k
             return None
+        decimal = _door_re.fullmatch(r"(\d+)\.(\d+)", text)
+        if decimal is not None:
+            return None if decimal.group(2).strip("0") else int(decimal.group(1))
         m = _door_re.search(r"(\d+)$", text)
         return int(m.group(1)) if m else None
 
@@ -926,15 +945,16 @@ def _(alt, curve_fit, json, np, pl, re):
         return {**CM_AXIS, "levels": levels, "numeric": numeric,
                 "unit": declared, "label": f"Cm ({declared})"}
 
-    def axis_from_profile(profile: dict | None) -> dict:
-        """Describe the bound ``group_by`` factor from ``factors.json``.
+    def axis_from_profile(profile: dict | None, role: str = "group_by") -> dict:
+        """Describe the factor bound to ``role`` (``group_by`` unless told the
+        ``dose``) from ``factors.json``.
 
         ``factors.json`` is ``FactorTable.profile()``, written beside
         ``growth_data.csv`` by every post-F2 run. Absent, or with no factor bound
-        to ``group_by``, we fall back to the legacy Cm axis — which is exactly
+        to the role, we fall back to the legacy Cm axis — which is exactly
         what such an experiment's tables and filenames already say.
         """
-        name = ((profile or {}).get("roles") or {}).get("group_by")
+        name = ((profile or {}).get("roles") or {}).get(role)
         entry = ((profile or {}).get("factors") or {}).get(name) if name else None
         if not name or entry is None:
             return dict(CM_AXIS)
@@ -1057,12 +1077,27 @@ def _(alt, curve_fit, json, np, pl, re):
         )
         if src is None or "position" not in factors_df.columns:
             return empty
+        # Joined on the position's NUMBER (`position_number`), never its
+        # spelling: `factors.csv` writes `1` where another table may write
+        # `Pos01`, and a chamber `10401` where one may write `Pos04-01`. A
+        # cell with no number joins on its text.
+        def _key(column):
+            return pl.col(column).cast(pl.String).map_elements(
+                lambda p: (f"#{n}" if (n := position_number(p)) is not None
+                           else str(p)),
+                return_dtype=pl.String,
+            ).alias("_pos_key")
+
         joined = (
-            factors_df.select(["position", src])
-            .rename({src: LEVEL_COLUMN})
-            .with_columns(pl.col("position").cast(pl.String))
+            factors_df.select([_key("position"), pl.col(src).alias(LEVEL_COLUMN)])
+            .drop_nulls("_pos_key")
+            .unique("_pos_key", keep="first", maintain_order=True)
         )
-        return growth_df.join(joined, on="position", how="left")
+        return (
+            growth_df.with_columns(_key("position"))
+            .join(joined, on="_pos_key", how="left", maintain_order="left")
+            .drop("_pos_key")
+        )
 
     def positive_baseline(value) -> bool:
         """True where a level-0 mean can normalise a rate: finite AND strictly
@@ -1101,8 +1136,8 @@ def _(alt, curve_fit, json, np, pl, re):
         ]
         return (
             f"**No positive {axis_short}=0 baseline:** {', '.join(parts)}. "
-            "Dividing by a zero or negative level-0 mean would break or reverse "
-            f"the order of the levels{consequence}."
+            f"Dividing by a zero or negative {axis_short}=0 mean would break or "
+            f"reverse the order of the doses{consequence}."
         )
 
     def normalise_to_baseline(
@@ -1485,6 +1520,202 @@ def _(alt, curve_fit, json, np, pl, re):
             return None
         return bool(half > top)
 
+    #: How a per-level group is named: a copy of `growth_model._LEVEL_GROUP_NAME`,
+    #: held to it by `AnExperimentsGreulichFitReadsTheDoseTests`.
+    LEVEL_GROUP_NAME = "{base} [{factor}: {level}]"
+
+    def blank_cell(value) -> bool:
+        """A missing or blank cell (`growth_model._blank`)."""
+        return value is None or value != value or not str(value).strip()
+
+    def group_level_text(value) -> str:
+        """The text a level is grouped by: a copy of `factors.level_group_label`
+        (injective over numbers, a text level verbatim)."""
+        import math
+
+        if value is None:
+            return "NA"
+        if isinstance(value, float) and math.isnan(value):
+            return "NA"
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return str(value)
+        if math.isnan(number):
+            return "NA" if not isinstance(value, str) else repr(number)
+        if number.is_integer():
+            return str(int(number))
+        tidy = f"{number:.3f}".rstrip("0").rstrip(".")
+        return tidy if float(tidy) == number else repr(number)
+
+    def factor_axis_name(name) -> str:
+        """`axis_from_factor_name(name).name`: a blank name and the Cm aliases
+        read as one factor, so a dose named one way and a grouping axis named
+        the other are the same factor."""
+        clean = str(name or "").strip()
+        alias = not clean or clean.lower() in {"cm", "chloramphenicol"}  # lab-term-exempt: the default Cm axis alias
+        return "Cm" if alias else clean
+
+    def factor_by_position(factors_df: pl.DataFrame, name) -> dict:
+        """``{position number: value}`` of one ``factors.csv`` column, found
+        case-insensitively as the factor table finds a name; {} without it."""
+        if factors_df is None or factors_df.is_empty() or not name:
+            return {}
+        col = next(
+            (c for c in factors_df.columns if c.lower() == str(name).lower()), None
+        )
+        if col is None or "position" not in factors_df.columns:
+            return {}
+        return {
+            position_number(p): v
+            for p, v in zip(factors_df["position"].to_list(),
+                            factors_df[col].to_list(), strict=True)
+            if position_number(p) is not None
+        }
+
+    def partial_coverage_note(missing, what: str) -> str:
+        """`coverage_message` for a partial coverage, in the runner's words."""
+        names = ", ".join(position_name(p) for p in sorted(missing))
+        return (
+            f"No {what} for position(s): {names}. Add a value for them in "
+            "Metadata.txt or samples.csv (one row per position) and re-run."
+        )
+
+    def dose_view_of(profile: dict | None, factors_df: pl.DataFrame,
+                     table: pl.DataFrame, declared=()) -> dict:
+        """Which factor the Greulich fit reads, and within which levels.
+
+        A copy of `growth_model._dose_levels_for_fit` and
+        `_experiment_grouping_levels`, held to them by
+        `AnExperimentsGreulichFitReadsTheDoseTests`. A curve is a
+        dose-response, so its x is the factor bound to ``analysis.factors.dose``
+        (as ``factors.json`` records it resolved), never the grouping axis.
+        ``apart`` is False where no dose is bound (the single-axis design the
+        grouping level is fitted on, as before) or the two roles bind one
+        factor; then nothing here changes the tab. When ``group_by`` binds
+        another factor with more than one level over ``table`` (the scope's
+        rows before the sparse and coupled gates, as the runner counts them),
+        ``within`` names it and each (channel, level) gets its own curve. The
+        positions the user DECLARED excluded are not counted among the levels,
+        as the runner does not count them: they leave every
+        per-level fit, so a blank level on one is no refusal, and a level only
+        they carry adds no curve.
+
+        ``reason`` is why no fit is drawn: a dose that is not a numeric,
+        varying factor (the runner's skip), or a position the sheet gives no
+        dose or no level while others have one (the runner's refusal).
+
+        Args:
+            profile: ``factors.json`` (`FactorTable.profile`); None or {} when
+                the experiment has none.
+            factors_df: ``factors.csv`` with a string ``position`` column.
+            table: The scope's growth table before the sparse and coupled gates.
+            declared: The position numbers the user declared excluded
+                (`declared_exclusions`); none by default.
+        """
+        roles = (profile or {}).get("roles") or {}
+        dose, group = roles.get("dose") or None, roles.get("group_by") or None
+        view = {"apart": False, "axis": None, "reason": None, "doses": {},
+                "within": None, "levels": {}}
+        if dose is None or (
+            group is not None
+            and factor_axis_name(group).casefold() == factor_axis_name(dose).casefold()
+        ):
+            return view
+        view["apart"] = True
+        view["axis"] = axis_from_profile(profile, "dose")
+        entry = next(
+            (v for k, v in ((profile or {}).get("factors") or {}).items()
+             if k.lower() == str(dose).lower()), None,
+        )
+        if entry is None or not entry.get("numeric"):
+            view["axis"]["numeric"] = False
+            view["reason"] = f"'{dose}' is not a numeric dose"
+            return view
+        if not entry.get("varies"):
+            view["axis"]["numeric"] = False
+            view["reason"] = f"'{dose}' is constant, so there is no dose range to fit"
+            return view
+        positions = sorted({
+            n for n in (position_number(p) for p in
+                        (table["position"].to_list()
+                         if "position" in table.columns else []))
+            if n is not None
+        })
+        doses = factor_by_position(factors_df, dose)
+        missing = [p for p in positions if blank_cell(doses.get(p))]
+        if missing and len(missing) < len(positions):
+            view["reason"] = partial_coverage_note(missing, dose)
+            return view
+        view["doses"] = {p: doses.get(p) for p in positions}
+        if group is None:
+            return view
+        # The grouping levels are counted without the declared positions, as
+        # `_experiment_grouping_levels` counts them; the dose above, like the
+        # runner's dose coverage, over every position.
+        left_out = {int(p) for p in declared}
+        positions = [p for p in positions if p not in left_out]
+        level_map = factor_by_position(factors_df, group)
+        missing = [p for p in positions if blank_cell(level_map.get(p))]
+        if missing and len(missing) < len(positions):
+            view["reason"] = (
+                partial_coverage_note(missing, factor_axis_name(group))
+                + " The dose-response is fitted once per level of this factor, "
+                "so a position without one has no curve to join."
+            )
+            return view
+        levels = {
+            p: group_level_text(level_map.get(p)) for p in positions
+            if not blank_cell(level_map.get(p))
+        }
+        if len(set(levels.values())) > 1:
+            view["within"] = factor_axis_name(group)
+            view["levels"] = levels
+        return view
+
+    def dose_frame(df: pl.DataFrame, view: dict) -> pl.DataFrame:
+        """The rows a dose view draws and fits when the dose is not the
+        grouping axis (``view["apart"]``): ``level`` holds each position's
+        DOSE, and with ``view["within"]`` the ``channel`` key is the runner's
+        per-level group, ``<channel> [<factor>: <level>]`` (`_group_by_level`),
+        so normalising to dose 0, the fit and every line run once per level and
+        nothing pools them. ``base_channel`` keeps the channel (its colour and
+        legend), ``group_level`` the level; Phase keeps its name. Empty when the
+        view has a ``reason``: there is nothing to fit.
+
+        Args:
+            df: Growth rows with ``position`` and ``channel``.
+            view: `dose_view_of`'s verdict.
+        """
+        if not view.get("apart"):
+            return df
+        if view.get("reason") or df.is_empty():
+            return df.head(0)
+        numbers = [position_number(p) for p in df["position"].to_list()]
+        # `dose_view_of` gave no reason, so every dose is a number.
+        doses = [view["doses"].get(n) for n in numbers]
+        dose = pl.Series(
+            LEVEL_COLUMN, [None if blank_cell(v) else float(v) for v in doses],
+            dtype=pl.Float64,
+        )
+        bases = [str(c) for c in df["channel"].to_list()]
+        factor = view.get("within")
+        levels = [
+            None if factor is None or b.lower() == "phase"
+            else view["levels"].get(n)
+            for b, n in zip(bases, numbers, strict=True)
+        ]
+        keys = [
+            b if lv is None else LEVEL_GROUP_NAME.format(base=b, factor=factor, level=lv)
+            for b, lv in zip(bases, levels, strict=True)
+        ]
+        return df.with_columns(
+            dose,
+            pl.Series("base_channel", bases, dtype=pl.String),
+            pl.Series("group_level", levels, dtype=pl.String),
+            pl.Series("channel", keys, dtype=pl.String),
+        )
+
     def fit_greulich(
         df: pl.DataFrame, axis: dict, metric: str = "growth_rate_all_windows"
     ) -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -1607,13 +1838,17 @@ def _(alt, curve_fit, json, np, pl, re):
     return (
         CHANNEL_COLORS,
         LEVEL_COLUMN,
+        LEVEL_GROUP_NAME,
         PHASE_CELLS_COLOUR,
         add_level_column,
+        as_cell_groups,
         axis_from_profile,
         cell_type_label,
         cell_type_label_expr,
         check_monotonic,
         config_phase_is_the_cells,
+        dose_frame,
+        dose_view_of,
         experiment_cell_groups,
         find_level_column,
         fit_greulich,
@@ -2001,6 +2236,7 @@ def _(json, pl, re, read_level_csv, with_level):
         load_growth_data,
         load_significance,
         analysis_subdir,
+        find_tables,
         glob_through_splits,
         prescope_growth_table,
         read_tables,
@@ -2028,6 +2264,39 @@ def _(
     )
     significance = load_significance(experiment_path, axis, scope_select.value)
     return axis, config, factors_df, factors_profile, growth_df, significance
+
+
+@app.cell(hide_code=True)
+def _(
+    config, declared_exclusions, dose_view_of, factors_df, factors_profile,
+    growth_df, pl, position_number,
+):
+    #: The dose the dose-response tab draws and fits: the factor
+    #: bound to `analysis.factors.dose`, and the grouping level each curve is
+    #: fitted within, as `growth_model` fits one experiment. The
+    #: levels are counted on the scope's table before the sparse and coupled
+    #: gates, as the runner counts them, without the positions the user
+    #: declared excluded. The declaration is read as the sparse
+    #: gate reads it: the config's, else the table's own `declared_excluded`
+    #: flags where the runners would refuse the config's.
+    try:
+        _declared = set(declared_exclusions(config))
+    except ValueError:
+        _declared = (
+            {
+                n for n in (
+                    position_number(p) for p in growth_df.filter(
+                        pl.col("declared_excluded").cast(pl.String)
+                        .str.to_lowercase().is_in(["true", "1", "yes"])
+                    )["position"].to_list()
+                ) if n is not None
+            }
+            if "declared_excluded" in growth_df.columns else set()
+        )
+    dose_view = dose_view_of(
+        factors_profile, factors_df, growth_df, declared=_declared
+    )
+    return (dose_view,)
 
 
 @app.cell(hide_code=True)
@@ -2716,19 +2985,6 @@ def _(position_name, position_number):
                 raise ValueError(f"{name} names {position_name(pos)} twice")
             out[pos] = " ".join(reason.split())
         chambers = _chambers_of(config)
-        # `_hand_images_to_chambers`: an image cut into chambers is
-        # its chambers. Each chamber without an entry of its own takes the
-        # image's reason, verbatim, and the image's entry goes.
-        declared = dict(out)
-        for image, cut in chambers.items():
-            image_n = position_number(image)
-            if image_n is None or image_n not in out:
-                continue
-            image_reason = out.pop(image_n)
-            for chamber in cut:
-                n = position_number(chamber)
-                if n is not None and n not in declared:
-                    out[n] = image_reason
         positions = (config or {}).get("positions")
         sel = positions.get("selected") if isinstance(positions, dict) else None
         names = []
@@ -2739,6 +2995,23 @@ def _(position_name, position_number):
         selected = sorted({
             n for n in (position_number(p) for p in names) if n is not None
         })
+        # `_hand_images_to_chambers`: an image cut into
+        # chambers is its chambers. Each SELECTED chamber (every one when none
+        # is selected) without an entry of its own takes the image's reason,
+        # verbatim, and the image's entry goes; with none of its chambers
+        # selected the image's entry stays, refused below by its own name.
+        declared = dict(out)
+        for image, cut in chambers.items():
+            image_n = position_number(image)
+            if image_n is None or image_n not in out:
+                continue
+            numbers = [n for n in (position_number(c) for c in cut) if n is not None]
+            if selected and not any(n in selected for n in numbers):
+                continue
+            image_reason = out.pop(image_n)
+            for n in numbers:
+                if n not in declared and (not selected or n in selected):
+                    out[n] = image_reason
         unknown = sorted(p for p in out if selected and p not in selected)
         if unknown:
             raise ValueError(
@@ -3275,6 +3548,37 @@ def _(alt, axis):
     return AXIS_LABEL, AXIS_NUMERIC, AXIS_SHORT, level_row, level_x
 
 
+@app.cell(hide_code=True)
+def _(AXIS_NUMERIC, AXIS_SHORT, alt, axis, dose_view):
+    #: The dose-response tab's axis. `DOSE_APART`: the experiment
+    #: binds a dose apart from the grouping axis and it can be fitted, so the
+    #: tab draws growth against the DOSE (`dose_x`, a number by the verdict)
+    #: and fits it; otherwise it draws the grouping level as before, and the
+    #: dose is that level. `DOSE_REFUSAL` is why neither normalising to zero
+    #: nor the fit applies, in words the toggles and the tab show.
+    DOSE_APART = bool(dose_view["apart"]) and dose_view["reason"] is None
+    DOSE_AXIS = dose_view["axis"] if DOSE_APART else axis
+    DOSE_SHORT = DOSE_AXIS["short"]
+    if dose_view["apart"]:
+        DOSE_REFUSAL = dose_view["reason"]
+    else:
+        DOSE_REFUSAL = None if AXIS_NUMERIC else f"{AXIS_SHORT} is categorical"
+    #: The toggles' few words for it; the tab says the whole reason.
+    if DOSE_REFUSAL is None:
+        DOSE_NA = ""
+    elif dose_view["apart"]:
+        DOSE_NA = " (n/a — see the note above the chart)"
+    else:
+        DOSE_NA = f" (n/a — {DOSE_REFUSAL})"
+
+    def dose_x(title=None, **kwargs):
+        """The x encoding of the dose the tab fits, for every layer it draws
+        when the dose is not the grouping axis (`level_x` otherwise)."""
+        return alt.X("dose:Q", title=title or DOSE_AXIS["label"], **kwargs)
+
+    return DOSE_APART, DOSE_AXIS, DOSE_NA, DOSE_REFUSAL, DOSE_SHORT, dose_x
+
+
 # ─── Tab 1 — Overview ─────────────────────────────────────────────────────────
 @app.cell(hide_code=True)
 def _(
@@ -3577,11 +3881,17 @@ def _():
 # (reads ridge_widget.value), so no UIElement's .value is read in its own cell.
 @app.cell(hide_code=True)
 def _(
-    AXIS_NUMERIC, AXIS_SHORT, cell_type_label, colour_preset, format_level,
-    growth_df, mo,
+    AXIS_SHORT, DOSE_NA, DOSE_REFUSAL, DOSE_SHORT, as_cell_groups, cell_type_label,
+    colour_preset, dunnett_identity, format_level, growth_df, mo, position_number,
 ):
+    #: The cell groups the Dose-response tab draws (`as_cell_groups`): the
+    #: channel on a usual plate, `<channel>-<cell type>` on a plate mixing
+    #: orientations, so one ridgeline is one cell type.
     _available_channels = (
-        sorted(growth_df["channel"].drop_nulls().unique().to_list())
+        sorted(
+            str(c) for c in as_cell_groups(growth_df, dunnett_identity, position_number)
+            ["channel"].drop_nulls().unique().to_list()
+        )
         if "channel" in growth_df.columns else []
     )
     # Replaces click-a-ridge-to-filter: the ridgeline is now a plain Altair
@@ -3600,20 +3910,26 @@ def _(
         value="(all)",
         label="Row table",
     )
-    # Options name the cell type; `.value` is still the channel.
-    _ridge_opts = {cell_type_label(c, colour_preset): c for c in _available_channels}
+    # Options name the cell type; `.value` is the group. Two groups one label
+    # would name alike (a position the identity record leaves unnamed keeps
+    # its bare channel) are told apart by the group, never collapsed.
+    _ridge_opts = {}
+    for _c in _available_channels:
+        _label = cell_type_label(_c, colour_preset)
+        _ridge_opts[_label if _label not in _ridge_opts else f"{_label} [{_c}]"] = _c
     ridge_channel_sel = mo.ui.radio(
         options=_ridge_opts,
         value=next(iter(_ridge_opts), None),
         label="Cell type",
     )
-    # Disabled on a categorical axis: there is no zero level to divide by, and
-    # nominating an arbitrary level as "the baseline" would be an invention.
+    # Normalises to the zero DOSE, as the Dose-response tab's toggle does: the
+    # dose bound apart from the grouping axis where there is one.
+    # Disabled where that tab's is: no zero to divide by on a categorical axis,
+    # and nominating an arbitrary level as "the baseline" would be an invention.
     ridge_normalise_toggle = mo.ui.switch(
-        label=f"Normalise to {AXIS_SHORT}=0"
-        + ("" if AXIS_NUMERIC else f" (n/a — {AXIS_SHORT} is categorical)"),
+        label=f"Normalise to {DOSE_SHORT}=0" + DOSE_NA,
         value=False,
-        disabled=not AXIS_NUMERIC,
+        disabled=DOSE_REFUSAL is not None,
     )
     ridge_gr_range = mo.ui.range_slider(
         start=-1.0, stop=5.0, value=[-0.5, 3.0],
@@ -3640,12 +3956,19 @@ def _(
 
 @app.cell(hide_code=True)
 def _(
-    AXIS_NUMERIC,
     AXIS_SHORT,
+    DOSE_APART,
+    DOSE_AXIS,
+    DOSE_REFUSAL,
+    DOSE_SHORT,
+    LEVEL_GROUP_NAME,
     alt,
-    axis,
+    as_cell_groups,
     cell_type_label,
     colour_preset,
+    dose_frame,
+    dose_view,
+    dunnett_identity,
     figure,
     figure_name,
     growth_view,
@@ -3656,6 +3979,7 @@ def _(
     normalise_to_baseline,
     np,
     pl,
+    position_number,
     ridge_channel_sel,
     ridge_font,
     ridge_gr_range,
@@ -3669,27 +3993,63 @@ def _(
             return None, _msg, None, None, None, None
 
         metric = metric_select.value or "growth_rate_all_windows"
+        # The Dose-response tab's groups (`as_cell_groups`), the runners'
+        # per-level group (channel, cell type): a plate mixing orientations
+        # never pools two cell types into one ridgeline, nor divides them by
+        # one dose-0 mean. A usual plate's group is its channel.
+        _grouped = as_cell_groups(growth_view, dunnett_identity, position_number)
         ch_data = (
-            growth_view.filter(pl.col("channel") == ridge_channel_sel.value)
-            if ridge_channel_sel.value else growth_view
+            _grouped.filter(pl.col("channel") == ridge_channel_sel.value)
+            if ridge_channel_sel.value else _grouped
         )
         cm_col = "level"
 
         baseline_note = ""
-        if ridge_normalise_toggle.value and AXIS_NUMERIC and cm_col in ch_data.columns:
-            # Each channel by its own level-0 mean, through the one door the
-            # Dose-response toggle uses; a channel without a positive one stays
+        if (
+            ridge_normalise_toggle.value and DOSE_REFUSAL is None
+            and cm_col in ch_data.columns
+        ):
+            # Each cell group by its own zero-DOSE mean, through the one door
+            # the Dose-response toggle uses: with a dose bound apart from the
+            # grouping axis, the rows go on that dose first (`dose_frame`), so
+            # each (group, grouping level) divides by its own dose-0 mean, as
+            # `growth_model` normalises its per-level fits, never by grouping
+            # level 0. The ridges stay one per grouping level. A
+            # group without a positive baseline leaves the whole ridgeline
             # unnormalised, and says so.
-            _normalised, _, _left_out = normalise_to_baseline(ch_data, metric, axis)
+            _rows = ch_data.with_row_index("_ridge_row")
+            _on_dose = dose_frame(_rows, dose_view) if DOSE_APART else _rows
+            _normalised, _, _left_out = normalise_to_baseline(
+                _on_dose, metric, DOSE_AXIS
+            )
+            _groups = {
+                k: (b, lv) for k, b, lv in _on_dose.select(
+                    "channel", "base_channel", "group_level"
+                ).unique().iter_rows()
+            } if "base_channel" in _on_dose.columns else {}
+
+            def _group_name(key):
+                base, lv = _groups.get(key, (key, None))
+                label = cell_type_label(base, colour_preset)
+                if lv is None:
+                    return label
+                return LEVEL_GROUP_NAME.format(
+                    base=label, factor=dose_view["within"], level=lv
+                )
+
             baseline_note = no_baseline_note(
-                _left_out, AXIS_SHORT,
-                name=lambda ch: cell_type_label(ch, colour_preset),
+                _left_out, DOSE_SHORT, name=_group_name,
                 consequence=", so this ridgeline is drawn unnormalised",
             )
             if not baseline_note and "_normalised" in _normalised.columns:
-                ch_data = _normalised.with_columns(
-                    pl.col("_normalised").alias(metric)
-                ).drop("_normalised")
+                ch_data = (
+                    _rows.join(
+                        _normalised.select("_ridge_row", "_normalised"),
+                        on="_ridge_row", how="inner",
+                    )
+                    .with_columns(pl.col("_normalised").alias(metric))
+                    .drop("_ridge_row", "_normalised")
+                )
 
         cm_present = cm_col in ch_data.columns and ch_data[cm_col].is_not_null().any()
         cm_groups = (
@@ -3750,6 +4110,15 @@ def _(
                 mo.md(f"No {AXIS_SHORT} levels available for the ridgeline plot."),
                 kind="warn",
             )
+        if dose_view["apart"] and DOSE_REFUSAL:
+            # The switch says "see the note above the chart": this is the note,
+            # in the Dose-response tab's words.
+            ridge_section = mo.vstack([
+                mo.callout(mo.md(
+                    f"**No normalising to a dose:** {DOSE_REFUSAL.rstrip('.')}."
+                ), kind="warn"),
+                ridge_section,
+            ])
         if baseline_note:
             ridge_section = mo.vstack([
                 mo.callout(mo.md(baseline_note), kind="warn"), ridge_section,
@@ -3771,12 +4140,16 @@ def _(
 @app.cell(hide_code=True)
 def _(
     AXIS_SHORT,
+    CHANNEL_COLORS,
     alt,
+    as_cell_groups,
     box_font,
+    cell_group_hexes,
     cell_type_label,
     channel_hex,
     channel_multiselect,
     colour_preset,
+    dunnett_identity,
     figure,
     figure_name,
     growth_view,
@@ -3785,10 +4158,11 @@ def _(
     metric_select,
     mo,
     pl,
+    position_number,
 ):
     def _box_view():
         """growth_analysis's box per level (`growth_rates_bw_<metric>`): per cell
-        type, the box over the chambers of each level as the stage drew it
+        type, the box over the chambers of each level with the stage's statistic
         (`level_box_stats`), each chamber a point. Over the gated rows
         (`growth_view`): the stage's box leaves the chambers its replicate gate
         leaves, and so does this."""
@@ -3815,6 +4189,18 @@ def _(
                 "is not drawn, as growth_analysis refuses it, rather than drawn "
                 "over the chambers that have one."
             ), kind="danger")
+        # The runners' per-level group (`as_cell_groups`, as the Dose-response
+        # tab): the channel, or on a plate mixing orientations each cell type
+        # it carries, never two of them in one box. After the Cell
+        # types filter, which picks channels.
+        d = as_cell_groups(d, dunnett_identity, position_number)
+        # Where a group's cell type is looked for: the growth table's channels
+        # and the preset table's (the identity door's).
+        page_channels = sorted(
+            {str(c) for c in growth_view["channel"].drop_nulls().unique().to_list()}
+            | ({str(c) for c in CHANNEL_COLORS.get(colour_preset, {})}
+               if isinstance(colour_preset, str) else set())
+        )
         d = d.select(
             pl.col("position").cast(pl.String), pl.col("channel").cast(pl.String),
             pl.col("level"),
@@ -3826,7 +4212,8 @@ def _(
         y_title = f"{metric} (h⁻¹)"
         charts = []
         for ch in sorted(d["channel"].unique().to_list()):
-            colour = channel_hex(ch, colour_preset)
+            (colour,) = cell_group_hexes(
+                [ch], colour_preset, channel_hex, cell_type_label, page_channels)
             st = stats.filter(pl.col("channel") == ch)
             pts = d.filter(pl.col("channel") == ch)
             charts.append(alt.layer(
@@ -3899,15 +4286,21 @@ def _(
 
 @app.cell(hide_code=True)
 def _(
+    CHANNEL_COLORS,
     alt,
+    as_cell_groups,
+    cell_group_hexes,
     cell_type_label,
     channel_hex,
     colour_preset,
+    dunnett_identity,
     figure,
     figure_name,
+    growth_df,
     mo,
     pl,
     position_name,
+    position_number,
     sliding_window_bars,
     window_font,
     window_hist_df,
@@ -3927,11 +4320,22 @@ def _(
         if window_pos_sel.value is None:
             return mo.md("_Pick a position._")
         pos = int(window_pos_sel.value)
-        bars, lines = sliding_window_bars(
-            window_hist_df.filter(pl.col("position").cast(pl.Int64) == pos))
+        # One position, so a channel is one cell type; grouped so that its panel
+        # takes that cell type's name and colour where another chamber of the
+        # plate carries the other on the same channel.
+        bars, lines = sliding_window_bars(as_cell_groups(
+            window_hist_df.filter(pl.col("position").cast(pl.Int64) == pos),
+            dunnett_identity, position_number))
+        page_channels = sorted(
+            ({str(c) for c in growth_df["channel"].drop_nulls().unique().to_list()}
+             if "channel" in growth_df.columns else set())
+            | ({str(c) for c in CHANNEL_COLORS.get(colour_preset, {})}
+               if isinstance(colour_preset, str) else set())
+        )
         panels = []
         for ch in sorted(lines["channel"].unique().to_list()):
-            colour = channel_hex(ch, colour_preset)
+            (colour,) = cell_group_hexes(
+                [ch], colour_preset, channel_hex, cell_type_label, page_channels)
             b = bars.filter(pl.col("channel") == ch)
             ln = lines.filter(pl.col("channel") == ch)
             n = int(ln["n_rates"][0])
@@ -4215,6 +4619,62 @@ def _(Path, json, pl, position_name, position_number):
                 files += [(d.name, f) for f in found]
         return files, stale
 
+    def nominal_interval(config):
+        """``(minutes, problem)``: a copy of `_helpers.frame_interval_min`, the
+        configured frame interval (the config default, 5, when unset). One that
+        is no number of minutes above zero gives ``(nan, problem)``, the words
+        every stage refuses it with, and nothing is drawn on it.
+        """
+        import math
+
+        _cfg = config if isinstance(config, dict) else {}
+        _section = _cfg.get("growth_analysis")
+        raw = (_section if isinstance(_section, dict) else {}).get(
+            "time_between_images_min")
+        if raw is None:
+            return 5.0, ""
+        try:
+            value = float("nan") if isinstance(raw, bool) else float(raw)
+        except (TypeError, ValueError, OverflowError):
+            value = float("nan")
+        if math.isfinite(value) and value > 0:
+            return value, ""
+        return float("nan"), (
+            "growth_analysis.time_between_images_min must be a number of minutes "
+            f"> 0, got {raw!r}")
+
+    def frame_clock(experiment_path, config, sources):
+        """``frame -> hours`` on the clock `load_growth_time` gave the curves,
+        for ANY frame: a switch falls where no growth window was measured, so
+        the time course itself has no row to read it from.
+
+        ``sources`` is ``{position: time_source}`` of the curves drawn, so each
+        position keeps the clock it was drawn on. A frame's hours are the
+        median over those positions, as `data_quality` times its own; ``None``
+        when none of them times it, as where the configured interval is the only
+        clock and is none (`nominal_interval`).
+        """
+        import statistics
+
+        nominal, problem = nominal_interval(config)
+        tiff_root = _tiff_root_of(experiment_path, config)
+        minutes, offsets = _frame_minutes(tiff_root), _session_offsets(tiff_root)
+
+        def hours_of(frame):
+            found = []
+            for pos, source in sources.items():
+                if source != "acquisition":
+                    if not problem:
+                        found.append(frame * nominal / 60.0)
+                    continue
+                at = (minutes.get(_clock_key(minutes, pos)) or {}).get(frame)
+                if at is not None:
+                    found.append(
+                        (at + offsets.get(_clock_key(offsets, pos), 0.0)) / 60.0)
+            return statistics.median(found) if found else None
+
+        return hours_of
+
     def load_growth_time(experiment_path, scope, config, channels,
                          earlier_unsplit=False):
         """Every split's time course for one scope, one row per (position,
@@ -4286,9 +4746,9 @@ def _(Path, json, pl, position_name, position_number):
             ["_pos", "frame", "value"])
         # The clock, per POSITION across every split: the record's minutes when
         # it times every frame the position has, else frame x the configured
-        # interval (the config default, 5 min, when unset).
-        nominal = (config.get("growth_analysis") or {}).get("time_between_images_min")
-        nominal = 5.0 if nominal is None else float(nominal)
+        # interval; no hours where that is the only clock and it is none, as
+        # `growth_time_clock`.
+        nominal, problem = nominal_interval(config)
         tiff_root = _tiff_root_of(experiment_path, config)
         minutes = _frame_minutes(tiff_root)
         # Since the imaging SESSION began: a second acquisition in one file (a
@@ -4301,6 +4761,8 @@ def _(Path, json, pl, position_name, position_number):
             if src == "acquisition":
                 hours = [h + offsets.get(_clock_key(offsets, pos), 0.0) / 60.0
                          for h in hours]
+            elif problem:
+                hours, src = [None] * len(fr), None
             clock.extend(
                 {"_pos": pos, "frame": f, "hours": h, "time_source": src}
                 for f, h in zip(fr, hours, strict=True)
@@ -4431,9 +4893,204 @@ def _(Path, json, pl, position_name, position_number):
 
     return (
         cell_group_colours, cell_group_fluor, cell_group_hexes, cell_group_look,
-        load_growth_time,
+        frame_clock, load_growth_time, nominal_interval,
         position_time_course, time_course_bands, time_course_files,
     )
+
+
+@app.cell(hide_code=True)
+def _(position_number):
+    #: data_quality's advisory timeline record, as recorded, placed on the
+    #: Growth over time chart's axis. Nothing here judges a frame,
+    #: and nothing here moves a split, a window or an axis.
+
+    def switch_summary(block):
+        """The line `friendchip status` prints for the verdict's
+        ``medium_switch`` block (a copy of the stage's own `switch_summary`)."""
+        if not block.get("evaluated"):
+            return f"medium switch: not evaluated ({block.get('reason', 'no data')})"
+        cands = block.get("candidates") or []
+        found = ", ".join(
+            f"{c['frame']} ({switch_words.get(c['kind'], c['kind'])})" for c in cands)
+        declared = block.get("declared_switches") or []
+        agree = block.get("agrees_with_declared")
+        unchecked = block.get("declared_unchecked") or []
+        tail = (
+            "no switch declared" if not declared
+            else f"declared {', '.join(str(f) for f in declared)}: "
+            + ("cannot be checked" if agree is None
+               else "agrees" if agree else "does NOT agree")
+            + (f" ({', '.join(str(f) for f in unchecked)} not tracked after the switch)"
+               if unchecked else "")
+        )
+        return f"medium switch: candidates at frame {found or 'none'}; {tail}"
+
+    #: A candidate's recorded ``kind`` in the runner's words.
+    switch_words = {"disturbance_and_growth_change": "disturbance + growth change",
+                    "disturbance_only": "disturbance only",
+                    "growth_change_only": "growth change only"}
+
+    def _level_text(level):
+        """A level as data_quality spells it in a panel's key, unprefixed."""
+        try:
+            # level-coercion-ok: spelling only; a text level keeps its own name
+            return f"{float(level):g}"
+        except (TypeError, ValueError):
+            return str(level).strip() or "(unset)"
+
+    def _panel_of(by_key, level):
+        """The panel data_quality keyed by ``level`` (its `level_text`), or
+        None: the bare level, or ``Cm <n>`` on the Cm axis and, in an older
+        verdict, on every axis."""
+        text = _level_text(level)
+        return next((by_key[k] for k in (text, f"Cm {text}") if k in by_key), None)
+
+    def timeline_marks(verdict, *, view, position, levels, groups, x_of, window):
+        """``(rows, line)``: the marks data_quality's base ``verdict`` gives the
+        chart, and the one line that says what they are or why there are none.
+
+        ``view`` is the tab's curve (``level``, ``pooled``, ``position`` with
+        its ``position``); ``levels`` its facets (``[None]`` unfaceted) and
+        ``groups`` ``{cell group: name}`` its curves. ``x_of`` puts a recorded
+        frame on the chart's axis (None: not timed); ``window`` is the ``(first,
+        last)`` x the chart already draws, so a mark never widens the axis:
+        one outside it is named in the line instead.
+
+        A row is one mark in one facet: ``layer`` ``switch`` (every recorded
+        candidate and every switch that was declared when data_quality ran,
+        told apart by ``mark``) or ``steady`` (an interval recorded steady,
+        ``x`` to ``x2``, for one ``cell_group``), with the frames as recorded in
+        ``marked_frames``. Steady intervals are recorded per level, or per
+        position of an ungrouped experiment, so only the view drawing that
+        panel marks them.
+        """
+        def _whole(v):
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return None
+
+        def _entries(seq, *keys):
+            """The records of ``seq`` that hold a frame under every key."""
+            return [e for e in (seq if isinstance(seq, list) else [])
+                    if isinstance(e, dict)
+                    and all(_whole(e.get(k)) is not None for k in keys)]
+
+        if not isinstance(verdict, dict):
+            return [], ("no verdict to read (`whole_chamber/data_quality/"
+                        "data_quality_verdict.json`): run `friendchip data_quality`.")
+        rows, said, outside, untimed = [], [], [], []
+        lo, hi = window
+        switch, steady = verdict.get("medium_switch"), verdict.get("steady_state")
+        missing = [name for name, block in (("medium switch", switch),
+                                            ("steady state", steady))
+                   if not isinstance(block, dict)]
+        if missing:
+            said.append(f"{' and '.join(missing)}: not in this verdict (an older "
+                        "data_quality wrote it, or its run could not measure this); "
+                        "re-run `friendchip data_quality`")
+
+        if isinstance(switch, dict):
+            cands = [{**c, "kind": str(c.get("kind"))}
+                     for c in _entries(switch.get("candidates"), "frame")]
+            declared = [f for f in map(_whole, switch.get("declared_switches") or [])
+                        if f is not None]
+            said.append(switch_summary(
+                {**switch, "candidates": cands, "declared_switches": declared}))
+            marks = [(f, "declared switch", "") for f in declared] + [
+                (int(c["frame"]),
+                 f"candidate: {switch_words.get(c['kind'], c['kind'])}",
+                 f"growth change at frame {c['growth_change_frame']}"
+                 if c.get("growth_change_frame") is not None else "")
+                for c in cands
+            ] if switch.get("evaluated") else []
+            for frame, mark, detail in marks:
+                x = x_of(frame)
+                if x is None:
+                    untimed.append(f"{mark} {frame}")
+                elif not lo <= x <= hi:
+                    outside.append(f"{mark} {frame}")
+                else:
+                    rows += [{"layer": "switch", "level": lv, "x": x, "mark": mark,
+                              "marked_frames": str(frame), "mark_detail": detail}
+                             for lv in levels]
+
+        panels = steady.get("panels") if isinstance(steady, dict) else None
+        panels = {
+            str(g): by["growth"] for g, by in (
+                panels.items() if isinstance(panels, dict) else ())
+            if isinstance(by, dict) and isinstance(by.get("growth"), dict)
+        }
+        keys = {str(k) for by in panels.values() for k in by}
+        # Pooled (ungrouped) panels are keyed ``PosNN``, or ``PosNN-kk``.
+        per_position = bool(keys) and all(
+            k.startswith("Pos") and position_number(k) is not None for k in keys)
+        if not isinstance(steady, dict):
+            pass
+        elif not steady.get("evaluated"):
+            said.append(
+                f"steady state: not evaluated ({steady.get('reason', 'no data')})")
+        elif not keys:
+            said.append("steady state: no growth panel recorded")
+        elif per_position != (view == "position") or (
+                view == "pooled" or (view == "level" and levels == [None])):
+            said.append(
+                "steady state: recorded per position (the experiment was not "
+                "grouped), so only the *One position* curve marks it" if per_position
+                else "steady state: recorded per level, so only curves drawn per "
+                "level mark it")
+        else:
+            n, n_out, n_untimed, none, absent = 0, 0, 0, [], []
+            for group, name in groups.items():
+                by_key = panels.get(str(group)) or {}
+                for lv in levels:
+                    where = name if lv is None else f"{name} at {_level_text(lv)}"
+                    if per_position:
+                        items = next((v for k, v in by_key.items()
+                                      if position_number(k) == _whole(position)), None)
+                    else:
+                        items = _panel_of(by_key, lv)
+                    if items is None:
+                        absent.append(where)
+                        continue
+                    found = [i for i in _entries(items, "start_frame", "end_frame")
+                             if i.get("kind") == "steady"]
+                    if not found:
+                        none.append(where)
+                    for i in found:
+                        first, last = int(i["start_frame"]), int(i["end_frame"])
+                        x, x2 = x_of(first), x_of(last)
+                        if x is None or x2 is None:
+                            n_untimed += 1
+                        elif x2 < lo or x > hi:
+                            n_out += 1
+                        else:
+                            n += 1
+                            rows.append({
+                                "layer": "steady", "level": lv, "cell_group": group,
+                                "x": max(x, lo), "x2": min(x2, hi),
+                                "mark": "steady interval",
+                                "marked_frames": f"{first}-{last}",
+                                "mark_detail": str(i.get("label") or ""),
+                            })
+            said.append(
+                f"steady state: {n} interval(s) marked, judged on the whole "
+                "chamber's growth, not on this curve"
+                + (f" ({steady['basis']})" if steady.get("basis") else "")
+                + (f"; none steady: {', '.join(none)}" if none else "")
+                + (f"; no panel recorded: {', '.join(absent)}" if absent else ""))
+            if n_out:
+                outside.append(f"{n_out} steady interval(s)")
+            if n_untimed:
+                untimed.append(f"{n_untimed} steady interval(s)")
+        if outside:
+            said.append("recorded outside the stretch drawn here: "
+                        + ", ".join(outside))
+        if untimed:
+            said.append("not placed, no acquisition time: " + ", ".join(untimed))
+        return rows, "; ".join(said) + "."
+
+    return switch_summary, timeline_marks
 
 
 @app.cell(hide_code=True)
@@ -4598,9 +5255,13 @@ def _(
     channel_hex,
     channel_multiselect,
     colour_preset,
+    config,
+    data_quality_data,
+    experiment_path,
     figure,
     for_split,
     format_level,
+    frame_clock,
     gtime_axis_select,
     gtime_bin_select,
     gtime_df,
@@ -4615,6 +5276,7 @@ def _(
     level_row,
     metric_select,
     mo,
+    nominal_interval,
     pl,
     position_multiselect,
     position_name,
@@ -4623,6 +5285,7 @@ def _(
     split_note,
     split_select,
     time_course_bands,
+    timeline_marks,
 ):
     #: Rows the chart may inline. Every row is written into the page, escaped,
     #: at ~0.5 kB a row, and marimo replaces the whole tab set with a callout
@@ -4631,6 +5294,69 @@ def _(
     #: The cell-number rate: its curves carry the whole channel's
     #: biomass rate dashed beside them, and one position's curve has no band.
     _CELL_NUMBER = "growth_rate_cell_number_all_windows"
+    #: data_quality's marks: (mark, colour, dash, width). Two mid tones that
+    #: read on a light and a dark page; the dash tells the kinds apart without
+    #: the colour, and a declared switch is wide, so a candidate at the same
+    #: frame is seen on top of it.
+    _MARKS = (
+        ("declared switch", "#a6a6a6", [9, 4], 6),
+        ("candidate: disturbance + growth change", "#e8590c", [1, 0], 1.8),
+        ("candidate: disturbance only", "#e8590c", [6, 3, 1, 3], 1.8),
+        ("candidate: growth change only", "#e8590c", [2, 3], 1.8),
+        ("steady interval (bar above, per cell type)", "#888888", [1, 0], 4),
+    )
+
+    def _timeline_verdict():
+        """The experiment's BASE verdict, the one that holds data_quality's
+        whole-movie record: the flat file `load_data_quality` read (its split is
+        ""), never a split's, nor the folder a `--positions` run writes."""
+        return next((v for s, v in (data_quality_data or {}).get("verdicts") or []
+                     if s == ""), None)
+
+    def _mark_layers(marks, x, colour, groups):
+        """The layers of `timeline_marks`' ``marks``: a full-height line per
+        switch, and per cell group a thin bar over the plot where its panel was
+        recorded steady."""
+        drawn = {m["mark"] for m in marks}
+        kinds = [k for k in _MARKS if k[0].partition(" (")[0] in drawn]
+        # A kind this page does not know keeps its own words.
+        kinds += [(m, "#e8590c", [4, 2], 1.8) for m in sorted(
+            drawn - {k[0].partition(" (")[0] for k in _MARKS})]
+        names = [k[0] for k in kinds]
+        _legend = alt.Legend(title="data_quality (advisory)", symbolType="stroke",
+                             symbolSize=300, labelLimit=320)
+        out = [
+            alt.Chart().transform_filter(alt.datum.layer == "switch")
+            .mark_rule()
+            .encode(
+                x=x,
+                # Ordinal, or Vega-Lite spreads the widths between two ends.
+                strokeWidth=alt.StrokeWidth("mark:N", legend=_legend, scale=alt.Scale(
+                    type="ordinal", domain=names, range=[k[3] for k in kinds])),
+                stroke=alt.Stroke("mark:N", legend=_legend, scale=alt.Scale(
+                    domain=names, range=[k[1] for k in kinds])),
+                strokeDash=alt.StrokeDash("mark:N", legend=_legend, scale=alt.Scale(
+                    domain=names, range=[k[2] for k in kinds])),
+                tooltip=[alt.Tooltip("mark:N", title="data_quality"),
+                         alt.Tooltip("marked_frames:N", title="frame"),
+                         alt.Tooltip("mark_detail:N", title="with")],
+            )
+        ]
+        for i, g in enumerate(groups):
+            out.append(
+                alt.Chart().transform_filter(
+                    (alt.datum.layer == "steady") & (alt.datum.cell_group == g))
+                .mark_rule(strokeWidth=4)
+                .encode(
+                    x=x, x2="x2:Q", y=alt.value(-4 - 6 * i), color=colour,
+                    tooltip=[alt.Tooltip("mark:N", title="data_quality"),
+                             "cell_group",
+                             alt.Tooltip("marked_frames:N", title="frames"),
+                             alt.Tooltip("mark_detail:N",
+                                         title="label (h since its segment began)")],
+                )
+            )
+        return out
 
     def _stitched_rows(d):
         """The rows a stitched axis draws, and what to say about the rest.
@@ -4730,6 +5456,21 @@ def _(
                 return mo.md("_Nothing for that combination._"), notes
         if not faceted:
             d = d.with_columns(pl.lit(None).alias("level"))
+        if hours and d["hours"].is_null().any():
+            # Only a frame interval that is no interval leaves a row untimed.
+            _untimed = sorted(
+                d.filter(pl.col("hours").is_null())["position"].unique().to_list(),
+                key=int)
+            _why = (
+                f"No hours for {', '.join(position_name(p) for p in _untimed)}: "
+                "`Tiff/_frame_times.json` does not time every frame there, and "
+                f"`{nominal_interval(config)[1]}`. Set it in "
+                "`friendchip_config.json`, or put the axis on frames."
+            )
+            d = d.filter(pl.col("hours").is_not_null())
+            if d.is_empty():
+                return mo.callout(mo.md(_why), kind="warn"), notes
+            notes.append(f"_{_why}_")
         if clock == "split_hours":
             d = d.with_columns(
                 (pl.col("hours") - pl.col("hours").min().over("split")).alias("split_hours"))
@@ -4863,6 +5604,31 @@ def _(
             for g, c in sorted(d.select(["cell_group", "channel"]).unique().iter_rows())
         }
         groups = list(looks)
+        # data_quality's recorded switches and steady intervals, on this axis
+        # and only within what the curves already span (`timeline_marks`).
+        if hours:
+            _hours_of = frame_clock(experiment_path, config, dict(
+                d.select(["position", "time_source"]).unique().iter_rows()))
+            _zero = float(d["hours"].min()) if clock == "split_hours" else 0.0
+
+            def _x_of(frame):
+                h = _hours_of(frame)
+                return None if h is None else round(h - _zero, 4)
+        else:
+            def _x_of(frame):
+                return float(frame)
+        _ends = [v for c in ("x", "x2") if c in allrows.columns
+                 for v in (allrows[c].min(), allrows[c].max()) if v is not None]
+        marks, _line = timeline_marks(
+            _timeline_verdict(), view=view, position=gtime_position_select.value,
+            levels=levels, groups={g: looks[g][1] for g in groups}, x_of=_x_of,
+            window=(min(_ends), max(_ends)),
+        )
+        notes.append(f"_data_quality's marks (advisory): {_line}_")
+        if marks:
+            allrows = pl.concat(
+                [allrows, pl.DataFrame(marks, infer_schema_length=None)],
+                how="diagonal_relaxed")
         label_expr = "datum.label"
         for g, (_hex, _label) in looks.items():
             label_expr = (
@@ -4952,6 +5718,8 @@ def _(
                 "cell-number rate's other term (cell number = biomass rate − "
                 "the drift of the mean cell area)._"
             )
+        if marks:
+            layers += _mark_layers(marks, x, colour, groups)
         where = (
             "the splits stitched in order (" + " → ".join(o or "unsplit" for o in order) + ")"
             if stitch else f"split {split_select.value}"
@@ -5000,6 +5768,9 @@ def _(
             title,
             subtitle=f"{metric_label}; {where}; {_bin}; "
                      "lines break where nothing was measured",
+            # Room for the steady bars drawn over the plot.
+            **({"offset": 10 + 6 * len(groups)}
+               if any(m["layer"] == "steady" for m in marks) else {}),
         ))
         name = "_".join(
             str(p) for p in (
@@ -5039,6 +5810,13 @@ def _(
         (between splits, a split's first frames before its first full window, a
         frame the export skipped), and the axis keeps that gap at its real
         size. A transient after a switch is read here, as a trajectory.
+
+        **data_quality's marks** are advisory, read from its verdict as
+        recorded: a line at each medium-switch candidate and at each switch
+        declared when it ran, and a thin bar over the plot, in the cell type's
+        colour, where the growth depth profile was recorded steady. They never
+        move a split, a window or an axis; the line under the chart says what
+        was recorded.
         """),
         gtime_view_select,
         mo.hstack([gtime_axis_select, gtime_bin_select, gtime_stitch_toggle],
@@ -5283,7 +6061,7 @@ def _(
 # ─── Tab 3 — Dose–Response ────────────────────────────────────────────────────
 # Split like Tab 5: widgets in their own cell, values read only downstream.
 @app.cell(hide_code=True)
-def _(AXIS_NUMERIC, AXIS_SHORT, mo):
+def _(DOSE_NA, DOSE_REFUSAL, DOSE_SHORT, mo):
     # The SEM is over growth-table rows, one per position x channel x split, so
     # across chambers, never cells. The branch below keys on the
     # substring "by position" of the other option.
@@ -5292,19 +6070,19 @@ def _(AXIS_NUMERIC, AXIS_SHORT, mo):
         value="mean ± SEM (across chambers)",
         label="Aggregation",
     )
-    # Both are dose-response operations: they need an ordered numeric axis with
-    # a zero, which a categorical grouping factor does not have.
+    # Both are dose-response operations: they need the dose, an ordered numeric
+    # factor with a zero, which a categorical grouping factor is not; where the
+    # experiment binds a dose apart from the grouping axis, they read that dose
+    # and not the grouping level.
     dose_normalise_toggle = mo.ui.switch(
-        label=f"Normalise to {AXIS_SHORT}=0"
-        + ("" if AXIS_NUMERIC else f" (n/a — {AXIS_SHORT} is categorical)"),
+        label=f"Normalise to {DOSE_SHORT}=0" + DOSE_NA,
         value=False,
-        disabled=not AXIS_NUMERIC,
+        disabled=DOSE_REFUSAL is not None,
     )
     dose_greulich_toggle = mo.ui.switch(
-        label="Greulich 2015 fit"
-        + ("" if AXIS_NUMERIC else f" (n/a — {AXIS_SHORT} is categorical)"),
+        label="Greulich 2015 fit" + DOSE_NA,
         value=False,
-        disabled=not AXIS_NUMERIC,
+        disabled=DOSE_REFUSAL is not None,
     )
     return (
         dose_agg_sel,
@@ -5317,14 +6095,24 @@ def _(AXIS_NUMERIC, AXIS_SHORT, mo):
 def _(
     AXIS_NUMERIC,
     AXIS_SHORT,
+    CHANNEL_COLORS,
+    DOSE_APART,
+    DOSE_AXIS,
+    DOSE_REFUSAL,
+    DOSE_SHORT,
+    LEVEL_GROUP_NAME,
     alt,
-    axis,
+    as_cell_groups,
+    cell_group_hexes,
     channel_hex,
     channel_multiselect,
     dose_agg_sel,
     dose_font,
+    dose_frame,
     dose_greulich_toggle,
     dose_normalise_toggle,
+    dose_view,
+    dose_x,
     figure,
     figure_name,
     fit_greulich,
@@ -5338,6 +6126,8 @@ def _(
     cell_type_label,
     cell_type_legend,
     colour_preset,
+    dunnett_identity,
+    position_number,
 ):
     def _dose_response_tab():
         if growth_view.is_empty() or not (
@@ -5350,8 +6140,48 @@ def _(
         metric = metric_select.value or "growth_rate_all_windows"
         selected_channels = channel_multiselect.value or available_channels
 
-        df_plot = growth_view.filter(pl.col("channel").is_in(selected_channels))
-
+        controls = mo.hstack(
+            [
+                dose_agg_sel,
+                dose_normalise_toggle,
+                dose_greulich_toggle,
+            ],
+            align="start",
+        )
+        #: A dose bound apart from the grouping axis that cannot be fitted (not
+        #: a numeric varying factor, or a position without a dose or a level):
+        #: said on the tab, and the grouping level drawn as before.
+        refusal = (
+            mo.callout(mo.md(
+                f"**No dose-response fit:** {DOSE_REFUSAL.rstrip('.')}."
+            ), kind="warn")
+            if dose_view["apart"] and DOSE_REFUSAL else mo.md("")
+        )
+        #: The dose the curve is a response to: with a dose bound
+        #: apart from the grouping axis, `level` holds each position's DOSE and,
+        #: within each level of the grouping factor, `channel` is the runner's
+        #: per-level group (`dose_frame`, `growth_model._group_by_level`), so
+        #: the points, the normalisation to dose 0 and the fit are per
+        #: (channel, level), as `growth_model` fits the experiment.
+        within = dose_view["within"] if DOSE_APART else None
+        rows = growth_view.filter(pl.col("channel").is_in(selected_channels))
+        # The runner's group first, (channel, cell type), so a plate mixing
+        # orientations never pools two cell types into one curve; the
+        # grouping level is laid over it after, as `growth_model` does.
+        rows = as_cell_groups(rows, dunnett_identity, position_number)
+        df_plot = dose_frame(rows, dose_view) if DOSE_APART else rows
+        if DOSE_APART and (
+            df_plot.is_empty() or not df_plot["level"].is_not_null().any()
+        ):
+            return mo.callout(
+                mo.md(
+                    f"No `{DOSE_AXIS['name']}` dose for these positions. This view "
+                    "draws growth against the factor bound to "
+                    "`analysis.factors.dose`; run `friendchip growth_analysis` so "
+                    "`factors.csv` is written."
+                ),
+                kind="warn",
+            )
         if "level" not in df_plot.columns or not df_plot["level"].is_not_null().any():
             return mo.callout(
                 mo.md(
@@ -5361,36 +6191,56 @@ def _(
                 ),
                 kind="warn",
             )
+        if "base_channel" not in df_plot.columns:
+            df_plot = df_plot.with_columns(
+                pl.col("channel").alias("base_channel"),
+                pl.lit(None, dtype=pl.String).alias("group_level"),
+            )
+        fit_df = df_plot
+        #: The cell groups drawn, each in its cell type's colour, never its
+        #: fluorophore's (`cell_group_hexes`): the channel on a usual plate.
+        drawn_groups = sorted(
+            str(g) for g in df_plot["base_channel"].drop_nulls().unique().to_list()
+        )
+        keys = ["channel", "base_channel", "group_level"]
+        groups = df_plot.select(keys).unique()
+        group_of = {k: (b, lv) for k, b, lv in groups.iter_rows()}
+
+        def group_name(key):
+            # A legend's words for a group: its cell type, and its level.
+            base, lv = group_of.get(key, (key, None))
+            label = cell_type_label(base, colour_preset)
+            if lv is None:
+                return label
+            return LEVEL_GROUP_NAME.format(base=label, factor=within, level=lv)
 
         y_label = metric
         baseline_note: object = mo.md("")
         if dose_normalise_toggle.value:
-            df_plot, y_label, _left_out = normalise_to_baseline(df_plot, metric, axis)
+            df_plot, y_label, _left_out = normalise_to_baseline(
+                df_plot, metric, DOSE_AXIS
+            )
             y_metric = "_normalised" if "_normalised" in df_plot.columns else metric
             _note = no_baseline_note(
-                _left_out, AXIS_SHORT,
-                name=lambda ch: cell_type_label(ch, colour_preset),
+                _left_out, DOSE_SHORT,
+                name=group_name,
                 consequence=", so the normalised view leaves it out",
             )
             if _note:
                 baseline_note = mo.callout(mo.md(_note), kind="warn")
             if df_plot.is_empty():
-                return mo.vstack([
-                    mo.hstack([dose_agg_sel, dose_normalise_toggle,
-                               dose_greulich_toggle], align="start"),
-                    baseline_note,
-                ])
+                return mo.vstack([controls, refusal, baseline_note])
         else:
             y_metric = metric
 
         by_pos = "position" in df_plot.columns
         if "by position" in dose_agg_sel.value and by_pos:
             pos_means = (
-                df_plot.group_by(["channel", "position", "level"])
+                df_plot.group_by([*keys, "position", "level"])
                 .agg(pl.col(y_metric).mean())
             )
             agg = (
-                pos_means.group_by(["channel", "level"])
+                pos_means.group_by([*keys, "level"])
                 .agg(
                     pl.col(y_metric).mean().alias("mean"),
                     pl.col(y_metric).std(ddof=1).alias("sd"),
@@ -5401,7 +6251,7 @@ def _(
             err_label = "SD of position means"
         else:
             agg = (
-                df_plot.group_by(["channel", "level"])
+                df_plot.group_by([*keys, "level"])
                 .agg(
                     pl.col(y_metric).mean().alias("mean"),
                     pl.col(y_metric).std(ddof=1).alias("_std"),
@@ -5415,45 +6265,67 @@ def _(
             err_label = "SEM"
 
         scheme = colour_preset
-        color_domain = selected_channels
-        color_range = [channel_hex(ch, scheme) for ch in selected_channels]
+        # Where a mixed group's cell type is looked for: the growth table's
+        # channels and the preset table's (the identity door's).
+        _page_channels = sorted(
+            {str(c) for c in growth_view["channel"].drop_nulls().unique().to_list()}
+            | ({str(c) for c in CHANNEL_COLORS.get(colour_preset, {})}
+               if isinstance(colour_preset, str) else set())
+        )
+        color_domain = drawn_groups
+        color_range = cell_group_hexes(color_domain, scheme, channel_hex,
+                                       cell_type_label, _page_channels)
         color_scale = alt.Scale(domain=color_domain, range=color_range)
+        #: Colour is the group's cell type at every level; a level is told
+        #: apart by its point shape, and each line names its group.
+        colour = alt.Color(
+            "base_channel:N", scale=color_scale,
+            legend=cell_type_legend(colour_preset, channels=color_domain),
+        )
+        per_level = (
+            {"shape": alt.Shape("group_level:N", title=within)} if within else {}
+        )
+        group_tip = alt.Tooltip("group:N", title="Group")
 
         agg_err = agg.with_columns([
             (pl.col("mean") - pl.col("sem").fill_null(0)).alias("ymin"),
             (pl.col("mean") + pl.col("sem").fill_null(0)).alias("ymax"),
+            pl.col("channel").map_elements(group_name, return_dtype=pl.String)
+            .alias("group"),
         ])
 
-        # A categorical level is plotted `:N` in its declared order — grouping and
-        # per-level comparison are the right instruments for named levels; only
-        # the FIT is refused.
-        agg_err = agg_err.with_columns(pl.col("level").cast(pl.String)) \
-            if not AXIS_NUMERIC else agg_err
+        # The x: the dose bound apart from the grouping axis (a number by the
+        # verdict), else the grouping level through its one door. A categorical
+        # level is plotted `:N` in its declared order — grouping and per-level
+        # comparison are the right instruments for named levels; only the FIT
+        # is refused.
+        _x = dose_x if DOSE_APART else level_x
+        if DOSE_APART:
+            agg_err = agg_err.rename({"level": "dose"})
+        elif not AXIS_NUMERIC:
+            agg_err = agg_err.with_columns(pl.col("level").cast(pl.String))
 
         line = alt.Chart(agg_err).mark_line(point=True, strokeWidth=2.8).encode(
-            x=level_x(),
+            x=_x(),
             y=alt.Y("mean:Q", title=y_label),
-            color=alt.Color(
-                "channel:N", scale=color_scale,
-                legend=cell_type_legend(colour_preset),
-            ),
+            color=colour,
+            detail="channel:N",
+            tooltip=[group_tip, alt.Tooltip("mean:Q", format=".3g")],
+            **per_level,
         )
         error_bars = alt.Chart(agg_err).mark_rule(strokeWidth=1.5, opacity=0.85).encode(
-            x=level_x(),
+            x=_x(),
             y=alt.Y("ymin:Q"),
             y2="ymax:Q",
-            color=alt.Color(
-                "channel:N", scale=color_scale,
-                legend=cell_type_legend(colour_preset),
-            ),
+            color=colour,
+            detail="channel:N",
         )
 
         layers: list = [line, error_bars]
 
         greulich_results_df = pl.DataFrame()
-        if dose_greulich_toggle.value and AXIS_NUMERIC:
-            fit_df = growth_view.filter(pl.col("channel").is_in(selected_channels))
-            greulich_results_df, curve_df = fit_greulich(fit_df, axis, metric)
+        if dose_greulich_toggle.value and DOSE_REFUSAL is None:
+            greulich_results_df, curve_df = fit_greulich(fit_df, DOSE_AXIS, metric)
             if not curve_df.is_empty():
                 # The fit is to growth ÷ that channel's own level-0 mean, so the curve
                 # is dimensionless and sits near 1.0 at level 0. Layered unchanged onto
@@ -5467,15 +6339,20 @@ def _(
                         (pl.col("value") * pl.col("baseline")).alias("value")
                     ).drop_nulls("value")
                 if not curve_df.is_empty():
+                    curve_df = curve_df.join(groups, on="channel", how="left").with_columns(
+                        pl.col("channel").map_elements(group_name, return_dtype=pl.String)
+                        .alias("group")
+                    )
+                    if DOSE_APART:
+                        curve_df = curve_df.rename({"level": "dose"})
                     fit_line = alt.Chart(curve_df).mark_line(
                         strokeDash=[5, 3], strokeWidth=2.2
                     ).encode(
-                        x=level_x(),
+                        x=_x(),
                         y=alt.Y("value:Q", title=y_label),
-                        color=alt.Color(
-                            "channel:N", scale=color_scale,
-                            legend=cell_type_legend(colour_preset),
-                        ),
+                        color=colour,
+                        detail="channel:N",
+                        tooltip=[group_tip],
                     )
                     layers.append(fit_line)
 
@@ -5486,26 +6363,23 @@ def _(
             ).encode(y="y:Q")
             layers.append(ref_line)
 
-        title = (
-            f"Dose–response  ({err_label} error bars)"
-            if AXIS_NUMERIC
-            else f"Growth rate by {AXIS_SHORT}  ({err_label} error bars)"
-        )
+        if DOSE_APART:
+            title = (
+                f"Dose–response to {DOSE_SHORT}"
+                + (f", one curve per {within} level" if within else "")
+                + f"  ({err_label} error bars)"
+            )
+        elif AXIS_NUMERIC and not dose_view["apart"]:
+            # The grouping level is the dose only when no other factor is.
+            title = f"Dose–response  ({err_label} error bars)"
+        else:
+            title = f"Growth rate by {AXIS_SHORT}  ({err_label} error bars)"
         chart = figure(
             alt.layer(*layers)
             .properties(title=title, width=620, height=420)
             .resolve_scale(color="shared"),
             figure_name("dose_response", metric, scoped=True),
             dose_font,
-        )
-
-        controls = mo.hstack(
-            [
-                dose_agg_sel,
-                dose_normalise_toggle,
-                dose_greulich_toggle,
-            ],
-            align="start",
         )
 
         fit_section: object
@@ -5539,9 +6413,19 @@ def _(
                 "rates and their biomass-weighted twins only — so there is no "
                 "stored verdict to compare this curve with._"
             )
+            #: Which factor each curve is a response to, and within what.
+            _against = mo.md(
+                f"_Fitted against the dose, `{DOSE_AXIS['name']}`"
+                + (f", one curve per channel and `{within}` level, as "
+                   "`growth_model` fits an experiment that varies a factor "
+                   "beside the dose (its table writes the level beside the "
+                   "channel)" if within else "")
+                + "._"
+            ) if DOSE_APART else mo.md("")
             fit_section = mo.vstack([
                 mo.md("#### Greulich fit parameters"),
                 _provenance,
+                _against,
                 mo.md(
                     "_Read the potency from `half_inhibition_dose`, the dose that "
                     "halves growth = IC50\\*·(1 + ρ²)/(2ρ), where ρ = `lambda0_star` = "
@@ -5558,7 +6442,7 @@ def _(
         else:
             fit_section = mo.md("")
 
-        return mo.vstack([controls, baseline_note, chart, fit_section])
+        return mo.vstack([controls, refusal, baseline_note, chart, fit_section])
 
     tab3_content = _dose_response_tab()
     return (tab3_content,)
@@ -5566,7 +6450,7 @@ def _(
 
 # ─── The lineage join — a mask LABEL is not a track id ───────────────────────
 @app.cell(hide_code=True)
-def _(pl, position_name, re):
+def _(pl, position_name, position_number, re):
     #: What the sidebar's growth metric is called in the per-cell lineage table.
     #: `growth_rate_perHour` is the median of ALL a track's windows, filed by its
     #: sign: a negative median lands in `growth_rate_perHour_neg` instead (unless
@@ -5595,10 +6479,23 @@ def _(pl, position_name, re):
         names cut rule P2, a window, and the movie table it was cut from as that
         table is now (its name, size and modification time). Never the movie's
         own table: that would pool the splits. Otherwise the directory is None
-        and the reason is said in the runners' words. A copy of
-        `friendchip.runners._helpers.lineage_outputs.split_lineage` and
-        `stale_cut_reason` (a template cannot import FriendChip), held to them by
+        and the reason is said in the runners' words, against the window the
+        config declares the split over at this position now: a split declared
+        outside the span the movie was tracked over names tracking and lineage,
+        which growth_analysis would refuse to cut it for, and a cut
+        of a split moved since names growth_analysis. A copy of
+        `friendchip.runners._helpers.lineage_outputs.split_lineage`,
+        `stale_cut_reason`, `left_out_cut_advice`, `stale_cut_refusal` and
+        `declared_cut_window` (a
+        template cannot import FriendChip), held to them by
         `test_notebook_templates`.
+
+        ``(unsplit)``, which the sidebar always offers, is the channel's root
+        only while the config declares no split. Over declared splits the root
+        (the whole movie's table, or an unsplit run's left beside the split
+        folders) runs through every medium switch, so a slope fitted to one of
+        its tracks spans them, and no stage reads it as the unsplit run. It is
+        refused, the declared splits named to pick from.
         """
         import hashlib
         import json
@@ -5612,7 +6509,47 @@ def _(pl, position_name, re):
         channel_dir = experiment_path / "Tracking" / pos_dir / str(channel)
         # lineage-door-exempt: template copy (cannot import FriendChip)
         root = channel_dir / "lineage"
+        try:
+            _cfg = json.loads(
+                (experiment_path / "friendchip_config.json").read_text("utf-8")
+            )
+        except (OSError, ValueError):
+            _cfg = {}
+        if not isinstance(_cfg, dict):
+            _cfg = {}
+
+        def _section(name):
+            value = _cfg.get(name)
+            return value if isinstance(value, dict) else {}
+
+        def _declared_splits():
+            # `_resolve_split_ranges`: an entry without a two-number range is
+            # no split.
+            found = []
+            ranges = _section("splits").get("split_ranges", [])
+            for item in ranges if isinstance(ranges, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                rng = item.get("range")
+                if not (isinstance(rng, list) and len(rng) == 2):
+                    continue
+                try:
+                    found.append(
+                        (str(item.get("name", "split")), int(rng[0]), int(rng[1]))
+                    )
+                except (TypeError, ValueError):
+                    continue
+            return found
+
         if not split or str(split) == "(unsplit)":
+            names = [name for name, _first, _last in _declared_splits()]
+            if names:
+                return None, (
+                    "(unsplit) is one table over every declared split "
+                    f"({', '.join(names)}), where a track, and a slope fitted to "
+                    "it, runs on through a medium switch: pick one of these "
+                    "splits in the sidebar"
+                )
             return root, ""
         try:
             record = json.loads((root / "lineage_manifest.json").read_text("utf-8"))
@@ -5637,36 +6574,143 @@ def _(pl, position_name, re):
         def _key(name):
             return re.sub(r"[^0-9a-z+-]+", "", str(name).strip().lower())
 
+        def _frame_range(raw):
+            # `_parse_frame_range`
+            if isinstance(raw, (list, tuple)) and len(raw) == 2:
+                try:
+                    start = max(1, int(raw[0]))
+                    return start, max(start, int(raw[1]))
+                except (TypeError, ValueError):
+                    pass
+            return None
+
+        def _holds(meta, detected, idx):
+            # `_group_holds_position`
+            listed = meta.get("positions")
+            if isinstance(listed, list) and idx in listed:
+                return True
+            bounds = meta.get("position_range")
+            if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
+                return False
+            try:
+                lo, hi = int(bounds[0]), int(bounds[1])
+            except (TypeError, ValueError):
+                return False
+            if not lo <= idx <= hi:
+                return False
+            if isinstance(detected, (list, tuple)) and detected:
+                held = set()
+                for value in detected:
+                    try:
+                        held.add(int(value))
+                    except (TypeError, ValueError):
+                        continue
+                return idx in held
+            return True
+
+        def _export_range():
+            # `_resolve_frame_range_for_position`: the Mark-and-Find group
+            # holding the position (a chamber's: its image's, `chamber_source`),
+            # else the top-level `frame_range`.
+            name = str(pos_dir)
+            number = position_number(name)
+            entry = (_section("crop_stabilisation").get("positions") or {})
+            entry = entry.get(name) if isinstance(entry, dict) else None
+            if isinstance(entry, dict) and entry.get("source") not in (None, ""):
+                source = str(entry["source"]).strip()
+                image, k = divmod((number or 0) - 10000, 100)
+                if (number is not None and number >= 10000 and 0 < image <= 99
+                        and 0 < k <= 99 and position_number(source) == image
+                        and source.startswith("Pos")
+                        and position_name(number) == name):
+                    number = image
+            chosen = _section("positions").get("mark_and_find_groups_selection")
+            detected = _section("positions").get("mark_and_find_groups_detected")
+            if isinstance(chosen, dict) and number is not None:
+                for group_id, meta in chosen.items():
+                    if not isinstance(meta, dict):
+                        continue
+                    found = (
+                        detected.get(group_id) if isinstance(detected, dict) else None
+                    )
+                    if _holds(meta, found, number):
+                        result = _frame_range(meta.get("frame_range"))
+                        if result is not None:
+                            return result
+                        break
+            return _frame_range(_cfg.get("frame_range"))
+
+        def _declared_window():
+            # `declared_cut_window`: the split's declared range within the
+            # position's export range, from frame 1; None when undeclared.
+            for name, first, last in _declared_splits():
+                if _key(name) != _key(split):
+                    continue
+                first = max(1, first)
+                bounds = _export_range()
+                if bounds is not None:
+                    first, last = max(first, bounds[0]), min(last, bounds[1])
+                return first, last
+            return None
+
+        # `split_left_uncut`: growth_analysis.selected_splits leaves it out.
+        _sel = _section("growth_analysis").get("selected_splits")
+        _picked = {
+            _key(v) for v in _sel if v is not None and str(v).strip()
+        } if isinstance(_sel, (list, tuple)) else set()
+        left_out = bool(_picked) and _key(split) not in _picked
+
+        def _left_out_advice(retrack):
+            # `left_out_cut_advice`: growth_analysis never cuts a split its
+            # selection leaves out, so its stale cut stays stale.
+            stages = (
+                "tracking, lineage and growth_analysis" if retrack
+                else "growth_analysis"
+            )
+            return (
+                "growth_analysis.selected_splits leaves it out, so no stage cuts "
+                "it again: `friendchip cleanup --config <config>` lists it and with "
+                "--apply removes it, so the split is skipped, or select it in "
+                f"growth_analysis.selected_splits and re-run {stages}"
+            )
+
         cuts = root / "splits"
         cut_dir = next(
             (p for p in (sorted(cuts.iterdir()) if cuts.is_dir() else [])
              if p.is_dir() and _key(p.name) == _key(split)),
             None,
         )
+        declared = _declared_window()
+        retrack = None
+        if declared is not None and (
+            declared[0] > declared[1] or declared[0] < span[0]
+            or declared[1] > span[1]
+        ):
+            # `window_outside_span`: no cut can hold frames the movie lacks.
+            retrack = (
+                f"frames {declared[0]}-{declared[1]} lie outside the frames the "
+                f"movie was tracked over ({span[0]}-{span[1]}); "
+                + (_left_out_advice(True) if left_out and cut_dir is not None
+                   else "re-run tracking and lineage")
+            )
         # lineage-door-exempt: template copy (cannot import FriendChip)
         movie = root / "track_output_strack.csv"
         if cut_dir is None:
             if not movie.is_file():
                 return None, ""
-            # `split_left_uncut`: a split growth_analysis.selected_splits leaves
-            # out is never cut; the stages skip it, named.
-            try:
-                _cfg = json.loads(
-                    (experiment_path / "friendchip_config.json").read_text("utf-8")
-                )
-            except (OSError, ValueError):
-                _cfg = {}
-            _ga = _cfg.get("growth_analysis") if isinstance(_cfg, dict) else None
-            _sel = _ga.get("selected_splits") if isinstance(_ga, dict) else None
-            _picked = {
-                _key(v) for v in _sel if v is not None and str(v).strip()
-            } if isinstance(_sel, (list, tuple)) else set()
-            if _picked and _key(split) not in _picked:
+            # A split growth_analysis.selected_splits leaves out is never cut;
+            # the stages skip it, named, whatever the reason it has
+            # no cut.
+            if left_out:
                 return None, (
                     "not cut, growth_analysis.selected_splits leaves it out: skipped"
                 )
-            return None, "not cut yet: run growth_analysis"
-        recut = "; re-run growth_analysis"
+            return None, retrack or "not cut yet: run growth_analysis"
+        if retrack is not None:
+            return None, retrack
+        recut = "; " + (
+            _left_out_advice(False) if left_out else "re-run growth_analysis"
+        )
         try:
             cut = json.loads((cut_dir / "_split_cut.json").read_text("utf-8"))
         except (OSError, ValueError):
@@ -5694,7 +6738,86 @@ def _(pl, position_name, re):
                 f"the movie's {movie.name} is not the one this split was cut from "
                 "(lineage re-ran, or the tree was copied without timestamps)" + recut
             )
+        if declared is not None and tuple(declared) != tuple(window):
+            return None, (
+                f"cut to frames {window[0]}-{window[1]}, but the split is declared "
+                f"over {declared[0]}-{declared[1]} now" + recut
+            )
         return cut_dir, ""
+
+    def stale_fit_reason(lineage_dir):
+        """Why the fitted table in ``lineage_dir`` is not a fit of the lineage
+        table beside it, or "" when it may be read.
+
+        Only growth_analysis rewrites `track_output_strack_updated.csv`, so after
+        a re-track it is the earlier tracking's: its ids name other cells of the
+        masks. growth_analysis's record of the fit (`_growth_fit_job.json`)
+        decides, by name, size and modification time. A fit with no record is
+        read, except on a channel tracked over the whole movie, a layout younger
+        than the record; so is one on a tree copied without its timestamps, where
+        the record matches neither table. A split's cut answers to its own record
+        (`lineage_dir_for`). A copy of
+        `friendchip.runners._helpers.lineage_outputs.SplitLineage.stale_fit_reason`
+        (a template cannot import FriendChip), held to its decision by
+        `test_notebook_templates`.
+        """
+        import hashlib
+        import json
+
+        if lineage_dir is None or (
+            lineage_dir.parent.name == "splits"
+            and lineage_dir.parent.parent.name == "lineage"
+        ):
+            return ""
+        # lineage-door-exempt: template copy (cannot import FriendChip)
+        fitted = lineage_dir / "track_output_strack_updated.csv"
+        # lineage-door-exempt: template copy (cannot import FriendChip)
+        raw = lineage_dir / "track_output_strack.csv"
+        if not (fitted.is_file() and raw.is_file()):
+            return ""
+
+        def _record(name):
+            try:
+                value = json.loads((lineage_dir / name).read_text("utf-8"))
+            except (OSError, ValueError):
+                return None
+            return value if isinstance(value, dict) else None
+
+        def _is(recorded, path):
+            # `inputs_fingerprint_matches`: either mtime grid, nothing recorded
+            # is no contradiction.
+            if not recorded:
+                return True
+            try:
+                st = path.stat()
+            except OSError:
+                return False
+            return recorded in {
+                "sha256:" + hashlib.sha256(
+                    f"{path.name}|{st.st_size}|{st.st_mtime_ns // g * g}".encode()
+                ).hexdigest()
+                for g in (100, 1)
+            }
+
+        manifest = _record("lineage_manifest.json") or {}
+        span = manifest.get("span")
+        whole_movie = (
+            manifest.get("layout") == "whole_movie"
+            and isinstance(span, list) and len(span) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in span)
+            and span[0] <= span[1]
+        )
+        record = _record("_growth_fit_job.json")
+        if record is None:
+            stale = whole_movie
+        else:
+            stale = not _is(str(record.get("inputs_fingerprint") or ""), raw) and (
+                whole_movie or _is(str(record.get("table_fingerprint") or ""), fitted)
+            )
+        return (
+            f"`{fitted.name}` holds the growth rates of an earlier tracking, not of "
+            f"the `{raw.name}` beside it: re-run growth_analysis"
+        ) if stale else ""
 
     def mask_frame_number(path):
         """Absolute 1-based frame number off a `…_NNN_cp_masks.tif` name.
@@ -5760,7 +6883,13 @@ def _(pl, position_name, re):
         }
         return gmap, frames
 
-    return LINEAGE_METRIC_COLUMNS, lineage_dir_for, load_cell_growth, mask_frame_number
+    return (
+        LINEAGE_METRIC_COLUMNS,
+        lineage_dir_for,
+        load_cell_growth,
+        mask_frame_number,
+        stale_fit_reason,
+    )
 
 
 # ─── Tab 4 — Spatial / Timepoint Explorer ────────────────────────────────────
@@ -5825,6 +6954,7 @@ def _(
     spatial_mode_sel,
     spatial_pos_sel,
     split_select,
+    stale_fit_reason,
 ):
     # Loaded HERE, not inside the frame view: the view re-renders on every tick
     # of the play slider and the lineage table runs to ~90 MB, so reading it
@@ -5858,9 +6988,14 @@ def _(
         if _cell_column == "growth_rate_perHour" else ""
     )
     if spatial_mode_sel.value == "growth" and _cell_column is not None:
-        spatial_growth, spatial_growth_frames = load_cell_growth(
-            spatial_lineage_dir, _cell_column,
+        # An earlier tracking's rates would paint this one's cells.
+        spatial_lineage_refusal = (
+            spatial_lineage_refusal or stale_fit_reason(spatial_lineage_dir)
         )
+        if not spatial_lineage_refusal:
+            spatial_growth, spatial_growth_frames = load_cell_growth(
+                spatial_lineage_dir, _cell_column,
+            )
     return (
         spatial_growth, spatial_growth_frames, spatial_lineage_dir,
         spatial_lineage_refusal, spatial_metric_note, spatial_metric_refusal,
@@ -6142,24 +7277,41 @@ def _(cell_type_label, colour_preset, growth_df, mo, position_name):
 
 
 @app.cell(hide_code=True)
-def _(experiment_path, lineage_dir_for, pl, split_select, track_ch_sel, track_pos_sel):
+def _(
+    experiment_path,
+    lineage_dir_for,
+    pl,
+    split_select,
+    stale_fit_reason,
+    track_ch_sel,
+    track_pos_sel,
+):
     track_csv: pl.DataFrame = pl.DataFrame()
     # One door for "which lineage directory" — the Spatial tab reads it too, and
     # two spellings of the split match is how they would come to disagree.
     _lineage_dir, track_lineage_refusal = lineage_dir_for(
         experiment_path, track_pos_sel.value, track_ch_sel.value, split_select.value,
     )
+    # A fitted table of an earlier tracking is passed over for the lineage table
+    # beside it, and the tab says so.
+    track_stale_fit = stale_fit_reason(_lineage_dir)
     if _lineage_dir is not None:
         # lineage-door-exempt: template copy (cannot import FriendChip)
-        for _name in ("track_output_strack_updated.csv", "track_output_strack.csv"):
+        for _name in ("track_output_strack_updated.csv", "track_output_strack.csv")[
+            1 if track_stale_fit else 0:
+        ]:
             _p = _lineage_dir / _name
             if _p.exists():
                 try:
-                    track_csv = pl.read_csv(_p)
+                    # Read as text: ``40`` then ``40;41`` would fail a guessed
+                    # number column, and this table would come up empty.
+                    track_csv = pl.read_csv(
+                        _p, schema_overrides={"shared_disturbance_frames": pl.String}
+                    )
                 except Exception:  # noqa: BLE001 - besteffort
                     pass
                 break
-    return track_csv, track_lineage_refusal
+    return track_csv, track_lineage_refusal, track_stale_fit
 
 
 @app.cell(hide_code=True)
@@ -6210,6 +7362,7 @@ def _(
     track_options,
     track_overlay_toggle,
     track_pos_sel,
+    track_stale_fit,
 ):
     def _track_tab():
         if experiment_path is None or growth_df.is_empty():
@@ -6337,6 +7490,10 @@ def _(
                 align="start",
             ),
             plot_section,
+            mo.md(
+                f"_{track_stale_fit}. The track is drawn from the lineage table, "
+                "before the jump gate._" if track_stale_fit else ""
+            ),
         ])
 
     tab5_content = _track_tab()
@@ -6717,12 +7874,15 @@ def _(analysis_subdir, glob_through_splits, pl, read_level_csv, with_level):
         if not analysis_root.is_dir():
             return pl.DataFrame()
         radius_root = analysis_subdir(experiment_path, "radius_analysis")
-        csvs = glob_through_splits(radius_root, f"*{prefix}_correlations*.csv")
+        # Anchored at the prefix: every name the stage writes or wrote starts
+        # with it (the scope and split tokens follow), and a leading ``*`` also
+        # read another prefix's table ending in this one.
+        csvs = glob_through_splits(radius_root, f"{prefix}_correlations*.csv")
         if not csvs:
             csvs = sorted(
                 c
                 for d in analysis_root.iterdir() if d.is_dir() and prefix in d.name
-                for c in sorted(d.glob(f"*{prefix}_correlations*.csv"))
+                for c in sorted(d.glob(f"{prefix}_correlations*.csv"))
             )
         frames = []
         for csv in csvs:
@@ -7964,7 +9124,41 @@ def _(analysis_subdir, pl, read_tables, with_level):
             result[key] = df
         return result
 
-    return (load_lineage_selection,)
+    def division_verdict(summary: pl.DataFrame) -> dict:
+        """``{"refused": [(group, reason)], "unvalidated": [(group, reason)]}``:
+        the groups whose division links `lineage_selection` refused or could
+        not check, from its own ``division_metrics_status`` /
+        ``division_status_reason``, read verbatim and never re-derived. A group is ``<channel> <level>``, named once
+        however many phenotypes it has. One the chamber geometry already made
+        not applicable is left to the summary table, as the runner's figure
+        caption leaves it. Both lists are empty for a summary written before
+        the verdict existed.
+
+        Args:
+            summary: One split's ``lineage_selection_summary.csv``, its level
+                column renamed ``level`` by `with_level`.
+        """
+        out: dict = {"refused": [], "unvalidated": []}
+        cols = set(summary.columns)
+        if summary.is_empty() or not {"division_metrics_status", "channel"} <= cols:
+            return out
+        for row in summary.iter_rows(named=True):
+            status = row.get("division_metrics_status")
+            if status not in out:
+                continue
+            if "applicable" in cols and str(row["applicable"]).strip().lower() not in (
+                "true", "1", "1.0"
+            ):
+                continue
+            group = " ".join(
+                str(v) for v in (row["channel"], row.get("level")) if v is not None
+            )
+            entry = (group, str(row.get("division_status_reason") or "").strip())
+            if entry not in out[status]:
+                out[status].append(entry)
+        return out
+
+    return division_verdict, load_lineage_selection
 
 
 @app.cell(hide_code=True)
@@ -8011,6 +9205,7 @@ def _(
     AXIS_SHORT,
     alt,
     channel_hex,
+    division_verdict,
     figure,
     figure_name,
     landscape_font,
@@ -8084,8 +9279,38 @@ def _(
                 selection_font,
             )
 
+        #: The runner's division verdict, said above the chart: a
+        #: refused group's scalars are blank, so it is missing from the lines
+        #: with no other word; an unvalidated one's rest on unchecked links.
+        verdict = division_verdict(summary)
+        division_notes = []
+        if verdict["refused"]:
+            division_notes.append(mo.callout(mo.md(
+                "**Not drawn, division links refused:** `lineage_selection` "
+                "refused these groups' division links "
+                "(`division_metrics_status` = refused), so their selection "
+                "numbers are blank. "
+                + "; ".join(
+                    f"**{g}**: {r}" if r else f"**{g}**"
+                    for g, r in verdict["refused"]
+                )
+                + ". The reason is `division_status_reason` in the summary below."
+            ), kind="warn"))
+        if verdict["unvalidated"]:
+            division_notes.append(mo.callout(mo.md(
+                "**Division links not checked** (`division_metrics_status` = "
+                "unvalidated): these groups' numbers are drawn, but rest on "
+                "division links validation could not check. "
+                + "; ".join(
+                    f"**{g}**: {r}" if r else f"**{g}**"
+                    for g, r in verdict["unvalidated"]
+                )
+                + "."
+            ), kind="info"))
+
         blocks = [
             mo.hstack([ls_pheno_sel, ls_metric_sel], align="start"),
+            *division_notes,
             chart,
         ]
         landscape = data.get("landscape")

@@ -635,7 +635,8 @@ def _(Path, json, np, pl, re):
     def position_number(name):
         """3 from `Pos03`, 10402 from `Pos04-02`, None for no number (a copy of
         `io.names.parse_position_index`): a dash tail no chamber has
-        (`Pos100-02`) is None, never another position's number."""
+        (`Pos100-02`) is None, never another position's number. A bare decimal
+        is a number a float column wrote: `"2.0"` is 2, `"1.5"` None."""
         import re as _door_re
 
         text = str(name).strip()
@@ -645,6 +646,9 @@ def _(Path, json, np, pl, re):
             if 0 < image <= 99 and 0 < k <= 99:
                 return 10000 + image * 100 + k
             return None
+        decimal = _door_re.fullmatch(r"(\d+)\.(\d+)", text)
+        if decimal is not None:
+            return None if decimal.group(2).strip("0") else int(decimal.group(1))
         m = _door_re.search(r"(\d+)$", text)
         return int(m.group(1)) if m else None
 
@@ -1143,7 +1147,7 @@ def _(mo, np, pl):
 
     def no_baseline_note(left_out: dict, axis_short: str, consequence: str = ""):
         """`(summary, detail)` markdown naming each group a normalise could not
-        divide, with its level-0 mean (None = no level-0 value at all);
+        divide, with its dose-0 mean (None = no dose-0 value at all);
         `("", "")` when none was left out."""
         if not left_out:
             return "", ""
@@ -1151,7 +1155,7 @@ def _(mo, np, pl):
         summary = (
             f"**No positive {axis_short}=0 baseline for {n} "
             f"group{'' if n == 1 else 's'}.** Dividing by a zero or negative "
-            "level-0 mean would break or reverse the order of the levels."
+            f"{axis_short}=0 mean would break or reverse the order of the doses."
             + (f" {consequence}" if consequence else "")
         )
         lines = [
@@ -1163,7 +1167,7 @@ def _(mo, np, pl):
 
     def no_baseline_callout(left_out, axis_short: str, name=str, consequence: str = ""):
         """A `divide_by_level0` left-out frame as a warning naming each cell type
-        (`name(channel)`), condition and acquisition with its level-0 mean, the
+        (`name(channel)`), condition and acquisition with its dose-0 mean, the
         list folded; None when nothing was left out."""
         groups = {}
         if not left_out.is_empty() and "_base" in left_out.columns:
@@ -1181,7 +1185,7 @@ def _(mo, np, pl):
             return None
         return mo.callout(mo.vstack([
             mo.md(summary),
-            mo.accordion({"Which, with the level-0 mean": mo.md(detail)}),
+            mo.accordion({f"Which, with the {axis_short}=0 mean": mo.md(detail)}),
         ]), kind="warn")
 
     def divide_by_level0(data, value, keys, level0):
@@ -1420,10 +1424,14 @@ def _(
         """``{cell type: {"label", "color"}}`` for rows already through
         `by_cell_type`, every cell type in them listed: its members' identity
         colour, reconciled as the study runners do (`cell_type_colours`), else the colour ``preset`` gives
-        the channel most of its rows are on — what `growth_significance_multi`
-        and `growth_model` draw a type no identity record colours in. A type is
-        never coloured by its name, and with every type listed no label reads a
-        cell type as a channel."""
+        the channel most of its rows are on — what `growth_model` draws a type no
+        identity record colours in. A type the record does not bind (a blank
+        ``identity_label`` on every row: ``<channel> (role not declared)``) on a
+        fluorescence channel takes its fluorophore's own colour, never the
+        preset's: under a preset naming the roles it was drawn in a role's
+        colour (`growth_model._cell_type_style`). A type is never
+        coloured by its name, and with every type listed no label reads a cell
+        type as a channel."""
         if typed.is_empty() or "fluor_channel" not in typed.columns:
             return {}
         own = cell_type_colours(
@@ -1442,11 +1450,124 @@ def _(
         channel_of = {}
         for kind, fluor, _n in counted.iter_rows():
             channel_of.setdefault(kind, fluor)
+        bound = set(
+            typed.filter(
+                pl.col("identity_label").cast(pl.String).fill_null("")
+                .str.strip_chars() != ""
+            )["channel"].cast(pl.String).to_list()
+        ) if "identity_label" in typed.columns else set(channel_of)
+
+        def _fallback(kind, fluor):
+            unbound = kind not in bound and is_fluor_channel(fluor)
+            return channel_hex(fluor, "default" if unbound else preset)
+
         return {
             kind: {"label": kind,
-                   "color": own.get(kind) or channel_hex(fluor, preset)}
+                   "color": own.get(kind) or _fallback(kind, fluor)}
             for kind, fluor in sorted(channel_of.items())
         }
+
+    #: How a per-level group is named: a copy of `growth_model._LEVEL_GROUP_NAME`,
+    #: held to it by `DoseGroupsPerGroupingLevelParityTests`.
+    _LEVEL_GROUP_NAME = "{base} [{factor}: {level}]"
+
+    def _blank_cell(value):
+        """A missing or blank cell (`growth_model._blank`)."""
+        return value is None or value != value or not str(value).strip()
+
+    def group_level_text(value):
+        """The text a level is grouped by: a copy of `factors.level_group_label`
+        (injective over numbers, a text level verbatim), held to it by
+        `DoseGroupsPerGroupingLevelParityTests`."""
+        import math
+
+        if value is None:
+            return "NA"
+        if isinstance(value, float) and math.isnan(value):
+            return "NA"
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return str(value)
+        if math.isnan(number):
+            return "NA" if not isinstance(value, str) else repr(number)
+        if number.is_integer():
+            return str(int(number))
+        tidy = f"{number:.3f}".rstrip("0").rstrip(".")
+        return tidy if float(tidy) == number else repr(number)
+
+    def dose_group_factor(data, dose_factor):
+        """The grouping factor a study's dose-response is fitted WITHIN, or
+        None: a copy of `growth_model._grouping_factor_apart_from_dose`, held to
+        it by `DoseGroupsPerGroupingLevelParityTests`. The members
+        bind ``group_by`` to ONE factor (a medium) other than ``dose_factor``
+        (the dose resolved past the gates, `resolve_dose_axis`'s ``factor``),
+        and the rows hold more than one of its levels: each level gets its own
+        curve. Two grouping factors split nothing."""
+        if dose_factor is None or data.is_empty() or not {
+            "axis_factor", "level"
+        } <= set(data.columns):
+            return None
+
+        def factor_name(name):
+            # `axis_from_factor_name`: the Cm aliases read as one factor.
+            clean = str(name or "").strip()
+            alias = not clean or clean.lower() in {"cm", "chloramphenicol"}  # lab-term-exempt: the default Cm axis alias
+            return "Cm" if alias else clean
+
+        axes = {
+            str(v).strip() for v in data["axis_factor"].to_list() if not _blank_cell(v)
+        }
+        if len(axes) != 1:
+            return None
+        axis = factor_name(next(iter(axes)))
+        if axis.casefold() == factor_name(dose_factor).casefold():
+            return None
+        levels = {
+            group_level_text(v) for v in data["level"].to_list() if not _blank_cell(v)
+        }
+        return axis if len(levels) > 1 else None
+
+    def by_dose_group(rows, factor):
+        """`(rows, refusal)`: ``rows`` (past `by_cell_type`) keyed by (cell type,
+        level) when ``factor`` (`dose_group_factor`) is set, a copy of
+        `growth_model._group_by_level`: ``channel`` becomes
+        ``<cell type> [<factor>: <level>]``, the cell type kept in
+        ``_group_base`` and the level in ``_group_level``; Phase keeps its name.
+        A row with no level is the runner's refusal, word for word, with no
+        rows."""
+        if factor is None or "channel" not in rows.columns or "level" not in rows.columns:
+            return rows, None
+        blank = [_blank_cell(v) for v in rows["level"].to_list()]
+        if any(blank):
+            keys = [c for c in ("date", "microscope") if c in rows.columns]
+            members = sorted({
+                "/".join(str(r[c]) for c in keys if not _blank_cell(r[c]))
+                or "(unnamed)"
+                for r, b in zip(rows.select(keys).iter_rows(named=True), blank,
+                                strict=True) if b
+            }) if keys else ["(unnamed)"]
+            return rows.head(0), (
+                f"{', '.join(members)}: no {factor!r} level on some rows, while the "
+                f"study fits one dose-response per {factor!r} level. Re-run "
+                "`friendchip aggregate` on experiments that each bind "
+                "analysis.factors.group_by."
+            )
+        bases = [str(c) for c in rows["channel"].to_list()]
+        levels = [group_level_text(v) for v in rows["level"].to_list()]
+        phase = [b.lower() == "phase" for b in bases]
+        return rows.with_columns(
+            pl.Series("_group_base", bases, dtype=pl.String),
+            pl.Series(
+                "_group_level",
+                [None if p else lv for p, lv in zip(phase, levels, strict=True)],
+                dtype=pl.String,
+            ),
+            pl.Series("channel", [
+                b if p else _LEVEL_GROUP_NAME.format(base=b, factor=factor, level=lv)
+                for b, p, lv in zip(bases, phase, levels, strict=True)
+            ], dtype=pl.String),
+        ), None
 
     def greulich_input(rows, metric, dose_axis):
         """`(points, left_out)`: the points a Greulich fit sees — per condition,
@@ -1457,11 +1578,18 @@ def _(
         The dose is the members' `dose` binding, never the grouping level. Empty unless `dose_axis` is a dose — the refusal gate.
 
         THE GROUP IS THE CELL TYPE, as `growth_model`'s study fit
-        (`_group_by_cell_type`), through `by_cell_type`.
+        (`_group_by_cell_type`), through `by_cell_type`; and within each level
+        of a grouping factor other than the dose (`dose_axis["within"]`, a
+        medium beside an antibiotic), the (cell type, level), as the runner's
+        `_group_by_level`. Empty where it refuses a row with no
+        level (`by_dose_group`).
         """
         if rows.is_empty() or metric not in rows.columns or not dose_axis["numeric"]:
             return pl.DataFrame(), pl.DataFrame()
         rows = by_cell_type(rows)
+        rows, refused = by_dose_group(rows, dose_axis.get("within"))
+        if refused:
+            return pl.DataFrame(), pl.DataFrame()
         acquisition = [
             "strain_condition", "experiment_label", "strain", "carbon_source",
             "cm_range", "date", "biological_replicate", "channel",
@@ -1734,9 +1862,11 @@ def _(
 
     return (
         by_cell_type,
+        by_dose_group,
         cell_type_colours,
         cell_type_name,
         cell_type_table,
+        dose_group_factor,
         fit_dose_response,
         greulich_input,
         study_preset,
@@ -2555,6 +2685,7 @@ def _(
     MIN_CELLS_PER_FRAME,
     axis,
     cell_type_label,
+    dose_group_factor,
     dq_trustworthy_gate,
     growth_all,
     mo,
@@ -2571,6 +2702,11 @@ def _(
         else growth_all
     )
     _n_scoped = _scoped.height
+    #: The scope's rows before any gate: whether the dose-response is fitted
+    #: within each level of a grouping factor other than the dose
+    #: counts its levels here, as `growth_model` does, so a gate's verdict
+    #: cannot rename a group.
+    _scoped_ungated = _scoped
     #: THE SPARSE-CHANNEL GATE, at the same door: a position × channel below
     #: `MIN_CELLS_PER_FRAME` tracked cells per frame is not a replicate of its
     #: level, and every view below is a level statistic. The DEFAULT threshold,
@@ -2631,6 +2767,10 @@ def _(
             )
     else:
         dose_axis = resolve_dose_axis(growth_df, axis)
+        # Against the dose resolved past the gates, as the runner's.
+        dose_axis["within"] = dose_group_factor(
+            _scoped_ungated, dose_axis.get("factor")
+        ) if dose_axis["numeric"] else None
         if dose_axis["numeric"]:
             # ONE dose column for every dose view, a number only once the verdict
             # says it is one; on an aggregate without the dose columns, a copy
@@ -3712,13 +3852,15 @@ def _(AXIS_SHORT, chosen_acq_df, chosen_rows_df, format_level, growth_view, mo, 
 
 @app.cell(hide_code=True)
 def _(
-    by_cell_type, cell_type_colours, chosen_rows_df, dose_axis, fit_dose_response,
-    greulich_input, metric_dropdown, pl,
+    by_cell_type, by_dose_group, cell_type_colours, chosen_rows_df, dose_axis,
+    fit_dose_response, greulich_input, metric_dropdown, pl,
 ):
     #: The notebook's own Greulich fit of the selected rows over the members'
     #: dose (only where it is one), and the acquisitions it left out
     #: for want of a positive dose-0 mean. Grouped by cell type, as the
-    #: runner's study fit; each type drawn in its members' identity colour.
+    #: runner's study fit, and within each level of a grouping factor other
+    #: than the dose (`dose_axis["within"]`); each type drawn in its
+    #: members' identity colour, each level in its own line and marker.
     dose_input_df, dose_left_df = greulich_input(
         chosen_rows_df, metric_dropdown.value, dose_axis
     )
@@ -3732,7 +3874,37 @@ def _(
         ).iter_rows()
         if _typed and not _rows.is_empty() else ()
     )
-    return dose_input_df, dose_left_df, dose_type_colours, fit_curve_df, fit_results_df
+    #: Each per-level group's cell type and its level's rank (line and marker),
+    #: and the runner's refusal of a row with no level, said on the panel.
+    _grouped, dose_group_refusal = by_dose_group(_rows, dose_axis.get("within"))
+    dose_group_base, dose_group_rank = {}, {}
+    if "_group_base" in _grouped.columns and not _grouped.is_empty():
+        _pairs = _grouped.select(
+            pl.col("channel"), pl.col("_group_base"), pl.col("_group_level")
+        ).unique().iter_rows()
+        _pairs = sorted(_pairs, key=lambda r: str(r[0]))
+        dose_group_base = {k: b for k, b, _lv in _pairs}
+
+        def _order(text):
+            try:
+                return (0, float(text), "")
+            except ValueError:
+                return (1, 0.0, text)
+
+        _levels = sorted({lv for _k, _b, lv in _pairs if lv is not None}, key=_order)
+        dose_group_rank = {
+            k: _levels.index(lv) for k, _b, lv in _pairs if lv is not None
+        }
+    return (
+        dose_group_base,
+        dose_group_rank,
+        dose_group_refusal,
+        dose_input_df,
+        dose_left_df,
+        dose_type_colours,
+        fit_curve_df,
+        fit_results_df,
+    )
 
 
 @app.cell(hide_code=True)
@@ -3744,13 +3916,21 @@ def _(DOSE_NUMERIC, DOSE_SHORT, dose_axis, mo):
     _whose = (
         "the members' dose" if dose_axis["column"] == "dose" else "the grouping level"
     )
+    #: Within each level of a grouping factor other than the dose, one curve
+    #: per (cell type, level), as the runner fits the study.
+    _within = dose_axis.get("within")
+    _per = (
+        f"per cell type and `{_within}` level, as `growth_model` fits a study "
+        f"whose members vary `{_within}` beside the dose (one curve per level, "
+        "none across them)"
+        if _within else "per cell type as `growth_model` fits a study"
+    )
     dose_intro = mo.vstack([
         mo.md(
-            f"Fitted against {_whose}, `{dose_axis['name']}`, per cell type as "
-            "`growth_model` fits a study: a member imaged the other way round "
-            "pools its prototroph with the others' prototrophs. Each cell type "
-            f"and acquisition is normalised to its own `{DOSE_SHORT}`=0 mean "
-            "before fitting."
+            f"Fitted against {_whose}, `{dose_axis['name']}`, {_per}: a member "
+            "imaged the other way round pools its prototroph with the others' "
+            "prototrophs. Each group and acquisition is normalised to its own "
+            f"`{DOSE_SHORT}`=0 mean before fitting."
             if DOSE_NUMERIC else
             f"**Not applicable:** {dose_axis['reason'].rstrip('.')}. A "
             "dose-response curve needs an ordered numeric dose with a zero."
@@ -3771,6 +3951,9 @@ def _(
     chosen_baseline_left_df,
     chosen_experiment,
     dose_font,
+    dose_group_base,
+    dose_group_rank,
+    dose_group_refusal,
     dose_input_df,
     dose_intro,
     dose_left_df,
@@ -3798,6 +3981,7 @@ def _(
         _plot = dose_input_df.filter(pl.col("channel").str.to_lowercase() != "phase")
     if _plot.is_empty():
         _msg = (
+            f"Not fitted: {dose_group_refusal}" if dose_group_refusal else
             f"No non-phase rows with matched {DOSE_SHORT}=0 controls available for "
             "Greulich fitting."
             if DOSE_NUMERIC else
@@ -3813,12 +3997,35 @@ def _(
         )
     else:
         # The group is the cell type (the runner's study fit): each in its
-        # members' identity colour, else its fluorophore's.
+        # members' identity colour, else its fluorophore's. Within a grouping
+        # level the group keeps its cell type's colour and takes
+        # its level's line and marker, as the runner's figure does.
         _chs = sorted(_plot["channel"].drop_nulls().unique().to_list())
+        _type_of = {c: dose_group_base.get(c, c) for c in _chs}
+        #: A per-level group's name (`GFP (role not declared) [Medium: M9]`) is
+        #: longer than Vega-Lite's default label limit, which cut it before the
+        #: level, the one part telling two curves apart.
+        _label_limit = 400
         _scale = alt.Scale(
             domain=_chs,
-            range=[dose_type_colours.get(c) or channel_hex(c, colour_preset)
-                   for c in _chs],
+            range=[dose_type_colours.get(_type_of[c])
+                   or channel_hex(_type_of[c], colour_preset) for c in _chs],
+        )
+        _dashes = ([], [8, 4], [2, 3], [8, 3, 2, 3])
+        _shapes = ("circle", "triangle-up", "square", "diamond", "triangle-down",
+                   "cross")
+        _rank = [dose_group_rank.get(c, 0) for c in _chs]
+        _dash = (
+            {"strokeDash": alt.StrokeDash(
+                "channel:N", legend=None, scale=alt.Scale(
+                    domain=_chs, range=[_dashes[r % len(_dashes)] for r in _rank]))}
+            if dose_group_rank else {}
+        )
+        _shape = (
+            {"shape": alt.Shape(
+                "channel:N", legend=None, scale=alt.Scale(
+                    domain=_chs, range=[_shapes[r % len(_shapes)] for r in _rank]))}
+            if dose_group_rank else {}
         )
         _spread = pl.col("sem").fill_null(0)
         _bars = _plot.with_columns(
@@ -3830,7 +4037,8 @@ def _(
                 x=dose_x(),
                 y=alt.Y("value:Q", title=f"{_metric} / matched {DOSE_SHORT}=0 mean"),
                 color=alt.Color(
-                    "channel:N", scale=_scale, legend=cell_type_legend(colour_preset),
+                    "channel:N", scale=_scale,
+                    legend=cell_type_legend(colour_preset, labelLimit=_label_limit),
                 ),
                 tooltip=[
                     alt.Tooltip("channel:N"),
@@ -3838,13 +4046,15 @@ def _(
                     alt.Tooltip("value:Q"),
                     alt.Tooltip("n_biological_replicates:Q"),
                 ],
+                **_shape,
             ),
             alt.Chart(_bars).mark_rule(strokeWidth=1.5, opacity=0.9).encode(
                 x=dose_x(),
                 y=alt.Y("ymin:Q"),
                 y2=alt.Y2("ymax"),
                 color=alt.Color(
-                    "channel:N", scale=_scale, legend=cell_type_legend(colour_preset),
+                    "channel:N", scale=_scale,
+                    legend=cell_type_legend(colour_preset, labelLimit=_label_limit),
                 ),
             ),
         ]
@@ -3853,8 +4063,10 @@ def _(
                 x=dose_x(),
                 y=alt.Y("value:Q"),
                 color=alt.Color(
-                    "channel:N", scale=_scale, legend=cell_type_legend(colour_preset),
+                    "channel:N", scale=_scale,
+                    legend=cell_type_legend(colour_preset, labelLimit=_label_limit),
                 ),
+                **_dash,
             ))
         if (
             fit_labels_checkbox.value
@@ -3888,8 +4100,16 @@ def _(
                     .then(pl.lit("beyond 10× the top dose"))
                     .otherwise(_num("half_inhibition_dose", 3))
                 )
+                # A box per curve: named by its group where a type has one per
+                # level (the strain alone cannot tell them apart), and stacked
+                # closer when there are more than three, so none falls off.
+                _step = min(0.27, 0.84 / max(_shown.height, 1))
+                _head = (
+                    [pl.col("channel"), pl.lit("\n")] if dose_group_rank else []
+                )
                 _labels = _shown.with_row_index("_r").with_columns(
                     pl.concat_str([
+                        *_head,
                         pl.col("strain"),
                         pl.lit("\nhalf-inhibition dose="), _half_text, _half_tag,
                         pl.lit("\nIC50*="), _num("IC50", 3),
@@ -3899,7 +4119,7 @@ def _(
                         pl.lit("\nR²="), _num("R2", 3),
                     ]).alias("label"),
                     pl.lit(_x_pos).alias("x_pos"),
-                    (0.92 - 0.27 * pl.col("_r")).alias("y_pos"),
+                    (0.92 - _step * pl.col("_r")).alias("y_pos"),
                 )
                 _layers.append(
                     alt.Chart(_labels)
@@ -3913,7 +4133,9 @@ def _(
                         text="label:N",
                         color=alt.Color(
                             "channel:N", scale=_scale,
-                            legend=cell_type_legend(colour_preset),
+                            legend=cell_type_legend(
+                                colour_preset, labelLimit=_label_limit
+                            ),
                         ),
                     )
                 )
@@ -4160,7 +4382,10 @@ def _(
         if not root.is_dir():
             return None
         found = {}
-        for f in sorted(root.rglob(f"raw_dunnett_*_{_token}_*.csv")):
+        # The study's own tables, then each split folder's: ``*/`` enters a
+        # split folder that is a link, where ``rglob`` never does.
+        _pattern = f"raw_dunnett_*_{_token}_*.csv"
+        for f in sorted([*root.glob(_pattern), *root.glob(f"*/{_pattern}")]):
             rel = f.parent.relative_to(root).parts
             if (rel[-1].lower() if rel else "") != _split.lower():
                 continue

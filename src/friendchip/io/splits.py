@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from friendchip.io.names import name_list, parse_position_index
 
@@ -88,34 +89,52 @@ class TrackedLayout:
 PER_SPLIT = TrackedLayout()
 
 
+#: The (record, problem) pairs `_recorded_layout` has already warned about, so a
+#: malformed marker every split and every reader asks about is named once per
+#: process, not on every read.
+_WARNED_LAYOUT_MARKERS: set[tuple[str, str]] = set()
+
+
+def _warn_marker_once(record: Path, problem: str) -> None:
+    """Say once per process that ``record``'s marker is read as per split."""
+    seen = (str(record), problem)
+    if seen not in _WARNED_LAYOUT_MARKERS:
+        _WARNED_LAYOUT_MARKERS.add(seen)
+        logging.getLogger("friendchip.splits").warning(
+            "%s %s: read as the per-split layout", record, problem
+        )
+
+
 def _recorded_layout(record: Path) -> TrackedLayout:
-    """The layout marker ``record`` holds; `PER_SPLIT` when absent or malformed."""
-    log = logging.getLogger("friendchip.splits")
+    """The layout marker ``record`` holds; `PER_SPLIT` when absent or malformed.
+
+    A malformed one is said once per process (`_warn_marker_once`).
+    """
     try:
         data = json.loads(record.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return PER_SPLIT
     except (OSError, ValueError) as exc:
-        log.warning("Unreadable %s (%s): read as the per-split layout", record, exc)
+        _warn_marker_once(record, f"is unreadable ({exc})")
         return PER_SPLIT
     if not isinstance(data, dict) or data.get(LAYOUT_KEY) in (None, PER_SPLIT_LAYOUT):
         return PER_SPLIT
     layout, span = data.get(LAYOUT_KEY), data.get(SPAN_KEY)
     if layout != WHOLE_MOVIE_LAYOUT:
-        log.warning(
-            "%s records layout %r, which is neither %r nor %r: read as the "
-            "per-split layout", record, layout, WHOLE_MOVIE_LAYOUT, PER_SPLIT_LAYOUT,
-        )
+        _warn_marker_once(record, (
+            f"records layout {layout!r}, which is neither {WHOLE_MOVIE_LAYOUT!r} "
+            f"nor {PER_SPLIT_LAYOUT!r}"
+        ))
         return PER_SPLIT
     if not (
         isinstance(span, list) and len(span) == 2
         and all(isinstance(v, int) and not isinstance(v, bool) for v in span)
         and 1 <= span[0] <= span[1]
     ):
-        log.warning(
-            "%s records the %r layout with span %r, not [first, last] absolute "
-            "frames: read as the per-split layout", record, WHOLE_MOVIE_LAYOUT, span,
-        )
+        _warn_marker_once(record, (
+            f"records the {WHOLE_MOVIE_LAYOUT!r} layout with span {span!r}, not "
+            "[first, last] absolute frames"
+        ))
         return PER_SPLIT
     return TrackedLayout(WHOLE_MOVIE_LAYOUT, (span[0], span[1]))
 
@@ -515,6 +534,24 @@ def sanitize_split_label(label: str | None) -> str | None:
     return "-".join(parts) or None
 
 
+def in_declared_order(tokens: Iterable[str], declared: Sequence[str]) -> list[str]:
+    """``tokens`` (split tokens or labels) in the order ``splits.split_ranges``
+    declares them, compared as `sanitize_split_label` tokens; a token no declared
+    split matches keeps its place after them. A figure with a panel per split
+    reads in the order the media came, not alphabetically.
+
+    Args:
+        tokens: The splits to order, as a stage holds them.
+        declared: The declared split names, in declaration order.
+    """
+    rank = {sanitize_split_label(d): i for i, d in enumerate(declared)}
+    items = list(dict.fromkeys(tokens))
+    return sorted(
+        items,
+        key=lambda t: (rank.get(sanitize_split_label(t), len(rank)), items.index(t)),
+    )
+
+
 def build_split_suffix(
     split_labels: Mapping[str, str | None],
 ) -> tuple[str, str | None]:
@@ -671,6 +708,37 @@ def split_label_or_none(split_token: str | None) -> str | None:
             label with no letter or digit give ``None``.
     """
     return None if split_token == ROOT_SPLIT_TOKEN else sanitize_split_label(split_token)
+
+
+def refuse_pooled_splits(table: Any) -> None:
+    """Raise when a growth table handed in as one split's rows carries several.
+
+    The check of the direct Python entry points that take one split at a time
+    (`growth_model.run_growth_model`, `growth_significance_multi.run_significance_multi`):
+    splits are sequential media switches (medium, drug and time window all
+    change), so one fit or one test over two of them compares media, not levels.
+    Rows with no ``split_label``, or a blank one, name no split, and a table
+    without the column is an unsplit run's.
+
+    Args:
+        table: The growth table (a pandas DataFrame) the caller was given.
+
+    Raises:
+        ValueError: ``split_label`` names more than one split.
+    """
+    if "split_label" not in table.columns:
+        return
+    labels = sorted({
+        str(v).strip() for v in table["split_label"].dropna().unique()
+        if str(v).strip()
+    })
+    if len(labels) > 1:
+        raise ValueError(
+            f"This frame carries more than one split ({', '.join(labels)}). "
+            "Splits are sequential media switches and must never be pooled: pass "
+            "one split's rows at a time, or call `run_from_paths`, which "
+            "dispatches them into separate per-split analyses."
+        )
 
 
 def split_file_suffix(split_token: str | None) -> str:
@@ -1396,6 +1464,11 @@ def analysis_split_run_order(
     as a fallback. With nothing declared, ``order`` is the discovery
     as before, never empty.
 
+    Raises ``ValueError`` when the selection lists the unsplit run while
+    ``declared`` names splits: one growth rate across media switches is not a
+    result (user, 2026-12-13). Callers refuse with it, as with a
+    split declaration two folders would share.
+
     Args:
         tracking_root: The experiment's ``Tracking/`` directory; ``None`` or
             missing discovers nothing.
@@ -1409,10 +1482,18 @@ def analysis_split_run_order(
         excludes: Child directory names that are never splits.
     """
     if normalize_selected_splits(selected_splits):
-        return determine_split_run_order(
+        order = determine_split_run_order(
             tracking_root, selected_splits=selected_splits, positions=positions,
             channels=channels, excludes=excludes,
-        ), []
+        )
+        if declared and ROOT_SPLIT_TOKEN in order:
+            raise ValueError(
+                f"selected_splits lists {ROOT_SPLIT_LABEL!r}, but this experiment "
+                f"declares splits ({', '.join(declared)}): a table over the whole "
+                "movie would mix the media. List declared splits, or leave the "
+                "selection blank for all of them."
+            )
+        return order, []
     return declared_split_run_order(
         tracking_root, declared=declared, positions=positions,
         channels=channels, excludes=excludes,

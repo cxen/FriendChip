@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import json
 import logging
+import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -27,6 +28,7 @@ from friendchip.runners._helpers import (
     OPTICAL_FLOW_METHOD,
     PLOT_DPI,
     SEGMENTATION_DIR_NAME,
+    ConfigRefusedError,
     GrowthOfGeometry,
     ProgressCallback,
     _apply_plot_style,
@@ -49,6 +51,7 @@ from friendchip.runners._helpers import (
     _validate_roi,
     chamber_aliases,
     config_switch,
+    declared_interval_min,
     frame_pair_stride,
     growth_of_geometry,
     manifest_contradicts_disk,
@@ -1263,26 +1266,32 @@ def _pair_scaling(
 
 
 def _scaling_factor(config: Mapping[str, Any]) -> float | None:
-    """Per-frame displacement -> per-hour rate, or ``None`` when unresolvable.
+    """Per-frame displacement -> per-hour rate, or ``None`` when no interval is set.
 
     `run()` refuses without it; the verifier needs the same number because it is
     part of the job's fingerprint, so the resolution order —
     ``growth_of.frame_interval_seconds``, else the growth family's
     ``time_between_images_min`` — lives here rather than in `run()` alone.
+
+    Raises:
+        ConfigRefusedError: when the interval it would use is not a number above zero.
     """
-    gr_cfg = _section(config, "growth_of")
-    frame_interval_s = gr_cfg.get("frame_interval_seconds")
-    if not frame_interval_s:
-        t_min = _section(config, "growth_analysis").get("time_between_images_min")
-        if t_min:
-            frame_interval_s = float(t_min) * 60.0
-    if not frame_interval_s:
-        return None
+    raw = _section(config, "growth_of").get("frame_interval_seconds")
+    if not raw:
+        # The growth family's acquisition interval (minutes), so it is not declared
+        # twice in two units. An explicit frame_interval_seconds still wins: needed
+        # only when the flow was computed on strided or sub-ranged frames, where the
+        # pair spacing differs from the raw acquisition interval.
+        t_min = declared_interval_min(config)
+        return None if t_min is None else 3600.0 / (t_min * 60.0)
+    problem = f"growth_of.frame_interval_seconds must be a positive number, got {raw!r}"
     try:
-        dt_s = float(frame_interval_s)
-    except (TypeError, ValueError):
-        return None
-    return 3600.0 / dt_s if dt_s > 0 else None
+        dt_s = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ConfigRefusedError(problem) from exc
+    if not math.isfinite(dt_s) or dt_s <= 0:
+        raise ConfigRefusedError(problem)
+    return 3600.0 / dt_s
 
 
 def _record_job(
@@ -1765,6 +1774,8 @@ def verify_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str
     # Through the door: a truthy test read a quoted "false" as on.
     try:
         enabled = config_switch(config, "growth_of.enabled")
+        if enabled:
+            _scaling_factor(config)  # a bad interval is refused
     except ValueError as exc:  # run() refuses it too
         return {"found": [], "missing": [], "stale_jobs": [], "complete": False,
                 "figures_not_drawn": [], "positions_without_data": [],
@@ -2102,7 +2113,6 @@ def run(
             `None` sends them to the log at INFO instead.
     """
     t_start = time.monotonic()
-    gr_cfg = _section(config, "growth_of")
 
     try:
         enabled = config_switch(config, "growth_of.enabled")
@@ -2143,34 +2153,17 @@ def run(
     h_slices, v_slices, margin, depth_frac = (
         geo.h_slices, geo.v_slices, geo.margin, geo.depth_frac
     )
-    frame_interval_s = gr_cfg.get("frame_interval_seconds")
-
-    if not frame_interval_s:
-        # Fall back to the growth family's acquisition interval (minutes) so the
-        # interval isn't duplicated in two units. An explicit frame_interval_seconds
-        # still wins — needed only when OF was computed on strided/sub-ranged frames,
-        # where the pair spacing differs from the raw acquisition interval.
-        t_min = _section(config, "growth_analysis").get("time_between_images_min")
-        if t_min:
-            frame_interval_s = float(t_min) * 60.0
-
-    if not frame_interval_s:
+    try:
+        scaling_factor = _scaling_factor(config)
+    except ConfigRefusedError as exc:
+        return StageResult("growth_of", 1, str(exc))
+    if scaling_factor is None:
         return StageResult(
             "growth_of",
             1,
             "growth_of.frame_interval_seconds is required — set it to the acquisition "
             "interval in seconds, or set growth_analysis.time_between_images_min.",
         )
-    try:
-        dt_s = float(frame_interval_s)
-        if dt_s <= 0:
-            raise ValueError
-    except (TypeError, ValueError):
-        return StageResult(
-            "growth_of", 1, "growth_of.frame_interval_seconds must be a positive number"
-        )
-
-    scaling_factor = 3600.0 / dt_s
     # The recorded acquisition times, read once: a job whose
     # every measured frame is timed scales each pair by its own interval; the
     # constant above is the fallback. No record -> {} -> the constant everywhere.
@@ -2349,7 +2342,7 @@ def run(
         "h_slices": h_slices if analysis_type == "multi" else None,
         "v_slices": v_slices if analysis_type == "multi" else None,
         "margin": margin,
-        "frame_interval_seconds": dt_s,
+        "frame_interval_seconds": round(3600.0 / scaling_factor, 6),
         "scaling_factor_1_per_h": scaling_factor,
         "positions": positions,
         "splits": split_names,

@@ -26,6 +26,17 @@ export function configSourceKey(config) {
   return config?.paths?.source_directory || config?.experiment?.source_directory || "";
 }
 
+/** A number box's value as the save should see it: `null` when blank, a
+ *  number when it reads as one (12.5 stays 12.5), else the trimmed text, so the
+ *  save refuses or names what was typed. A parseInt here cut 12.5 to 12 and
+ *  "12abc" to 12, and the save never saw either. */
+export function asTyped(raw) {
+  const text = String(raw ?? "").trim();
+  if (text === "") return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : text;
+}
+
 export async function api(path, options = {}) {
   const opts = Object.assign({ headers: {} }, options);
   opts.headers["Content-Type"] = "application/json";

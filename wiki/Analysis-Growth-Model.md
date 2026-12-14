@@ -20,10 +20,78 @@ and the **MIC**, beside the model's own parameters (Greulich's scale IC50\* and 
 confidence intervals. See
 [[Command growth-model]] for flags.
 
-> **Naming.** Outputs are `<descriptor>_<metric-token>[_<scope>]_<split>.ext` — the
-> metric qualifier (`positive_only` / `all_windows`) follows the descriptor, then the scope (absent
-> for a table with no scope), then the split (absent for an unsplit run). Files written by an older
-> FriendChip version may use a metric-first spelling; readers accept both.
+## What you do with it
+
+You have growth rates at several doses of the drug, from one experiment or a study, and want each
+strain's potency: the dose that halves its growth rate and the dose that stops it, each with a
+confidence interval.
+
+- On one experiment, [[Command reanalyse]] runs the `growth_model` stage last. It fits each scope's
+  `growth_data.csv` into `Growth_rates_analysis/<scope>/growth_model/`, a folder per split; each
+  scope is fitted on its own, never pooled.
+- On a study, build the aggregate with [[Command aggregate]], then fit it with
+  [[Command growth-model]] `--base-dir`.
+- The fit needs a numeric dose with a zero (`analysis.factors.dose`); with none bound the stage
+  skips with its reason ([[Experiment Factors]]).
+- Declare the splits the drug was applied in (`analysis.factors.dose_splits`): only those are
+  fitted (*Which splits get fitted*, under Reference).
+- Open `greulich_model_results_<trajectory>[_<scope>][_<split>].csv` in the drug split. Read
+  `status` first, then `half_inhibition_dose` with its 95% CI and
+  `half_inhibition_dose_extrapolated`.
+
+## Reading the figures
+
+Each name continues `[_<scope>][_<split>].png`, `<trajectory>` being `positive_only` or
+`all_windows`, in `<scope>/growth_model/[<split>/]` (*Where each figure lands*, under Reference).
+The summary figures are drawn for every split; the fit only for a dose split.
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `greulich_model_fit_<trajectory>` | The per-dose means of the normalised growth with the fitted curve, its parameter box and MIC markers; a refused channel in a lower panel with its reason; on the right, the biomass-weighted second fit | The points should follow the curve. The box gives each estimate with its 95% CI and marks one that is extrapolated; a channel with no curve was refused, and the panel says why |
+| `normalized_growth_rates_<trajectory>` | Exactly the points the fit is fitted to, without the curve: each replicate divided by its own drug-free mean | Dose 0 sits at 1.0. The bars are across positions with one acquisition and across acquisitions with two or more; the foot caption says which |
+| `mic_per_channel_<trajectory>` | The model and the data-driven MIC per channel | A hollow bar is a provisional (`unconstrained`) model MIC. Absent, not failed, when no channel has a MIC to draw, as can happen on a sub-MIC dose range |
+| `greulich_growth_rates_<trajectory>`, `greulich_growth_rates_bw_<trajectory>` | Mean ± SD per dose, and the box plot of the distribution the fit is taken over; only when the input spans more than one replicate | The rates before normalising: the drug-free level and the spread behind each point |
+| `multi_growth_rates_<trajectory>`, `multi_growth_rates_bw_<trajectory>`, `multi_normalized_growth_rates_<trajectory>` | Each replicate's own curve, thin, under the bold mean; the box over the replicate means; more than one replicate only | Whether one acquisition carries the mean |
+
+## How to interpret
+
+Steps 1-6 are the short reading; *The reading in full*, under Reference, gives each with its
+thresholds and caveats.
+
+1. **The potency is `half_inhibition_dose`, not the `IC50` column.** A lower half dose is a more
+   sensitive strain; compare cell types on it, with its 95% CI. The `IC50` column is the model's
+   scale IC50\*, comparable across strains only together with ρ (`lambda0_star`). Do not read
+   resistance off the trophic role.
+2. **Check `half_inhibition_dose_extrapolated`.** `true` puts the potency beyond the highest dose
+   tested: an extrapolation, not a measured dose. `IC50_extrapolated` tests the scale, not the
+   potency.
+3. **On a sub-MIC dose range there is usually no MIC.** The model MIC is then an extrapolation
+   (`mic_model_extrapolated` true: read it as "above the highest dose tested") or absent. Report
+   the data-driven `mic_data` when it exists, with `n_dates_mic` against `n_dates`; blank means no
+   date was inhibited within the doses tested.
+4. **The metric changes the answer.** On the positive-only rate a sensitive strain may never halve,
+   so `half_inhibition_dose` is blank; the signed rate gives a half dose. By default both are
+   fitted, the metric a token in each file name ([[Analysis Growth Rate Metric]]).
+5. **A flat response gives a wide interval.** Do not quote a half dose from a barely declining
+   curve without its CI. R² does not say whether the fit pins the potency down; `status` does
+   (`unconstrained`).
+6. **A refused fit is a verdict, not a failed fit.** The monotone inhibition model does not
+   describe that channel's points, so it has no curve, no potency and no model MIC. A refusal is not
+   evidence of any particular interaction: look at the per-dose means and their SEMs, and measure
+   the dose dependence with [[Analysis Interaction Model]] and [[Analysis Radius Correlation]].
+7. **A split without the drug is a negative control.** Only the declared dose splits are fitted; a
+   fit in a drug-free split (when `dose_splits` is empty) describes no potency (*Which splits get
+   fitted*, under Reference).
+
+## Next step
+
+- Comparing doses and replicates from start to end: [[Guide Compare Doses and Replicates]].
+- The command's flags, and fitting a study: [[Command growth-model]].
+- A refused, non-monotone channel: [[Analysis Interaction Model]] and
+  [[Analysis Radius Correlation]].
+- Whether the levels differ at all, without a model: [[Analysis Growth Significance]], and across
+  replicates [[Analysis Two-Way ANOVA]].
+- Potencies across dates in the warehouse: [[Command growth-database]].
 
 ## Background
 
@@ -113,25 +181,8 @@ Unconstrained SE(IC50*) ≥ IC50*, or a parameter within 10⁻⁴ of the box's s
 - In the CI cut, g is the gradient of the quantity, V_model the fit's own covariance and V a
   sandwich covariance that adds the error each replicate's doses share through its baseline and
   any day effect. *The confidence intervals* below gives the rules in words.
-- The fit's fixed numbers are module constants, checked against the code; the text below names
-  them:
-
-| Constant | Value |
-|---|---|
-| `friendchip.runners.growth_model.GREULICH_MIN_DOSES` | 4 (doses, the drug-free one included) |
-| `friendchip.runners.growth_model.GREULICH_RHO_BOUNDS` | (0.2, 3.0) |
-| `friendchip.runners.growth_model.GREULICH_IC50_FLOOR` | 0.01 (dose units) |
-| `friendchip.runners.growth_model.GREULICH_IC50_CEILING_MULT` | 5 (× the top dose) |
-| `friendchip.runners.growth_model.GREULICH_BOUND_TOL` | 0.0001 (share of the box's span) |
-| `friendchip.runners.growth_model.HALF_INHIBITION_LEVEL` | 0.5 (of the drug-free rate) |
-| `friendchip.runners.growth_model.DEFAULT_MIC_THRESHOLD` | 0.01 (of the drug-free rate) |
-| `friendchip.runners.growth_model._MIC_SEARCH_MULT` | 10 (× the top dose) |
-| `friendchip.runners._helpers.stats._MONO_REBOUND_FRAC` | 0.15 (of the lowest dose's mean, the drug-free baseline) |
-| `friendchip.runners.growth_model.LACK_OF_FIT_ALPHA` | 0.05 |
-| `friendchip.runners.growth_model.BASELINE_REL_ERR_WARN` | 0.30 (relative SEM) |
-| `friendchip.runners._helpers.factors.MIN_CELLS_PER_FRAME` | 20 (cells per frame) |
-| `friendchip.runners._helpers.factors.SENSITIVITY_MIN_CELLS` | 40 (cells per frame) |
-| `friendchip.cli.main.EXPERIMENT_CONFIG_LEVELS_UP` | 3 (directories) |
+- The fit's fixed numbers are module constants, checked against the code: their table is
+  *Constants*, under Reference.
 
 ### What it cannot tell you
 
@@ -146,14 +197,27 @@ Unconstrained SE(IC50*) ≥ IC50*, or a parameter within 10⁻⁴ of the box's s
 - **Only dose splits are fitted, and splits are never pooled**
   (*Which splits get fitted*).
 
-## What it reports
+## Reference
+
+### File naming
+
+> **Naming.** Outputs are `<descriptor>_<metric-token>[_<scope>]_<split>.ext` — the
+> metric qualifier (`positive_only` / `all_windows`) follows the descriptor, then the scope (absent
+> for a table with no scope), then the split (absent for an unsplit run). Files written by an older
+> FriendChip version may use a metric-first spelling; readers accept both.
+
+### What it reports
 
 One row per channel, every row with the same columns in the same order. A study fitted per cell
-type names its first column `cell_type` instead of `channel` (see [[Command growth-model]]).
+type names its first column `cell_type` instead of `channel` (see [[Command growth-model]]). An
+experiment, or a study whose members, bind `group_by` to another factor than the dose (a medium
+beside an antibiotic) and hold more than one level of it has one row per (channel or cell type,
+level) instead, with two more columns after the first.
 
 | Quantity | Meaning |
 |---|---|
 | **channel** / **cell_type** | what the row fits: a channel of one experiment, or a cell type of a study (`Prototroph`, `Auxotroph 1` …). |
+| **axis_factor**, **level** | only on a fit per level of its grouping factor (one experiment's or a study's): the factor's name (`Medium`) and the level this row's curve is fitted on (`M9`). Each level has its own curve, normalised to its own dose-0 mean; no row pools the levels. |
 | **IC50** | Greulich's concentration **scale** IC50\* — the fitted parameter, **not** the dose that halves growth. Setting z = ½ in the model's cubic gives c = IC50\*·(1 + ρ²)/(2ρ), so the two agree only at ρ = 1 and the half dose is otherwise larger (Greulich et al. 2015 report the half-inhibition dose as IC50 = IC50\*·(λ₀/λ₀\* + λ₀\*/λ₀)/2). The column keeps its name so the warehouse and notebooks keep reading it. |
 | **half_inhibition_dose** | the dose at which the fitted curve falls to **half** the drug-free rate — the potency most readers mean by "IC50". Read off the drawn curve by the MIC's root-finder. It equals IC50\*·(1 + ρ²)/(2ρ) for every ρ, the bistable band (ρ < 0.385) included: the curve's jump there always starts below ½ of the drug-free rate, so it never skips the ½ crossing; `_ci95_low`/`_high` by the same profile-likelihood rule as every interval (see *The confidence intervals*). NaN when the curve never reaches ½ within the search range (`_MIC_SEARCH_MULT` × the top dose). The figure's dashed half-baseline line marks this crossing. |
 | **half_inhibition_dose_extrapolated** | **true** if the half-inhibition dose lies beyond the highest measured dose — the potency is then an extrapolation of the curve, not a measured dose. **Blank** when there is no half-inhibition dose (the curve never halves within the search range: beyond `_MIC_SEARCH_MULT` × the top dose, so past the data too) and on a channel that never reached the fit. Absent from tables written by an older version: compare `half_inhibition_dose` with the top dose yourself there. |
@@ -202,7 +266,7 @@ IC50 = 100 ± 96 pegged at the parameter bound), but a drug-free split whose fit
 R² > 0 will still produce a curve — read those two splits as negative controls, not potency
 measurements.
 
-## How to interpret
+### The reading in full
 
 1. **The potency is `half_inhibition_dose`, not the `IC50` column.** Lower half-inhibition dose →
    the strain is more sensitive to the drug; compare cell types on it, with its 95% CI. The `IC50`
@@ -273,7 +337,7 @@ measurements.
    response from a noisy monotone channel — check the per-dose means and their SEMs — and it says nothing
    about *where* the peak is. It is a flag to go look, not a measurement.
 
-## Single vs multi experiment
+### Single vs multi experiment
 
 - `--growth-data <growth_data.csv>` — fit one experiment's table, for example
   `<exp>/Growth_rates_analysis/whole_chamber/growth_data.csv`. `reanalyse` runs the stage
@@ -304,7 +368,7 @@ curves at 1 and 3 under a bold **2.5**, with chamber spread as its error bar ins
 spread. Positions are media-coupled technical replicates; the acquisition is the unit, as for the
 normalised overlay and the multi box.
 
-## Reading the figure's error bars
+### Reading the figure's error bars
 
 **What the bars are the spread of depends on how many dates you fed it, and the figure
 says which** (a line of the foot caption, bottom-left).
@@ -344,7 +408,7 @@ is still the quantity that travels across dates. On one set of experiments, for 
 prototroph's baseline had a median relative SEM of 4.6% and an auxotroph's 15.6%, with six of 34
 above 30%.
 
-## The confidence intervals
+### The confidence intervals
 
 Every 95% CI in the results table — `IC50`, `lambda0_star`,
 `half_inhibition_dose` and `mic_model` — is a **profile-likelihood interval with a
@@ -404,7 +468,7 @@ half-inhibition interval is a median 0.70× as wide.
 **Two dates give df 1** for the cluster-robust cut (F(1, 1) = 161), so a two-date interval is
 very wide: two dates do not pin a potency down, and the interval says so.
 
-## Lack of fit
+### Lack of fit
 
 A weighted fit is refused as `refused: lack of fit` when its
 curve misses the points by more than their own SEMs allow. The statistic is the weighted χ² over
@@ -449,7 +513,7 @@ biomass-weighted ones were (all prototroph, all `fit ok` without the test, p 0.0
 spread (*The confidence intervals*), so there is nothing independent to test them against;
 `lack_of_fit_*` is NaN there.
 
-## The second fit: the biomass-weighted rate
+### The second fit: the biomass-weighted rate
 
 Every fit of a reported trajectory is repeated on its
 **biomass-weighted** twin, the same windows weighted by the cell's area
@@ -478,7 +542,7 @@ the second fit with a note. In `growth-database` the table lands in `growth_mode
 `positive_only_biomass_weighted` or `all_windows_biomass_weighted`. `v_ic50_across_dates` therefore
 keeps it apart from the reported fits.
 
-## Why a refused channel sits in its own panel
+### Why a refused channel sits in its own panel
 
 Both channels are normalised, but a monotone-decreasing fit lives in 0–1 while a refused
 channel can rebound to 11–18× its drug-free rate. On one shared axis that leaves the fitted
@@ -493,7 +557,14 @@ its curve, parameter box and faint MIC marker are drawn on the upper panel, so i
 there with them. Only a refusal (`refused:`, `skipped:`, `fit failed:`, or no fit at all) goes
 below.
 
-### A refused fit has no MIC, anywhere
+The legend sits in the panel's lower left, the parameter boxes under its top right. When they
+would meet (a fit per grouping level draws a box per curve, and two entries per curve in the
+legend) the legend moves outside, to the left of the panel's axis label, so no box is covered.
+The second fit's panel follows the same rule with its own legend and the box at its top right
+comparing each curve's IC50\* with the reported one: when they would meet, its legend moves
+outside to the panel's right.
+
+#### A refused fit has no MIC, anywhere
 
 A refusal on the R² gate still runs the fit, so `mic_model` comes back **finite** — a diagnostic,
 kept in `greulich_model_results*.csv` for reading *why* it refused. It is never used as a
@@ -517,7 +588,7 @@ The data-driven MIC is independent of the model fit and is unaffected: it keeps 
 non-monotone suppression and nothing else. `stats["mic"][channel]` carries `status` and
 `mic_model_usability` so a caller can tell "not a measurement" from "not attempted".
 
-## Where each figure lands
+### Where each figure lands
 
 Everything this stage draws lives in
 `<scope>/growth_model/<split>/`:
@@ -538,7 +609,7 @@ how you see the chambers were equivalent before the drug — so the fit's split 
 business suppressing it. A split with no drug-free group says so in the log instead of writing
 nothing.
 
-### The stage's records, its exit code and its edge cases
+#### The stage's records, its exit code and its edge cases
 
 Besides the per-directory `_job.json`, the stage keeps two records in `<scope>/growth_model/`:
 
@@ -549,13 +620,24 @@ Besides the per-directory `_job.json`, the stage keeps two records in `<scope>/g
 
 When `positions.selected` (which `--positions` sets for one run) leaves a position of the scope's
 table out, the stage fits only the selected positions' rows, and all three records also carry
-`positions_selected`, the positions fitted ([[Command growth model]] has the messages).
+`positions_selected`, the positions fitted ([[Command growth-model]] has the messages).
 
 Both are removed at the start of each run and written again only as above; the no-dose skip
 (*No dose bound → skipped* below) removes them and writes neither. They are bookkeeping for
 `friendchip verify growth_model`: a split directory the run record names whose `_job.json` is gone,
 or a record whose fingerprint belongs to a different `growth_data.csv` or to another position
-selection than the config's, reads as stale. Each run
+selection than the config's, reads as stale. All three records (each `_job.json`, the run record
+and the skip record) also name the factors `group_by` and `dose` resolved to when the fit was
+drawn (`factor_bindings`) and the replicate gate it ran with (`replicate_gate`: the
+`growth_analysis.min_cells_per_frame` threshold, the `growth_analysis.excluded_positions`
+declaration when there is one, and the coupled gate when it is armed). So a fit, or a skip, drawn
+per level of one grouping factor reads as stale once the config binds another (or none), and one
+drawn before a position was declared excluded (or its exclusion withdrawn, or the threshold
+changed) reads as stale too: the exclusion takes the position out of the fit and its baseline
+without changing `growth_data.csv`. Rewording an exclusion's reason reads as stale as well: the
+figures' foot caption names each declared position with its reason, so a fit drawn under the old
+wording shows the old text. A record written before FriendChip recorded these carries no
+such key and reads as current. Each run
 also removes the earlier `_job.json` of every directory it does not draw into, except a split it
 was narrowed away from (below, *No dose bound*): that split's fit stays, and its record with it, so
 verify still checks those files. Only the
@@ -580,7 +662,7 @@ stage writes them; `friendchip growth-model` never does, so a path-driven fit ha
   can hold more rows than the experiment has channels. Every other experiment keeps its channel
   names.
 
-### One table by path: no scope directory, the scope in the name
+#### One table by path: no scope directory, the scope in the name
 
 `growth-model --growth-data` on one experiment's scope table
 (`<exp>/Growth_rates_analysis/<scope>/growth_data.csv`) writes to the analysis root,
@@ -623,7 +705,12 @@ nothing, as it refuses an `--output-dir` named like a scope; `run_from_paths` ra
 `ScopedTableInAnalysisRoot` alike. Fit an aggregate into its study directory or another directory
 outside the experiment's analysis directory.
 
-### A study, per scope
+**From Python, `run_growth_model(df, …)` takes one split's rows at a time** and raises `ValueError`
+on a frame whose `split_label` names more than one, as `run_significance_multi` does: splits are
+sequential media switches, so one dose curve over two of them compares media. `run_from_paths` fits
+each split apart.
+
+#### A study, per scope
 
 On a study, `growth-model --base-dir` reads `unified_growth_data.csv`, whose rows carry their
 analysis `scope`, and fits each scope on its own into `<study>/<scope>/growth_model/`, the scope
@@ -638,7 +725,7 @@ cell-number rate) is skipped with the reason, and an earlier fit of that metric 
 On one experiment, the stage's whole-chamber fit alone decides its exit code (see *The stage's
 records, its exit code and its edge cases* above).
 
-## Which splits get fitted
+### Which splits get fitted
 
 Only the splits `analysis.factors.dose_splits` names. Splits are sequential media switches and
 the drug exists only in the drug split (`starvedDrug` in the examples); outside it a position's
@@ -652,7 +739,7 @@ skipped split still gets its summary figures in `growth_model/<split>/`.
 An **empty or absent** `dose_splits` fits every split — that is the single-window
 design, not a licence to guess from split names.
 
-### On a study, the declaration comes from the members
+#### On a study, the declaration comes from the members
 
 A study root holds a registry and outputs — no experiment config — so `--base-dir <study>` has no
 `dose_splits` of its own; fitting every split would undo the per-experiment skip exactly where the
@@ -671,7 +758,7 @@ The reconciliation policy, per split:
 A `config` passed in still wins, so the per-experiment run reads its own declaration. `stats`
 carries `splits_skipped_reasons` — one stated reason per skipped split.
 
-## `unconstrained` — a fit that does not pin down an IC50
+### `unconstrained` — a fit that does not pin down an IC50
 
 A third `status` value, beside `fit ok` and the refusals. It means the IC50's **standard error
 is at least as large as the IC50**, so the 1σ interval includes zero and the fit cannot tell the
@@ -708,7 +795,7 @@ MIC is unconstrained with it.
 On that set of experiments, 38 fits read `fit ok` (median SE/IC50 0.066) and 37 `unconstrained`
 (median 20.0).
 
-## No dose bound → skipped
+### No dose bound → skipped
 
 The fit needs a **numeric, varying** `dose` factor (`analysis.factors.dose`). With a categorical grouping axis — five medium names, four strain pairings — or a dose column that is constant (`Cm = 0` everywhere), the stage **skips with `rc=0`** and says so, rather than fitting an IC50 that would be meaningless. See [[Experiment Factors]].
 
@@ -733,7 +820,7 @@ growth-rate summary figures into `growth_model/<split>/` and no fit file. Both o
 counted and reported with their destination; a genuine data error (a missing metric column in
 every metric) is an exit 1.
 
-### …and it is the `dose` binding that is fitted
+#### …and it is the `dose` binding that is fitted
 
 The stage gates on `analysis.factors.dose` and takes the per-position **values** from that same
 `dose` binding — not from `analysis.factors.group_by`, which is what `build_group_map()` /
@@ -765,7 +852,10 @@ sheet is read, is missing. Delete a hand-authored copy you no longer mean to use
 All of this is the single-experiment path. **A study fits the members' `dose` binding too**:
 `friendchip aggregate` stamps each member's `analysis.factors.dose` into `dose` / `dose_factor`,
 beside the grouping factor's `level` / `axis_factor`, and `growth-model --base-dir` (or
-`--growth-data` on the aggregate) fits `dose`, never `level`. Members that bind different dose
+`--growth-data` on the aggregate) fits `dose`, never `level`. Where `level` is another factor
+with more than one level in the study (a medium beside an antibiotic), the fit is made once per
+(cell type, level) and never across the levels: a dose-response through two media describes
+neither, and its IC50 and MIC would not be a medium's (see [[Command growth-model]]). Members that bind different dose
 factors are refused (exit 1, each member's factor named); a member that binds no dose skips the
 study fit at exit 0 with the same *no numeric dose axis is bound* reason, naming the member; a
 member with no dose level for a position is refused, naming the positions. An aggregate written
@@ -776,7 +866,7 @@ result's `dose_axis_note`). The `unified_explore.py` notebook's Greulich panel r
 gives the same reason; on an aggregate without the columns it fits the grouping factor and says
 so ([[Command explore]]).
 
-## A sparse chamber is not a replicate
+### A sparse chamber is not a replicate
 
 Before anything is normalised or fitted, a position × channel holding fewer than
 `growth_analysis.min_cells_per_frame` cells per frame (median; default 20, `0` = off) is left out
@@ -802,7 +892,7 @@ instead: its `min_cells_per_frame`, `excluded_positions` and `dose_splits`, as t
 `greulich_model_fit`, `mic_per_channel` and `greulich_model_results` files before fitting, so a
 fit the gate now refuses does not leave the earlier figure behind.
 
-## A drug-free baseline must be strictly positive
+### A drug-free baseline must be strictly positive
 
 Every normalised value, and therefore every fit, MIC and figure, is a ratio to that acquisition's
 dose-0 mean. A zero baseline is dropped, and so is a **negative** one: the signed metric
@@ -811,3 +901,25 @@ it reverses the order: a baseline of −1.0 with a dosed rate of −0.5 normalis
 signed rate that **rose** would be reported as halved relative growth. That acquisition × channel
 is excluded and **named in the log**. A soft-but-positive baseline keeps
 its existing warning-only policy — a different question, see *Reading the figure's error bars*.
+
+### Constants
+
+The fit's fixed numbers are module constants, checked against the code; the text above
+names them:
+
+| Constant | Value |
+|---|---|
+| `friendchip.runners.growth_model.GREULICH_MIN_DOSES` | 4 (doses, the drug-free one included) |
+| `friendchip.runners.growth_model.GREULICH_RHO_BOUNDS` | (0.2, 3.0) |
+| `friendchip.runners.growth_model.GREULICH_IC50_FLOOR` | 0.01 (dose units) |
+| `friendchip.runners.growth_model.GREULICH_IC50_CEILING_MULT` | 5 (× the top dose) |
+| `friendchip.runners.growth_model.GREULICH_BOUND_TOL` | 0.0001 (share of the box's span) |
+| `friendchip.runners.growth_model.HALF_INHIBITION_LEVEL` | 0.5 (of the drug-free rate) |
+| `friendchip.runners.growth_model.DEFAULT_MIC_THRESHOLD` | 0.01 (of the drug-free rate) |
+| `friendchip.runners.growth_model._MIC_SEARCH_MULT` | 10 (× the top dose) |
+| `friendchip.runners._helpers.stats._MONO_REBOUND_FRAC` | 0.15 (of the lowest dose's mean, the drug-free baseline) |
+| `friendchip.runners.growth_model.LACK_OF_FIT_ALPHA` | 0.05 |
+| `friendchip.runners.growth_model.BASELINE_REL_ERR_WARN` | 0.30 (relative SEM) |
+| `friendchip.runners._helpers.factors.MIN_CELLS_PER_FRAME` | 20 (cells per frame) |
+| `friendchip.runners._helpers.factors.SENSITIVITY_MIN_CELLS` | 40 (cells per frame) |
+| `friendchip.cli.main.EXPERIMENT_CONFIG_LEVELS_UP` | 3 (directories) |

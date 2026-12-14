@@ -68,10 +68,15 @@ def normalise_position_name(name: object) -> str | None:
     return position_name(number) if number > 0 else None
 
 
-def rect_outside_frame(rect: list[int], bounds: tuple[int, int]) -> bool:
+def rect_outside_frame(
+    rect: list[int], bounds: tuple[int, int], rotation_deg: float = 0.0
+) -> bool:
     """True when ``[left, top, right, bottom]`` is not inside the frame.
 
-    The frame is given as ``(height, width)``.
+    The frame is given as ``(height, width)``. With a ``rotation_deg`` (the
+    image's turn, `friendchip.image.rotation`), the rect is in the turned frame
+    and must also stay off the corners the turn leaves empty
+    (`rect_leaves_source`).
 
     THE bounds test: the webapp's doors and the stages that apply the rect both
     ask it (`CropStabBoundsHaveOneDefinitionTests`). Numpy slicing
@@ -84,16 +89,23 @@ def rect_outside_frame(rect: list[int], bounds: tuple[int, int]) -> bool:
         rect: ``[left, top, right, bottom]`` in raw-frame pixels, right and bottom
             exclusive.
         bounds: The raw frame's ``(height, width)`` in pixels.
+        rotation_deg: The image's turn in degrees; 0 for none.
     """
     height, width = bounds
-    return (
+    if (
         rect[0] < 0
         or rect[1] < 0
         or rect[2] <= rect[0]
         or rect[3] <= rect[1]
         or rect[2] > width
         or rect[3] > height
-    )
+    ):
+        return True
+    if not rotation_deg:
+        return False
+    from friendchip.image.rotation import rect_leaves_source
+
+    return rect_leaves_source(rect, rotation_deg, bounds)
 
 
 def coerce_rect(
@@ -137,6 +149,19 @@ class RoiImport:
     format: str  # "friendchip" | "crop_stab_config" | "old_pipeline"
     rects: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     skipped: list[dict[str, str]] = field(default_factory=list)
+    #: A FriendChip config's per-image turn, ``crop_stabilisation.image_rotation_deg``:
+    #: its rects are in the turned frames; the older spellings never turn.
+    rotations: dict[str, float] = field(default_factory=dict)
+
+    def rotation_of(self, name: str) -> float:
+        """The turn the file's rects for ``name`` were drawn under (a chamber: its image's).
+
+        Args:
+            name: A position or chamber name as `normalise_position_name` gives it.
+        """
+        parts = chamber_parts(parse_position_index(name))
+        image = position_name(parts[0]) if parts is not None else name
+        return self.rotations.get(image, 0.0)
 
 
 def _entry_rects(entry: object) -> tuple[list[int] | None, list[int] | None, str | None]:
@@ -199,6 +224,14 @@ def read_roi_file(path: str | Path) -> RoiImport:
 
     fmt, per_position = _detect(data)
     result = RoiImport(source=source, format=fmt)
+    if fmt == "friendchip":
+        from friendchip.image.rotation import ROTATION_KEY, rotation_refusal
+
+        turns = data["crop_stabilisation"].get(ROTATION_KEY)
+        for raw_name, angle in (turns.items() if isinstance(turns, Mapping) else ()):
+            name = normalise_position_name(raw_name)
+            if name is not None and rotation_refusal(angle) is None and angle:
+                result.rotations[name] = float(angle)
     for raw_name, entry in per_position.items():
         name = normalise_position_name(raw_name)
         if name is None:

@@ -6,6 +6,21 @@ reproducibility, interaction-length ℓ_s consistency, chamber-depth gradient re
 trustworthiness filtering) can be answered in a line of SQL. It is the richer, queryable superset
 of [[Command aggregate]] (which only concatenates `growth_data.csv`).
 
+## When to use it
+
+- After running `growth_analysis` (and the downstream analyses / `reanalyse`) on **several dated
+  replicates** of the same study, when you want relational cross-date inference over *every* analysis
+  output at once — not just the flat growth CSV that [[Command aggregate]] produces.
+
+## Do this
+
+1. Run `growth_analysis` and the downstream analyses (`reanalyse`) on every replicate.
+2. Build the database, from a study (`--study <study dir>`, [[Command study]]) or from roots
+   (the command below).
+3. With `--study`, check it with `friendchip study status <study dir>`.
+4. Open `study_explore.py`, which every build installs beside the database (*The notebook
+   that reads it* below), or query the file in SQL (*Query the result* below).
+
 `duckdb` is a plain **`bioio`** dependency, so the build runs in `bioio` like every other
 FriendChip command (there is no `marimo` env — see
 [[Command explore]] for how the notebook side is launched instead):
@@ -19,7 +34,26 @@ pixi run -e bioio friendchip growth-database \
 It is **not** a pipeline stage and is **not** part of `reanalyse` — it spans many experiments,
 above the single-experiment pipeline.
 
-## Flags
+## How to judge
+
+- **Exit 0** with a database written. A root skipped with a warning (no `Growth_rates_analysis/`,
+  a physical path already ingested, or no known output under it) is left out and the build
+  carries on.
+- **Exit 1**: no root resolved, no root produced any rows, two roots share one identity, `--out`
+  was not given and the experiments share no directory but the filesystem root, or another error
+  during the build. A failed build leaves the previous database as it was.
+- **Two roots that agree on microscope, strain condition, date and analysis parameters** are
+  refused, naming both paths: state `experiment.microscope` on one, or drop a copy from the roots
+  (*What identifies an experiment* below).
+
+## Next step
+
+Read the database in `study_explore.py` ([[Command explore]] → *The three explorers*), and keep it
+current with `study status` ([[Command study]]).
+
+## Reference
+
+### Flags
 
 | Flag | Type | Required | What it does |
 |---|---|---|---|
@@ -28,7 +62,7 @@ above the single-experiment pipeline.
 | `--study <dir>` | path | one of roots/registry/study | A study directory (`friendchip_study.json`, [[Command study]]): roots from its include globs minus its exclusions and minus any directory `study status` does not call a member: a name starting with `_` or `.`, or a growth table with no `friendchip_config.json`, `Metadata.txt` or raw `.lif`/`.nd2` (each named in the run log; one given with `--roots` is kept), spanning every microscope the pair was imaged on. The DB lands beside the registry and `_study_manifest.json` records what it was built from, so `friendchip study status` can say whether it is still current. |
 | `--out <path.duckdb>` | path | no | Output database path. A path with no suffix gets `.duckdb` appended; any other suffix is kept as typed. Default: `growth_database.duckdb` in the directory the ingested experiments share (with one experiment, that experiment's parent directory), or in the study directory with `--study`; never the repo root. Keep the default name if you will open it with `study_explore.py` (see *The notebook that reads it*). |
 
-## What a rebuild replaces
+### What a rebuild replaces
 
 - **The database file, whole.** The build writes a temporary `*.duckdb.tmp` beside `--out` and
   renames it over the old file once the build has finished. A table or view you added to the file
@@ -49,7 +83,7 @@ experiment*), when `--out` is not given and the experiments share no directory b
 root, or on any other error during the build. A view that fails to build does not change the exit
 code (see *Views* below).
 
-## Freshness, and what it watches
+### Freshness, and what it watches
 
 `study status` calls the same file list the build ingests from, so the two cannot disagree
 about a member. That list covers every file the build **consumes**, not only those that become
@@ -80,7 +114,7 @@ the database `STALE` with `ingest settings changed`. A manifest written before t
 existed carries none, so each of its warehouse members reads `ingest settings changed` once,
 until the database is rebuilt with `--study`.
 
-## Which factor is the grouping axis
+### Which factor is the grouping axis
 
 `experiments.group_by_factor` / `dose_factor` hold the factor a role **resolved to**, read from
 `factors.json` beside the outputs — what the analysis actually used — with the config as
@@ -102,7 +136,7 @@ Storing the config literal verbatim would break this: `auto` is the default, so
 query this whole long-factors design exists to enable, would return no rows. A config edited after
 its outputs were produced does not override what the run used.
 
-## What identifies an experiment
+### What identifies an experiment
 
 `experiment_id` is a hash of **(microscope, strain_condition, date, analysis params)**. All four
 matter:
@@ -125,7 +159,7 @@ two roots with identical params: `v_growth_by_factor` went 24 rows → 288 (12×
 value appeared under both microscopes**. **A database built by an older FriendChip version without
 the microscope in the id must be rebuilt**: every `experiment_id` changes.
 
-## What it builds
+### What it builds
 
 - **`experiments`** — one row per experiment, with provenance: a stable `experiment_id`, `date`,
   `strain_condition`, `microscope` (the instrument — a blocking factor a share's layout may
@@ -133,7 +167,7 @@ the microscope in the id must be rebuilt**: every `experiment_id` changes.
   (the NAMED group one level above the pair — `Prototroph + Auxotroph`, `Auxotroph + Auxotroph`;
   see [[Experiment Factors]] → *Named experiment groups*; also on both growth views; blank when
   the member could not say), logical + **physical** (`realpath`) analysis path, a `params_sha256` over the
-  analysis-relevant config, an `analysis_params_sha256` beside it (the narrower digest `study_explore.py` compares across replicates: the same sections, minus the split timeline, the declared exclusions, the factor binding, `pixel_size_um`, `lineage_selection.analysis_end_frame` and `expt_config`, which describe one acquisition; **not** part of `experiment_id` or any study hash; a warehouse from an older FriendChip version has no such column and the notebook says to rebuild), `friendchip_version` + `friendchip_commit` / `friendchip_commit_dirty` (the code that ran `growth_analysis`, from that stage report's `process` block, which a `friendchip verify` keeps; NULL commit on an experiment whose report predates it or names no single producer (a verify after `--positions` runs from different checkouts or commits), version then from the config stamp; never part of `params_sha256`, `experiment_id` or a study hash), `pixel_size_um`, `min_cells_per_frame` (the experiment's
+  analysis-relevant config, an `analysis_params_sha256` beside it (the narrower digest `study_explore.py` compares across replicates: the same sections, minus the split timeline, the declared exclusions, the factor binding, `pixel_size_um`, `lineage_selection.analysis_end_frame` and `expt_config`, which describe one acquisition; **not** part of `experiment_id` or any study hash; a warehouse from an older FriendChip version has no such column and the notebook says to rebuild), `friendchip_version` + `friendchip_commit` / `friendchip_commit_dirty` (the code that ran `growth_analysis`, from the `process` blocks of that stage's reports on record (the whole-stage report and every `--positions` report written after it, or those alone), which a `friendchip verify` keeps; NULL commit on an experiment whose report predates it or whose reports on record name more than one commit, version then from the config stamp; never part of `params_sha256`, `experiment_id` or a study hash), `pixel_size_um`, `min_cells_per_frame` (the experiment's
   `growth_analysis.min_cells_per_frame`, which `growth_data.below_min_cells` was judged against),
   `excluded_positions` (the experiment's declared exclusions as JSON, `{"Pos02": "<reason>"}`,
   which `growth_data.declared_excluded` was stamped from), `stale_split_outputs` (a JSON list of
@@ -182,7 +216,11 @@ the microscope in the id must be rebuilt**: every `experiment_id` changes.
   separate from `interaction_model_fits` on purpose: that table is one row per (channel, level)
   from *independent* per-level fits, whereas every emission row shares one joint fit's `ℓ_s`, `A`
   and `K_m`, so merging them would put two different fits' parameters in one row under the same
-  names. `single_cell_size_time` is cell length, area and width per
+  names. `lineage_selection` carries each (channel, level)'s division verdict as text,
+  `division_metrics_status` (`ok` / `refused` / `unassessed` / `unvalidated`) and
+  `division_status_reason`: a `refused` level's selection statistics are blank, so filter on the
+  status before comparing levels; both are NULL for a summary written before the verdict existed
+  (re-run `lineage_selection` to get it). `single_cell_size_time` is cell length, area and width per
   (channel, position, frame) and split, with `hours_since_split_start` / `hours_since_switch` to pool acquisitions on and
   the gate's flags; it is its own table because the wide `single_cell_summary` is one row per view and
   level. `growth_time` is `growth_time_analysis`'s mean growth rate per (position, frame), every
@@ -276,7 +314,10 @@ the microscope in the id must be rebuilt**: every `experiment_id` changes.
   and carrying `dq_trustworthy`, including the two
   `growth_rate_biomass_weighted_*` columns and the cell-number columns
   `growth_rate_cell_number_all_windows`, `growth_rate_biomass_weighted_whole_channel` and
-  `mean_cell_area_log_slope`, all NULL for an experiment analysed by an older FriendChip version without them). Views are created
+  `mean_cell_area_log_slope`, and the shared-disturbance columns `shared_disturbance_window_share`,
+  `growth_rate_without_shared_disturbance` and `growth_rate_all_windows_without_shared_disturbance`
+  ([[Analysis Growth Analysis]] → *Windows that hold a shared disturbance*), all NULL for an
+  experiment analysed by an older FriendChip version without them). Views are created
   **defensively** — one is skipped if the experiments in scope didn't produce its source columns.
 
   The build reports `Views: N of M`, lists each skip with its reason, and reports a **failure**
@@ -355,7 +396,10 @@ the microscope in the id must be rebuilt**: every `experiment_id` changes.
 >   (`positive_only` and `all_windows`); pooling them reported IC50 4 and 12 as one `ic50_mean = 8`,
 >   a number neither produced. A pre-tag file groups under the explicit label `unknown`. The
 >   biomass-weighted second fit is two more tags, `positive_only_biomass_weighted` and
->   `all_windows_biomass_weighted`, so it too stays apart.
+>   `all_windows_biomass_weighted`, so it too stays apart. It also groups by `axis_factor` and
+>   `level`: an experiment grouped by another factor than the dose (a medium beside the drug) is
+>   fitted once per level of it, and those fits are never averaged across levels (both NULL on a
+>   fit across the whole experiment; `level` is text).
 > - **…and honours the fit's `status`.** A refused fit keeps finite numbers as *diagnostics*
 >   (see [[Analysis Growth Model]] → *Why a refused channel sits in its own panel*) and an
 >   `unconstrained` one has an IC50 interval spanning zero. Neither is a potency, so neither enters
@@ -422,7 +466,7 @@ the microscope in the id must be rebuilt**: every `experiment_id` changes.
 > medium as a dose is the documented categorical-axis bug class, and the compatibility view's whole
 > purpose is that its columns mean what the CSV's did.
 
-### Where each table is read from
+#### Where each table is read from
 
 Every table below except `factors` is read under each scope directory the experiment has,
 `Growth_rates_analysis/<scope>/`, and only there. Besides its file's own columns, every row of
@@ -450,7 +494,7 @@ the tag column is the only way to tell their rows apart.
 | `growth_time` | `time_analysis/**/all_positions_*.csv` | `cell_group`, `channel`, `metric` (see above) |
 | `growth_model_fits` | `growth_model/**/*greulich_model_results*.csv` | `model_metric` |
 
-## Provenance & dedup
+### Provenance & dedup
 
 The same experiment reached by two logical paths (an SMB mount, a symlink) is **deduplicated on the
 physical path**, so re-ingesting it does not double-count a replicate (which would inflate `n_dates`
@@ -458,7 +502,7 @@ and bias every cross-date statistic). Two roots with the same data but different
 get **different `experiment_id`s** (`params_sha256`), so a query never pools incompatible
 parameterisations.
 
-## One database for the whole corpus
+### One database for the whole corpus
 
 The **root** of your studies directory (`<studies-root>`, e.g. `<share>/Studies`) can itself be a
 study whose registry is the union of every per-pair study's include globs — every experiment,
@@ -484,7 +528,7 @@ SELECT factor, level, count(DISTINCT experiment_id) AS experiments
 FROM factors GROUP BY 1, 2 ORDER BY 1, 2;
 ```
 
-## The notebook that reads it
+### The notebook that reads it
 
 Every build installs **`study_explore.py`** beside the database. It is the warehouse's reader:
 `unified_explore.py` reads `unified_growth_data.csv`, which is growth rates only, so without it
@@ -562,7 +606,7 @@ A table this study never produced renders as "not run here". A query that FAILS 
 separately at the top — the two look identical otherwise, and conflating them is how a defect
 reads as an absence.
 
-## Query the result
+### Query the result
 
 ```bash
 pixi run -e bioio python - <<'PY'
@@ -573,7 +617,7 @@ print(con.execute("SELECT * FROM v_ic50_across_dates").fetchdf())
 PY
 ```
 
-### Leaving out a chamber too sparse to be a replicate
+#### Leaving out a chamber too sparse to be a replicate
 
 **`partner_below_min_cells`** (BOOLEAN, beside `below_min_cells`): TRUE only where the coupled gate took the row out: the row's own count is fine but its prototroph / auxotroph partner at the same position and split is below the experiment's threshold, in a split the experiment declared a dose split (`experiments.dose_splits`, JSON). NULL where the pair was judged but the partner's count is unknown (or the table has no count). FALSE for a chamber the member DECLARED excluded (the declaration wins, as in the runners; `declared_excluded` is its flag), and FALSE otherwise, which includes *not judged* (no dose split declared, a split outside the declaration, no pair) as well as *judged and fine*; no statistic depends on the difference (the views read `IS NOT TRUE`), and `experiments.dose_splits` tells the two apart. The roles come from the member's identity rows. A level statistic filters `below_min_cells IS NOT TRUE AND partner_below_min_cells IS NOT TRUE`, as the runners do; the notebooks do, and name the partner rows apart ([[Analysis Growth Analysis]] → *A pair leaves together*). A warehouse from an older FriendChip version, without the column, is told so by `study_explore`; rebuild it. Changing `analysis.factors.dose_splits` after the build is not seen by the warehouse fingerprint (the parameter digest takes `analysis.factors.group_by` and `.dose` from that section, not `dose_splits`), so `study status` still reads the database current: rebuild. An edit to the sample sheet is seen, since the sheet is in the fingerprinted file list (*Freshness, and what it watches*).
 
@@ -596,7 +640,7 @@ For example, on one acquisition a dose-0 channel mean was 0.135 h⁻¹ unfiltere
 one position held 2 cells per frame. A database from an older FriendChip version lacks the column;
 `study_explore.py` then gates on `cells_per_frame_median < 20` and says so.
 
-### Leaving out a position the experiment declared excluded
+#### Leaving out a position the experiment declared excluded
 
 Beside it, every row carries **`declared_excluded`** and **`declared_exclusion_reason`**:
 the user's own call (`growth_analysis.excluded_positions`), read from each
@@ -612,7 +656,7 @@ kept; a level statistic filters both:
 A declaration the build cannot read (a blank reason, an unselected position) refuses the build,
 naming the experiment.
 
-### Grouping by whatever the experiment actually varied
+#### Grouping by whatever the experiment actually varied
 
 `v_growth_by_dose` keys on `cm`. An experiment whose variable is a medium or a strain pairing has
 `cm = 0` throughout and its real axis under a name that differs between experiments, so use
@@ -635,9 +679,3 @@ WHERE factor = 'Medium' GROUP BY level;
 SELECT level_numeric, avg(growth_rate_all_windows) FROM v_growth_by_factor
 WHERE is_dose AND level_numeric IS NOT NULL GROUP BY level_numeric ORDER BY 1;
 ```
-
-## When to use it
-
-- After running `growth_analysis` (and the downstream analyses / `reanalyse`) on **several dated
-  replicates** of the same study, when you want relational cross-date inference over *every* analysis
-  output at once — not just the flat growth CSV that [[Command aggregate]] produces.

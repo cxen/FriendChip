@@ -13,7 +13,58 @@ pixi run -e bioio friendchip explore --source-dir /path/to/experiment
 Runs in **`bioio`** to install. The notebook itself is launched with a **global** `marimo` —
 FriendChip deliberately does not ship one (see *Installing marimo* below).
 
-## Installing marimo
+## When to use it
+
+- To interactively slice the growth/dose-response/single-cell results instead of flipping through
+  static PNGs.
+- After updating FriendChip, to refresh the notebook template in an existing experiment.
+- To look across experiments rather than at one, open the two study explorers instead:
+  `unified_explore.py`, installed by [[Command aggregate]], and `study_explore.py`, installed by
+  [[Command growth-database]] (see *The three explorers* below).
+
+You often have `explore.py` already: every full `growth_analysis` run installs it.
+
+## Do this
+
+1. Install marimo once, as a user-level tool: `bash install.sh --with-notebooks` does it for you,
+   or run the `uv tool install` command under *Installing marimo* below. Without FriendChip's
+   libraries in it, launch with `--sandbox` (step 3), which builds the notebook a throwaway
+   environment from the template's own header.
+2. Install, or refresh, the notebook in the experiment directory:
+
+   ```bash
+   pixi run -e bioio friendchip explore --config <exp>/friendchip_config.json
+   ```
+
+   It copies `explore.py` there, over any copy already there, and prints the launch command.
+3. Run the command it printed, in the editor or in app view:
+
+   ```bash
+   marimo edit --sandbox '<exp>/explore.py'    # editor: cells, code, the app-view toggle
+   marimo run  --sandbox '<exp>/explore.py'    # app view: controls and panels only
+   ```
+
+   Over SSH the printed command adds an `http://<server>:<port>` link to open from your laptop's
+   browser, with no port-forward; the access token in the URL marimo prints still gates it.
+4. In the sidebar, pick the **Split** first: splits are sequential media switches and are never
+   pooled. Then the analysis scope, the positions and cell types, and the growth metric. Each tab
+   draws its panel for that selection, and names what it left out and why.
+5. Keep any edits of your own in a copy under another name: the next full `growth_analysis` run
+   replaces `explore.py` without a backup.
+
+A notebook that looks unchanged after an update may be showing a cached render: run all cells, or
+use `marimo run` (see *Starting in app view* below).
+
+## Next step
+
+What each tab draws is read on its analysis's page: [[Analysis Growth Analysis]] for the growth
+table and its distributions, [[Analysis Growth Model]] for the dose-response fit,
+[[Analysis Data Quality]] for the Data Quality tab. To compare experiments, build a study and open
+its explorer: [[Command aggregate]], then [[Command growth-database]].
+
+## Reference
+
+### Installing marimo
 
 marimo is **not** a FriendChip dependency; there is no `marimo` Pixi environment. Install it once
 as a user-level tool, with marimo's optional-feature stack **and** the libraries the FriendChip
@@ -49,22 +100,6 @@ FriendChip's own `numpy scipy pillow plotly tifffile wigglystuff` (`plotly` draw
 explorer's 3D view). Note `polars` and `altair` arrive via
 `[recommended]`, so they are not repeated.
 
-> **The Spatial tab's growth colouring reads the per-cell lineage table**
-> (`track_output_strack_updated.csv`), joined to each mask through that frame's label — a mask label
-> is NOT a track id. It is scoped to the sidebar's split and growth metric, the frame slider spans
-> that split's frames, and the label shows the absolute frame number. A position/channel/split with
-> no lineage table is refused with the path it looked for. On a channel tracked over the whole movie
-> the split's table is the one `growth_analysis` cut out of the movie's
-> (`lineage/splits/<split>/`), never the movie's own, which holds every split; a split not cut yet,
-> or whose cut is stale, is refused with the reason the stages give (`not cut yet: run
-> growth_analysis`, or one ending `re-run growth_analysis`). The Individual Tracks tab reads the
-> same table and says the same.
-> **All windows, signed** colours by each window's rate (`growth_rate_sliding_window`). **Positive
-> only** has no per-cell column, so it colours by the closest one, `growth_rate_perHour`: each
-> track's median over ALL its windows, filed by sign (a negative-median track is grey). That is not
-> the sidebar's mean over positive windows, and the page says so under the frame. The biomass-weighted
-> and cell-number rates belong to a whole position × channel × split and are refused.
-
 > **`pillow` is not optional.** `explore.py` imports `PIL` to composite the Spatial / Timepoint
 > mask overlay; without it that tab fails with `No module named 'PIL'`. `pandas` is not listed:
 > the template does not import it (the ridgeline is drawn with Altair).
@@ -96,12 +131,13 @@ uv rewrites the tool environment and its receipt to match.
 > it on FriendChip experiments — or use `--sandbox`.
 
 > **Adding to an existing marimo.** `uv tool install` **replaces** a tool's requirement set with
-> exactly what you pass — it does not merge — and `uv tool upgrade` has no `--with`. So there is no
+> exactly what you pass — it does not merge — and `uv tool upgrade` has no `--with` (it keeps the
+> set the tool was installed with, which is how the installer's marimo is updated). So there is no
 > "add one package" command: re-run `uv tool install` with your *full* desired set. Your current
 > set is listed in `~/.local/share/uv/tools/marimo/uv-receipt.toml`. Or just use `--sandbox` below
 > and change nothing.
 
-### Alternative: `--sandbox`, no extra install
+#### Alternative: `--sandbox`, no extra install
 
 Each template also carries **PEP 723 inline metadata** listing its own imports, so uv can build the
 notebook a throwaway environment instead:
@@ -116,16 +152,10 @@ once uv's cache is warm, but the first run downloads every library the header li
 scipy, polars, altair and the rest). `friendchip
 explore` prints the `--sandbox` form because it is the option that always works.
 
-**Keep at least one machine without the extras.** `--sandbox` is the only path that proves the PEP
-723 headers are complete — on a machine where the libraries are already in the tool environment, a
-missing header entry is invisible, because the import resolves anyway. A deliberately minimal
-marimo install (marimo's own extras only, none of FriendChip's) is therefore the test bed that
-catches a header that has drifted from the imports.
-
 (`duckdb` appears above for marimo's SQL cells; it is *also* a `bioio` dependency because
 [[Command growth-database]] needs it. The two are unrelated.)
 
-## Flags
+### Flags
 
 | Flag | Type | What it does |
 |---|---|---|
@@ -138,7 +168,7 @@ two. When no directory resolves (no config there, or a config with no `source_di
 exits 1 with *source_directory not found*; when the directory does not exist it exits 1 with
 *Could not copy notebook template*.
 
-## What it does
+### What it does
 
 1. Copies the notebook template (`explore.py`) into the experiment directory, overwriting an
    `explore.py` already there.
@@ -157,13 +187,7 @@ on the next run**: keep your edits in a copy under another name.
 > a `ssh -L` port-forward**. marimo's access token (in the URL it prints) still gates access. On a local
 > machine the command omits `--host` and binds localhost.
 
-## When to use it
-
-- To interactively slice the growth/dose-response/single-cell results instead of flipping through
-  static PNGs.
-- After updating FriendChip, to refresh the notebook template in an existing experiment.
-
-## The three explorers
+### The three explorers
 
 FriendChip installs three marimo notebooks. They read three different artifacts and share one
 layout, so a reader who knows one knows all three.
@@ -200,7 +224,8 @@ its sidebar status says so in a warning and asks for the aggregate to be rebuilt
 `friendchip aggregate`.
 
 In `explore.py` the control also offers `(unsplit)` after the splits. The flat copy an unsplit run
-left at an analysis directory's root (from before the splits were declared) is shown only there:
+left at an analysis directory's root (from before the splits were declared) is shown only there (the
+two tabs that read the per-cell lineage table refuse it instead, below):
 under a split, a table that exists only as that copy is not drawn, and its panel says that no
 per-split table exists for the split and to re-run the stage with the splits declared, or to pick
 `(unsplit)`. The same holds for a growth table whose rows carry no split, which the sidebar names.
@@ -210,7 +235,7 @@ split only. The Radius tab's correlation sweep follows the same rule: each folde
 splits) is the unsplit run's. So does *Growth over time*, whose stitched view, being every split
 in order, never draws the unsplit run's flat files (below).
 
-### `unified_explore.py`: what the CSV was built from, and on which microscope
+#### `unified_explore.py`: what the CSV was built from, and on which microscope
 
 **Provenance.** `friendchip aggregate --study` records, beside `unified_growth_data.csv`, a
 `_study_manifest.json` holding each member's content hash and parameter hash ([[Command study]]).
@@ -250,7 +275,9 @@ with the others' prototrophs, not with their auxotrophs. The sidebar's *Cell typ
 cell types, each drawn in its members' identity colour as `growth-significance-multi` and
 `growth-model` draw it: the colour the members drew it in most often, except that the neutral
 colours a sheet numbers its other Culture words with are renumbered over the study when the members
-disagree (a cell type no member colours takes its channel's colour), and says which cell types the
+disagree (a cell type no member colours takes its channel's colour under the members' preset,
+except a `<channel> (role not declared)` type, which keeps its fluorophore's colour, never a
+role's, as `growth-model` draws it), and says which cell types the
 members image on different channels. An unbound fluorescence channel is `<channel> (role not
 declared)` and a label-free one (Phase, DIC) keeps its name, so neither pools with a declared type.
 An aggregate written before the identity columns is grouped by channel and coloured by the
@@ -260,7 +287,7 @@ channels keep their fluorophore colours, the sidebar warns that a channel's mean
 rebuilding the aggregate fixes it. A legend names every channel as the *Cell types* control does,
 an unbound fluorescence channel included.
 
-### Starting in app view
+#### Starting in app view
 
 Whether a notebook opens as an editor or as an app is decided by the **command**, not by the
 `.py` file — marimo has no per-notebook setting for it, and the editor's own *app view* toggle is
@@ -280,7 +307,7 @@ marimo run  --sandbox explore.py    # app view — controls and panels only, no 
 > Run all cells (or use `marimo run`, which always executes) before concluding a change did not
 > land.
 
-## The notebook tabs
+### The notebook tabs
 
 The per-experiment notebook (`explore.py`) has fifteen tabs, each reading the corresponding
 analysis outputs if present, with per-tab view selectors:
@@ -288,19 +315,50 @@ analysis outputs if present, with per-tab view selectors:
 | Tab | What it shows |
 |---|---|
 | **Overview** | Tiles (positions, channels, levels, and *Growth-table rows*, which counts the scope's growth-table rows: one per position × channel × split, not cells), the grouping axis and any factor warnings, the position → level map from `factors.csv`, and an accordion holding the whole `friendchip_config.json` and `factors.json` as read. |
-| **Growth Rate Distributions** | *View* picks one. *Ridgeline per level*: a ridgeline per level for one channel, and below it a table of the growth table's rows (one per position × channel × split, not tracks), narrowed to one level by the *Row table* dropdown; the *Growth rate display range* slider (default −0.5 to 3.0 h⁻¹, from −1 to 5) does more than zoom: rows outside it are left out of both the ridgeline and the table. *Box per level* and *One position's sliding windows*: `growth_analysis`'s box plot and per-position histogram, see *`explore.py`: growth_analysis's per-split checks* below. |
+| **Growth Rate Distributions** | *View* picks one. *Ridgeline per level*: a ridgeline per level for one cell type (on a plate mixing orientations, one channel's cell type, the group the Dose-response tab draws), and below it a table of the growth table's rows (one per position × channel × split, not tracks), narrowed to one level by the *Row table* dropdown; the *Growth rate display range* slider (default −0.5 to 3.0 h⁻¹, from −1 to 5) does more than zoom: rows outside it are left out of both the ridgeline and the table. *Box per level* and *One position's sliding windows*: `growth_analysis`'s box plot and per-position histogram, see *`explore.py`: growth_analysis's per-split checks* below. |
 | **Growth over time** | See *`explore.py`: growth rate over time* below. |
 | **Rate agreement** | See *`explore.py`: growth_analysis's per-split checks* below. |
-| **Dose–response** | The level means per channel. *Aggregation* picks *mean ± SEM (across chambers)*, the default, whose SEM is over the growth table's rows (one per position × channel × split, so across chambers, not cells), or *mean ± SD (by position)*, over the position means. The normalise and Greulich toggles need a numeric axis. Normalising (here and on the ridgeline) divides by the channel's level-0 mean only when that mean is finite and positive, as the stages do (dividing by a negative mean would reverse the order of the doses); the Greulich fit applies the same rule and otherwise skips the channel. A channel with a zero, negative or missing level-0 mean is named in a note with that mean: this tab leaves it out of the normalised view and the ridgeline draws it unnormalised. |
-| **Spatial / Timepoint** | The mask overlay coloured by growth (see the note under *Installing marimo*). |
+| **Dose–response** | The level means per channel. *Aggregation* picks *mean ± SEM (across chambers)*, the default, whose SEM is over the growth table's rows (one per position × channel × split, so across chambers, not cells), or *mean ± SD (by position)*, over the position means. The x is the dose, the factor bound to `analysis.factors.dose`: where that is the grouping axis, or no dose is bound, the tab draws the grouping level as before; where the dose is another factor (an antibiotic beside a medium or an inducer), it draws growth against the dose and fits it, one curve per channel and grouping level (per channel and cell type on a plate mixing orientations) when the grouping factor has more than one level, as `growth_model` fits the experiment (colour is the cell type, the point shape the level). A dose that is not a numeric factor that varies, or a position the sample sheet gives no dose or no level while others have one, is named above the chart and nothing is fitted. A position declared excluded (`growth_analysis.excluded_positions`) is not counted among the grouping levels, as `growth_model` does not count it: a blank level on it is no refusal, and a level only it carries adds no curve. The normalise and Greulich toggles need a numeric dose. Normalising (here and on the ridgeline) divides by the dose-0 mean: the channel's (the channel's cell type's on a plate mixing orientations), or, where the dose is another factor than the grouping axis, the channel's within each grouping level, as `growth_model` normalises its per-level fits (the ridgeline still draws one ridge per grouping level). It divides only when that mean is finite and positive, as the stages do (dividing by a negative mean would reverse the order of the doses); the Greulich fit applies the same rule and otherwise skips the channel. A channel with a zero, negative or missing dose-0 mean is named in a note with that mean: this tab leaves it out of the normalised view and the ridgeline draws it unnormalised. |
+| **Spatial / Timepoint** | The mask overlay coloured by growth (see the note below this table). |
 | **Individual Tracks** | One track's area over time, for one position and channel in the sidebar's split, read from `Tracking/PosNN/<channel>/[<split>/]lineage/track_output_strack_updated.csv` (else `track_output_strack.csv`; on a whole-movie tree from the split's cut, `lineage/splits/<split>/`). *Overlay all tracks* draws the 40 lowest track ids faintly behind it, not every track. The tab shows no growth-rate table for the track: the growth table has one row per position × channel × split and no track id, and the track's per-window rates are in the lineage CSV the curve is read from. |
 | **Statistics** | See below. Only the positive-only and all-windows metrics have tables; for any other sidebar metric the tab says so instead of drawing. |
 | **Depth** | See *`explore.py`: growth vs distance from the opening* below. |
 | **Radius Correlation** | See *Reading the interaction length in the Radius Correlation tab* below. |
 | **Partner Effect** | See *`explore.py`: the density- and depth-adjusted partner effect* below. |
 | **Single-Cell Physiology** | Five views, each offered only when its tables exist: *Filamentation / Shape*, *Division & Generation*, *Elongation–division decoupling*, *Growth heritability*, *Distribution (CV / dormancy)*. A view whose table the sidebar's split leaves out (an unsplit run's flat copy under a split, or a per-split table under `(unsplit)`) is not offered, and a note above the others names it and says why. *Division & Generation* draws the split-based and interdivision rates on one axis, as the single-cell stage's figure does: the interdivision line on a numeric axis only, a blank or non-finite value no point. Wherever the interdivision line is drawn, the note under the chart is the figure's note: the two differ by about ln2 by construction, so compare trends, not values. On a categorical axis the split rate is drawn alone, and the note says so. |
-| **Interaction Model**, **Lineage Selection** | Those analyses' tables and verdicts. |
+| **Interaction Model**, **Lineage Selection** | Those analyses' tables and verdicts. Above its chart, the Lineage Selection tab names each channel and level whose division links `lineage_selection` refused (`division_metrics_status` = `refused`: its numbers are blank, so it has no point) and each whose links could not be checked (`unvalidated`: drawn), with the stage's own `division_status_reason`; a group the chamber geometry already made not applicable is left to the summary table. |
 | **Data Quality** | See below. |
+
+> **The Spatial tab's growth colouring reads the per-cell lineage table**
+> (`track_output_strack_updated.csv`), joined to each mask through that frame's label — a mask label
+> is NOT a track id. It is scoped to the sidebar's split and growth metric, the frame slider spans
+> that split's frames, and the label shows the absolute frame number. A position/channel/split with
+> no lineage table is refused with the path it looked for. On a channel tracked over the whole movie
+> the split's table is the one `growth_analysis` cut out of the movie's
+> (`lineage/splits/<split>/`), never the movie's own, which holds every split; a split not cut yet,
+> or whose cut is stale or was made before the split was moved in the config, is refused with the
+> reason the stages give (`not cut yet: run growth_analysis`, or one ending `re-run
+> growth_analysis`), and a split the config declares outside the frames the movie was tracked over
+> with one ending `re-run tracking and lineage`, since `growth_analysis` refuses to cut it. A
+> stale cut of a split `growth_analysis.selected_splits` leaves out is refused with the stages' reason
+> ending `growth_analysis.selected_splits leaves it out, so no stage cuts it again` and then naming
+> the two ways out: `friendchip cleanup --config <config>` lists it and with `--apply` removes it, so
+> the split is skipped, or select it in `growth_analysis.selected_splits` and re-run
+> `growth_analysis`. The Individual Tracks tab reads the same table and says the same.
+> While the config declares splits, `(unsplit)` is refused in both with the declared splits named to
+> pick from: the channel's own table (the whole movie's, or one an unsplit run left beside the split
+> folders) runs through every medium switch, so a slope fitted to one track of it, or a track's
+> median rate, would span them. On an experiment that declares no split, `(unsplit)` is its normal
+> table and is drawn.
+> After a re-track, the `track_output_strack_updated.csv` `growth_analysis` wrote before it holds the
+> earlier tracking's rates under ids that now name other cells. The notebook passes it over as the
+> stages do: the growth colouring is refused, the Individual Tracks tab draws the track from
+> `track_output_strack.csv`, and both say to re-run `growth_analysis`.
+> **All windows, signed** colours by each window's rate (`growth_rate_sliding_window`). **Positive
+> only** has no per-cell column, so it colours by the closest one, `growth_rate_perHour`: each
+> track's median over ALL its windows, filed by sign (a negative-median track is grey). That is not
+> the sidebar's mean over positive windows, and the page says so under the frame. The biomass-weighted
+> and cell-number rates belong to a whole position × channel × split and are refused.
 
 The sidebar's controls are chosen once (above), but not every tab reads every one. Where a tab
 ignores one, it has its own picker or reads a whole-chamber analysis:
@@ -364,7 +422,7 @@ cross-experiment aggregator notebook is installed by [[Command aggregate]]'s wor
 has the same sidebar-plus-tabs layout as [[Command growth-database]]'s study
 explorer.
 
-### Reading the interaction length in the Radius Correlation tab
+#### Reading the interaction length in the Radius Correlation tab
 
 The **Radius Correlation** tab plots the correlation between a cell's growth rate and its partner
 density against neighbourhood radius. The **Profile** selector picks which profile:
@@ -399,8 +457,7 @@ with a varying *receiver* ceiling explains the data equally well, is drawn **das
 hidden. The verdict is the runner's own and is only put into words here — the notebook
 never re-derives the gate.
 
-
-### A chamber too sparse to be a replicate is left out, and named
+#### A chamber too sparse to be a replicate is left out, and named
 
 Every runner leaves a position × channel with fewer than `growth_analysis.min_cells_per_frame`
 tracked cells per frame (median; default 20) out of its level statistics (`drop_sparse_channels()`).
@@ -465,7 +522,7 @@ roles but no `dose_split` column; in `study_explore.py` when the database carrie
 that predates `below_min_cells` too (whose rows carry no roles), whatever the panel left out. Until
 it is rebuilt each chamber is judged on its own count alone.
 
-### `study_explore.py`: cell size over time
+#### `study_explore.py`: cell size over time
 
 The **Cell size** tab reads the warehouse's
 `single_cell_size_time` table, `single_cell_analysis`'s per-position size time course
@@ -496,7 +553,7 @@ by default); the split comes from the sidebar and is never pooled.
 - A database built before the table existed says so and asks for `single_cell_analysis` on the
   members and a rebuild.
 
-### `study_explore.py`: growth rate over time
+#### `study_explore.py`: growth rate over time
 
 The **Growth over time** tab reads the warehouse's `growth_time` table, `growth_time_analysis`'s
 per-position mean growth rate per frame ([[Analysis Growth Over Time]]), whole chamber. The metric is
@@ -543,7 +600,7 @@ other metric the panel names the three instead of drawing nothing.
 - A database built before the table existed says so and asks for a rebuild only: the members'
   existing `growth_time_analysis` output is read as it is.
 
-### `explore.py`: growth rate over time
+#### `explore.py`: growth rate over time
 
 The single-experiment notebook has the same **Growth over time** tab, read straight from the
 experiment's `<scope>/time_analysis/` (the sidebar's scope and metric; `growth_time_analysis`
@@ -569,7 +626,9 @@ biomass rate (`biomass_rate`) dashed beside it, and one position's curve has no 
 undefined). Hours come from `Tiff/_frame_times.json` since the imaging session began,
 all or nothing per position, else
 frame × `growth_analysis.time_between_images_min`, and the panel names the positions on the
-constant clock. A position × channel × split the sidebar's gate leaves out of the Growth tabs
+constant clock. When that setting is not a number of minutes above zero, a position it alone could
+time has no hours: the panel names it and the setting, draws the others, and the **Frame** axis
+still shows every position. A position × channel × split the sidebar's gate leaves out of the Growth tabs
 (sparse, coupled to a sparse partner, or declared excluded) leaves the per-level view, named under
 the chart; the all-positions and one-position views keep it, as the stage's own curves did. The
 sidebar's positions and cell types narrow the pooled views; its split applies only when stitching is
@@ -584,7 +643,36 @@ is the panel's one message). When
 `growth_time_analysis.selected_splits` names the root, the stage read them as one of its splits,
 and so does the tab.
 
-### `explore.py`: growth_analysis's per-split checks
+**data_quality's marks.** Over these curves the tab marks what `data_quality` recorded about the
+whole movie: the `medium_switch` and `steady_state` blocks of
+`whole_chamber/data_quality/data_quality_verdict.json`
+([[Analysis Data Quality]] says how each is judged). They are advisory, shown as recorded. The page
+judges no frame and applies no threshold, and a mark never moves a split, a window or an axis.
+
+| Mark | What was recorded |
+|---|---|
+| Wide grey dashed line, *declared switch* | a frame of `declared_switches`: the switches that were declared when `data_quality` ran |
+| Orange line, *candidate* | an entry of `candidates`, its `kind` by the dash: `disturbance_and_growth_change` solid, `disturbance_only` dash-dot, `growth_change_only` dotted |
+| Thin bar above the plot, in the cell type's colour | an interval of `kind` `steady` in that cell type's `growth` panel; the other kinds are not drawn |
+
+- The line under the chart gives the verdict's one answer for all the switches together
+  (`agrees_with_declared`), in the words `friendchip status` prints, and the chart draws candidates
+  and declared switches side by side. Which declared switch a candidate is at is in the verdict file
+  (`declared_switch` of each entry), not on the chart.
+- A steady interval was judged on the **depth profile of growth over the whole chamber**, not on the
+  curve under it, and on the whole chamber even when the sidebar's scope is an interface. A flat curve
+  without a bar, or a bar over a moving curve, is therefore possible.
+- The steady intervals are recorded per level, so only the curves drawn per level carry the bars; in
+  an experiment that was not grouped they are recorded per position, and only **One position** does.
+- Frames are recorded; hours come from the same clock as the curves. Only marks inside the stretch
+  the curves span are drawn, an interval cut at its edge. The line under the chart names the switches
+  left out and counts the intervals, and does the same for marks with no acquisition time.
+- With no verdict, a verdict without these blocks (an older `data_quality` wrote it, or its run could
+  not measure them), a block that was not evaluated, or nothing recorded, the chart is unchanged and
+  the line says which. A run narrowed with
+  `--positions` writes its own folder, which the tab does not read.
+
+#### `explore.py`: growth_analysis's per-split checks
 
 `growth_analysis` draws its figures into `<scope>/plots/`; the notebook shows the same checks from
 the growth table (`<scope>/growth_data.csv`), with the stage's own statistic, for any selection.
@@ -594,8 +682,10 @@ the growth table (`<scope>/growth_data.csv`), with the stage's own statistic, fo
   (one per position, the sidebar's metric), whiskers at the furthest chamber within 1.5 × the
   interquartile range, a point past a whisker an outlier. It is the box `growth_analysis`'s
   `growth_rates_bw_<metric>` figure draws (seaborn's), over the chambers the sidebar's gate keeps,
-  as the stage's. A level known for some positions and not others is refused with the positions
-  named, as the stage refuses it, never drawn over the covered ones.
+  as the stage's. On a plate mixing orientations a channel carries two cell types: each gets its own
+  box, as in the stage's figure and the *Dose-response* tab. A level known for some positions and not
+  others is refused with the positions named, as the stage refuses it, never drawn over the covered
+  ones.
 - **One position's sliding windows** (the same tab's *View*, with its own *Position* picker): a
   panel per channel of every cell-frame's sliding-window rate, the cell-frames a growth movie
   colours, drawn on the stage's own bins from its table
@@ -619,7 +709,7 @@ Both agreement checks draw every chamber of the sidebar's split and positions, a
 none is left out by the gate, and a chamber below `growth_analysis.min_cells_per_frame` is drawn
 hollow (its mean is not a replicate, so its gap is shown but is not a finding).
 
-### `explore.py`: growth vs distance from the opening
+#### `explore.py`: growth vs distance from the opening
 
 The **Depth** tab reads `growth_depth_analysis`'s two tables for the sidebar's scope and split
 (`<scope>/depth_analysis/[<split>/]`, [[Analysis Chamber Depth]]). Depth is the distance from the
@@ -644,7 +734,7 @@ dashed, and it is named under the charts. The table keeps every chamber, as the 
 Neither view is adjusted for local density or for where the partner sits; the `depth_um` term of
 `partner_effect` is the adjusted reading.
 
-### `explore.py`: the density- and depth-adjusted partner effect
+#### `explore.py`: the density- and depth-adjusted partner effect
 
 The **Partner Effect** tab reads `growth_radius_analysis`'s
 `whole_chamber/radius_analysis/partner_effect_<R>um_whole_chamber.csv` (one table per configured
@@ -687,7 +777,7 @@ The table below the chart is the selected split's rows at that distance, every c
 `partner_significant` = 1 means only that the 95% CI excludes zero; the level is assigned by
 position, so one experiment's comparison between levels is descriptive.
 
-### `unified_explore.py`: growth rate over time
+#### `unified_explore.py`: growth rate over time
 
 The growth-rate CSV reader has the same **Growth over time** tab, read from
 `unified_growth_time.parquet`, which `friendchip aggregate` writes beside
@@ -702,7 +792,7 @@ check, comes from the rows data quality keeps, before the sparse, coupled and de
 the study explorer: a first split those gates emptied does not make an acquisition a late starter. An aggregate built before the file existed says so and asks
 for `friendchip aggregate` again; nothing needs re-running.
 
-### Replicates analysed with different parameters are named
+#### Replicates analysed with different parameters are named
 
 `study_explore.py` also says when the replicates a panel pools were **not analysed alike**. `experiments.analysis_params_sha256` is a digest of the analysis choices (the same
 sections as `params_sha256`) that leaves out what describes one acquisition: the split timeline, the
@@ -719,7 +809,7 @@ differs: diff the members' `friendchip_config.json`. The dose-response fits (Gro
 carry it: they draw one point per acquisition and average nothing. A warehouse built before the column is told, once
 (Growth panel), that the check needs `friendchip growth-database` to be re-run.
 
-### An earlier run's split outputs the warehouse left out are named
+#### An earlier run's split outputs the warehouse left out are named
 
 While an experiment declares splits, `friendchip growth-database` reads a measure file only from a
 declared split's folder, and leaves out the flat files an unsplit run left at an analysis
@@ -732,7 +822,7 @@ in any panel: delete the folders, or re-run the analysis that wrote the table, t
 database. A warehouse built before the column is told, on the Overview tab, that it may have read
 those outputs as rows and needs `friendchip growth-database` to be re-run.
 
-### What the explorers refuse to claim
+#### What the explorers refuse to claim
 
 A reader's job is to *show* the runner's verdict, never to re-derive it or quietly drop it. Seven
 rules:
@@ -754,10 +844,12 @@ rules:
   monotone inhibition model through it reports an IC50 for an effect running the other way. `GreulichParityTests` runs each copy against
   the runner on inputs that separate the behaviours.
   The weights are the runner's too: `explore.py` fits the same per-level points as
-  `growth_model` on one experiment (the mean of each row's ratio to the level-0 mean) weighted by
+  `growth_model` on one experiment (the mean of each row's ratio to the dose-0 mean; with no dose
+  bound apart from the grouping axis, its level 0), one curve per group as the runner groups
+  (on a plate mixing orientations, per channel and cell type), weighted by
   their across-position SEM, with the baseline's own spread propagated, so its IC50 ± equals the
   runner's `greulich_model_results_*.csv` on the same rows. The covariance is the runner's as well: the SEMs are taken as known
-  (`absolute_sigma`), and an unweighted fit leaves the level-0 anchor out of the degrees of
+  (`absolute_sigma`), and an unweighted fit leaves the dose-0 anchor out of the degrees of
   freedom, so the IC50 ± and the `unconstrained` verdict match. The notebooks show
   the standard error, not the runner's profile-likelihood 95% interval.
 
@@ -773,21 +865,32 @@ rules:
   `growth_model` flagged it past the top dose; a fit from before the flag existed is counted as *not
   recorded*, never as within. On that panel hollow means *past the top dose*, not *refused*: a
   refused fit's half dose is a diagnostic, so it is left off the chart, counted in a note and kept in
-  the table.
+  the table. An experiment `growth_model` fitted once per level of a grouping factor apart from the
+  dose (a medium beside the drug) has a stored fit per level: its half doses sit side by side
+  within the acquisition, each level named `<factor>: <level>` once above its highest point, its curves take a dash
+  per level, and the table and tooltips name the level the same way. An acquisition on one level of
+  that factor is fitted once, with no level, and named by its one level, as its curve is; a fit with
+  no level beside levelled ones reads `not grouped`, or `level unknown (not in the Growth panel)`
+  when the Growth panel does not draw its acquisition (its rates are blank for the chosen metric, the
+  gates leave out all its chambers, or it has no rows at the chosen radius): that panel is where the
+  one level is read.
 
-- **Units are never implied by a toggle.** The Greulich curve is fitted to growth ÷ that channel's
-  own level-0 mean, so on a raw-rate axis it is rescaled by that baseline rather than layered
+- **Units are never implied by a toggle.** The Greulich curve is fitted to growth ÷ that curve's
+  own dose-0 mean (its channel's, or its channel's within one grouping level where the experiment
+  varies a factor beside the dose), so on a raw-rate axis it is rescaled by that baseline rather than layered
   dimensionless; and a canvas trace with no usable baseline keeps its raw values *and* says so,
   on its own axis, instead of being labelled "normalised" with the rest.
 
-- **Only a positive level-0 mean divides.** Every normalise in the three explorers divides by a
-  level-0 mean only when it is finite and strictly positive, the rule the stages apply: the signed
+- **Only a positive baseline divides.** Every normalise in the three explorers divides by a
+  zero-level mean: the dose-0 mean where the view is drawn on the dose, the grouping level 0's
+  where no dose is bound apart from the grouping axis (and on `explore.py`'s ridgeline, which is
+  drawn by grouping level); and only when it is finite and strictly positive, the rule the stages apply: the signed
   all-windows rate can average below zero, and dividing by a negative mean reverses the order of
   the levels. In `unified_explore.py` the normalise toggle and the notebook's Greulich fit each
   divide by the dose-0 mean, and name every condition, acquisition and cell type they left out,
   with that mean, in a warning above the chart and leave it out of the normalised view or the fit. In
   `study_explore.py` the Growth panel's normalise names each replicate it left out the same way,
-  and on the canvas such a trace keeps its raw values, as one with no level-0 value does.
+  and on the canvas such a trace keeps its raw values, as one with no dose-0 value does.
 
 - **A level is a level OF something.** Two configurations varying different factors can both spell
   their levels `0` and `5`; they are not at the same coordinate. The study explorer carries the
@@ -800,12 +903,6 @@ rules:
   same channel's dose response can differ between pairings. A database from an older FriendChip version, or an experiment
   whose sheet does not say, shows `<channel> (unknown strain)` on a fluorescence channel (a
   label-free one, DIC or Brightfield, keeps its name) — rebuild it to get the names.
-
-**A widget is created in one cell and read in another.** marimo forbids reading a UIElement's
-`.value` in the cell that created it, and `mo.lazy` does not exempt it — a tab that built its frame player and read it one line later
-would fail to open whenever masks were present, and the player would be inert regardless (nothing
-downstream for marimo to re-run). A helper *exported* to other cells may read `.value`, which is how the shared sidebar
-controls work. `UIElementValueIsReadInAnotherCellTests` holds the distinction.
 
 Two smaller ones in the same spirit: the **root scope** of an unsplit experiment is a selectable
 option with a real `is null` predicate (not the display string `(unsplit)`, which matches no row),
@@ -837,7 +934,7 @@ the latter only where the sample sheet names the roles. The labels name roles, s
 reversed pair (prototroph on mCherry) is the same option as the usual one. A database from an older FriendChip version, without
 scopes, still shows its legacy interface table.
 
-## The grouping axis
+### The grouping axis
 
 The explorers group by whatever factor is bound to `analysis.factors.group_by` — see
 [[Experiment Factors]] — but each reads it from its own artifact. `explore.py` reads it from
@@ -850,7 +947,7 @@ for the axis and its declared level order, and takes each row's level from the a
 level column. When members are bound to different factors it draws against the first factor by name
 alone and warns that the members bound to another drop out. `study_explore.py`
 reads the bound factor from the warehouse (`experiments.group_by_factor`) and the level from each
-row.
+row, and its Growth panel draws against the dose (below).
 
 `explore.py`'s **Overview** tab names the resolved axis, whether it is numeric or categorical, and repeats
 any factor warnings (an unbound role, an ambiguous `auto`, a constant axis) — those otherwise
@@ -867,7 +964,11 @@ antibiotic dose is fitted against the antibiotic, and its x axis is titled with 
 per **cell type**, as `growth-model` fits a study: a member imaged the other way round (its
 prototroph on mCherry where the others' is on GFP) pools its prototroph with the others'
 prototrophs, each acquisition normalised to its own dose-0 mean, and the fit table lists the
-strains each cell type pooled. An aggregate written before the identity columns is fitted per
+strains each cell type pooled. Where the members group by another factor than the dose and the
+scope holds more than one of its levels (a medium beside an antibiotic), the fit is per (cell
+type, level), as `growth-model` fits that study: each curve named `Prototroph [Medium: M9]`, in its
+cell type's colour, a line style and marker per level, and none across the levels; a row with no
+level is the runner's refusal, said on the panel. An aggregate written before the identity columns is fitted per
 channel, as the stage does. Where
 `growth-model` would not fit the study (members binding different dose factors, a member binding
 no dose, a position with no dose level, a dose that is not numeric with a zero), the Overview and
@@ -876,6 +977,29 @@ is read the old way, its grouping axis fitted as the dose, and both say so: re-r
 `friendchip aggregate`. The dose is decided on the selected scope's rows
 past the data-quality and sparse-cell gates, as `growth-model` decides it, so an acquisition or
 chamber those gates leave out does not count towards it.
+
+`study_explore.py`'s **Growth** panel reads the dose too: the warehouse's
+`experiments.dose_factor` and each position's level of it. Where the selected acquisitions bind
+one dose, the x axis is that dose, titled with its factor, and the stored Greulich curves run over
+it. An acquisition that also groups by another factor (a medium, an inducer) draws one line per
+level, dashed and named `<factor>: <level>`, and normalising divides each line by its own dose-0
+mean. `growth-model` fits one curve per level only where an experiment has more than one, so an
+acquisition on one level (a single medium) stores its curve with no level; the curve is named by
+that one level, the level its points are drawn within, and a stored curve with no level over an
+acquisition showing several levels reads `not grouped`. Where no selected acquisition binds a dose,
+the axis is the grouping level as before. Where the selection's doses cannot share one axis
+(acquisitions binding different dose factors, one binding none, a position with no dose level, a
+dose that is not numeric with a zero), the panel says why, draws the grouping levels by name, and neither normalises nor draws a curve. A database
+built before `experiments.dose_factor` draws the grouping level as the dose and says so.
+
+Its **Canvas** reaches past the selection, so it puts each acquisition on its own dose by the same
+rule: a grouping level apart from the dose is a trace of its own, its name ending in
+`<factor>: <level>`, normalised by its own dose-0 mean, and the x axis is titled with the dose's
+factor. An acquisition whose dose cannot be drawn keeps its grouping level and its raw values;
+one with no grouping level either (or that binds neither a dose nor a grouping level) has no x to
+be drawn on, so it is offered no trace and is named, with the reason, above the trace picker.
+Pinned traces that do not share one dose factor are drawn by level, each tick naming its factor,
+and the canvas says why above the chart.
 
 A **categorical** axis (a medium, a strain pairing) is a first-class case, not a degraded one:
 
@@ -898,7 +1022,7 @@ split-aware analyses — `single_cell`, `lineage_selection`, `interaction_model`
 splits with a `split` column. A multi-split experiment writes no flat copy of those tables, so
 without this they would be missing.
 
-## Every figure: a font slider and downloads
+### Every figure: a font slider and downloads
 
 Under every figure in all three explorers sits a row with its own **Font size (%)** slider
 (50–200 %, step 5) and its downloads. The slider rescales that figure's axis, title, legend,
@@ -920,3 +1044,17 @@ top-right corner (marimo's) offers PNG and SVG too, at screen size.
 
 The 3D view in `study_explore.py` is drawn with plotly: its row offers HTML, the plotly JSON and the
 data, and the camera button on the figure saves a PNG.
+
+## For maintainers
+
+**Keep at least one machine without the extras.** `--sandbox` is the only path that proves the PEP
+723 headers are complete — on a machine where the libraries are already in the tool environment, a
+missing header entry is invisible, because the import resolves anyway. A deliberately minimal
+marimo install (marimo's own extras only, none of FriendChip's) is therefore the test bed that
+catches a header that has drifted from the imports.
+
+**A widget is created in one cell and read in another.** marimo forbids reading a UIElement's
+`.value` in the cell that created it, and `mo.lazy` does not exempt it — a tab that built its frame player and read it one line later
+would fail to open whenever masks were present, and the player would be inert regardless (nothing
+downstream for marimo to re-run). A helper *exported* to other cells may read `.value`, which is how the shared sidebar
+controls work. `UIElementValueIsReadInAnotherCellTests` holds the distinction.

@@ -11,7 +11,83 @@ repair checkpoints, and bring an older experiment's config up to date.
 > config sound?"*. For *"what happened when it did — did every stage actually finish?"*, use
 > [[Command status]], which reads the per-stage reports.
 
-## `validate`
+## When to use it
+
+- **`validate`**: before the first big run of a new experiment, and before each stage of it with
+  `--stage`. It is cheap insurance against a config typo that would otherwise surface hours into a
+  run.
+- **`plan`**: before launching, to see each stage's validation messages and how much of a re-run
+  would be redone, especially after changing positions, frame ranges or splits.
+- **`verify`**: to confirm a stage produced every expected file before moving downstream, or after
+  an accidental restart reset a checkpoint while the outputs are all present.
+- **`migrate`**: before re-running an experiment whose config an earlier version wrote, and any
+  time `validate` prints a config-health block.
+
+## Do this
+
+1. On a new experiment, validate the stage you are about to run, then the next once its input
+   exists (`--stage bio2tiff` first, then `--stage segmentation` once the TIFFs are exported, and so
+   on):
+
+```bash
+pixi run -e bioio friendchip validate --config <exp>/friendchip_config.json --stage bio2tiff
+```
+
+2. Fix every error it names and run it again.
+3. Before launching a run or a re-run, read the plan. `--no-count` skips the slow resume counts;
+   `--count-all` also counts the stages that are gated as expensive:
+
+```bash
+pixi run -e bioio friendchip plan --config <exp>/friendchip_config.json
+```
+
+4. After a stage has run, check its outputs on disk without re-running it:
+
+```bash
+pixi run -e bioio friendchip verify tracking --config <exp>/friendchip_config.json
+```
+
+5. If `validate` printed a config-health block, bring the config up to date:
+
+```bash
+pixi run -e bioio friendchip migrate --config <exp>/friendchip_config.json
+```
+
+## How to judge
+
+- **`validate`** exits 1 on an error, and names each one: `Missing required setting: <path>`, a
+  selected position without its cropping or stabilisation rectangle (draw them in the webapp's
+  Crop/Stab tab, or deselect the position), or a sample-sheet position whose cells cannot be pinned
+  to a channel, with the reason and the fix. Without `--stage`, on a new experiment, every stage
+  after `bio2tiff` reports `Required upstream output is missing: <dir>`: that is expected before the
+  earlier stages have run. The config-health block is advisory and never changes the exit code;
+  its `run_pipeline.sh` line names stages your script would skip.
+- **`plan`** exits 0 even when a stage's `checks` are not empty, so read them. In a stage's
+  `resume` block, `"counted": true` means `skip` and `redo` are the stage's own resume decision,
+  and `redo_because` names the jobs a re-run would redo; `"counted": false` comes with a
+  `count_note` saying why there is no count; no `counted` key means nothing was asked.
+- **`verify`** labels the stage `verified` when every expected output is there, and `failed`
+  (exit 1) when they are not: `Verification failed — N expected output file(s) missing or empty`,
+  or, when the outputs are there but their record disagrees, `N output set(s) stale, first:
+  <reason> — re-run the stage`. A stage labelled `partial` exited 0 but its verifier found outputs
+  missing: check `verification.missing` in the checkpoint JSON before using its numbers.
+  `Verification not done — the config is refused` is about the config, not the outputs: the label
+  has not changed.
+- **`migrate`** lists what it added, dropped and spelled out, and keeps the previous file as
+  `friendchip_config.json.old` when it changed anything. If it replaced your `run_pipeline.sh`,
+  `diff run_pipeline.sh.old run_pipeline.sh` shows what moved.
+
+## Next step
+
+- After a run, [[Command status]] says whether every stage actually finished.
+- If the upstream stages are done and only the analyses need re-running, use
+  [[Command reanalyse]].
+- For the flags every stage command takes (`--print-plan`, `--dry-run`, `--test`), see
+  [[CLI Common Flags]].
+
+## Reference
+
+### `validate`
 
 ```bash
 pixi run -e bioio friendchip validate --config <exp>/friendchip_config.json
@@ -98,7 +174,7 @@ run: `growth_of` reads `Optical_flow_analysis/`, which exists only after the opt
 
 ---
 
-## `plan`
+### `plan`
 
 ```bash
 pixi run -e bioio friendchip plan --config <exp>/friendchip_config.json
@@ -130,7 +206,7 @@ is planned.
 | `--config <path>` | path | Config to plan from. |
 | `--stage <name>` | choice | Plan only one stage. A stage alias (`segment`, `track`) names its full stage, and the plan entry carries the full name. |
 | `--force` | flag | Preview the run `--force` would make: every resumable job counts as `REDO`. |
-| `--count-all` | flag | Also count any stage whose preview costs a **data** read rather than a directory walk: `bio2tiff`, whose count opens each raw file's header, and `growth_analysis` on an experiment with no `Tiff/_frame_times.json`, whose count then reads the acquisition times from the raw files; without it such a stage reports why it was not counted. |
+| `--count-all` | flag | Also count any stage whose preview costs a **data** read rather than a directory walk: `bio2tiff`, whose count opens each raw file's header, and `growth_analysis` on an experiment with no `Tiff/_frame_times.json`, whose count then reads the acquisition times from the raw files, or with no current `shared_disturbances.json`, whose count then reads every position's lineage table; without it such a stage reports why it was not counted. |
 | `--no-count` | flag | Skip the resume SKIP/REDO counts — the slow half. Counting asks each stage's own resume decision about every job it would dispatch, which stats that stage's input tree; over SMB that is minutes. |
 
 **When to use:** before launching, to see each stage's validation messages (`checks`) and how much of a
@@ -140,16 +216,17 @@ which print a smaller entry for that one stage: `stage`, `title`, `runner_module
 `command`, with no `source_directory` and no `resume` block. They exit 1 when `checks` is not
 empty.
 
-### What a RE-run will redo
+#### What a RE-run will redo
 
 Each stage's entry carries a `resume` block, and the command ends with a summary of which stages
 skip completed work and which recompute everything:
 
 ```
-Resume on a re-run: 10 of 21 stage(s) skip completed work.
+Resume on a re-run: 14 of 21 stage(s) skip completed work.
   skips completed work : bio2tiff, segmentation, tracking, optical_flow, growth_analysis,
-                         growth_radius_analysis, lineage, growth_movies, growth_radius_movies,
-                         data_quality
+                         growth_time_analysis, growth_radius_analysis, lineage, growth_movies,
+                         growth_radius_movies, data_quality, single_cell_analysis,
+                         interaction_model, growth_significance
   recomputes everything: denoising, accessory_masks, proximity, ...
 ```
 
@@ -171,7 +248,7 @@ summary points at it.
 The reported set is derived from the runners themselves, not a hand-maintained list, and a test
 fails if a runner starts (or stops) resuming without saying so.
 
-### The numbers, where a runner can produce them
+#### The numbers, where a runner can produce them
 
 For a stage that can count, the summary also says **how many** jobs are on each side, which is what
 turns *"do I need `reanalyse`, or can I just re-run?"* into a calculation:
@@ -200,7 +277,7 @@ Three states, and they are deliberately different things:
 | what you see | what it means |
 |---|---|
 | `"counted": true` | the runner answered. `skip`/`redo` are its **own** resume decision applied to the jobs it would dispatch |
-| `"counted": false` + `count_note` | it gave no count, and the note says why: its inputs are not on disk yet, the stage is switched off (`optical_flow.enabled: false`, `skip_movies`), under `plan --force`, `growth_radius_analysis` and `growth_radius_movies` (they recompute by construction), the run itself would refuse (an invalid `tracking` setting: the note is the refusal), the stage is gated as expensive (below), or the count raised an error (`could not be counted: …`) |
+| `"counted": false` + `count_note` | it gave no count, and the note says why: its inputs are not on disk yet, the stage is switched off (`optical_flow.enabled: false`, `skip_movies`), under `plan --force`, `growth_time_analysis`, `growth_radius_analysis`, `growth_significance`, `single_cell_analysis`, `interaction_model` and `growth_radius_movies` (they recompute by construction), the run itself would refuse (an invalid `tracking` setting or `denoising` parameter, say: the note is the refusal), the stage is gated as expensive (below), or the count raised an error (`could not be counted: …`) |
 | no `counted` key | nothing was asked: the stage does not resume, or you passed `--no-count`. A runner that cannot be imported in the env you ran `plan` from also lands here, and reads as not resuming (`"supported": false`, listed under *recomputes everything*); from the `bioio` env every resuming runner imports |
 
 The count is **never** a second derivation sitting beside the real decision. Each runner's preview
@@ -209,7 +286,7 @@ already done?" function `run()` consults before skipping — so a preview cannot
 it predicts. Cover: a `predict → run → compare` test per runner, plus a rule that fails if a preview
 is added without asking that function.
 
-### What "unchanged inputs" means
+#### What "unchanged inputs" means
 
 A stage skips a job when its record's fingerprint of that job's **inputs** still matches disk. The
 input list has to be everything the job actually reads, not the obvious file:
@@ -226,8 +303,11 @@ input list has to be everything the job actually reads, not the obvious file:
 - `data_quality`, `growth_radius_analysis` and `growth_movies` fingerprint `lineage_manifest.json`
   alongside `tracking_strack.h5`. That sidecar carries the absolute-frame mapping for outputs whose
   h5 has no `frames` dataset, so changing it changes which mask plane a row belongs to.
-- `growth_movies` fingerprints `growth_movies.channels`. Narrowing a two-channel render to one
-  channel changes the movie without changing its filename, so it must re-render.
+- `growth_movies` counts positions x splits, and fingerprints per movie its own split's files and
+  what it shows: the channel and the colour in each slot, the smoothing and the brightness scale.
+  Narrowing `growth_movies.channels` to one channel changes the movie without changing its
+  filename, so it must re-render. A split is a skip only when its unfiltered movie is current too.
+  See [[Analysis Stage Commands]] → *`growth_movies`*.
 - `segmentation`'s preview asks the two questions `run()` asks before its resume check: a channel
   the sample sheet declares holds no strain at that position is a **skip** (the run never invokes
   Omnipose for it), and an mCherry directory written before the derived mode is counted against the
@@ -236,6 +316,19 @@ input list has to be everything the job actually reads, not the obvious file:
   directory was boundary-cleaned as a tracked channel, and the evidence is kept uncleaned. A **derived** GFP channel is a skip or a redo by
   the decision the run makes against its `_derived_job.json` (and a redo whenever its Phase or
   mCherry is re-segmented first).
+- `growth_time_analysis` counts splits. A split is a skip only when the record of every scope in it
+  still matches; a split none of whose positions has tracking output is `unknown`. See
+  [[Analysis Growth Over Time]] → *Which splits a re-run redoes*.
+- `single_cell_analysis` and `interaction_model` count splits too, whole chamber only. A split none
+  of whose positions has a fitted lineage table is `unknown`. Where the run itself would stop (a
+  lineage table without its cell properties or a reporter's columns), the note is that refusal. A
+  split `interaction_model` found nothing to fit in counts as a redo: it has no record, and is read
+  again every time. See [[Analysis Single-Cell Physiology]] and [[Analysis Interaction Model]] →
+  *Which splits a re-run redoes*.
+- `growth_significance` counts splits once per analysis scope, since each scope's splits have their
+  own records: two splits in seven scopes are fourteen jobs. Where the run itself would stop (no
+  `growth_data.csv`, a position with no level), the note is that refusal. See
+  [[Analysis Growth Significance]] → *Which splits a re-run redoes*.
 - `growth_radius_analysis`'s preview enumerates the splits and positions the run enumerates —
   `growth_radius_analysis.selected_splits` and `positions.selected` — not every split in the
   tree, which would count splits a selected-split run never touches, and splits present only on
@@ -243,26 +336,20 @@ input list has to be everything the job actually reads, not the obvious file:
 - `growth_radius_analysis` fingerprints the ladder it actually sweeps — the configured grid
   *plus* every `distances_microns` radius, which is measured exactly rather than snapped. Adding
   a distance re-measures instead of labelling a bundle over the nearest cached radius.
-- `growth_radius_movies` fingerprints the **shared brightness population** — every condition of
-  the position's split, with the radius each channel resolved to. One ramp spans the condition
-  movies of one position and split, so adding a `distances_microns` entry, or a ladder that
-  re-resolves one, changes the colours of movies whose own inputs never moved; they re-render
-  together rather than one of them sitting on a private scale. A record from an older FriendChip
-  version is compared against the narrower parameters it was actually written over, so it still resumes,
-  and the run names those movies under `details.movies_resumed_on_a_legacy_record` — they are
-  current, but their ramp is unverified. The record it leaves behind carries the population, so
-  the next run checks in full.
-
+- `growth_radius_movies` fingerprints per movie its own split's files (growth tables, label stacks
+  and `proximity_strack.csv`) and what it shows: the burned-in caption, the cut, the colours and the
+  **shared brightness population**, every condition of that split with its radius and cut. One ramp
+  spans the condition movies of one position and split, so adding a `distances_microns` entry
+  changes the colours of movies whose own inputs never moved; they re-render together rather than
+  one of them sitting on a private scale. See [[Analysis Radius Correlation]] → *Which movies a
+  re-run renders again*.
+- A movie of either stage recorded by an older FriendChip version, whose record covered every split
+  of the position, re-renders once, and `plan` gives that as its reason.
 - `growth_radius_movies` previews the mode the run will actually be in, from the same door the run
   reads (`growth_movies` answers `--test` the same way). `--test` renders into `Verifications/` and `--force` redoes everything, so both report
   *"recompute by construction"* rather than a skip count that a `--test` run would never
   honour. And with `growth_radius_movies.skip_movies` set the run renders no movie at all, which
   is a note, not a pile of redos.
-- `growth_radius_movies` also fingerprints each position's `proximity_strack.csv` tables, which
-  decide its interface cells. A movie recorded by an older FriendChip version, without that
-  fingerprint, re-renders once:
-  its cells were classified from the radius sweep's raw table, which left an interface cell
-  with no growth rate grey instead of unmeasured.
 
 `verify` asks the same freshness question with the same arguments, so a stage cannot report `ok`
 over outputs its own resume path already calls stale.
@@ -272,15 +359,15 @@ Counting is **not free**: it stats the stage's input tree (for `tracking`, every
 over SMB is the slow part of that stage's own start-up. `plan` is a deliberate question, so paying it
 once there is the right trade — but this is why the numbers are produced on request, not in `status`.
 
-Available for **every stage that resumes** — all ten: `bio2tiff`, `tracking`, `segmentation`,
-`lineage`, `optical_flow`, `growth_analysis`, `data_quality`, `growth_radius_analysis`,
-`growth_movies` and `growth_radius_movies`. `bio2tiff` counts per position × channel: *skip* when every frame of the
+Available for **every stage that resumes** — all fourteen: `bio2tiff`, `tracking`, `segmentation`,
+`lineage`, `optical_flow`, `growth_analysis`, `growth_time_analysis`, `data_quality`, `growth_radius_analysis`,
+`growth_significance`, `single_cell_analysis`, `interaction_model`, `growth_movies` and `growth_radius_movies`. `bio2tiff` counts per position × channel: *skip* when every frame of the
 range is already exported under the same digitizer bits, contrast setting and source file, *redo*
 when any frame is missing or the record says another transform wrote them. The set is closed by a test, so a stage that gains resume support without
 gaining a count fails the suite rather than quietly reporting a bare yes/no where its siblings
 report a number.
 
-### Cost
+#### Cost
 
 Counting is the slow half — it asks each stage's own resume decision about every job it would
 dispatch, which walks that stage's input tree.
@@ -317,7 +404,7 @@ friendchip plan --config <exp>/friendchip_config.json --count-all
 
 ---
 
-## `verify`
+### `verify`
 
 ```bash
 pixi run -e bioio friendchip verify tracking --config <exp>/friendchip_config.json
@@ -335,14 +422,25 @@ output file(s) missing or empty`, and, when the outputs are there but their reco
 disk or with the current settings, `N output set(s) stale, first: <reason> — re-run the stage`.
 A stage's verifier can also report a problem in words (a configured distance that produced no
 bundle, a scope with nothing to check, an unset source directory); the message then ends with
-`error: <what the verifier said>`.
+`error: <what the verifier said>`. A position the stage refuses for its crop/stab geometry is
+named, in that error or as `N job(s) refused, first: <why>`; re-running does not cure it, fixing
+what it names does.
+
+A setting the stage would refuse (a true/false key holding the string `"false"`, an exclusion with
+no reason, two splits that would share a folder) stops the check before it judges any output, so it
+says nothing about the run. The command exits 1 with `Verification not done — the config is
+refused: <why>`, keeps that line in `Logs/<time>_verify_<stage>.log`, and leaves the stage's report
+as it was: a run that succeeded stays a success. Correct the setting and verify again.
+
+A stage that had nothing to do (a declared monoculture for a two-channel analysis, no channel to
+denoise) passes with `Verification passed — nothing to verify (<reason>)`.
 With `--test` no report is written at all.
 
 | Argument / Flag | Type | What it does |
 |---|---|---|
 | `stage` (positional) | choice | Which stage to verify. Required. A stage alias (`segment`, `track`) verifies its full stage. |
 | `--config <path>` | path | Config for the experiment. |
-| `--test` | flag | Verify what a `--test` run of the stage writes instead of the full run, over the same reduced scope (one or two positions, depending on the stage: see [[CLI Common Flags]] → *What `--test` reads*). `bio2tiff` has no test scope, so it verifies its full export. Writes no report. |
+| `--test` | flag | Verify what a `--test` run of the stage writes instead of the full run, over the same reduced scope (each stage's own, see [[CLI Common Flags]] → *What `--test` reads*). `bio2tiff` has no test scope, so it verifies its full export. Writes no report. |
 
 **When to use:**
 - After an accidental restart reset a checkpoint but the outputs are actually all present — `verify`
@@ -369,7 +467,7 @@ run, and keeps the times and the machine but not the declaration record.
 > module, every runner imports in `bioio`, and a verifier only reads files, so it loads no GPU
 > library and gives the same answer from either.
 
-### What a verifier is allowed to conclude
+#### What a verifier is allowed to conclude
 
 These limits are worth knowing, because each is a place a verifier could pass for the wrong reason:
 
@@ -428,7 +526,7 @@ These limits are worth knowing, because each is a place a verifier could pass fo
 
 The same records carry the user's declared exclusions (`growth_analysis.excluded_positions`) when there are any, so a changed declaration reads stale the same way; a record from an older version, without the key, still matches an experiment that declares nothing ([[Analysis Growth Analysis]] → *A position you exclude*).
 
-### Checkpoint labels
+#### Checkpoint labels
 
 Each stage writes `<exp>/.friendchip/reports/<stage>.json` (an experiment from an older version may still have them under `.friendchip/checkpoints/`, which is read too); the webapp's **Pipeline Status**
 shows the label as a coloured dot.
@@ -445,7 +543,7 @@ rather than aborting on one skipped position — which is exactly why the label 
 
 ---
 
-## `migrate`
+### `migrate`
 
 ```bash
 pixi run -e bioio friendchip migrate --config <exp>/friendchip_config.json

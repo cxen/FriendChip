@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://doi.org/10.5281/zenodo.24727731"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24727731-blue" alt="DOI"></a>
-  <a href="https://github.com/cxen/FriendChip/releases"><img src="https://img.shields.io/badge/version-1.0.4-informational" alt="version"></a>
+  <a href="https://github.com/cxen/FriendChip/releases"><img src="https://img.shields.io/badge/version-1.1.0-informational" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://www.python.org"><img src="https://img.shields.io/badge/python-3.11%2B-blue?logo=python&logoColor=white" alt="Python 3.11+"></a>
   <a href="#the-three-environments"><img src="https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey" alt="Platform: linux | macOS"></a>
@@ -73,7 +73,9 @@ changelog; set `FRIENDCHIP_NO_UPDATE_CHECK=1` to turn that check off.
 
 For the interactive notebooks too, add `--with-notebooks`. The installer then sets up
 [uv](https://docs.astral.sh/uv/) and [marimo](https://marimo.io) as a global tool, and if you
-already keep your own marimo, the installer leaves it alone.
+already keep your own marimo, the installer leaves it alone. The installer and
+`friendchip self-update` ask whether to update pixi, and uv and marimo when the installer
+installed them (recommended: Enter means yes).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cxen/FriendChip/main/install.sh | bash -s -- --with-notebooks
@@ -112,6 +114,9 @@ my_experiment/
 └── Metadata.txt          # one row per position: strain, medium, dose, ...
 ```
 
+Only TIFFs, no raw file? Start with `friendchip import-tiffs`
+([how](wiki/Guide-Start-from-TIFF-Files.md)).
+
 The commands below are the checkout form. After the one-line installer, type `friendchip …`
 from any directory instead.
 
@@ -123,8 +128,9 @@ pixi run -e bioio friendchip configure --source-dir /path/to/my_experiment
 ```
 
 **2. Work through the webapp.** Export the positions and channels you want (Bio2TIFF), draw a
-crop and a stabilisation rectangle on each chamber (Crop/Stab; an image showing two chambers is cut
-into two positions with **Add chamber**), check the settings, and watch a preview movie. A drifting chamber or a wrong crop shows up here, before a night of segmentation.
+crop and a stabilisation rectangle on each chamber (Crop/Stab; a chip imaged off-axis is turned
+straight first with **Rotation**, and an image showing two chambers is cut into two positions with
+**Add chamber**), check the settings, and watch a preview movie. A drifting chamber or a wrong crop shows up here, before a night of segmentation.
 
 **3. Run the pipeline.** The script runs segmentation, tracking, lineage, the quality-control
 stage and every analysis in order, each in its own environment, then optical flow if you
@@ -148,8 +154,8 @@ montage strips and recorded a verdict for each one, with `friendchip montage-rev
 ([how](wiki/Command-montage-review.md)).
 
 The expensive stages, `bio2tiff`, `segmentation`, `tracking`, `lineage`, `growth_analysis`,
-`growth_radius_analysis`, `data_quality`, `optical_flow`, `growth_movies` and
-`growth_radius_movies`, resume from a manifest written beside their outputs. Deleting one
+`growth_time_analysis`, `growth_radius_analysis`, `growth_significance`, `single_cell_analysis`,
+`interaction_model`, `data_quality`, `optical_flow`, `growth_movies` and `growth_radius_movies`, resume from a manifest written beside their outputs. Deleting one
 position's results and re-running does that one position's work.
 
 To try it first, `examples/` holds a one-position co-culture (27 frames, about 170 MB once
@@ -187,7 +193,8 @@ a message on Telegram, Discord or email when it finishes ([notifications](wiki/C
 ## What it works with
 
 FriendChip reads Leica `.lif` (Mark-and-Find groups) and Nikon `.nd2` (multi-scene) files through
-[bioio](https://github.com/bioio-devs/bioio). It works with family machine chips,
+[bioio](https://github.com/bioio-devs/bioio), and plain, ImageJ or OME TIFFs through
+`friendchip import-tiffs`. It works with family machine chips,
 whose chambers open at one end onto a medium channel, one chamber to a crop, with one strain or
 two. Segmentation calls
 [Omnipose](https://github.com/kevinjohncutler/omnipose), which is licensed for non-commercial use
@@ -269,7 +276,7 @@ separate `omnipose` environment and is not shipped with FriendChip.
 If FriendChip contributed to published work, please cite it. GitHub's **"Cite this repository"**
 button reads [`CITATION.cff`](CITATION.cff).
 
-> Xenophontos, C. (2026) *FriendChip* (version 1.0.4) [Computer program]. Zenodo. https://doi.org/10.5281/zenodo.24727731
+> Xenophontos, C. (2026) *FriendChip* (version 1.1.0) [Computer program]. Zenodo. https://doi.org/10.5281/zenodo.24727731
 
 Update the version to match the release you used. The DOI above resolves to the latest
 version; each release also has its own on [Zenodo](https://doi.org/10.5281/zenodo.24727731).

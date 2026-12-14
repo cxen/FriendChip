@@ -234,7 +234,7 @@ def _first_non_null(rows: Any, column: str) -> Any:
 
 
 def _pick_lineage_table(lineage_dir: Path) -> Path | None:
-    """The gated ``_updated`` table when present, else the raw one, else None."""
+    """The gated ``_updated`` table while it is current, else the raw one, else None."""
     table = lineage_files(lineage_dir).updated_or_raw()
     return table if table.exists() else None
 

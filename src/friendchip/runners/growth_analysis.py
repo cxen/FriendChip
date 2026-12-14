@@ -27,6 +27,8 @@ sliding-window OLS approach. Outputs:
       the histograms' bins and counts in
       sliding_window_distribution_whole_chamber[_<split>].csv
   Growth_rates_analysis/growth_scopes.json               — the scopes this run wrote
+  Growth_rates_analysis/shared_disturbances.json         — the frames the windows are
+                                                           labelled by
   Growth_rates_analysis/split_provenance.json            — each split's range and cut
   Growth_rates_analysis/factors.csv + factors.json       — the resolved factors + role
       bindings, the axis every grouped analysis reads (from the sample sheet), with
@@ -53,7 +55,7 @@ import math
 import re
 import shutil
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from functools import partial
@@ -77,6 +79,7 @@ from friendchip.io.scopes import (
     GROWTH_DATA_SPLIT_GLOB,
     INTERFACE_PROTOTROPH_BY_POSITION_KEY,
     INTERFACE_PROTOTROPH_KEY,
+    POSITIONS_NARROWED_TO_KEY,
     SCOPE_RECORD_NAME,
     WHOLE_CHAMBER,
     analysis_output_dir,
@@ -116,16 +119,24 @@ from friendchip.runners._helpers import (
     LEGACY_TRACKING_DIR_NAME,
     LEVEL_COLUMN,
     MIN_CORROBORATED_CELLS,
+    NOT_ASSESSED,
     PLOT_DPI,
     PLOTS_DIR_NAME,
     POOLED,
     POSITION_LABEL_COLUMN,
     PROXIMITY_CSV_NAME,
     RENDERER_SLOTS,
+    RETRACK_ADVICE,
+    ROLE_NOT_DECLARED,
+    SHARED_DISTURBANCE_COLUMN,
+    SHARED_DISTURBANCE_NOTE,
+    SHARED_DISTURBANCE_RECORD_NAME,
+    SHARED_DISTURBANCE_SHARE_COLUMN,
     SPLIT_CUT_RECORD_NAME,
     SPLIT_CUT_RULE,
     TRACKING_DIR_NAME,
     WHOLE_CHANNEL_BIOMASS_METRIC,
+    WITHOUT_SHARED_DISTURBANCE,
     GroupingUnavailable,
     ProgressCallback,
     ReplicateGate,
@@ -136,6 +147,7 @@ from friendchip.runners._helpers import (
     _discover_tracking_positions,
     _emit,
     _ensure_mpl_agg,
+    _file_positions_int,
     _get_channel_metadata,
     _level_sort_key,
     _resolve_distances_microns,
@@ -164,26 +176,37 @@ from friendchip.runners._helpers import (
     channel_style,
     clear_active_axis,
     config_switch,
+    current_shared_disturbances,
     cut_split_rows,
     default_replicate_gate,
     describe_axes,
     display_position,
     display_position_list,
     display_position_number,
+    disturbance_rule,
+    disturbances_held,
     drop_sparse_channels,
+    experiment_cell_group,
+    experiment_cell_groups,
+    find_shared_disturbances,
     fingerprint_inputs,
     fit_category_ticks,
     force_recompute,
+    frame_interval_min,
+    frames_inside,
+    frames_text,
     group_axis,
     group_map_or_pooled,
     growth_channels,
     has_track_rows,
+    identity_rows,
     inputs_fingerprint_matches,
     interface_thresholds,
     interface_verdicts,
     is_numeric_map,
     job_is_complete,
     label_stack_ids,
+    label_state,
     left_out_items,
     level_coverage,
     lineage_files,
@@ -191,17 +214,21 @@ from friendchip.runners._helpers import (
     load_frame_index,
     log_declared_exclusions,
     log_resume_decision,
+    member_cell_identity,
     metric_label,
     min_cells_per_frame,
+    mixed_channels,
     name_with_metric,
     note_coupling_by_split,
     note_sparse_by_split,
     plot_growth_rate_boxplot,
     position_name,
     position_numbers,
+    position_styles,
     presence_window,
     prototroph_channel,
     read_job_manifest,
+    read_shared_disturbances,
     read_stack_growth_rates,
     rekey_by_source_track,
     renderer_slots,
@@ -214,6 +241,7 @@ from friendchip.runners._helpers import (
     save_json_atomic,
     save_text_atomic,
     set_active_axis,
+    shared_disturbance_record_path,
     skipped_cell_props_refusal,
     split_cut_record,
     split_lineage,
@@ -221,6 +249,8 @@ from friendchip.runners._helpers import (
     stamp_declared_exclusions,
     test_scope_positions,
     unbound_identity,
+    window_outside_span,
+    with_figure_colours,
     with_position_label,
     write_cell_identity,
     write_job_manifest,
@@ -311,6 +341,11 @@ class _GrowthSettings:
     interface_prototroph_by_position: Mapping[int, str] = dataclass_field(
         default_factory=dict
     )
+    #: The positions the scopes and their record speak for: every one the config
+    #: FILE selects, and any other this run was given. ``--positions`` narrows
+    #: what is fitted, never what the experiment's scopes are: downstream stages
+    #: read the record for every position.
+    recorded_positions: tuple[int, ...] = ()
     #: ``{position number: {absolute frame: minutes}}`` from the acquisition's own
     #: timestamps (``Tiff/_frame_times.json``). Filled by `run` only — the
     #: verifier does not fit anything. A position absent here is fitted on the
@@ -318,6 +353,10 @@ class _GrowthSettings:
     frame_minutes: Mapping[int, Mapping[int, float]] = dataclass_field(
         default_factory=dict
     )
+    #: The movie's shared disturbances (`find_shared_disturbances`), which label
+    #: the windows that hold one; None where nobody could look, labelled
+    #: `NOT_ASSESSED`. Filled by `run` and the preview only.
+    disturbed_frames: tuple[int, ...] | None = None
     #: ``--force``: refit every table whatever its fit record says. Filled by
     #: `run` from the config's runtime key; the worker gets no config.
     force_refit: bool = False
@@ -549,7 +588,11 @@ def _apply_frame_times(
     )
 
 
-def _build_settings(config: Mapping[str, Any]) -> _GrowthSettings:
+def _build_settings(
+    config: Mapping[str, Any], *, quiet: bool = False
+) -> _GrowthSettings:
+    # ``quiet`` is the verifier's and the preview's: the run prints the gate's notes on the
+    # declared exclusions, so the check does not repeat them.
     src = source_directory(config)
     ga = _section(config, "growth_analysis")
 
@@ -565,16 +608,13 @@ def _build_settings(config: Mapping[str, Any]) -> _GrowthSettings:
                 tokens.append(text)
         selected_splits = tokens or None
 
-    t_between = float(ga.get("time_between_images_min", TIME_BETWEEN_IMAGES_MIN))
-    if t_between <= 0:
-        raise ValueError(
-            f"growth_analysis.time_between_images_min must be > 0, got {t_between!r}"
-        )
+    t_between = frame_interval_min(config)
 
     channels = growth_channels(config)
     positions = _resolve_positions_int(config)
+    recorded_positions = tuple(sorted({*positions, *_file_positions_int(config)}))
     by_position, interface_prototroph_reason = _interface_roles(
-        config, Path(src).expanduser(), channels, positions
+        config, Path(src).expanduser(), channels, recorded_positions
     )
     shared = set(by_position.values())
     interface_prototroph = next(iter(shared)) if len(shared) == 1 else None
@@ -614,9 +654,10 @@ def _build_settings(config: Mapping[str, Any]) -> _GrowthSettings:
         interface_prototroph=interface_prototroph,
         interface_prototroph_reason=interface_prototroph_reason,
         interface_prototroph_by_position=by_position,
+        recorded_positions=recorded_positions,
         # Raises on an unreadable declaration (a blank reason, an unknown
         # position): `run` turns it into rc=1 before anything is written.
-        gate=replicate_gate(config),
+        gate=replicate_gate(config, quiet=quiet),
         split_windows={
             _normalize_token(name): (name, start, end)
             for name, start, end in _resolve_split_ranges(config)
@@ -675,6 +716,9 @@ FIT_RECORD_NAME = "_growth_fit_job.json"
 #: Bump when the fit itself changes what it writes for the same settings, so a
 #: table fitted by the older code is refitted rather than reused.
 FIT_SCHEMA = 1
+#: ``growth_scopes.json``'s key naming the record of the shared disturbances the
+#: run labelled its windows by.
+SHARED_DISTURBANCE_RECORD_KEY = "shared_disturbance_record"
 #: The record's fingerprint of the table it describes: a table changed on disk
 #: after the fit (rewritten, replaced, hand-edited) is not the one the record
 #: vouches for.
@@ -688,6 +732,51 @@ FRAME_TIMES_PREVIEW_COST = (
     f"the frame-times record ({FRAME_TIMES_NAME}) is absent, so counting this "
     "stage reads every frame's acquisition time from the raw .lif/.nd2 files"
 )
+#: ... and the same for the shared disturbances, in the fit's key too.
+DISTURBANCES_PREVIEW_COST = (
+    f"the record of the shared disturbances ({SHARED_DISTURBANCE_RECORD_NAME}) is "
+    "absent or not current, so counting this stage reads every position's lineage table"
+)
+
+
+def _frames_to_label(record: Mapping[str, Any]) -> tuple[int, ...] | None:
+    """A shared-disturbance record's frames as the fit takes them: None, never an
+    empty set, when nobody could look."""
+    return tuple(record["frames"]) if record["evaluated"] else None
+
+
+def _label_by_shared_disturbances(
+    config: Mapping[str, Any],
+    settings: _GrowthSettings,
+    tracking_root: Path,
+    analysis_dir: Path,
+    out_dir: Path,
+) -> tuple[dict[str, Any], str]:
+    """Find the movie's shared disturbances, record them in *out_dir* and set the
+    frames the window fits label by; ``(record, the line the run says)``.
+
+    The record in *analysis_dir*, the real one, is reused while the tables and the
+    rule it names are unchanged ([INV-21]): a ``--test`` run reads it and writes its
+    own copy under *out_dir* ([INV-24]). ``--force`` looks again.
+    """
+    record = None if settings.force_refit else current_shared_disturbances(
+        config, tracking_root, analysis_dir)
+    if record is None:
+        record = find_shared_disturbances(config, tracking_root)
+    path = shared_disturbance_record_path(out_dir)
+    if read_shared_disturbances(out_dir) != record:
+        save_json_atomic(path, record)
+    settings.disturbed_frames = _frames_to_label(record)
+    if not record["evaluated"]:
+        line = f"not assessed ({record['reason']}); every window says so"
+    elif record["frames"]:
+        line = (
+            f"{frames_text(record['frames'])}; the windows that "
+            "hold one are labelled, none is dropped"
+        )
+    else:
+        line = "none found"
+    return record, f"Shared disturbances ({SHARED_DISTURBANCE_NOTE}): {line}."
 
 
 def _fit_kwargs(settings: _GrowthSettings, pos_num: int) -> dict[str, Any]:
@@ -705,6 +794,7 @@ def _fit_kwargs(settings: _GrowthSettings, pos_num: int) -> dict[str, Any]:
         "rsquared_threshold": settings.rsquared_threshold,
         "max_step_growth_rate_per_hour": settings.max_step_growth_rate_per_hour,
         "frame_minutes": settings.frame_minutes.get(pos_num),
+        "disturbed_frames": settings.disturbed_frames,
     }
 
 
@@ -715,9 +805,14 @@ def _fit_params(fit_kwargs: Mapping[str, Any]) -> dict[str, Any]:
     ``{frame: minutes}``, not as the mtime of ``Tiff/_frame_times.json``: bio2tiff
     rewrites that file on every export, and test mode builds it in memory. No
     recorded times (``None`` or empty: the fit then uses the nominal interval for
-    both) is ``None``.
+    both) is ``None``. The disturbed frames enter with the rule that found them, so
+    a changed threshold labels again even where it finds the same frames.
     """
-    params = {k: v for k, v in fit_kwargs.items() if k != "frame_minutes"}
+    params = {k: v for k, v in fit_kwargs.items()
+              if k not in ("frame_minutes", "disturbed_frames")}
+    disturbed = fit_kwargs.get("disturbed_frames")
+    params["disturbed_frames"] = None if disturbed is None else [int(f) for f in disturbed]
+    params["shared_disturbance_rule"] = disturbance_rule()
     minutes = fit_kwargs.get("frame_minutes")
     if minutes:
         blob = json.dumps(sorted((int(f), float(m)) for f, m in minutes.items()))
@@ -1013,6 +1108,7 @@ def _gate_and_fit_lineage_table(
     max_step_growth_rate_per_hour: float = MAX_STEP_GROWTH_RATE_PER_HOUR,
     stats: dict | None = None,
     frame_minutes: Mapping[int, float] | None = None,
+    disturbed_frames: Sequence[int] | None = None,
 ) -> tuple[dict, dict, dict, Any, float]:
     """Jump-gate one lineage table, fit every sliding window, write ``_updated.csv``.
 
@@ -1030,6 +1126,11 @@ def _gate_and_fit_lineage_table(
     ``growth_rate_perHour_neg`` for a track whose median is negative), the per-window rate on the
     window's middle row and its ``rmse`` / ``r_squared`` — and the jump-gate record
     beside it. ``stats`` receives that record.
+
+    The last column, `SHARED_DISTURBANCE_COLUMN`, names the ``disturbed_frames``
+    each window holds (`disturbances_held`): blank for none, `NOT_ASSESSED` on every
+    window when ``disturbed_frames`` is None. A label only: no window is dropped and
+    no other column depends on it.
 
     Returns ``(non-negative medians, unusable ids, negative medians, per-track
     table, mean of the non-negative medians)``; the runner itself ignores it.
@@ -1191,6 +1292,7 @@ def _gate_and_fit_lineage_table(
     kept_rows = _rows_by_track(fit_ids, fit_frames)
     label_offset = window_len // 2
     window_values: dict[tuple[int, int], tuple[float, float, float]] = {}
+    window_labels: dict[tuple[int, int], str] = {}
     nonneg_medians: dict[int, float] = {}
     neg_medians: dict[int, float] = {}
     unusable: dict[int, int] = {}
@@ -1204,6 +1306,10 @@ def _gate_and_fit_lineage_table(
         y = fit_log_area[rows]
         a = fit_area[rows]
         track_frames = fit_frames[rows]
+        held = (
+            disturbances_held(track_frames.tolist(), window_len, disturbed_frames)
+            if disturbed_frames else None
+        )
         rates: list[float] = []
         for k in range(rows.size - window_len + 1):
             if (a[k : k + window_len] <= 0).any():
@@ -1223,6 +1329,8 @@ def _gate_and_fit_lineage_table(
             window_values[(tid, label)] = (
                 round(rate, WINDOW_RATE_DECIMALS), rmse, round(r_sq, R_SQUARED_DECIMALS)
             )
+            if held is not None and held[k]:
+                window_labels[(tid, label)] = ";".join(str(f) for f in held[k])
         if not rates:
             unusable[tid] = 0
             continue
@@ -1267,6 +1375,12 @@ def _gate_and_fit_lineage_table(
         per_row = [window_values.get(k, empty) for k in row_keys]
         for i, column in enumerate((WINDOW_RATE_COLUMN, *WINDOW_FIT_COLUMNS)):
             table[column] = np.array([v[i] for v in per_row], dtype=np.float64)
+        table[SHARED_DISTURBANCE_COLUMN] = [
+            "" if k not in window_values
+            else NOT_ASSESSED if disturbed_frames is None
+            else window_labels.get(k, "")
+            for k in row_keys
+        ]
     table = table.sort_values(["trackID", "frame"], kind="mergesort")
     table = table.reset_index(drop=True)
     save_csv_atomic(out_csv, table, index=False)
@@ -1324,7 +1438,9 @@ def read_window_rates(
     reports: cells per frame, the presence window, per-frame area and the
     area-weighted window sums behind the biomass and cell-number rates, and
     ``original_track_of`` (``{segment trackID: original trackID}`` through
-    `label_stack_ids`), the cell `_agg_methods_from_nested` counts each window to.
+    `label_stack_ids`), the cell `_agg_methods_from_nested` counts each window to;
+    and ``disturbed_windows``, the ``(frame, trackID)`` of each window labelled with
+    a shared disturbance, None when the table's windows were not labelled.
 
     Args:
         table_csv: Path of one lineage table (`track_output_strack_updated.csv`)
@@ -1357,6 +1473,7 @@ def read_window_rates(
                     "frame_cells": {},
                     "frame_window_sums": {},
                     "original_track_of": {},
+                    "disturbed_windows": None,
                 }
             )
         empty = pd.DataFrame(columns=["trackID", "frame", TRACK_RATE_COLUMN])
@@ -1426,6 +1543,14 @@ def read_window_rates(
             for t, o in zip(track_ids.tolist(), originals.tolist(), strict=True)
             if math.isfinite(o)
         }
+        stats["disturbed_windows"] = None
+        if SHARED_DISTURBANCE_COLUMN in table.columns:
+            assessed, holds = label_state(table[SHARED_DISTURBANCE_COLUMN])
+            if assessed[has_rate].all():
+                at = has_rate & holds.to_numpy()
+                stats["disturbed_windows"] = set(
+                    zip(frames[at].tolist(), track_ids[at].tolist(), strict=True)
+                )
 
     positive: dict[int, dict[int, float]] = {}
     negative: dict[int, dict[int, float]] = {}
@@ -1671,6 +1796,45 @@ def _agg_methods_from_nested(
             out[f"weighted_per_track_{metric}"] = float("nan")
     out["n_tracks"] = len(all_by_tid)
     return out
+
+
+def _shared_disturbance_columns(
+    positive: Mapping[int, Mapping[int, float]],
+    negative: Mapping[int, Mapping[int, float]],
+    positive_mean: float,
+    signed_mean: float,
+    disturbed: Collection[tuple[int, int]] | None,
+) -> dict[str, float]:
+    """The shared-disturbance columns of one growth_data.csv row.
+
+    Over the row's own windows (``positive`` / ``negative``, the selection behind
+    ``positive_mean`` and ``signed_mean``): the share that hold a shared disturbance,
+    and both headline rates computed without them. A sensitivity beside the headline,
+    never a cut. With none held they are the headline's own values; with no window
+    left NaN, never 0. All NaN when the windows were not assessed (``disturbed``
+    None), or there is none.
+    """
+    share, twins = SHARED_DISTURBANCE_SHARE_COLUMN, WITHOUT_SHARED_DISTURBANCE
+    keys = [(f, t) for nested in (positive, negative)
+            for f, by_track in nested.items() for t in by_track]
+    if disturbed is None or not keys:
+        return dict.fromkeys((share, *twins.values()), float("nan"))
+    held = {k for k in keys if k in disturbed}
+    n_held = len(held)
+    if held:
+        def without(nested: Mapping[int, Mapping[int, float]]) -> dict:
+            return {
+                f: {t: r for t, r in by_track.items() if (f, t) not in held}
+                for f, by_track in nested.items()
+            }
+        kept = without(positive)
+        signed_mean = _signed_all_window_avg(kept, without(negative))
+        positive_mean = _selected_positive_mean(kept, signed_mean)
+    return {
+        share: n_held / len(keys),
+        twins["growth_rate"]: float(positive_mean),
+        twins["growth_rate_all_windows"]: float(signed_mean),
+    }
 
 
 def _cell_number_columns(
@@ -1995,6 +2159,9 @@ def _interface_rows(
             **_presence_columns(stats),
             "split_label": channel_split_labels.get(channel),
             "split_descriptor": split_descriptor,
+            **_shared_disturbance_columns(
+                pos, neg, sel.positive_mean, sel.signed_mean,
+                stats.get("disturbed_windows")),
         })
     return rows
 
@@ -2037,6 +2204,9 @@ def _split_cut_refusal(
     The split must be declared, and its window (within the export range) inside
     the span the movie was tracked over: a split added outside it needs the
     movie re-tracked, and a cut would silently lack its frames.
+    The span rule and its advice are the readers' own (`window_outside_span`,
+    `RETRACK_ADVICE`), so a reader and this writer refuse the same windows with
+    the same words.
     """
     cut = settings.cut_window(pos_num, files.split or "")
     if cut is None:
@@ -2046,11 +2216,11 @@ def _split_cut_refusal(
         )
     name, (first, last) = cut
     span = files.layout.span
-    if first > last or span is None or first < span[0] or last > span[1]:
+    if window_outside_span((first, last), span):
         tracked = f"{span[0]}-{span[1]}" if span else "an unrecorded span"
         return (
             f"split {name!r} (frames {first}-{last}) lies outside the frames the "
-            f"movie was tracked over ({tracked}); re-run tracking and lineage"
+            f"movie was tracked over ({tracked}); {RETRACK_ADVICE}"
         )
     return None
 
@@ -2075,8 +2245,13 @@ def _window_fit_decision(
     window is never reused.
     """
     fit_kwargs = _fit_kwargs(settings, pos_num)
-    params = _fit_params(fit_kwargs)
     cut = settings.cut_window(pos_num, files.split or "") if files.is_cut else None
+    if cut is not None and settings.disturbed_frames is not None:
+        # A disturbance in another split is in none of this cut's windows, and must
+        # not refit it.
+        fit_kwargs["disturbed_frames"] = tuple(
+            frames_inside(settings.disturbed_frames, cut[1]))
+    params = _fit_params(fit_kwargs)
     if cut is not None:
         params["split_window"] = list(cut[1])
         params["split_cut_rule"] = SPLIT_CUT_RULE
@@ -2287,6 +2462,8 @@ def _process_position_split(
             **_presence_columns(_ch_stats),
             "split_label": channel_split_labels.get(channel),
             "split_descriptor": split_descriptor,
+            **_shared_disturbance_columns(
+                gd, gi, avg, avg_all, _ch_stats.get("disturbed_windows")),
         }
         growth_results.setdefault(WHOLE_CHAMBER, []).append(whole_rows[channel])
     # The interface scopes: the same windows, restricted to the
@@ -2524,21 +2701,24 @@ def preview_resume(
     same ``_window_fit_decision`` the run makes. Its key holds the
     frame times: with no ``Tiff/_frame_times.json`` and raw files present they
     come from opening every raw file, so the count is left out, with a note
-    saying so, unless ``count_expensive`` asks for it.
+    saying so, unless ``count_expensive`` asks for it. So is it when the
+    record of the shared disturbances, in the key too, is not current: finding them
+    reads every position's lineage table.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); the
             `growth_analysis` section, the positions and the tracking tree are read.
         test: Preview the test-mode run, which fits scratch copies of the same
             tables (their records copied with them) for the test positions only.
-        count_expensive: Build a missing frame-times record from the raw files
-            to count (``plan --count-all``); nothing is written either way.
+        count_expensive: Build a missing frame-times record from the raw files, and
+            look for the shared disturbances again, to count (``plan
+            --count-all``); nothing is written either way.
     """
     stage = "growth_analysis"
     if not source_directory(config):
         return ResumePreview(stage, note="source_directory not set in config")
     try:
-        settings = _build_settings(config)
+        settings = _build_settings(config, quiet=True)
     except ValueError as exc:
         return ResumePreview(stage, note=str(exc))
     if settings.calculate_growth:
@@ -2564,6 +2744,14 @@ def preview_resume(
         )
     except ValueError as exc:
         return ResumePreview(stage, note=str(exc))
+    disturbances = current_shared_disturbances(
+        config, tracking_root, settings.source_directory / ANALYSIS_DIR_NAME
+    )
+    if disturbances is None:
+        if not count_expensive:
+            return ResumePreview(stage, note=not_counted_note(DISTURBANCES_PREVIEW_COST))
+        disturbances = find_shared_disturbances(config, tracking_root)
+    settings.disturbed_frames = _frames_to_label(disturbances)
     skip = redo = unknown = 0
     reasons: list[str] = []
     for split_token in split_order:
@@ -2604,7 +2792,8 @@ def run(
         matches)
       - Growth_rates_analysis/<scope>/growth_data.csv (one per analysis scope) and
         its figures under <scope>/plots/
-      - Growth_rates_analysis/growth_scopes.json, split_provenance.json,
+      - Growth_rates_analysis/growth_scopes.json, shared_disturbances.json (the
+        frames the windows are labelled by), split_provenance.json,
         factors.csv + factors.json, cell_identity.json
       - Growth_rates_analysis/cm_concentrations.csv (a legacy-schema sample sheet only)
 
@@ -2669,9 +2858,12 @@ def run(
         )
 
     position_ids = [p for p, _ in pos_entries]
-    split_order, stale_folders = _split_run_order(
-        config, settings, tracking_root, position_ids
-    )
+    try:
+        split_order, stale_folders = _split_run_order(
+            config, settings, tracking_root, position_ids
+        )
+    except ValueError as exc:
+        return StageResult("growth_analysis", 1, str(exc))
     if stale_folders:
         _emit(progress_callback, _stale_split_note(stale_folders).strip())
 
@@ -2714,6 +2906,9 @@ def run(
     # details and the declared-exclusion log) from the one the summary figures
     # will read; after a sheet edit that moved a binding they otherwise disagreed.
     settings.gate = replicate_gate(config)
+    # The record splits a channel that carries two cell types (a plate mixing
+    # orientations) in every figure over positions (`experiment_cell_groups`).
+    identity, _source = member_cell_identity(source_dir, dict(config), out_dir)
     _write_split_provenance(out_dir, config)
     #: whole_chamber first, then the interface scopes in distance order — the
     #: order every table, figure and the scope record lists them in.
@@ -2750,6 +2945,11 @@ def run(
     for label, reason in declared_excluded.items():
         _emit(progress_callback,
               f"{label} declared excluded from the level statistics: {reason}")
+
+    disturbances, disturbance_line = _label_by_shared_disturbances(
+        config, settings, tracking_root, analysis_dir, out_dir
+    )
+    _emit(progress_callback, disturbance_line)
 
     for split_token in split_order:
         split_label = split_title_part(split_token)
@@ -2862,7 +3062,7 @@ def run(
             written_tables.setdefault(scope, []).append((csv_path, df_experiment))
             drawn = _write_biomass_weighted_agreement(
                 df_experiment, scope_dir / PLOTS_DIR_NAME, split_token,
-                scope=scope, config=config,
+                scope=scope, config=config, identity=identity,
                 min_cells=settings.min_cells_per_frame,
                 expt_config=expt_config, progress_callback=progress_callback,
             )
@@ -2874,7 +3074,7 @@ def run(
             if scope == WHOLE_CHAMBER:
                 agreement_figures.extend(_write_cell_number_agreement(
                     df_experiment, scope_dir / PLOTS_DIR_NAME, split_token,
-                    scope=scope,
+                    scope=scope, identity=identity,
                     min_cells=settings.min_cells_per_frame,
                     expt_config=expt_config, progress_callback=progress_callback,
                 ))
@@ -2948,8 +3148,16 @@ def run(
             "interface_prototroph_reason": settings.interface_prototroph_reason,
             INTERFACE_PROTOTROPH_BY_POSITION_KEY: {
                 str(p): settings.interface_prototroph_by_position.get(p)
-                for p in settings.positions
+                for p in settings.recorded_positions
             },
+            # The tables hold these positions alone; absent after a full run.
+            **(
+                {POSITIONS_NARROWED_TO_KEY: list(settings.positions)}
+                if set(settings.positions) != set(settings.recorded_positions) else {}
+            ),
+            # The record the windows were labelled by, so the verifier tells a
+            # deleted one from a tree analysed before it existed.
+            SHARED_DISTURBANCE_RECORD_KEY: SHARED_DISTURBANCE_RECORD_NAME,
         })
     # A scope this run does not WANT (the experiment type changed, a distance was
     # dropped) is stale, and so is everything the downstream stages drew under it.
@@ -3101,6 +3309,12 @@ def run(
             # The user's declared exclusions, with their reasons:
             # flagged on the rows, left out of the summary figures.
             "declared_excluded": declared_excluded,
+            # The shared disturbances the windows were labelled by;
+            # ``evaluated`` false with the reason when nobody could look.
+            "shared_disturbances": {
+                k: disturbances[k] for k in
+                ("evaluated", "reason", "frames", "disturbances", "n_positions")
+            },
             # What the partner's count left out of the summary figures;
             # always present, so an older report is recognisable.
             "coupled_excluded": coupled_excluded,
@@ -3134,6 +3348,59 @@ def _agreement_png(plots_root: Path, stem: str, scope: str, split_token: str) ->
     )
 
 
+def _cell_group_rows(identity: Mapping[str, Any] | None) -> dict[str, dict[str, str]]:
+    """``{group: {"label", "color"}}`` of an experiment whose plate mixes
+    orientations; empty on every other, whose figures keep the channel's own look.
+
+    Such a plate's figures draw one series per (channel, cell type)
+    (`experiment_cell_groups`), so one figure holds a prototroph on GFP beside one
+    on mCherry. Each is named ``<cell type> (<channel>)`` and takes its cell type's
+    colour from the identity record, as everywhere; the second channel carrying the
+    same cell type takes a darker shade of it, or two boxes would look the same. A
+    channel bound to one cell type throughout is named the same way. The bare name of
+    a mixed channel is a position the sheet does not bind: it says so, since the
+    experiment's own style names the cell type most positions hold.
+
+    Args:
+        identity: The experiment's identity record (`member_cell_identity`).
+    """
+    from matplotlib.colors import to_hex
+
+    mixed = mixed_channels(identity)
+    if not mixed:
+        return {}
+    out: dict[str, dict[str, str]] = {
+        ch: {"label": f"{ch} {ROLE_NOT_DECLARED}", "color": channel_colour({}, ch)}
+        for ch in mixed
+    }
+    for row in sorted(identity_rows(identity), key=lambda r: str(r["channel"])):
+        label = str(row.get("identity_label") or "").strip()
+        channel = str(row["channel"])
+        group = experiment_cell_group(identity, row["position"], channel, mixed)
+        if not label or group in out:
+            continue
+        colour = str(row.get("identity_colour") or "") or channel_colour({}, channel)
+        twin = any(r["label"].startswith(f"{label} (") for r in out.values())
+        out[group] = {
+            "label": f"{label} ({channel})",
+            "color": to_hex(_darken(colour)) if twin else colour,
+        }
+    return out
+
+
+def _group_style(
+    expt_config: str | None, identity: Mapping[str, Any] | None
+) -> tuple[dict[str, str], dict[str, str]]:
+    """`channel_style`'s ``(label_of, colour_of)`` with a mixed plate's groups
+    (`_cell_group_rows`) in them, keyed by the lower-cased group."""
+    label_of, colour_of = channel_style(expt_config)
+    rows = {g.lower(): row for g, row in _cell_group_rows(identity).items()}
+    return (
+        {**label_of, **{g: row["label"] for g, row in rows.items()}},
+        {**colour_of, **{g: row["color"] for g, row in rows.items()}},
+    )
+
+
 def _write_biomass_weighted_agreement(
     df: Any,
     plots_root: Path,
@@ -3144,10 +3411,12 @@ def _write_biomass_weighted_agreement(
     expt_config: str | None,
     progress_callback: ProgressCallback | None = None,
     config: Mapping[str, Any] | None = None,
+    identity: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Draw ``plots/[<split>/]growth_rate_biomass_weighted_agreement_<scope>[_<split>].png``.
 
-    ``config`` names a chamber's point ``PosNN-kk`` (`display_position_number`).
+    ``config`` names a chamber's point ``PosNN-kk`` (`display_position_number`);
+    ``identity`` is the record that splits a channel carrying two cell types.
 
     Reported (x) against biomass-weighted (y), one point per position x channel,
     one panel per sign (positive-only, all windows), with the identity line and a
@@ -3171,7 +3440,9 @@ def _write_biomass_weighted_agreement(
             return []
         from matplotlib.figure import Figure
 
-        meta = _get_channel_metadata(expt_config)
+        gaps = experiment_cell_groups(gaps, identity)
+        meta = {**_get_channel_metadata(expt_config), **_cell_group_rows(identity)}
+        label_of, _colours = _group_style(expt_config, identity)
         # Top row: the identity view the decision asked for. Bottom row: the GAP
         # against the reported rate, where the ±band is legible — on the identity
         # panel 0.01 h^-1 is a hairline across a 0-0.6 axis, and the names of
@@ -3198,7 +3469,7 @@ def _write_biomass_weighted_agreement(
             ax.plot(xs, xs, color="0.4", lw=0.9, ls="--", zorder=1, label="Identity")
             gax.axhspan(-band, band, color="0.85", zorder=0)
             gax.axhline(0.0, color="0.4", lw=0.9, ls="--", zorder=1)
-            for ch in channel_display_order(sub["channel"].unique(), expt_config):
+            for ch in channel_display_order(sub["channel"].unique(), labels=label_of):
                 chs = sub[sub["channel"] == ch]
                 colour = channel_colour({k: m["color"] for k, m in meta.items()}, ch)
                 label = meta.get(ch, {}).get("label", ch)
@@ -3404,6 +3675,7 @@ def _write_cell_number_agreement(
     min_cells: float | None,
     expt_config: str | None,
     progress_callback: ProgressCallback | None = None,
+    identity: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Draw ``plots/[<split>/]growth_rate_cell_number_agreement_<scope>[_<split>].png``.
 
@@ -3414,8 +3686,9 @@ def _write_cell_number_agreement(
     -d ln(mean cell area)/dt, with each channel's median drawn as a line — a
     per-position slope over a short split is noisy (±0.03 h^-1 over a 2 h split),
     and its regression error is no guide because consecutive frames are strongly
-    correlated, so the channel's median carries the reading. Sparse
-    channels are hollow, as in the biomass-weighted figure. Best-effort.
+    correlated, so the channel's median carries the reading. ``identity``
+    is the record that splits a channel carrying two cell types, each with its own
+    median. Sparse channels are hollow, as in the biomass-weighted figure. Best-effort.
     """
     dest = _agreement_png(plots_root, CELL_NUMBER_AGREEMENT_STEM, scope, split_token)
     out_dir = dest.parent
@@ -3430,7 +3703,9 @@ def _write_cell_number_agreement(
             return []
         from matplotlib.figure import Figure
 
-        meta = _get_channel_metadata(expt_config)
+        gaps = experiment_cell_groups(gaps, identity)
+        meta = {**_get_channel_metadata(expt_config), **_cell_group_rows(identity)}
+        label_of, _colours = _group_style(expt_config, identity)
         fig = Figure(figsize=(7.5, 8.4), layout="constrained")
         ax, gax = fig.subplots(2, 1, squeeze=True, height_ratios=[3, 2])
         band = BIOMASS_WEIGHTED_GAP_PER_HOUR
@@ -3445,7 +3720,7 @@ def _write_cell_number_agreement(
         gax.axhspan(-band, band, color="0.85", zorder=0)
         gax.axhline(0.0, color="0.4", lw=0.9, ls="--", zorder=1)
         medians: list[str] = []
-        for ch in channel_display_order(gaps["channel"].unique(), expt_config):
+        for ch in channel_display_order(gaps["channel"].unique(), labels=label_of):
             chs = gaps[gaps["channel"] == ch]
             colour = channel_colour({k: m["color"] for k, m in meta.items()}, ch)
             label = meta.get(ch, {}).get("label", ch)
@@ -3587,12 +3862,15 @@ def _draw_distribution_figures(
     plots_dir: Path,
     *,
     expt_config: str | None,
+    position_look: Mapping[int, str | None] | None = None,
 ) -> None:
     """``PosNN_sliding_window_distribution_whole_chamber[_<split>].png``: every
     cell-frame's sliding-window rate per channel, one figure per position x split
     (a histogram over a stitched span would mix the media). Read from the table
     file through the movie renderer's own reader, so a histogram counts exactly
-    the cell-frames a movie colours."""
+    the cell-frames a movie colours. ``position_look`` is each position's own style
+    on a plate mixing orientations (empty otherwise): the experiment's names the
+    cell type most positions hold, the other one on a swapped position."""
     slot_of = renderer_slots(config, expt_config)
     channels = [str(c) for c in growth_channels(config)]
     # The channel NAME behind each slot, for the panel text: a histogram over a
@@ -3627,7 +3905,7 @@ def _draw_distribution_figures(
                 _render_distribution_plot(
                     pos_dir.name, gfp_sw, mch_sw,
                     split_output_dir(plots_dir, split_token),
-                    expt_config,
+                    (position_look or {}).get(int(pos_num), expt_config),
                     file_suffix=suffix_whole + split_file_suffix(split_token),
                     slot_channels=slot_channels,
                     title_label=display_position(config, pos_dir.name),
@@ -3675,9 +3953,20 @@ def _draw_summary_figures(
         if plots_dir.is_dir():
             _clear_stale_outputs(plots_dir, _SUMMARY_FIGURE_GLOBS)
     whole_plots = analysis_output_dir(out_dir, WHOLE_CHAMBER, PLOTS_DIR_NAME)
+    # What each (position, channel) holds: a level statistic's group is
+    # (channel, cell type), which splits a channel only on a plate mixing
+    # orientations (`experiment_cell_groups`).
+    identity, _source = member_cell_identity(source_dir, dict(config), out_dir)
     if WHOLE_CHAMBER in scopes:
         _draw_distribution_figures(
             config, pos_entries, split_order, whole_plots, expt_config=expt_config,
+            # One position's figure is named and coloured by that position's own
+            # cells, as its movie is, unless the config declares a preset.
+            position_look={
+                pos: with_figure_colours(style, expt_config)
+                for pos, style in position_styles(source_dir, dict(config)).items()
+            } if mixed_channels(identity) and getattr(expt_config, "table", None)
+            else {},
         )
     # [INV-22] declare the axis so a Cm label on a non-Cm (or pooled) axis
     # raises here instead of shipping — it did, see `_summary_axis`.
@@ -3696,7 +3985,7 @@ def _draw_summary_figures(
                 _summary_plots_for_scope(
                     out_dir, source_dir, config, scope,
                     analysis_output_dir(out_dir, scope, PLOTS_DIR_NAME),
-                    expt_config=expt_config,
+                    expt_config=expt_config, identity=identity,
                 )
     finally:
         clear_active_axis()
@@ -4122,8 +4411,13 @@ def _plot_level_mean_sd(
     config: Mapping[str, Any],
     source_dir: Path,
     title_note: str = "",
+    identity: Mapping[str, Any] | None = None,
 ) -> None:
     """Plot mean ± std growth rate per grouping level, per channel.
+
+    ``identity`` is the experiment's identity record: on a plate mixing
+    orientations the series are (channel, cell type), never a channel's two cell
+    types in one mean (`experiment_cell_groups`).
 
     ``title_note`` is a second title line (a variant / condition qualifier);
     appended to the first line it runs off the canvas.
@@ -4139,7 +4433,7 @@ def _plot_level_mean_sd(
     _ensure_mpl_agg()
     import matplotlib.pyplot as plt
 
-    channel_label_map, channel_color_map = channel_style(expt_config)
+    channel_label_map, channel_color_map = _group_style(expt_config, identity)
 
     # The caller hands over a frame with the level attached
     # (`_load_aggregated_growth_data_with_cm` → `_attach_group_level`); the
@@ -4164,6 +4458,8 @@ def _plot_level_mean_sd(
     # ANOVA beside it must be drawn over the same positions.
     merged_df = _apply_sparse_gate(merged_df, config, "growth_rates")
     left_out = tuple(merged_df.attrs.get(LEFT_OUT_ATTR, ()))
+    # After the gate, which judges a (position, channel) on its own cells.
+    merged_df = experiment_cell_groups(merged_df, identity)
     grouped = (
         merged_df.groupby(["channel", LEVEL_COLUMN])
         .agg(mean_gr=(rate_col, "mean"), std_gr=(rate_col, "std"))
@@ -4174,7 +4470,7 @@ def _plot_level_mean_sd(
     levels = _ordered_levels(merged_df[LEVEL_COLUMN], numeric_axis)
     axis = _summary_axis(source_dir, config, merged_df)
 
-    channels = channel_display_order(grouped["channel"].unique(), expt_config)
+    channels = channel_display_order(grouped["channel"].unique(), labels=channel_label_map)
     fig, ax = plt.subplots(figsize=(
         (8.0, 5.0) if numeric_axis else category_figsize(levels, (7.0, 5.0))
     ))
@@ -4249,8 +4545,11 @@ def _plot_level_distribution(
     out_filename: str = "growth_rates_bw_positive_only.png",
     metric_label: str = "positive-growth windows",
     title_note: str = "",
+    identity: Mapping[str, Any] | None = None,
 ) -> None:
-    """Box-and-whisker of growth rate distribution per channel × grouping level.
+    """Box-and-whisker of growth rate distribution per channel × grouping level,
+    or per (channel, cell type) × level on a plate mixing orientations
+    (``identity``, as the mean figure's).
 
     Works on any axis. The axis label and title follow the BOUND factor: this
     drew five medium names under the default dose axis's label,
@@ -4267,7 +4566,7 @@ def _plot_level_distribution(
     if LEVEL_COLUMN not in merged_df.columns or growth_rate_col not in merged_df.columns:
         return
 
-    label_of, colour_of = channel_style(expt_config)
+    label_of, colour_of = _group_style(expt_config, identity)
 
     # Same three-state coverage verdict, in the same ORDER, as the mean figure
     # beside it. Without it the `dropna` below silently removed
@@ -4281,6 +4580,7 @@ def _plot_level_distribution(
     df = merged_df.dropna(subset=[growth_rate_col, LEVEL_COLUMN]).copy()
     if df.empty:
         return
+    df = experiment_cell_groups(df, identity)
     df["channel_label"] = df["channel"].map(lambda c: label_of.get(str(c).lower(), c))
     # Over the channels the TABLE holds, as growth_model does: a palette over
     # the fixed pair is missing every other hue level, and seaborn raises.
@@ -4312,7 +4612,7 @@ def _plot_level_distribution(
             order=order,
             hue_order=[
                 label_of.get(str(c).lower(), c)
-                for c in channel_display_order(df["channel"].unique(), expt_config)
+                for c in channel_display_order(df["channel"].unique(), labels=label_of)
             ],
             figsize=category_figsize(order, (6.0, 5.0)),
             title=f"Growth rate distribution ({metric_label}){suffix}"
@@ -4336,6 +4636,7 @@ def _summary_plots_for_scope(
     plots_dir: Path,
     *,
     expt_config: str | None,
+    identity: Mapping[str, Any] | None,
 ) -> None:
     """The experiment-level summary figures of ONE scope's growth_data.csv,
     into ``<scope>/plots/[<split>/]`` with the scope token before the split's.
@@ -4363,6 +4664,7 @@ def _summary_plots_for_scope(
     _draw_summary_family(
         agg_df, plots_dir, scope, stem="growth_rates", label_prefix="",
         source_dir=source_dir, config=config, expt_config=expt_config,
+        identity=identity,
     )
 
 
@@ -4381,8 +4683,12 @@ def _draw_summary_family(
     source_dir: Path,
     config: Mapping[str, Any],
     expt_config: str | None,
+    identity: Mapping[str, Any] | None,
 ) -> None:
-    """``<stem>_<metric>`` mean ± SD and BW figures of ``df``, one set per split."""
+    """``<stem>_<metric>`` mean ± SD and BW figures of ``df``, one set per split.
+
+    ``identity`` (`member_cell_identity`) splits a channel that carries two cell
+    types on a plate mixing orientations; every other plate draws its channels."""
     # One figure PER SPLIT, in `plots/<split>/` with the split in the
     # filename too (the one layout — see io/splits.py). Splits are
     # sequential media switches, so a single figure over
@@ -4413,6 +4719,7 @@ def _draw_summary_family(
                     growth_rate_col=col,
                     out_filename=mean_file,
                     metric_label=f"{label_prefix}{mean_label}",
+                    identity=identity,
                 )
             except Exception as exc:  # noqa: BLE001 - besteffort
                 # An experiment-level plot failure must not reduce the
@@ -4430,6 +4737,7 @@ def _draw_summary_family(
                     file_suffix=split_suffix,
                     growth_rate_col=col, out_filename=bw_file,
                     metric_label=f"{label_prefix}{bw_label}",
+                    identity=identity,
                 )
             except Exception as exc:  # noqa: BLE001 - besteffort
                 logger.warning(
@@ -4509,7 +4817,7 @@ def verify_growth_analysis_outputs(
         analysis_dir = analysis_dir / VERIFICATIONS_DIR_NAME
 
     try:
-        settings = _build_settings(config)
+        settings = _build_settings(config, quiet=True)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     # What run() would refuse is not verified on an earlier run's tables.
@@ -4555,12 +4863,24 @@ def verify_growth_analysis_outputs(
                 ),
                 "analysis_dir": str(analysis_dir),
             }
+        # The tables of a run `--positions` narrowed hold those positions alone.
+        narrowed_to = record.get(POSITIONS_NARROWED_TO_KEY)
+        if narrowed_to and set(narrowed_to) != set(settings.positions):
+            return {
+                "ok": False,
+                "error": (
+                    "the growth tables hold only "
+                    f"{display_position_list(config, narrowed_to)}: the last "
+                    "growth_analysis was narrowed with --positions — re-run it without"
+                ),
+                "analysis_dir": str(analysis_dir),
+            }
         # Which channel each position keeps whole. A record from
         # before the map says nothing about it, which is not a contradiction.
         recorded_roles = record.get(INTERFACE_PROTOTROPH_BY_POSITION_KEY)
         current_roles = {
             str(p): settings.interface_prototroph_by_position.get(p)
-            for p in settings.positions
+            for p in settings.recorded_positions
         }
         if isinstance(recorded_roles, dict) and recorded_roles != current_roles:
             return {
@@ -4572,6 +4892,18 @@ def verify_growth_analysis_outputs(
                 "analysis_dir": str(analysis_dir),
             }
         scopes = [s for s in record.get("scopes_written") or [] if s in wanted] or scopes
+        if (
+            record.get(SHARED_DISTURBANCE_RECORD_KEY)
+            and read_shared_disturbances(analysis_dir) is None
+        ):
+            return {
+                "ok": False,
+                "error": (
+                    f"no readable {SHARED_DISTURBANCE_RECORD_NAME}, which names the "
+                    "frames the growth windows were labelled by — re-run growth_analysis"
+                ),
+                "analysis_dir": str(analysis_dir),
+            }
 
     unwanted = [d.name for d in _unwanted_scope_dirs(analysis_dir, wanted)]
     if unwanted:

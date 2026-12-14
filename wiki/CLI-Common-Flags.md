@@ -11,7 +11,7 @@ repeat them on each page, they are documented once here. The standalone tools (`
 |---|---|---|---|
 | `--config <path>` | path | Path to `friendchip_config.json`. | The normal way to point a stage at an experiment. |
 | `--source-dir <path>` | path | Experiment directory; FriendChip looks for `friendchip_config.json` inside it, and takes this directory as the experiment's source directory for this run (not saved). Usually given instead of `--config`; see below for both together. | When it's quicker to give the directory than the full config path. |
-| `--test` | flag | **Reduced run**: one or two positions (and a reduced frame range in stages that support it), read from the real tree and written to a `Verifications/` subdirectory instead of the real output tree. See [What `--test` reads](#what---test-reads). | Confirm a stage's settings before its full run. Safe — never touches real outputs, and leaves the experiment's config as it was. |
+| `--test` | flag | **Reduced run**: one position in most stages, the highest-numbered (and a reduced frame range in stages that support it; each stage's counts are in the table below), read from the real tree and written to a `Verifications/` subdirectory instead of the real output tree. See [What `--test` reads](#what---test-reads). | Confirm a stage's settings before its full run. Safe — never touches real outputs, and leaves the experiment's config as it was. |
 | `--positions Pos01,Pos02` | csv | Process only these positions, overriding the config **for this run only** (not saved). `bio2tiff` refuses it. | Re-run a few failed positions, or debug one, in a stage that writes a folder per position (`denoising` to `lineage`, `proximity`, `optical_flow`, `growth_of`). Not to patch an analysis's pooled tables: see [`--positions` on an analysis](#--positions-on-an-analysis-replaces-it-does-not-patch). |
 | `--dry-run` | flag | Print the same JSON plan as `--print-plan` and exit, without doing the work. | Same as `--print-plan`. |
 | `--print-plan` | flag | Print the stage's plan as JSON and exit: `stage`, `title`, `runner_module`, `checks` (the stage's validation messages: settings, crop/stab rectangles, upstream output; not the sample-sheet identity check) and `command`. It lists no positions, channels, splits or frame ranges. Exits 1 when `checks` is not empty. Stdout holds the JSON and nothing else; any warning goes to stderr, so `\| jq` works. | See a stage's validation messages without launching it. For what a re-run would redo, use `friendchip plan` ([[Command validate plan verify]]). |
@@ -102,15 +102,17 @@ The analysis stages work on the whole experiment at once, so the flag means some
   `growth_significance` and `growth_model` analyse **only the positions you name** and rewrite
   their pooled tables from those alone.
   `growth_analysis --positions Pos03` leaves a `growth_data.csv` that holds Pos03 and nothing
-  else, and every analysis that reads it then sees one position. (`growth_time_analysis` keeps
+  else, and every analysis that reads it then sees one position; `friendchip verify growth_analysis`
+  says so until it runs again without the flag. The analyses that read the tracks themselves
+  (growth over time, depth, the interface movies) still cover every position, in the interface
+  scopes too. (`growth_time_analysis` keeps
   the other positions' own `Pos*` figures, but rebuilds its `all_positions_*` tables and pooled
   curves.) The last five say *Narrowed by positions.selected (--positions) to …* in the stage
   message and list the positions read in `details.positions_selected`. `single_cell_analysis`,
   `interaction_model` and `lineage_selection` record them in each split's `_job.json`, and
   `growth_model` in its records, so `friendchip status` calls their output stale under the
   config's own selection until they are run again without the flag. `growth_significance`
-  keeps no such record, so nothing marks its narrowed output as narrowed except that run's
-  message and stage report. `growth_significance` and `growth_model` narrow the rows of each
+  records them in each scope's `_significance_run.json`, read the same way. `growth_significance` and `growth_model` narrow the rows of each
   scope's `growth_data.csv` (the sparse and coupled gates then judge the rows left), and
   `growth_significance` narrows its per-cell lineage read too; `growth_model`'s
   cross-experiment fits (`friendchip growth-model` on a study, `--base-dir`, or a table by
@@ -325,6 +327,14 @@ re-exported and re-derived from them. It deletes the exported TIFFs and denoised
 a channel too, and nothing else under `Tiff/`: the `meta/` sidecars and every channel that holds
 a strain stay.
 
+A channel directory reached through a symbolic link, anywhere from `Segmentation_masks/`, the Tiff
+folder or `Denoised_images/` down (that folder itself, a denoised set, a position or the channel
+folder, as in a scratch copy of an experiment linked into the real one), is printed as
+`left: <directory>/ (reached through a symbolic link …)` and is never deleted, with or without
+`--apply`: a removal would land in the real experiment. It is not a failure, so it does not make the
+command exit 1. The experiment folder itself may be reached through a link (a share mounted under
+your home); only the folders below it are asked.
+
 Safe to run beside a healthy job: every scratch directory FriendChip creates carries the PID of
 the process that made it — so a **live** creator protects its directory at any
 age and a **dead** one marks it stray at any age. A directory without that marker (written by
@@ -399,13 +409,45 @@ confirming each against disk:
   lineage is not built yet: run lineage)` and kept.
 - A split folder is one that holds a `tracking_output/` or a `lineage/`: the root's own `tracking_output/`
   and `lineage/`, `Verifications/`, `meta/` and a folder of your own beside them are not split folders.
-- A symlinked split folder is listed as left and not followed; a folder holding any name with a `lif` or
-  `nd2` part is listed as left and kept.
+- A split folder reached through a symbolic link (the folder itself, its channel or position folder, or
+  `Tracking/` itself, as in a scratch copy of an experiment linked into the real one) is listed as left and
+  never removed: a removal would land in the link's target. A folder holding any name with a `lif` or `nd2`
+  part is listed as left and kept.
 - Every position and channel folder under `Tracking/` is looked at, whatever `positions.selected` says.
 - While a `friendchip` process holds this config, they are listed and none is removed, as for the temp
   files above: that run may be the lineage that makes them superseded.
 - Tracking itself keeps them; only `cleanup --apply` removes them. `friendchip status` names them with their
   total size ([[Command status]] → *Per-split tracking folders a re-track replaced*).
+
+### `--config` — stale cuts of a split `growth_analysis` leaves out
+
+On a channel tracked over the whole movie, `growth_analysis` cuts each split's tables into
+`Tracking/PosNN/<Channel>/lineage/splits/<split>/` ([[Analysis Stage Commands]] → *Splits on a
+whole-movie tree*). A cut goes stale when the split is moved in the
+config or lineage rebuilds the movie's table, and every stage that reads it refuses it until
+`growth_analysis` cuts it again. A split `growth_analysis.selected_splits` leaves out is never cut
+again, so its stale cut would be refused for good. The same `--config` lists each such cut with the
+reason the stages give, and `--apply` removes it, confirming each against disk; the split then has
+no cut and the stages skip it with a warning, as they skip any split the selection leaves out:
+
+    stale cut:   <experiment>/Tracking/Pos01/GFP/lineage/splits/starved/  (cut to frames 10-20, but the split is declared over 12-20 now; growth_analysis.selected_splits leaves it out, so no stage cuts it again: `friendchip cleanup --config <config>` lists it and with --apply removes it, so the split is skipped, or select it in growth_analysis.selected_splits and re-run growth_analysis)
+    Would remove: 1 stale split cut(s) of split(s) growth_analysis.selected_splits leaves out, which every stage refuses and no stage cuts again
+
+- The cuts listed are exactly those a stage refuses with that advice: the stages and the cleanup
+  read one rule. A cut of a split the selection names, stale or not, is not listed (re-running
+  `growth_analysis` cuts it again); nor is a current cut, nor a cut of a split the config no
+  longer declares (a real `growth_analysis` run removes those).
+- Only the cut's own folder goes: the `splits/` folder, the movie's tables and stacks, the other
+  cuts and any file of your own beside them stay.
+- A cut reached through a symbolic link (the cut itself, `splits/`, `lineage/`, its channel or position
+  folder, or `Tracking/` itself) is listed as left and never removed: a removal would land in the
+  link's target. A cut holding any name with a `lif` or `nd2` part is listed as left and kept.
+- Every position and channel folder under `Tracking/` is looked at, whatever `positions.selected`
+  says; a channel still tracked per split has no cuts.
+- While a `friendchip` process holds this config, they are listed and none is removed: that run
+  may be `growth_analysis` cutting them.
+- `friendchip status` names them ([[Command status]] → *Stale cuts of a split `growth_analysis`
+  leaves out*).
 
 ## `--force`
 
@@ -442,14 +484,15 @@ Available on `reanalyse` and on every per-stage command. It is a runtime flag
 only — it is never written into `friendchip_config.json`.
 
 **Every stage that resumes honours it**: `segmentation`, `tracking`,
-`lineage`, `optical_flow`, `data_quality`, `growth_radius_analysis`, `growth_movies`
+`lineage`, `optical_flow`, `data_quality`, `growth_time_analysis`, `growth_radius_analysis`,
+`growth_significance`, `single_cell_analysis`, `interaction_model`, `growth_movies`
 and `growth_radius_movies` each re-run every job whatever its resume record says,
 and the log names it — `Running Pos03/GFP — forced: recomputing regardless of any
 record` — never `already segmented, skipping`. `growth_analysis` refits every
 table's growth windows even with `growth_analysis.calculate_growth` off, the one
 setting under which it reuses a fit. Stages that write
 a resume record only for *verification* (`denoising`, `accessory_masks`, `growth_of`,
-`growth_depth_analysis`, `interaction_model`) never skip work, so `--force` changes
+`growth_depth_analysis`) never skip work, so `--force` changes
 nothing there.
 
 **`bio2tiff` honours it too, and the reason is worth knowing.** Its resume reuses

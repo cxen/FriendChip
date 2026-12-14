@@ -140,6 +140,13 @@ def _payload_switch(
     )
 
 
+#: The notification switches a sender reads as ON when they hold anything but a
+#: JSON true or false (`notify_switch(..., invalid=True)`: off is the unsafe
+#: reading there); every other one it reads as off. A sender never refuses one
+#: (`TheBannerSaysWhatTheSendersReadTests` holds this to the senders).
+_SENDER_READS_ON = frozenset({"smtp_starttls"})
+
+
 def _quoted_switches(config: Mapping[str, Any]) -> list[dict[str, str]]:
     """Every switch ``config`` holds as something but a JSON true or false.
 
@@ -151,13 +158,19 @@ def _quoted_switches(config: Mapping[str, Any]) -> list[dict[str, str]]:
     bool parameter of the stored denoising method: every box the page ticks with
     `storedOn`. Read the FILE, never the default-merged copy. ``value`` is the
     stored value as JSON spells it (``"true"`` with its quotes); absent or null is
-    no entry (the default).
+    no entry (the default). A ``notifications`` switch also carries ``read_as``,
+    ``"off"`` or ``"on"``: no stage reads it, and a sender warns and reads it as
+    that, never refusing it (`notify_switch`).
     """
     found: list[dict[str, str]] = []
 
     def _check(key: str, value: Any) -> None:
         if value is not None and not isinstance(value, bool):
-            found.append({"key": key, "value": json.dumps(value)})
+            entry = {"key": key, "value": json.dumps(value)}
+            section, _, name = key.partition(".")
+            if section == "notifications":
+                entry["read_as"] = "on" if name in _SENDER_READS_ON else "off"
+            found.append(entry)
 
     def _walk(shipped: Mapping[str, Any], stored: Any, prefix: str) -> None:
         if not isinstance(stored, Mapping):
@@ -584,18 +597,13 @@ def _build_movies_settings_patch(
     """`_movies_settings_patch` past its wrapper: ``said`` takes a line per
     value the save changed."""
 
-    def _counts_or_none(val: Any) -> float | None:
-        # A display bound in raw counts: blank is "not set" (the per-frame
-        # stretch), and 0 is a real bound, so the test is on absence and
-        # finiteness, never on falsiness. A half-set or inverted pair is kept as
-        # typed; the renderer warns and stretches (`movies._display_range`).
-        if val is None or isinstance(val, bool) or (isinstance(val, str) and not val.strip()):
-            return None
-        try:
-            number = float(val)
-        except (TypeError, ValueError):
-            return None
-        return number if math.isfinite(number) else None
+    def _bound_or_none(val: Any, key: str) -> float | None:
+        # A display bound: blank is "not set" (the per-frame stretch), and 0 is a
+        # real bound, so the test is on absence, never on falsiness. A value that
+        # is not a number is left unset and said, a NaN or an infinity refused,
+        # as for every Movies number. A half-set or inverted pair is
+        # kept as typed; the renderer warns and stretches (`movies._display_range`).
+        return _movies_number(val, key, -math.inf, math.inf, None, said)
 
     _mov_def = default_config()["movies"]
     # The ranges the boxes state (`index.html` min / max); a change is said.
@@ -675,12 +683,17 @@ def _build_movies_settings_patch(
             name = str(entry.get("name", "")).strip()
             sf = entry.get("startFrame")
             if sf is not None:
-                try:
-                    s = int(sf)
-                    if s > 0:
-                        parsed_splits.append({"name": name or None, "start_frame": s})
-                except (TypeError, ValueError):
-                    pass
+                start = _whole_frame(sf)
+                if start is not None and start > 0:
+                    parsed_splits.append({"name": name or None, "start_frame": start})
+                else:
+                    # Dropped, and said; the page sends every
+                    # row with a start typed, as typed.
+                    said.append(
+                        f"movies.timelapse_labels: dropped "
+                        f"{repr(name) if name else 'an unnamed label'} (start frame "
+                        f"{sf!r} is not a whole number above 0)"
+                    )
         if parsed_splits:
             timelapse_labels = parsed_splits
 
@@ -698,11 +711,14 @@ def _build_movies_settings_patch(
                 CONFIG_CHOICES["movies.channels.*.range_unit"][0],
                 setting="movies.channels.*.range_unit",
             )
-            display_min = _counts_or_none(
-                ch_data.get("display_min") if isinstance(ch_data, Mapping) else None
+            where = f"movies.channels.{ch_name.strip()}"
+            display_min = _bound_or_none(
+                ch_data.get("display_min") if isinstance(ch_data, Mapping) else None,
+                f"{where}.display_min",
             )
-            display_max = _counts_or_none(
-                ch_data.get("display_max") if isinstance(ch_data, Mapping) else None
+            display_max = _bound_or_none(
+                ch_data.get("display_max") if isinstance(ch_data, Mapping) else None,
+                f"{where}.display_max",
             )
             # A percentile outside 0-100 means nothing: refused, naming the channel.
             # A half-set or inverted pair is kept as typed (it is what a field holds
@@ -716,7 +732,6 @@ def _build_movies_settings_patch(
                         f"from 0 to 100; got {outside[0]:g}."
                     )
             channel_switches = ch_data if isinstance(ch_data, Mapping) else {}
-            where = f"movies.channels.{ch_name.strip()}"
             try:
                 enabled = _payload_switch(
                     channel_switches, "enabled", True, f"{where}.enabled"
@@ -940,51 +955,12 @@ def _parse_interface_threshold(
     return cut(raw)
 
 
-def _image_entry_to_chambers(
-    entries: list[Any], image: str, chambers: list[str], *, keep_image: bool
-) -> tuple[list[Any], list[str]]:
-    """A declared position list with ``image``'s entry handed to its ``chambers``.
-
-    The one copy rule (user 2026-11-29): an image cut into chambers
-    is not itself a position, its chambers are, so each chamber without an entry
-    of its own takes a copy of the image's entry, reason included, in the image's
-    place; a chamber's own entry is kept. Add chamber applies it to the chambers
-    a press makes, and a Pipeline Settings save to an entry the old Add chamber
-    left beside its chambers. Every other entry and the order
-    stand. Returns the list and the chambers given a copy.
-
-    Args:
-        entries: ``{"position", "reason"}`` mappings (anything else is kept as is).
-        image: The image's name, as the list spells it.
-        chambers: The chambers to hand its entry to, in order.
-        keep_image: Whether the image's entry stays beside the copies (a later
-            Add chamber on a config from before this rule).
-    """
-    listed = {e.get("position") for e in entries if isinstance(e, Mapping)}
-    out: list[Any] = []
-    copied: list[str] = []
-    for entry in entries:
-        position = entry.get("position") if isinstance(entry, Mapping) else None
-        if position != image:
-            out.append(entry)
-            continue
-        if keep_image:
-            out.append(entry)
-        copies = [name for name in chambers if name not in listed]
-        listed.update(copies)
-        out.extend({**entry, "position": name} for name in copies)
-        copied.extend(copies)
-    return out, copied
-
-
 def _parse_excluded_positions(
     raw: object,
     positions: list[str],
     *,
     what: str = "excluded position",
     config: Mapping[str, Any] | None = None,
-    key: str = "",
-    said: list[str] | None = None,
 ) -> list[dict[str, str]] | None:
     """``growthExcludedPositions`` → ``[{"position": "Pos02", "reason": …}]``.
 
@@ -1001,10 +977,13 @@ def _parse_excluded_positions(
     lists: ``reporterExcludedPositions`` (`reporter_exclusions`) passes
     *what* so its message names the reporter list.
 
-    An entry naming an image *config* cuts into chambers is handed to them
-    (`_image_entry_to_chambers`), as Add chamber does: only a config the old Add
-    chamber left, or one typed by hand, holds one, and every save of it was
-    refused. A line per image, naming *key*, goes to *said*.
+    An entry naming an image *config* cuts into chambers is kept as typed: it
+    excludes every selected chamber of the image, one ticked later included,
+    as the runners read it (`_hand_images_to_chambers`; user 2026-12-07). It is refused, by the image's own name, when none of its
+    chambers is in *positions*, and like any entry when it has no reason. A
+    chamber line beside it (an older save wrote one per chamber)
+    is kept too: a chamber's own line wins over its image's, in the runners as
+    here, so no line the user wrote is dropped.
     """
     if raw is None:
         return None
@@ -1027,10 +1006,15 @@ def _parse_excluded_positions(
         ]
     else:
         raise ValueError(f"{what}s must be one 'Pos02: <reason>' per line")
-    if config is not None:
-        entries = _entries_for_chambers(entries, config, key, said)
     selected = {
         n for n in (_parse_position_index(p) for p in positions) if n is not None
+    }
+    # An image cut into chambers stands for its chambers: it is "selected" when
+    # one of them is (`with_chambers` expanded *positions* already).
+    images = {
+        n: {c for c in (_parse_position_index(name) for name in chambers) if c is not None}
+        for image, chambers in (chambered_images(config) if config else {}).items()
+        if (n := _parse_position_index(image)) is not None
     }
     out: list[dict[str, str]] = []
     seen: set[int] = set()
@@ -1045,45 +1029,12 @@ def _parse_excluded_positions(
             raise ValueError(f"{what} {label} has no reason — one is required")
         if number in seen:
             raise ValueError(f"{what} {label} is listed twice")
-        if unknown_declared_positions((number,), selected):
+        covers = images.get(number, {number})
+        if not covers & selected and unknown_declared_positions((number,), selected):
             raise ValueError(f"{what} {label} is not one of the selected positions")
         seen.add(number)
         out.append({"position": label, "reason": " ".join(reason.split())})
     return out
-
-
-def _entries_for_chambers(
-    entries: list[tuple[str, str]],
-    config: Mapping[str, Any],
-    key: str,
-    said: list[str] | None,
-) -> list[tuple[str, str]]:
-    """``(position, reason)`` pairs with each chambered image's entry handed to
-    its chambers (`_image_entry_to_chambers`), a line per image in *said*. A
-    position is compared by its number, so ``pos2`` names ``Pos02``; a name that
-    is not a position is left for the caller's refusal."""
-    chambers = chambered_images(config)
-    if not chambers:
-        return entries
-    rows: list[dict[str, str]] = []
-    for pos, reason in entries:
-        number = None if shown_chamber_refusal(pos) else _parse_position_index(pos)
-        rows.append({
-            "position": pos if number is None else position_name(number),
-            "reason": reason,
-        })
-    for image, names in chambers.items():
-        first = next((r for r in rows if r["position"] == image), None)
-        if first is None:
-            continue
-        rows, copied = _image_entry_to_chambers(rows, image, names, keep_image=False)
-        if copied and said is not None:
-            reason = " ".join(first["reason"].split())
-            said.append(
-                f"{key}: {image} is cut into chambers, so its entry was copied to "
-                f"{', '.join(copied)} (reason: {reason})"
-            )
-    return [(r["position"], r["reason"]) for r in rows]
 
 
 def _split_tokens(value: Any) -> list[str]:
@@ -1303,13 +1254,64 @@ def _denoising_channels(
     return named
 
 
+def _omnipose_model_field(
+    config: Mapping[str, Any], payload: Mapping[str, Any], field: str, key: str
+) -> Any:
+    """``segmentation.omnipose.<key>`` from the box ``field``, blank = the built-in.
+
+    A request without the box keeps the stored value: a page from before the box
+    existed would otherwise set a trained model back to the built-in one, and the next
+    run would segment everything again. A box sent back as it was drawn keeps it too,
+    as the file holds it.
+    """
+    stored = _stored_omnipose_model(config, key)
+    value = payload.get(field)
+    if value is None or str(value).strip() == str(stored).strip():
+        return stored
+    return value.strip() if isinstance(value, str) else value
+
+
+def _stored_omnipose_model(config: Mapping[str, Any], key: str) -> Any:
+    """``segmentation.omnipose.<key>`` as ``config`` holds it, ``""`` when unset."""
+    segmentation = config.get("segmentation")
+    block = segmentation.get("omnipose") if isinstance(segmentation, Mapping) else None
+    value = block.get(key) if isinstance(block, Mapping) else None
+    return "" if value is None else value
+
+
+def _omnipose_save_refusal(
+    config: Mapping[str, Any], segmentation: Mapping[str, Any]
+) -> str | None:
+    """The segmentation stage's own refusal of the Omnipose settings being saved.
+
+    Asked of ``segmentation`` as it would be saved, with ``config``'s source
+    directory, where a relative model path starts. A model the save leaves
+    as it was is not asked about: a path this machine cannot read may be right where
+    the stage runs, and refusing it refused every later save of the page whatever was
+    edited. `_pipeline_settings_notes` names it instead.
+    """
+    from friendchip.runners.segmentation import (
+        OMNIPOSE_MODEL_KEYS,
+        omnipose_setting_refusal,
+    )
+
+    changed = dict(segmentation["omnipose"])
+    for key in OMNIPOSE_MODEL_KEYS:
+        if changed[key] == _stored_omnipose_model(config, key):
+            changed[key] = ""
+    return omnipose_setting_refusal(
+        {**config, "segmentation": {**segmentation, "omnipose": changed}}
+    )
+
+
 def _pipeline_settings_notes(config: Mapping[str, Any]) -> list[str]:
     """What the saved pipeline settings will do that the user may not expect.
 
-    Today one thing: interface distances that round to one radius bundle name
+    Two things. Interface distances that round to one radius bundle name
     (15 and 15.08 µm both name ``manual_15um``), so the radius stage measures the
     first and gives the others no bundle. The save still goes
-    through; the radius stage and `friendchip status` say the same.
+    through; the radius stage and `friendchip status` say the same. And a stored
+    Omnipose model this machine cannot use, which a save of anything else keeps.
 
     Args:
         config: The config as saved.
@@ -1319,11 +1321,16 @@ def _pipeline_settings_notes(config: Mapping[str, Any]) -> list[str]:
         radius_bundle_collision_note,
         radius_bundle_collisions,
     )
+    from friendchip.runners.segmentation import omnipose_model_refusals
 
     section = config.get("growth_radius_analysis")
     raw = section.get("distances_microns") if isinstance(section, Mapping) else None
     note = radius_bundle_collision_note(radius_bundle_collisions(raw))
-    return [f"{note} {RADIUS_BUNDLE_COLLISION_FIX}"] if note else []
+    notes = [f"{note} {RADIUS_BUNDLE_COLLISION_FIX}"] if note else []
+    return notes + [
+        f"{refusal} Kept as stored: segmentation refuses to run wherever that is so."
+        for refusal in omnipose_model_refusals(config).values()
+    ]
 
 
 #: Each Pipeline Settings number box: (the config key it saves, the lowest and
@@ -1340,6 +1347,8 @@ NUMBER_FIELDS: dict[str, tuple[str, float, float]] = {
     "segMaxGpuJobs": ("segmentation.max_gpu_jobs", 0, 64),
     "segMaskThreshold": ("segmentation.omnipose.mask_threshold", -10.0, 5.0),
     "segPresmoothSigma": ("segmentation.omnipose.presmooth_sigma", 0.0, 3.0),
+    "segMinSize": ("segmentation.omnipose.min_size", 0, 100000),
+    "segFlowThreshold": ("segmentation.omnipose.flow_threshold", 0.0, 10.0),
     "trackMaxGpuJobs": ("tracking.max_gpu_jobs", 0, 64),
     "growthSmoothingWindow": ("growth_movies.movie_smoothing_window", 1, 50),
     "growthSmoothingMinObs": ("growth_movies.movie_smoothing_min_obs", 1, 50),
@@ -1381,7 +1390,9 @@ NUMBER_FIELDS: dict[str, tuple[str, float, float]] = {
     "chamberDepthMicrons": ("chamber.chamber_depth_microns", 0.1, 100000.0),
     "computeMaxGpuJobs": ("compute.max_gpu_jobs", 1, 64),
     "computeGpuMemPerJobMb": ("compute.gpu_mem_per_job_mb", 0, 131072),
-    "computeGpuMemHeadroom": ("compute.gpu_mem_headroom", 0.0, 0.9),
+    # The runner takes 0 to under 1; 0.999 is the largest the box's three
+    # places keep under 1.
+    "computeGpuMemHeadroom": ("compute.gpu_mem_headroom", 0.0, 0.999),
     "computeRamHeadroomFrac": ("compute.ram_headroom_frac", 0.0, 1.0),
     "computeRamReserveGb": ("compute.ram_reserve_gb", 0.0, 4096.0),
     # No ceiling: the execution layer reads both unclamped, and the
@@ -1441,8 +1452,7 @@ def _pipeline_settings_patch(
     for it, so the page's other autosaves keep working (
     user, 2026-11-29). A NaN or an infinity, which only a
     hand-built request can send, is refused, the key named, as a denoising
-    parameter is. A blank or unreadable box saves the default,
-    silently, by design.
+    parameter is. A blank box saves the default silently; a value that is not a number saves it too, and is said.
 
     Args:
         config: The config the save patches.
@@ -1532,15 +1542,21 @@ def _build_pipeline_settings_patch(
         """``(key, typed, clamped)`` for the number box ``field``, or ``None``.
 
         ``None`` for a blank or unreadable value, whose default the caller
-        saves; a clamp into the `NUMBER_FIELDS` range is recorded in
-        ``clamped`` for the answer; a NaN or an infinity raises
-        `_NotFinite`.
+        saves; an unreadable one (a word, a bool, a list) is recorded
+        in ``clamped`` for the answer, as Movies says its own; a
+        clamp into the `NUMBER_FIELDS` range is recorded too; a NaN
+        or an infinity raises `_NotFinite`.
         """
         key, lo, hi = NUMBER_FIELDS[field]
         v = payload.get(field)
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
         try:
+            if isinstance(v, bool):
+                raise TypeError(field)
             value = float(v)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         except (TypeError, ValueError):
+            clamped[key] = f"{v!r} is not a number"
             return None
         if not math.isfinite(value):
             raise _NotFinite(
@@ -1641,6 +1657,15 @@ def _build_pipeline_settings_patch(
     seg_mask_threshold = _pn("segMaskThreshold", seg_omni_def["mask_threshold"], 2)
     seg_tile = _pb("segTile", seg_omni_def["tile"], "segmentation.omnipose.tile")
     seg_presmooth = _pn("segPresmoothSigma", seg_omni_def["presmooth_sigma"], 2)
+    seg_min_size = _pw("segMinSize", seg_omni_def["min_size"])
+    seg_flow_threshold = _pn("segFlowThreshold", seg_omni_def["flow_threshold"], 3)
+    seg_models = {
+        key: _omnipose_model_field(config, payload, field, key)
+        for field, key in (
+            ("segModelPhase", "model_phase"),
+            ("segModelFluorescence", "model_fluorescence"),
+        )
+    }
     # Blank = the default scope (Phase), never "nowhere": an unticked group must not
     # silently turn the pair off.
     seg_omni_channels = _comma_list(payload.get("segOmniChannels")) or list(seg_omni_def["channels"])
@@ -1794,15 +1819,13 @@ def _build_pipeline_settings_patch(
     declarable = with_chambers(config, positions)
     try:
         growth_excluded_positions = _parse_excluded_positions(
-            payload.get("growthExcludedPositions"), declarable,
-            config=config, key="growth_analysis.excluded_positions", said=said,
+            payload.get("growthExcludedPositions"), declarable, config=config,
         )
         # acquisition.reporter_excluded_positions: edited beside the
         # growth list, so it is checked against the same positions.
         reporter_excluded_positions = _parse_excluded_positions(
             payload.get("reporterExcludedPositions"), declarable,
             what="reporter-excluded position", config=config,
-            key="acquisition.reporter_excluded_positions", said=said,
         )
     except ValueError as exc:
         return None, str(exc)
@@ -1903,6 +1926,9 @@ def _build_pipeline_settings_patch(
                 "mask_threshold": seg_mask_threshold,
                 "tile": seg_tile,
                 "presmooth_sigma": seg_presmooth,
+                "min_size": seg_min_size,
+                "flow_threshold": seg_flow_threshold,
+                **seg_models,
                 "channels": seg_omni_channels,
             },
             "gfp_derivation": {
@@ -2074,6 +2100,9 @@ def _build_pipeline_settings_patch(
         patch["growth_radius_analysis"].pop("selected_splits", None)
     if gra_interface_threshold is None:
         patch["growth_radius_analysis"].pop("interface_threshold", None)
+    refusal = _omnipose_save_refusal(config, patch["segmentation"])
+    if refusal is not None:
+        return None, refusal
     return patch, ""
 
 
@@ -2203,6 +2232,24 @@ def _acquisition_patch(payload: Mapping[str, Any]) -> tuple[dict[str, Any] | Non
     return {"acquisition": acquisition}, ""
 
 
+def _whole_frame(value: Any) -> int | None:
+    """*value* as a whole frame number, or ``None`` when it is not one.
+
+    An int, a whole float (``40.0``) or a string of an int. A fraction was cut
+    (12.5 saved as 12), ``True`` read as frame 1 and an infinite float raised
+    ``OverflowError`` out of the save; each is ``None`` now, for
+    the caller to name. The sign is the caller's to check.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value.is_integer() else None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _split_table_rows(
     raw_splits: list[Any], notes: list[str]
 ) -> list[tuple[str, int, int | None]]:
@@ -2221,17 +2268,23 @@ def _split_table_rows(
         blank_end = raw_end is None or str(raw_end).strip() == ""
         if not name and blank_start and blank_end:
             continue
-        try:
-            start_frame = int(item[1])
-        except (TypeError, ValueError):
+        if blank_start:
             notes.append(f"row {number} ('{name}') has no start frame: not saved")
             continue
-        end_frame: int | None = None
-        if not blank_end:
-            try:
-                end_frame = int(raw_end)
-            except (TypeError, ValueError):
-                end_frame = None
+        start_frame = _whole_frame(item[1])
+        if start_frame is None:
+            notes.append(
+                f"row {number} ('{name}') start frame {item[1]!r} is not a whole "
+                "number: not saved"
+            )
+            continue
+        end_frame = None if blank_end else _whole_frame(raw_end)
+        if not blank_end and end_frame is None:
+            notes.append(
+                f"row {number} ('{name}') End {raw_end!r} is not a whole number: "
+                "not saved"
+            )
+            continue
         if not name:
             notes.append(
                 f"row {number} (start frame {start_frame}) has no name: not saved"

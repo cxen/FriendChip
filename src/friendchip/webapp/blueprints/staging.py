@@ -13,16 +13,17 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 from flask.typing import ResponseReturnValue
 
 from friendchip.config.adapters import origin_directory, source_directory
 from friendchip.webapp import server as srv
 from friendchip.webapp import staging
-from friendchip.webapp.blueprints._base import current_state
+from friendchip.webapp.blueprints._base import current_state, json_object
 from friendchip.webapp.settings_patches import _NotASwitch, _payload_switch
 
 bp = Blueprint("staging", __name__)
+
 
 _push_lock = threading.Lock()
 # `bytes`/`totalBytes`/`detail` describe the CURRENT tree only; `tree*` and
@@ -83,7 +84,9 @@ def api_staging_status() -> ResponseReturnValue:
 
 @bp.route("/api/staging/preflight", methods=["POST"])
 def api_staging_preflight() -> ResponseReturnValue:
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"ok": False, "problems": [refused]}), 400
     work_dir = str(payload.get("workingDirectory") or "").strip()
     if not work_dir:
         return jsonify({"ok": False, "problems": ["Choose a working directory."]}), 400
@@ -99,7 +102,9 @@ def api_staging_preflight() -> ResponseReturnValue:
 
 @bp.route("/api/staging/prepare", methods=["POST"])
 def api_staging_prepare() -> ResponseReturnValue:
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"ok": False, "message": refused}), 400
     raw = str(payload.get("workingDirectory") or "").strip()
     if not raw:
         return jsonify({"ok": False, "message": "Choose a working directory."}), 400
@@ -198,10 +203,39 @@ def api_staging_prepare() -> ResponseReturnValue:
     })
 
 
+def _payload_selection(payload: dict[str, Any]) -> list[str]:
+    """The copy-back request's ``selected`` trees, a list of names.
+
+    An absent or null field is no selection. Anything but a list of strings (a
+    bare string, an object, a number) raises naming the value, before any copy
+    starts: ``[str(s) for s in ...]`` split a bare ``"analysis"`` into its
+    characters.
+
+    Args:
+        payload: The request's JSON body.
+
+    Raises:
+        ValueError: ``selected`` holds something but a list of strings.
+    """
+    value = payload.get("selected")
+    if value is None:
+        return []
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    raise ValueError(
+        f"selected = {value!r} must be a list of names; nothing was copied."
+    )
+
+
 @bp.route("/api/staging/push-back", methods=["POST"])
 def api_staging_push_back() -> ResponseReturnValue:
-    payload = request.get_json(silent=True) or {}
-    selected = [str(s) for s in (payload.get("selected") or [])]
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"ok": False, "message": refused}), 400
+    try:
+        selected = _payload_selection(payload)
+    except ValueError as exc:
+        return jsonify({"ok": False, "message": str(exc)}), 400
     # bool("false") ran a quoted "false" as a dry run: the switch
     # rule of every checkbox save, refused before any copy starts.
     try:
@@ -266,8 +300,13 @@ def api_staging_finish() -> ResponseReturnValue:
     scan, the hand-picked crop/stab ROIs, channel selection and factor bindings
     all live at ``<working dir>/friendchip_config.json`` and are not regenerable.
     """
-    payload = request.get_json(silent=True) or {}
-    selected = [str(s) for s in (payload.get("selected") or [])]
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"ok": False, "message": refused}), 400
+    try:
+        selected = _payload_selection(payload)
+    except ValueError as exc:
+        return jsonify({"ok": False, "message": str(exc)}), 400
 
     state = current_state()
     work = source_directory(state.config)

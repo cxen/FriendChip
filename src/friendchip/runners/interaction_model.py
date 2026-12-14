@@ -96,7 +96,7 @@ import zlib
 from collections.abc import Mapping, Sequence
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import matplotlib
 
@@ -121,6 +121,7 @@ from friendchip.io.splits import (
     apply_suffix_to_path,
     split_file_suffix,
     split_label_or_none,
+    split_log_phrase,
     split_output_dir,
     stale_split_note,
     stale_split_output_dirs,
@@ -136,7 +137,11 @@ from friendchip.runners._helpers import (
     DeclaredExclusionError,
     GroupAxis,
     GroupingUnavailable,
+    PositionSelection,
     ProgressCallback,
+    ReplicateGate,
+    ResumeDecision,
+    SparseChannelPairs,
     _apply_plot_style,
     _clear_stale_outputs,
     _depth_um,
@@ -163,17 +168,20 @@ from friendchip.runners._helpers import (
     display_position_number,
     experiment_cell_groups,
     find_level_column,
+    force_recompute,
     frame_on_values,
     gpu_fft_module,
     group_map_or_pooled,
     growth_channels,
     is_numeric_map,
+    job_manifest_path,
     left_out_items,
     level_colours,
     level_coverage,
     level_label,
     level_text,
     log_declared_exclusions,
+    log_resume_decision,
     manifest_contradicts_disk,
     member_cell_identity,
     name_axis_columns,
@@ -196,33 +204,45 @@ from friendchip.runners._helpers import (
     sparse_channel_pairs,
     split_input_files,
     split_lineage,
+    split_rate_tables,
+    split_record_decision,
+    split_view_params,
+    splits_preview,
     stale_cut_refusal,
     without_sparse_pairs,
     write_job_manifest,
 )
 from friendchip.runners.growth_radius_analysis import _cm_key
-from friendchip.stages.base import StageResult
+from friendchip.stages.base import ResumePreview, StageResult
 
 logger = logging.getLogger("friendchip.interaction_model")
+
+#: A re-run skips a split whose outputs are current. Read by
+#: ``friendchip plan``; the decision is `_split_decision`.
+RESUMES_WORK = True
 
 # Runner-local: single use, no cross-runner duplication to centralise.
 INTERACTION_MODEL_DIR_NAME = "interaction_model"
 #: Every name under ``whole_chamber/interaction_model/`` carries the scope token.
 _SCOPE_SUFFIX = scope_file_suffix(WHOLE_CHAMBER)
 
-#: The marker a split's record carries once it fingerprints the lineage tables
-#: the split read (`split_input_files`). A record written before carries none: it
-#: was written with no inputs, so it is read against that narrower contract
-#: (its settings), and a processed experiment does not turn stale on the
-#: upgrade.
+#: The marker a split's record carries: it fingerprints the files the split read,
+#: the lineage tables and the range table of growth_radius_analysis
+#: that the length cross-check reads (`_a1_range_table_path`; none there
+#: fingerprints as none), as well as what decided its fits.
 PROVENANCE_SCOPE = "inputs+params"
 
-#: Set in a split's record once its inputs also fingerprint the range table of
-#: growth_radius_analysis that the length cross-check reads
-#: (`_a1_range_table_path`), or that none was there. A record without it fingerprints the lineage tables alone and
-#: is read against them, so a processed experiment does not turn stale on the
-#: upgrade.
-RANGE_TABLE_FINGERPRINTED = "range_table_fingerprinted"
+#: What a reused split cannot say without reading its tables again, in its record:
+#: the positions that gave points.
+_WITH_DATA = "positions_with_data"
+#: The record's count of fitted (channel, level) groups, which the message adds up.
+_N_FITS = "n_group_fits"
+
+#: What the tables and figures MEAN, recorded in each split's ``_job.json``. A
+#: split whose record still matches is reused as it stands, so bump this with any
+#: change to the fit, its constants or what a file here shows: without it the
+#: change reaches an analysed experiment only under ``--force``.
+_OUTPUT_DEFINITION = "per-split-resume-v1"
 
 
 # The DECLARATION of what this runner writes, canonical spelling, cleared before each
@@ -538,19 +558,21 @@ def _load_points(
     *,
     max_positions: int | None = None,
     split_token: str = ROOT_SPLIT_TOKEN,
-) -> pd.DataFrame:
-    """Gather both channels' strided per-cell-frame points across positions.
+) -> tuple[pd.DataFrame, int]:
+    """Gather both channels' strided per-cell-frame points across positions, and
+    how many positions could not be read: a split that lost one leaves no record
+    to resume from.
 
     The positions are `analysis_positions`': ``positions.selected`` narrows the
     tracked tree."""
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
-        return pd.DataFrame()
+        return pd.DataFrame(), 0
     pos_entries = analysis_positions(config, tracking_root).entries
     if max_positions is not None:
         pos_entries = pos_entries[:max_positions]
     if not pos_entries:
-        return pd.DataFrame()
+        return pd.DataFrame(), 0
 
     results, failures = run_jobs_parallel(
         pos_entries,
@@ -575,7 +597,8 @@ def _load_points(
         r for r in results
         if isinstance(r, pd.DataFrame) and not r.empty
     ]
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    points = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    return points, len(failures)
 
 
 # ---------------------------------------------------------------------------
@@ -2115,15 +2138,9 @@ def _scatter_against(
                 other[x_col].to_numpy(dtype=float),
                 other["screening_length_um"].to_numpy(dtype=float),
                 facecolors="none", edgecolors=colour, alpha=0.4,
-                label=f"{ch} (not comparable)",
+                # The cell type, as the filled points say it.
+                label=f"{channel_legend(color_map, ch)}, not comparable",
             )
-        for _, row in sub.iterrows():
-            if pd.notna(row.get(x_col)) and pd.notna(row.get("screening_length_um")):
-                ax.annotate(
-                    level_label(row.get("level"), prefix=""),
-                    (row[x_col], row["screening_length_um"]),
-                    textcoords="offset points", xytext=(5, 4), fontsize=7, alpha=0.7,
-                )
     # Frame on physically meaningful values only: a length whose gate failed may
     # sit far off any real point and squash them onto the origin. ℓ_s (bounded by
     # its grid) anchors the scale; the x quantity joins only where its gate
@@ -2157,6 +2174,49 @@ def _scatter_against(
             ha="right", va="bottom", fontsize=8, color="#888888",
         )
     return bars
+
+
+#: A level label's font size (pt), and the room one character and one line take.
+_LEVEL_LABEL_PT = 7.0
+_LEVEL_LABEL_CHAR_PT = 4.4
+_LEVEL_LABEL_LINE_PT = 8.5
+
+
+def _annotate_levels(ax: Any, df: pd.DataFrame, x_col: str) -> None:
+    """Name each point's level beside it, stacking a label that would land on
+    one already placed instead of printing over it.
+
+    Called once the layout is final, since the gaps are measured on the page:
+    two levels whose lengths nearly coincide (ℓ_s pinned at its grid bound,
+    say) printed "20", "16" and "12" on top of one another.
+    """
+    to_pt = 72.0 / ax.figure.dpi
+    xlo, xhi = sorted(ax.get_xlim())
+    ylo, yhi = sorted(ax.get_ylim())
+    points = []
+    for _, row in df.iterrows():
+        x, y = row.get(x_col), row.get("screening_length_um")
+        if pd.isna(x) or pd.isna(y):
+            continue
+        if not (xlo <= float(x) <= xhi and ylo <= float(y) <= yhi):
+            continue  # off scale: counted by the panel's note, not labelled
+        px, py = (ax.transData.transform((float(x), float(y))) * to_pt).tolist()
+        points.append((py, px, float(x), float(y), level_label(row.get("level"), prefix="")))
+    placed: list[tuple[float, float, float]] = []  # (left, bottom, width) in pt
+    for py, px, x, y, text in sorted(points):
+        width = _LEVEL_LABEL_CHAR_PT * max(len(text), 1)
+        left, dy = px + 5.0, 4.0
+        while any(
+            left < q_left + q_width and q_left < left + width
+            and abs((py + dy) - q_bottom) < _LEVEL_LABEL_LINE_PT
+            for q_left, q_bottom, q_width in placed
+        ):
+            dy += _LEVEL_LABEL_LINE_PT
+        placed.append((left, py + dy, width))
+        ax.annotate(
+            text, (x, y), textcoords="offset points", xytext=(5, dy),
+            fontsize=_LEVEL_LABEL_PT, alpha=0.7,
+        )
 
 
 def _legends_clear_of_notes(fig: Any) -> None:
@@ -2240,6 +2300,7 @@ def _plot_length_cross_check(
     )
     ax.legend(fontsize=8)
     fig.tight_layout()
+    _annotate_levels(ax, df, "peak_radius_microns")
     _legends_clear_of_notes(fig)
     name = f"interaction_model_length_cross_check{suffix}.png"
     with active_footnote(ELL_S_BAR_NOTE if bars_drawn else None):
@@ -2647,12 +2708,18 @@ def run(
     added) are named in the message and `details["stale_split_folders"]`, not
     fitted.
 
+    A split whose record matches what it would be fitted from now is skipped and its
+    files stay untouched; `details["splits_reused"]` names it, and every
+    other entry of `details` covers it as if it had run. ``--force`` and test mode skip
+    nothing, and a split with nothing to fit leaves no record, so it is read every time.
+
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); reads the
             source directory, the `interaction_model` section, the grouping factor and
             the replicate gate.
-        test: Test mode (`--test`): only the first two positions read, and a group is
-            fitted from 4 cells instead of 60; writes under
+        test: Test mode (`--test`): only the first `_TEST_MAX_POSITIONS` positions
+            read, and a group is fitted from `_TEST_MIN_CELLS_FOR_FIT` cells instead
+            of `_MIN_CELLS_FOR_FIT`; writes under
             `Growth_rates_analysis/Verifications/whole_chamber/interaction_model/`
             instead of the real tree, and reads the radius analysis's range table from
             that same `Verifications/` tree (its test output). The sparse-channel gate
@@ -2674,12 +2741,8 @@ def run(
     lam_min = float(settings["screening_length_min_um"])
     lam_max = float(settings["screening_length_max_um"])
     pixel_size_um = float(settings["pixel_size_um"])
-    expt_config: str | None = resolve_expt_config(
-        config, source_dir, "interaction_model"
-    )
 
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
-    identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
     # Root the sibling-analysis lookups (the ℓ_s cross-check reads A1's range
     # table) at the same level as this stage's own output, so a test run reads
     # the test tree rather than the production one.
@@ -2775,9 +2838,6 @@ def run(
     _INSUFFICIENT = "insufficient"       # co-cultured, but too little to fit
     split_status: dict[str, str] = {}
     split_reasons: dict[str, str] = {}
-    # The sparse-channel gate's threshold, through its one resolver; recorded in
-    # each split's `_job.json` so run and verify agree ([INV-11]).
-    params = _measurement_params(config)
     gate = replicate_gate(config)
     declared_excluded = log_declared_exclusions(gate, "interaction_model")
     #: {split: position × channel left out as receivers} and why the gate could
@@ -2787,6 +2847,13 @@ def run(
     #: {split: position x channel left out ONLY because its prototroph /
     #: auxotroph partner is below the gate}.
     coupled_excluded: dict[str, list[str]] = {}
+    run_inputs = _run_inputs(
+        config, source_dir, settings, selection, axis, cm_map, gate, test=test
+    )
+    color_map = run_inputs.palette
+    redo_all = test or force_recompute(config)
+    splits_reused: list[str] = []
+    n_splits_with_outputs = 0
     #: The positions whose lineage tables gave points in any split.
     positions_with_data: set[int] = set()
 
@@ -2794,7 +2861,14 @@ def run(
         split_label = (
             split_label_or_none(split_token)
         )
-        out_dir = split_output_dir(base_out, split_token)
+        split_key = split_label or "root"
+        split_text = split_log_phrase(split_label)
+        # Decided before any work, from what the split would be fitted from now
+        # ([INV-21]).
+        job = _split_job(config, run_inputs, base_out, split_token)
+        decision = _split_decision(job, force=redo_all)
+        log_resume_decision(f"interaction model, {split_text}", decision)
+        out_dir, sparse = job.output_dir, job.sparse
         # Both halves of the one split output layout: the subdirectory keeps
         # the analysis dir name constant for globs, the filename suffix keeps
         # a file self-describing once it leaves that directory.
@@ -2802,184 +2876,205 @@ def run(
         if split_label:
             _emit(progress_callback, f"── interaction model split '{split_label}' ──")
 
-        points = _load_points(
-            source_dir, cm_map, channels, pixel_size_um, frame_stride,
-            config, progress_callback, max_positions=max_positions,
-            split_token=split_token,
-        )
-        # A fit's receiver group is (channel, cell type): a channel carrying two
-        # cell types (a plate mixing orientations) is fitted as two.
-        points = experiment_cell_groups(points, identity)
-        if "position" in points.columns:
-            positions_with_data.update(
-                int(p) for p in position_numbers(points["position"]).dropna()
+        record: Mapping[str, Any] = {}
+        with_data: set[int] = set()
+        points, read_failures = pd.DataFrame(), 0
+        co_cultured: list[str] = []
+        if decision.complete:
+            # What its tables gave, from the record they left; the gates' report
+            # below is worked out the same way as for a split that ran.
+            record = read_job_manifest(out_dir) or {}
+            positions_with_data.update(int(n) for n in record.get(_WITH_DATA, ()))
+            splits_reused.append(split_key)
+        else:
+            points, read_failures = _load_points(
+                source_dir, cm_map, channels, pixel_size_um, frame_stride,
+                config, progress_callback, max_positions=max_positions,
+                split_token=split_token,
             )
-        if not points.empty:
-            points = _with_depth(points, config, pixel_size_um)
-        if points.empty:
-            split_status[split_token] = _NO_DATA
-            split_reasons[split_token] = "no cell-frames were sampled"
-            continue
+            # A fit's receiver group is (channel, cell type): a channel carrying two
+            # cell types (a plate mixing orientations) is fitted as two.
+            points = experiment_cell_groups(points, run_inputs.identity)
+            if "position" in points.columns:
+                with_data.update(
+                    int(p) for p in position_numbers(points["position"]).dropna()
+                )
+                positions_with_data |= with_data
+            if not points.empty:
+                points = _with_depth(points, config, pixel_size_um)
+            if points.empty:
+                split_status[split_token] = _NO_DATA
+                split_reasons[split_token] = "no cell-frames were sampled"
+                continue
 
-        # The screened-diffusion cross-feeding model is intrinsically two-channel:
-        # a receiver's metabolite field is summed over the *other* channel's donor
-        # cells, restricted to the SAME position and frame (`_collect_donor_distances`).
-        # So applicability is a per-position question, asked here at the scope the
-        # pairing actually happens in: an experiment mixing a GFP-only and an
-        # mCherry-only monoculture has two channels and no donors anywhere, and
-        # judging it by the split's channel count called it applicable and then
-        # failed. If NO split has a co-cultured position, run() returns rc=0
-        # (skip, not failure) so `reanalyse` stays single-channel-safe.
-        per_position = (
-            points.groupby("position")["channel"].nunique()
-            if "position" in points.columns
-            else None
-        )
-        co_cultured: list[str] = (
-            [] if per_position is None
-            else [str(pos) for pos, n in per_position.items() if n >= 2]
-        )
-        if not co_cultured:
-            seen = sorted(points["channel"].astype(str).unique().tolist())
-            n_positions = 0 if per_position is None else int(len(per_position))
-            split_status[split_token] = _NOT_APPLICABLE
-            split_reasons[split_token] = (
-                f"no position holds two co-cultured channels (channels present "
-                f"across {n_positions} position(s): {', '.join(seen) or 'none'})"
+            # The screened-diffusion cross-feeding model is intrinsically two-channel:
+            # a receiver's metabolite field is summed over the *other* channel's donor
+            # cells, restricted to the SAME position and frame (`_collect_donor_distances`).
+            # So applicability is a per-position question, asked here at the scope the
+            # pairing actually happens in: an experiment mixing a GFP-only and an
+            # mCherry-only monoculture has two channels and no donors anywhere, and
+            # judging it by the split's channel count called it applicable and then
+            # failed. If NO split has a co-cultured position, run() returns rc=0
+            # (skip, not failure) so `reanalyse` stays single-channel-safe.
+            per_position = (
+                points.groupby("position")["channel"].nunique()
+                if "position" in points.columns
+                else None
             )
-            continue
-
-        screening_grid = np.geomspace(lam_min, lam_max, _SCREENING_GRID_POINTS)
-        r_max_um = lam_max * _NEIGHBOUR_DISTANCE_FACTOR
-        min_cells = _TEST_MIN_CELLS_FOR_FIT if test else _MIN_CELLS_FOR_FIT
+            co_cultured = (
+                [] if per_position is None
+                else [str(pos) for pos, n in per_position.items() if n >= 2]
+            )
+            if not co_cultured:
+                seen = sorted(points["channel"].astype(str).unique().tolist())
+                n_positions = 0 if per_position is None else int(len(per_position))
+                split_status[split_token] = _NOT_APPLICABLE
+                split_reasons[split_token] = (
+                    f"no position holds two co-cultured channels (channels present "
+                    f"across {n_positions} position(s): {', '.join(seen) or 'none'})"
+                )
+                continue
 
         # The sparse-channel gate for this split's fits, decided once from
         # growth_analysis's whole-chamber count. The PRODUCTION table in test
         # mode too: the inputs here are the production lineage tables, and a
         # test-mode growth_data.csv covers growth_analysis's own test positions.
-        sparse = sparse_channel_pairs(
-            source_dir / ANALYSIS_DIR_NAME, split_token, gate
-        )
+        # The log names the split as every stage's log does ("the unsplit run",
+        # never split 'root'); the details keep the "root" key.
+        gate_where = f"Interaction model, {split_text}"
         report_coupled(
-            logger, "Interaction model split", split_label or "root", sparse.verdict,
+            logger, gate_where, split_key, sparse.verdict,
             coupled_excluded, sparse_notes,
         )
         if sparse.verdict.dropped:
             logger.warning(
-                "Interaction model split '%s': left %d sparse position/channel(s) "
+                "%s: left %d sparse position/channel(s) "
                 "out as receivers (%s): %s",
-                split_label or "root", len(sparse.verdict.dropped),
+                gate_where, len(sparse.verdict.dropped),
                 sparse.verdict.reason, ", ".join(sparse.verdict.dropped),
             )
-            sparse_excluded[split_label or "root"] = list(sparse.verdict.dropped)
+            sparse_excluded[split_key] = list(sparse.verdict.dropped)
         note_sparse(
-            logger, f"Interaction model split '{split_label or 'root'}'",
-            split_label or "root", sparse.verdict, sparse_notes,
+            logger, gate_where, split_key, sparse.verdict, sparse_notes,
         )
 
-        _emit(progress_callback,
-              "Fitting screened-diffusion + Monod model per (channel, level)")
-        summary, fit_data, blocks = _analyse_groups(
-            points, channels, screening_grid,
-            min_cells=min_cells, r_max_um=r_max_um,
-            max_donors=None, max_fit_cells=_MAX_FIT_CELLS,
-            sparse_pairs=sparse.pairs,
-            coupled_pairs=sparse.coupled_pairs, axis=axis,
-        )
-        if summary.empty:
-            # Co-cultured positions ARE present, so this is a data shortfall and
-            # must not be reported as inapplicability.
-            split_status[split_token] = _INSUFFICIENT
-            split_reasons[split_token] = (
-                f"{len(co_cultured)} co-cultured position(s), but no (channel, "
-                "level) group had enough both-channel cell-frames to fit"
+        if decision.complete:
+            any_data = True
+            written = [str(name) for name in record["outputs"]]
+            n_fits = int(record.get(_N_FITS, 0))
+        else:
+            screening_grid = np.geomspace(lam_min, lam_max, _SCREENING_GRID_POINTS)
+            r_max_um = lam_max * _NEIGHBOUR_DISTANCE_FACTOR
+            min_cells = _TEST_MIN_CELLS_FOR_FIT if test else _MIN_CELLS_FOR_FIT
+
+            _emit(progress_callback,
+                  "Fitting screened-diffusion + Monod model per (channel, level)")
+            summary, fit_data, blocks = _analyse_groups(
+                points, channels, screening_grid,
+                min_cells=min_cells, r_max_um=r_max_um,
+                max_donors=None, max_fit_cells=_MAX_FIT_CELLS,
+                sparse_pairs=sparse.pairs,
+                coupled_pairs=sparse.coupled_pairs, axis=axis,
             )
-            continue
-        any_data = True
+            if summary.empty:
+                # Co-cultured positions ARE present, so this is a data shortfall and
+                # must not be reported as inapplicability.
+                split_status[split_token] = _INSUFFICIENT
+                split_reasons[split_token] = (
+                    f"{len(co_cultured)} co-cultured position(s), but no (channel, "
+                    "level) group had enough both-channel cell-frames to fit"
+                )
+                continue
+            any_data = True
 
-        out_dir.mkdir(parents=True, exist_ok=True)
-        # Clear this split's prior outputs after the `summary.empty` guard (an empty
-        # split never wipes a good run), once per split directory. `_job.json` is not
-        # in `_OUTPUT_GLOBS`: rewritten at the end, so a mid-iteration death leaves
-        # a manifest `manifest_contradicts_disk` reports.
-        _clear_stale_outputs(out_dir, _OUTPUT_GLOBS)
-        color_map = channel_color_map(expt_config)
-        summary_name = f"interaction_model_summary{suffix}.csv"
-        save_csv_atomic(out_dir / summary_name, name_axis_columns(sort_for_output(summary), axis), index=False)
-        written = [summary_name]
-        # Every figure here is per level: each names the declared exclusions.
-        with active_exclusions(gate, left_out_items(sparse, gate)):
-            _emit(progress_callback, "Interaction length ℓ_s vs dose")
-            # A dose-response plot needs a DOSE. With a categorical grouping axis
-            # (five medium names, four strain pairings) the x-axis has no order and
-            # no zero; the per-level tables above still carry the numbers. Refuse
-            # the plot rather than draw a meaningless one.
-            if is_numeric_map(cm_map):
-                written += _plot_screening_length_vs_cm(summary, out_dir, color_map, axis, suffix)
-            else:
-                logger.info("Categorical grouping axis — skipping lambda-vs-dose plot")
-            # Joint across-level fit: ℓ_s/A/K_m shared, one emission scale per level.
-            # This is the ONLY place a change in donor emission with dose is
-            # identifiable — inside a single-level fit it is exactly degenerate with
-            # K_m (see _fit_joint_across_doses). Per-level statistics on any axis, so
-            # no dose gate on the TABLE; only the vs-dose plot below is gated.
-            _emit(progress_callback, "Joint across-level donor-emission fit")
-            joint = _analyse_joint_emission(blocks, screening_grid)
-            if not joint.empty:
-                joint_name = f"interaction_model_emission_scaling{suffix}.csv"
-                save_csv_atomic(out_dir / joint_name, name_axis_columns(sort_for_output(joint), axis), index=False)
-                written.append(joint_name)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            # Clear this split's prior outputs after the `summary.empty` guard (an empty
+            # split never wipes a good run), once per split directory. The record goes
+            # first: a run killed part-way leaves a split the next run redoes.
+            job_manifest_path(out_dir).unlink(missing_ok=True)
+            _clear_stale_outputs(out_dir, _OUTPUT_GLOBS)
+            summary_name = f"interaction_model_summary{suffix}.csv"
+            save_csv_atomic(out_dir / summary_name, name_axis_columns(sort_for_output(summary), axis), index=False)
+            written = [summary_name]
+            # Every figure here is per level: each names the declared exclusions.
+            with active_exclusions(gate, left_out_items(sparse, gate)):
+                _emit(progress_callback, "Interaction length ℓ_s vs dose")
+                # A dose-response plot needs a DOSE. With a categorical grouping axis
+                # (five medium names, four strain pairings) the x-axis has no order and
+                # no zero; the per-level tables above still carry the numbers. Refuse
+                # the plot rather than draw a meaningless one.
                 if is_numeric_map(cm_map):
-                    written += _plot_emission_scaling_vs_cm(
-                        joint, out_dir, color_map, axis, suffix)
+                    written += _plot_screening_length_vs_cm(summary, out_dir, color_map, axis, suffix)
                 else:
-                    logger.info(
-                        "Categorical grouping axis — skipping emission-vs-dose plot "
-                        "(the per-level emission table above is unaffected)"
-                    )
+                    logger.info("Categorical grouping axis — skipping lambda-vs-dose plot")
+                # Joint across-level fit: ℓ_s/A/K_m shared, one emission scale per level.
+                # This is the ONLY place a change in donor emission with dose is
+                # identifiable — inside a single-level fit it is exactly degenerate with
+                # K_m (see _fit_joint_across_doses). Per-level statistics on any axis, so
+                # no dose gate on the TABLE; only the vs-dose plot below is gated.
+                _emit(progress_callback, "Joint across-level donor-emission fit")
+                joint = _analyse_joint_emission(blocks, screening_grid)
+                if not joint.empty:
+                    joint_name = f"interaction_model_emission_scaling{suffix}.csv"
+                    save_csv_atomic(out_dir / joint_name, name_axis_columns(sort_for_output(joint), axis), index=False)
+                    written.append(joint_name)
+                    if is_numeric_map(cm_map):
+                        written += _plot_emission_scaling_vs_cm(
+                            joint, out_dir, color_map, axis, suffix)
+                    else:
+                        logger.info(
+                            "Categorical grouping axis — skipping emission-vs-dose plot "
+                            "(the per-level emission table above is unaffected)"
+                        )
 
-            _emit(progress_callback, "Monod growth-vs-field fits")
-            written += _plot_monod_fits(
-                summary, fit_data, out_dir, suffix, palette=color_map, axis=axis
+                _emit(progress_callback, "Monod growth-vs-field fits")
+                written += _plot_monod_fits(
+                    summary, fit_data, out_dir, suffix, palette=color_map, axis=axis
+                )
+                _emit(progress_callback, "Uptake kinetics vs dose")
+                if is_numeric_map(cm_map):
+                    written += _plot_params_vs_cm(summary, out_dir, color_map, axis, suffix)
+                # This stage's ℓ_s beside growth_radius_analysis's A1 peak radius: a
+                # description, not a validation of ℓ_s. Both
+                # axes are µm, so the view is valid on a categorical grouping axis
+                # too — no dose gate.
+                _emit(progress_callback, "ℓ_s cross-check vs the model-free A1 range")
+                written += _emit_length_cross_check(
+                    summary, analysis_root, out_dir, split_token, color_map, axis, suffix,
+                )
+
+            n_fits = int(summary["screening_length_um"].notna().sum())
+            # The record THIS run wrote, beside the outputs it describes. Without it
+            # the verifier asks only "is there a summary CSV?", which last week's run
+            # answers just as well — the shape that let `growth_radius_movies` report
+            # `verified` while its own message read "Wrote 0 movie(s)". Per SPLIT, not
+            # one at the root: `write_job_manifest` records basenames, so a root
+            # manifest cannot describe files that live in `<split>/`. No record over a
+            # position or a range table that could not be read: the next run redoes
+            # the split rather than reuse fits that lack it.
+            range_table_lost = (
+                _a1_range_table_path(analysis_root, split_token) is not None
+                and _read_a1_range_table(analysis_root, split_token) is None
             )
-            _emit(progress_callback, "Uptake kinetics vs dose")
-            if is_numeric_map(cm_map):
-                written += _plot_params_vs_cm(summary, out_dir, color_map, axis, suffix)
-            # This stage's ℓ_s beside growth_radius_analysis's A1 peak radius: a
-            # description, not a validation of ℓ_s. Both
-            # axes are µm, so the view is valid on a categorical grouping axis
-            # too — no dose gate.
-            _emit(progress_callback, "ℓ_s cross-check vs the model-free A1 range")
-            written += _emit_length_cross_check(
-                summary, analysis_root, out_dir, split_token, color_map, axis, suffix,
-            )
+            if not read_failures and not range_table_lost:
+                write_job_manifest(
+                    out_dir,
+                    stage="interaction_model",
+                    job=split_label or ROOT_SPLIT_TOKEN,
+                    outputs=[out_dir / f for f in written],
+                    inputs=job.inputs,
+                    params=job.params,
+                    extra={
+                        _N_FITS: n_fits,
+                        "provenance": PROVENANCE_SCOPE,
+                        # Not known without reading the tables; read back when the
+                        # split is reused.
+                        _WITH_DATA: sorted(with_data),
+                    },
+                )
 
-        # The record THIS run wrote, beside the outputs it describes. Without it
-        # the verifier asks only "is there a summary CSV?", which last week's run
-        # answers just as well — the shape that let `growth_radius_movies` report
-        # `verified` while its own message read "Wrote 0 movie(s)". Per SPLIT, not
-        # one at the root: `write_job_manifest` records basenames, so a root
-        # manifest cannot describe files that live in `<split>/`.
-        write_job_manifest(
-            out_dir,
-            stage="interaction_model",
-            job=split_label or ROOT_SPLIT_TOKEN,
-            outputs=[out_dir / f for f in written],
-            # The tables this split read, by the verifier's door,
-            # and the radius range table the cross-check reads.
-            inputs=_split_record_inputs(
-                selection.entries[:max_positions], channels, split_token,
-                analysis_root,
-            ),
-            params=params,
-            extra={
-                "n_group_fits": int(summary["screening_length_um"].notna().sum()),
-                "provenance": PROVENANCE_SCOPE,
-                RANGE_TABLE_FINGERPRINTED: True,
-            },
-        )
-
-        total_fits += int(summary["screening_length_um"].notna().sum())
+        total_fits += n_fits
+        n_splits_with_outputs += 1
         prefix = f"{split_label}/" if split_label else ""
         all_written += [prefix + f for f in written]
         key_plots += [str(out_dir / f) for f in written if f.endswith(".png")]
@@ -3044,6 +3139,11 @@ def run(
         f"Interaction model complete: {n_fits} group fit(s), "
         f"{len(written)} file(s) in {out_dir}."
     )
+    if splits_reused:
+        msg += (
+            f" {len(splits_reused)} of {len(split_order)} split(s) unchanged since "
+            "the last run, outputs kept."
+        )
     msg += selection.note()
     if positions_missing:
         msg += (
@@ -3088,6 +3188,9 @@ def run(
             # The positions read, when positions.selected narrowed the run, and
             # those asked for that gave no point.
             **selection_details,
+            # The splits whose outputs were current and kept.
+            "splits_reused": splits_reused,
+            "outputs_changed": len(splits_reused) < n_splits_with_outputs,
             "outputs": written,
             "verification": verification,
             "key_plots": key_plots,
@@ -3105,7 +3208,9 @@ def run(
 # ---------------------------------------------------------------------------
 
 
-def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
+def _measurement_params(
+    config: Mapping[str, Any], *, quiet: bool = False
+) -> dict[str, Any]:
     """Every setting the fit reads, resolved — what ``run()`` uses AND what each
     split's ``_job.json`` records, so the verifier checks the values that ran.
 
@@ -3114,6 +3219,8 @@ def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
     the fits as receivers; the frame stride, the ℓ_s search window and the
     pixel size change every fit. A record without a fingerprint
     (written before this) reads stale, by the user's decision (2026-10-18).
+    ``quiet`` is the verifier's: the run printed the gate's notes on the declared
+    exclusions, so the check does not repeat them.
     """
     im_cfg = _section(config, "interaction_model")
     _fs = im_cfg.get("frame_stride")
@@ -3128,7 +3235,7 @@ def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
     if lam_max <= lam_min:
         lam_max = lam_min * _SCREENING_LENGTH_MAX_FALLBACK_MULT
     return {
-        **replicate_gate_record(replicate_gate(config)),
+        **replicate_gate_record(replicate_gate(config, quiet=quiet)),
         "frame_stride": frame_stride,
         "screening_length_min_um": lam_min,
         "screening_length_max_um": lam_max,
@@ -3147,6 +3254,171 @@ def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
         # all-positions selection moves no existing record.
         **position_selection_record(config),
     }
+
+
+class _RunInputs(NamedTuple):
+    """What one run analyses, resolved once for every split: for `run`, its
+    preview and the verifier alike ([INV-11])."""
+
+    entries: list[tuple[int, Path]]
+    channels: tuple[str, ...]
+    settings: Mapping[str, Any]
+    axis: GroupAxis | None
+    levels: Mapping[int, Any]
+    identity: Mapping[str, Any] | None
+    palette: dict[str, str]
+    gate: ReplicateGate
+    analysis_dir: Path
+    #: Where the sibling analyses are read from: the test tree under ``test``.
+    analysis_root: Path
+
+
+class _SplitJob(NamedTuple):
+    """One split: its directory, what its ``_job.json`` must match, and what the
+    gate says of it."""
+
+    output_dir: Path
+    inputs: list[Path]
+    params: dict[str, Any]
+    sparse: SparseChannelPairs
+    #: False when no analysed position holds a rate table for the split.
+    has_tables: bool
+
+
+def _run_inputs(
+    config: Mapping[str, Any],
+    source_dir: Path,
+    settings: Mapping[str, Any],
+    selection: PositionSelection,
+    axis: GroupAxis | None,
+    levels: Mapping[int, Any],
+    gate: ReplicateGate,
+    *,
+    test: bool,
+) -> _RunInputs:
+    analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
+    return _RunInputs(
+        entries=selection.entries[: _TEST_MAX_POSITIONS if test else None],
+        channels=tuple(growth_channels(config)),
+        settings={
+            **settings,
+            "min_cells_for_fit":
+                _TEST_MIN_CELLS_FOR_FIT if test else _MIN_CELLS_FOR_FIT,
+        },
+        axis=axis,
+        levels=levels,
+        identity=identity,
+        palette=channel_color_map(
+            resolve_expt_config(config, source_dir, "interaction_model")
+        ),
+        gate=gate,
+        analysis_dir=analysis_dir,
+        analysis_root=analysis_dir / VERIFICATIONS_DIR_NAME if test else analysis_dir,
+    )
+
+
+def _split_job(
+    config: Mapping[str, Any],
+    run_inputs: _RunInputs,
+    base_out: Path,
+    split_token: str,
+) -> _SplitJob:
+    """One split's gate verdict and the record its outputs must match: the files
+    it reads, and what its positions, levels, looks, chambers and gate RESOLVE to.
+
+    The resolved values, never the files they come from: the sample sheet, the
+    config and ``growth_data.csv`` describe every split, and a change to another
+    split's must not redo this one. No clock: the rates are read from the tables,
+    and the fit pairs cells within one frame.
+    """
+    axis, gate = run_inputs.axis, run_inputs.gate
+    entries, channels = run_inputs.entries, run_inputs.channels
+    sparse = sparse_channel_pairs(run_inputs.analysis_dir, split_token, gate)
+    handles = split_rate_tables(entries, channels, split_token)
+    params = {
+        **run_inputs.settings,
+        "output_definition": _OUTPUT_DEFINITION,
+        # The vs-dose figures are drawn on a numeric axis only.
+        "dose_figures": is_numeric_map(dict(run_inputs.levels)),
+        **split_view_params(
+            config, entries=entries, channels=channels, handles=handles,
+            sparse=sparse, gate=gate, axis=axis, levels=run_inputs.levels,
+            identity=run_inputs.identity, palette=run_inputs.palette,
+        ),
+    }
+    return _SplitJob(
+        split_output_dir(base_out, split_token),
+        _split_record_inputs(
+            entries, channels, split_token, run_inputs.analysis_root
+        ),
+        params,
+        sparse,
+        bool(handles),
+    )
+
+
+def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
+    """May this split be skipped? The one decision `run` and `preview_resume`
+    take; the verifier asks the same of the record."""
+    return split_record_decision(job.output_dir, job.inputs, job.params, force=force)
+
+
+def preview_resume(
+    config: Mapping[str, Any], *, test: bool = False
+) -> ResumePreview:
+    """How many splits a re-run would KEEP, and how many it would redo, for
+    ``friendchip plan``: the decision `run` takes on each split. A
+    split with no rate table yet is counted as unknown.
+
+    Args:
+        config: The experiment config (the loaded `friendchip_config.json`).
+        test: Preview the test-mode run, which never resumes: the answer is a note that
+            every split is recomputed, not a count.
+    """
+    stage = "interaction_model"
+    if test or force_recompute(config):
+        return ResumePreview(
+            stage, note="test/force runs recompute by construction, never resuming"
+        )
+    try:
+        src_str = source_directory(config)
+        if not src_str:
+            return ResumePreview(stage, note="source_directory not set in config")
+        source_dir = Path(src_str)
+        settings = _measurement_params(config, quiet=True)
+        tracking_root = _resolve_tracking_root(source_dir)
+        if tracking_root is None:
+            return ResumePreview(stage, note="no tracking output to analyse yet")
+        selection = analysis_positions(config, tracking_root)
+        split_order, _stale = _split_order(config, tracking_root)
+        refusal = selection.refusal(tracking_root) or _cell_props_refusal(
+            config, tracking_root, split_order, test=False
+        )
+        if refusal:
+            return ResumePreview(stage, note=refusal)
+        axis, levels = group_map_or_pooled(source_dir, dict(config), selection.numbers)
+        coverage = level_coverage(selection.numbers, levels)
+        if coverage.status == "partial":
+            return ResumePreview(stage, note=coverage_message(coverage, axis))
+        run_inputs = _run_inputs(
+            config, source_dir, settings, selection, axis, levels,
+            replicate_gate(config, quiet=True), test=False,
+        )
+        base_out = analysis_output_dir(
+            run_inputs.analysis_root, WHOLE_CHAMBER, INTERACTION_MODEL_DIR_NAME
+        )
+        jobs = {
+            token: _split_job(config, run_inputs, base_out, token)
+            for token in split_order
+        }
+    except Exception as exc:  # noqa: BLE001 - besteffort: plan must not raise
+        return ResumePreview(stage, note=f"cannot be previewed: {exc}")
+    decisions = [
+        (split_log_phrase(token), _split_decision(job, force=force_recompute(config)))
+        for token, job in jobs.items() if job.has_tables
+    ]
+    return splits_preview(stage, decisions, unknown=len(jobs) - len(decisions))
 
 
 def verify_interaction_model_outputs(
@@ -3237,14 +3509,23 @@ def verify_interaction_model_outputs(
             return {"ok": False, "error": str(exc), "found": [], "missing": []}
         left_out = stale_split_output_dirs(out_dir, order, stale_folders)
         split_of = {split_output_dir(out_dir, t): t for t in order}
-    # The positions whose tables run() read (the first `_TEST_MAX_POSITIONS`
-    # under ``test``).
-    read_entries = (
-        analysis_positions(config, tracking_root).entries[
-            : _TEST_MAX_POSITIONS if test else None
-        ]
-        if tracking_root is not None else []
-    )
+    # Each split's record is the one run() would write now, from the same builder
+    # its resume decision reads ([INV-11]). With no Tracking tree
+    # there is nothing to build it from: the record is then held to its files.
+    run_inputs: _RunInputs | None = None
+    refused = ""
+    if tracking_root is not None:
+        try:
+            selection = analysis_positions(config, tracking_root)
+            run_axis, levels = group_map_or_pooled(
+                source_dir, dict(config), selection.numbers
+            )
+            run_inputs = _run_inputs(
+                config, source_dir, _measurement_params(config, quiet=True), selection,
+                run_axis, levels, replicate_gate(config, quiet=True), test=test,
+            )
+        except (GroupingUnavailable, ValueError, OSError) as exc:  # run() refused it too
+            refused = str(exc)
     check_dirs = [
         d for d in split_dirs
         if d not in left_out and _named(d, core[0], d.name).exists()
@@ -3259,45 +3540,26 @@ def verify_interaction_model_outputs(
     # files are never cleared, so a run that fitted nothing new is verified by the
     # previous run's summary. The manifest run() writes into each split dir
     # records exactly what it produced there. `owns_dir=False` — the dir also
-    # holds best-effort per-Monod plots. A dir with NO manifest, or one without a
-    # parameter fingerprint, predates the full record and reads stale until the
-    # stage re-runs (user, 2026-10-18).
+    # holds best-effort per-Monod plots. A dir with NO manifest, or one that says
+    # less than this version's, reads stale until the stage re-runs (user,
+    # 2026-10-18).
     stale: list[str] = []
     for d in check_dirs:
         split = d.name if d != out_dir else None
-        try:
-            params = _measurement_params(config)
-        except DeclaredExclusionError as exc:  # run() refused it too
-            stale.append(f"{split or 'root'}: {exc}")
-            continue
-        # The tables the split read, against the record of a run that
-        # fingerprinted them; one from before is read as it was written, and
-        # with no Tracking tree there are no tables to compare.
-        record = read_job_manifest(d)
-        tables_recorded = (
-            tracking_root is not None and record is not None
-            and record.get("provenance") == PROVENANCE_SCOPE
-        )
         token = split_of.get(d, ROOT_SPLIT_TOKEN if d == out_dir else d.name)
-        # A record that fingerprints the range table is checked against it too;
-        # one from before, against the lineage tables alone.
-        split_inputs: list[Path] | None = None
-        if tables_recorded and record is not None:
-            split_inputs = (
-                _split_record_inputs(
-                    read_entries, growth_channels(config), token, analysis_dir
-                )
-                if record.get(RANGE_TABLE_FINGERPRINTED)
-                else split_input_files(read_entries, growth_channels(config), token)
-            )
-        reason = manifest_contradicts_disk(
-            d, owns_dir=False, params=params,
-            inputs=split_inputs,
-            check_inputs=tables_recorded,
+        job = (
+            _split_job(config, run_inputs, out_dir, token)
+            if run_inputs is not None else None
+        )
+        reason = refused or manifest_contradicts_disk(
+            d, owns_dir=False,
+            params=job.params if job is not None else None,
+            inputs=job.inputs if job is not None else None,
+            check_inputs=job is not None,
             require_params=True, require_manifest=True,
         )
         if reason:
-            stale.append(f"{split or 'root'}: {reason}")
+            stale.append(f"{split_log_phrase(split, capital=True)}: {reason}")
         for name in core:
             p = _named(d, name, split)
             if p.exists() and p.stat().st_size > 0:

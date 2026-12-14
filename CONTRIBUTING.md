@@ -47,7 +47,7 @@ checks that every test the maintainers' copy names exists.
 | [INV-03] | The webapp refuses to save when `config_path` does not match `source_directory`, and restores the in-memory config. |
 | [INV-04] | Bio2TIFF writes only `Tiff/PosNN/<Channel>/<file>.tif` under the source directory, plus its two records at the `Tiff/` root (`_bio2tiff_export.json`, `_frame_times.json`). The layout is immutable. |
 | [INV-05] | *(retired)* Crop and stabilisation once wrote their regions to sidecar files (`crop.json`, `stabilisation.json`); the regions are now read from the config and applied on the fly, and only the computed shifts are cached. |
-| [INV-06] | A position's crop and stabilisation rectangles do not overlap and lie inside the frame: the webapp rejects either, and `denoising`, `segmentation`, paired `optical_flow` and `movies` refuse the position at use (an unknown frame size is not a refusal), as they refuse a chamber whose crop overlaps another chamber's of its image. |
+| [INV-06] | A position's crop and stabilisation rectangles do not overlap and lie inside the frame: the webapp rejects either, and `denoising`, `segmentation`, paired `optical_flow`, `movies` (every layout and the raw-file source), `lineage` and `data_quality` refuse the position at use (an unknown frame size is not a refusal), as they refuse a chamber whose crop overlaps another chamber's of its image. On a turned image a rectangle must also stay off the corners the turn leaves empty, an unreadable angle refuses the position, and so does a turned image with no crop rectangle. |
 | [INV-07] | `src/` never imports code from outside the repository. |
 | [INV-08] | `apply_config_patch` deep-merges only the keys it is given. |
 | [INV-09] | Bio2TIFF position-group names come from the file's own metadata (Mark-and-Find, ND2 scenes), never a `GLOBAL` placeholder. |
@@ -74,4 +74,6 @@ checks that every test the maintainers' copy names exists.
 `.github/workflows/ci.yml` lints, type-checks and smoke-tests the `bioio` environment on
 every push and pull request to `main`, on GitHub-hosted runners. `ci-macos.yml` runs the
 same on macOS, started by hand. `cold-install.yml` installs each environment from nothing
-once a week, which a run restoring a cached environment cannot check.
+once a week, which a run restoring a cached environment cannot check. `demo-e2e.yml` runs
+the whole pipeline on the demo dataset (on the CPU, one job per environment) weekly and on
+every release, and checks each strain's growth rate against the recorded one.

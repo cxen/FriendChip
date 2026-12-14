@@ -50,12 +50,14 @@ from friendchip.runners._helpers import (
     _frame_number_from_name,
     _parse_position_index,
     _position_frame_shape,  # noqa: F401 - re-exported: the crop blueprint calls srv._position_frame_shape
+    _rotation_from_config,
     active_snapshot,
     chambered_images,
     display_position,
     enable_headless_progress,
     name_list,
     restore_export_contrast,
+    rotate_frame,
     source_position,
 )
 from friendchip.runners._helpers import (
@@ -1786,6 +1788,7 @@ def _detect_bright_rect(
     max_half_h: int = 120,
     y_pad: int = 20,
     restore_contrast: bool = False,
+    rotation_deg: float = 0.0,
 ) -> list[int] | None:
     """Full-width stabilisation strip keyed to the bright label row near the click.
 
@@ -1811,7 +1814,8 @@ def _detect_bright_rect(
     bright row lies within ``max_half_h`` of the click. The four knobs are exposed
     because label brightness / chip layout vary by scope. ``restore_contrast``
     (`restore_export_contrast`): the frame is a raw export, stretched here as the
-    export would have written it, which the thresholds were validated on.
+    export would have written it, which the thresholds were validated on. ``rotation_deg``: the image's turn (`_rotation_from_config`);
+    the page shows the turned frame, so the click and the strip are in it.
     """
     import numpy as np
     from PIL import Image
@@ -1824,7 +1828,7 @@ def _detect_bright_rect(
     if arr.ndim > 2:
         arr = arr[..., 0]
     arr = _as_exported(arr, path.parent.name, restore_contrast=restore_contrast)
-    arr = np.asarray(arr, dtype=np.float32)
+    arr = rotate_frame(np.asarray(arr, dtype=np.float32), rotation_deg, fill="zero")
     height, width = arr.shape
     peak = float(np.max(arr))
     if peak <= 0:
@@ -1853,6 +1857,11 @@ def _detect_bright_rect(
     bottom = min(height, bottom + y_pad)
     if bottom <= top:
         return None
+    if rotation_deg:
+        # The strip's ends would reach the corners the turn leaves empty.
+        from friendchip.image.rotation import fit_columns
+
+        return fit_columns([0, top, width, bottom], rotation_deg, (height, width))
     return [0, top, width, bottom]
 
 
@@ -1893,8 +1902,13 @@ def _position_row_profile(
     restore = config is not None and restore_export_contrast(
         config, tiff_root, pos_name, image.parent.name
     )
+    # The rects it is compared with are in the image's turned frame.
+    rotation = _rotation_from_config(config, pos_name)
     return roi_template.row_profile(
-        _as_exported(arr, image.parent.name, restore_contrast=restore)
+        rotate_frame(
+            _as_exported(arr, image.parent.name, restore_contrast=restore),
+            rotation, fill="zero",
+        )
     )
 
 
@@ -1950,6 +1964,9 @@ def _positions_for_crop(config: Mapping[str, Any]) -> list[dict[str, Any]]:
                         _frame_number_from_name(image) if image is not None else None
                     ),
                     "imageUrl": f"/api/crop/image/{pos_dir.name}",
+                    # The image's turn, shared by its chambers; an
+                    # unreadable hand-edited value shows as 0 and the stages say why.
+                    "rotationDeg": _shown_rotation(config, pos_dir.name),
                     "croppingRect": crop_rect,
                     "stabilizationRect": stab_rect,
                     "savedCrop": crop_rect,
@@ -1959,18 +1976,33 @@ def _positions_for_crop(config: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _normalize_for_png(path: Path) -> bytes:
+def _shown_rotation(config: Mapping[str, Any], image: str) -> float:
+    """An image's turn for the Crop / Stab page: `_rotation_from_config`, or 0
+    when a hand-edited value is unreadable (the stages refuse it by name)."""
+    try:
+        return _rotation_from_config(config, image)
+    except ValueError:
+        return 0.0
+
+
+def _normalize_for_png(path: Path, rotation_deg: float = 0.0) -> bytes:
+    """The Crop / Stab page's picture of a frame, turned by ``rotation_deg``.
+
+    Turned by `rotate_frame`, the stages' own turn, so a rect drawn on the
+    picture lands on the pixels the stages read; the corners the turn leaves
+    empty are black and left out of the colour scale.
+    """
     # Key the rendered-PNG cache by the file mtime so a re-exported TIFF at the
     # same path (e.g. a fresh bio2tiff run) is re-read instead of served stale.
     try:
         mtime = path.stat().st_mtime_ns
     except OSError:
         mtime = 0
-    return _normalize_for_png_cached(path, mtime)
+    return _normalize_for_png_cached(path, mtime, float(rotation_deg))
 
 
 @functools.lru_cache(maxsize=64)
-def _normalize_for_png_cached(path: Path, _mtime: int) -> bytes:
+def _normalize_for_png_cached(path: Path, _mtime: int, rotation_deg: float = 0.0) -> bytes:
     try:
         import numpy as np
         from PIL import Image
@@ -1984,6 +2016,12 @@ def _normalize_for_png_cached(path: Path, _mtime: int) -> bytes:
     if arr.ndim > 2:
         arr = arr[..., 0]
     arr = np.asarray(arr, dtype=np.float32)
+    if rotation_deg:
+        imaged = rotate_frame(
+            np.ones(arr.shape, dtype=np.float32), rotation_deg, fill="zero"
+        )
+        arr = rotate_frame(arr, rotation_deg, fill="zero")
+        arr[imaged < 1.0 - 1e-6] = np.nan
     finite = np.isfinite(arr)
     if finite.any():
         low, high = np.percentile(arr[finite], [1, 99])

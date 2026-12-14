@@ -58,6 +58,7 @@ from friendchip.config.store import (
     load_config,
     save_json_atomic,
 )
+from friendchip.io.discovery import MICROSCOPY_EXTENSIONS
 from friendchip.io.scopes import (
     GROWTH_DATA_NAME,
     SCOPE_RECORD_NAME,
@@ -74,7 +75,7 @@ STUDY_FILENAME = "friendchip_study.json"
 STUDY_MANIFEST_FILENAME = "_study_manifest.json"
 STUDY_SCHEMA = 1
 
-RAW_SUFFIXES = (".lif", ".nd2")
+RAW_SUFFIXES = MICROSCOPY_EXTENSIONS
 _VENDOR_BY_SUFFIX = {".lif": "Leica", ".nd2": "Nikon"}
 _MICROSCOPE_SEGMENT = "Microscope "
 
@@ -303,9 +304,10 @@ def microscope_of(exp_dir: str | Path, config: Mapping[str, Any] | None = None) 
             _MICROSCOPE_SEGMENT
         ):
             return part[len(_MICROSCOPE_SEGMENT) :].strip()
-    vendors = {_VENDOR_BY_SUFFIX[p.suffix.lower()] for p in raw_files(exp)}
+    # A `.tiffset` (imported TIFFs) says nothing of the microscope: None, unknown.
+    vendors = {_VENDOR_BY_SUFFIX.get(p.suffix.lower()) for p in raw_files(exp)}
     if len(vendors) == 1:
-        return next(iter(vendors))
+        return next(iter(vendors)) or ""
     return ""
 
 

@@ -80,7 +80,7 @@ async function _populateFactorSelects(config) {
 }
 /* settings.js — Pipeline Settings tab */
 
-import { storedOn, api, log, availablePositions, renderPositionBoxes, chamberBoxValues, availableChannels, selectedPositionNames, selectedChannelNames, renderCheckboxGroup, checkboxGroupValues, elsewhereNote, _splitRow, autoSave, debounce, hasUnsavedEdits, optionEl, configSourceKey, _shipped, _shippedList, saveAdjustedNote, showSaveAdjusted } from './utils.js';
+import { storedOn, api, log, availablePositions, renderPositionBoxes, chamberBoxValues, availableChannels, selectedPositionNames, selectedChannelNames, renderCheckboxGroup, checkboxGroupValues, elsewhereNote, _splitRow, autoSave, debounce, hasUnsavedEdits, optionEl, configSourceKey, _shipped, _shippedList, saveAdjustedNote, showSaveAdjusted, asTyped } from './utils.js';
 import { state } from './state.js';
 
 // Each method's shipped parameters are the stage's, served by /api/state as
@@ -159,12 +159,12 @@ function renderSplitsTable(splits, emptyMessage) {
 // row (no name, or no start) is sent as it is, so the save's answer can name it
 // instead of the row vanishing here; a wholly blank row (one just added) is not
 // sent.
+// Start and End go as typed (`asTyped`), so the save names a 12.5 instead of
+// storing 12.
 export function splitRowPayload(nameRaw, startRaw, endRaw) {
   const name = String(nameRaw ?? "").trim();
-  const startFrame = parseInt(startRaw);
-  const endFrame = parseInt(String(endRaw ?? "").trim());
-  const start = isNaN(startFrame) ? "" : startFrame;
-  const end = isNaN(endFrame) ? null : endFrame;
+  const start = asTyped(startRaw) ?? "";
+  const end = asTyped(endRaw);
   if (!name && start === "" && end === null) return null;
   return [name, start, end];
 }
@@ -494,6 +494,15 @@ export function populatePipelineSettings(config) {
   if (segTile) segTile.checked = storedOn(segOmni.tile ?? _shipped("segmentation.omnipose.tile"));
   const segPresmoothSigma = document.getElementById("segPresmoothSigma");
   if (segPresmoothSigma) segPresmoothSigma.value = segOmni.presmooth_sigma ?? _shipped("segmentation.omnipose.presmooth_sigma");
+  const segMinSize = document.getElementById("segMinSize");
+  if (segMinSize) segMinSize.value = segOmni.min_size ?? _shipped("segmentation.omnipose.min_size");
+  const segFlowThreshold = document.getElementById("segFlowThreshold");
+  if (segFlowThreshold) segFlowThreshold.value = segOmni.flow_threshold ?? _shipped("segmentation.omnipose.flow_threshold");
+  // Blank = the built-in model, which the placeholder names.
+  const segModelPhase = document.getElementById("segModelPhase");
+  if (segModelPhase) segModelPhase.value = segOmni.model_phase ?? "";
+  const segModelFluorescence = document.getElementById("segModelFluorescence");
+  if (segModelFluorescence) segModelFluorescence.value = segOmni.model_fluorescence ?? "";
   renderCheckboxGroup("segOmniChannels", stageChannelOptions, Array.isArray(segOmni.channels) ? segOmni.channels : ["Phase"]);
   const lin = config.lineage || {};
   renderCheckboxGroup("lineageChannels", stageChannelOptions, Array.isArray(lin.channels) ? lin.channels : []);
@@ -643,8 +652,8 @@ export function populatePipelineSettings(config) {
   // Filled on every paint, not only after a save: a config opened with the
   // clash already in it says so at once. Only the notes computed for
   // THIS experiment: another's are blank here until its own arrive.
-  _showPipelineNote(state.pipelineNotesSource === configSourceKey(config)
-    ? pipelineSaveNote({ notes: state.pipelineNotes }) : "");
+  _showPipelineNotes(state.pipelineNotesSource === configSourceKey(config)
+    ? state.pipelineNotes : []);
   _renderPixelSizeInput(ga.pixel_size_um);
   _populateFactorSelects(config);
   const growthTimeMinFrames = document.getElementById("growthTimeMinFrames");
@@ -864,6 +873,10 @@ function _buildPipelineBody() {
       segMaskThreshold: parseFloat(document.getElementById("segMaskThreshold")?.value ?? ""),
       segTile: document.getElementById("segTile")?.checked,
       segPresmoothSigma: parseFloat(document.getElementById("segPresmoothSigma")?.value ?? ""),
+      segMinSize: parseFloat(document.getElementById("segMinSize")?.value ?? ""),
+      segFlowThreshold: parseFloat(document.getElementById("segFlowThreshold")?.value ?? ""),
+      segModelPhase: document.getElementById("segModelPhase")?.value,
+      segModelFluorescence: document.getElementById("segModelFluorescence")?.value,
       segOmniChannels: checkboxGroupValues("segOmniChannels"),
       trackChannels: checkboxGroupValues("trackChannels"),
       lineageChannels: checkboxGroupValues("lineageChannels"),
@@ -965,15 +978,11 @@ function _buildPipelineBody() {
 // Auto-save the pipeline settings, then re-run validation for live feedback.
 // Silent config merge (no full re-render) so a section being edited isn't wiped.
 // What a pipeline-settings save says the saved settings will do that the user
-// may not expect (interface distances sharing one radius bundle), for the line
-// under the distances field. Empty when there is nothing to say.
+// may not expect, as one line. Empty when there is nothing to say.
 export function pipelineSaveNote(data) {
   const notes = Array.isArray(data?.notes) ? data.notes : [];
   return notes.join(" ");
 }
-// The numbers a pipeline-settings save clamped into their boxes' ranges, each
-// with what was typed and what was stored, on the line under the
-// section's heading; hidden when the save changed nothing.
 // The two declared position lists as their boxes draw them, by box id.
 function _exclusionListTexts(config) {
   const lines = (list) => (Array.isArray(list) ? list : [])
@@ -985,48 +994,24 @@ function _exclusionListTexts(config) {
     ["reporterExcludedPositions", lines(acq.reporter_excluded_positions)],
   ];
 }
-// The config key each declared position list's box saves.
-const _EXCLUSION_LIST_KEYS = {
-  growthExcludedPositions: "growth_analysis.excluded_positions",
-  reporterExcludedPositions: "acquisition.reporter_excluded_positions",
-};
-/** The exclusion boxes a Pipeline Settings answer redraws, `{boxId: text}`. Only
- * a list the answer's `adjusted` lines name: a save that stored other entries
- * than the box sent, an image's entry handed to its chambers,
- * since this section's own merge never repaints. A box edited since
- * the request (`current`, by id) is left alone, and so is a save that only
- * tidied the text (a trailing line or space), which a redraw would take from
- * under the caret. */
-export function exclusionListRedraws(body, data, current) {
-  const adjusted = Array.isArray(data?.adjusted) ? data.adjusted.map(String) : [];
-  const out = {};
-  if (!data?.config) return out;
-  for (const [id, text] of _exclusionListTexts(data.config)) {
-    const sent = body?.[id];
-    if (sent === undefined || current?.[id] !== sent) continue;
-    if (!adjusted.some(line => line.startsWith(`${_EXCLUSION_LIST_KEYS[id]}: `))) continue;
-    out[id] = text;
-  }
-  return out;
-}
-function _redrawExclusionLists(body, data) {
-  const current = {};
-  for (const id of Object.keys(_EXCLUSION_LIST_KEYS)) {
-    current[id] = document.getElementById(id)?.value;
-  }
-  for (const [id, text] of Object.entries(exclusionListRedraws(body, data, current))) {
-    const el = document.getElementById(id);
-    if (el) el.value = text;
-  }
-}
+// The numbers a pipeline-settings save clamped into their boxes' ranges, each
+// with what was typed and what was stored, on the line under the
+// section's heading; hidden when the save changed nothing.
 function _showPipelineAdjusted(text) {
   showSaveAdjusted("pipelineSaveAdjusted", text);
 }
-function _showPipelineNote(text) {
-  const el = document.getElementById("growthDistancesNote");
-  if (!el) return;
-  el.textContent = text;
-  el.style.display = text ? "" : "none";
+// Each note beside the boxes it is about: a stored model this machine cannot use
+// under the model boxes, interface distances sharing one radius bundle under the
+// distances.
+function _showPipelineNotes(notes) {
+  const aboutModels = note => note.includes("segmentation.omnipose.");
+  for (const [id, models] of [["segModelNote", true], ["growthDistancesNote", false]]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const text = pipelineSaveNote({ notes: notes.filter(n => aboutModels(n) === models) });
+    el.textContent = text;
+    el.style.display = text ? "" : "none";
+  }
 }
 
 async function _savePipeline() {
@@ -1039,9 +1024,8 @@ async function _savePipeline() {
     data => {
       state.pipelineNotes = Array.isArray(data?.notes) ? data.notes : [];
       state.pipelineNotesSource = configSourceKey(data?.config ?? state.currentConfig);
-      _showPipelineNote(pipelineSaveNote(data));
+      _showPipelineNotes(state.pipelineNotes);
       _showPipelineAdjusted(saveAdjustedNote(data));
-      _redrawExclusionLists(body, data);
     });
   if (ok) {
     try {

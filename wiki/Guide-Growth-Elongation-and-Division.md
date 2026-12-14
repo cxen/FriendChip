@@ -354,9 +354,9 @@ These are module constants, not settings; the values are checked against the cod
 | `friendchip.runners.single_cell_analysis._LONG_CELL_REFERENCE_MEDIAN_UM` | 2.68 µm (the reference median cell length, for the two sensitivity thresholds) |
 | `friendchip.runners.single_cell_analysis._KDIV_SPLIT_START_FRAMES` | 4 (frames at each split's start left out of k_div) |
 | `friendchip.runners.single_cell_analysis._LAG_GROWTH_THRESHOLD` | 0.02 h⁻¹ (the not-growing rate: below it a population is not growing) |
-| `friendchip.runners.single_cell_analysis._DIV_KEEP_FLOOR` | 0.50 (the floor: the keep fraction below which a level is refused) |
-| `friendchip.runners.single_cell_analysis._DIV_KEEP_RELATIVE_MIN` | 0.85 (the share: times the reference level's keep fraction) |
-| `friendchip.runners.single_cell_analysis._DIV_MIN_CHECKED` | 20 (the fewest checkable divisions at a level and at its reference) |
+| `friendchip.runners._helpers.divisions._DIV_KEEP_FLOOR` | 0.50 (the floor: the keep fraction below which a level is refused) |
+| `friendchip.runners._helpers.divisions._DIV_KEEP_RELATIVE_MIN` | 0.85 (the share: times the reference level's keep fraction) |
+| `friendchip.runners._helpers.divisions._DIV_MIN_CHECKED` | 20 (the fewest checkable divisions at a level and at its reference) |
 
 ### Code
 

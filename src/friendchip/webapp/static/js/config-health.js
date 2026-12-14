@@ -38,14 +38,25 @@ export function configHealthBits(health) {
   }
   // A switch hand-edited to "true" (or 1, or "yes") is drawn as the page reads
   // it and repaired by its tab's next save, but every stage refuses it until
-  // then. `value` is the stored value as JSON spells it.
+  // then. `value` is the stored value as JSON spells it. A
+  // notification switch carries `read_as`: a sender never refuses one, it warns
+  // and reads it as that.
   const quoted = health.quoted_switches || [];
   if (quoted.length) {
+    const refused = quoted.filter(q => !q.read_as);
+    const senders = quoted.filter(q => q.read_as);
+    let line = `${quoted.length} switch(es) in your config file hold something ` +
+      "other than true or false";
+    if (refused.length) {
+      line += ", which the stages refuse: " +
+        refused.map(q => `${q.key} is ${q.value}`).join(", ");
+    }
+    if (senders.length) {
+      line += "; the notification senders warn and read " +
+        senders.map(q => `${q.key} (${q.value}) as ${q.read_as}`).join(", ");
+    }
     bits.push(
-      `${quoted.length} switch(es) in your config file hold something other ` +
-      "than true or false, which the stages refuse: " +
-      quoted.map(q => `${q.key} is ${q.value}`).join(", ") +
-      '; each box is drawn as the page reads it (a quoted "true" ticked, ' +
+      line + '; each box is drawn as the page reads it (a quoted "true" ticked, ' +
       "anything else unticked), and the next save on its own tab writes what " +
       "the box shows"
     );

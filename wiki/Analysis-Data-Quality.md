@@ -15,6 +15,116 @@ previous run left behind.
 > on them.** If `data_quality` says REVIEW NEEDED, fix that before reading any growth/interaction
 > result.
 
+## What you do with it
+
+You have processed an experiment and want to know whether its per-cell tables can be trusted
+before you read any growth result built on them.
+
+- Run it: [[Command reanalyse]] runs `data_quality` third, or run the stage alone
+  ([[Analysis Stage Commands]]). It writes `data_quality_verdict.json` under
+  `Growth_rates_analysis/whole_chamber/data_quality/`, one per split and one at the base.
+- Read the verdict first, in `data_quality_verdict.json`; `friendchip status` says when it reads
+  REVIEW NEEDED ([[Command status]]). TRUSTWORTHY means the tables agree with the masks and images
+  they were measured from; REVIEW NEEDED means fix that before reading any growth or interaction
+  result (*How to interpret* 1).
+- On a new experiment, open the montage strips and record a verdict for each with
+  `friendchip montage-review` ([[Command montage-review]]); `friendchip status` asks for it until you
+  do (*How to interpret* 4).
+- Read the advisory names in the stage message (a collapsed chamber, a strain washing out, a
+  cell-size gap, a crop holding two chambers) and the medium-switch and steady-state lines
+  `friendchip status` prints. They never change the verdict; what to do about a named position is
+  your decision.
+
+## Reading the figures
+
+Each figure is drawn per split, in the split's folder (an unsplit experiment has none); the parity
+and tracking-QC figures also end in the split's name, and the switch figure is drawn once, at the
+base.
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `data_quality_montage/<Channel>/Pos<NN>_track_<id>[_seg<k>]_whole_chamber.png` | One track segment's strip: a few evenly spaced frames in a fixed window, the mask outlined, one row of the channel's own image and one of the registered Phase image | Does the outline follow one cell on the Phase row in every frame? *How to interpret* 4 lists what an artefact looks like |
+| `data_quality_parity_<channel>_whole_chamber[_<split>].png` | Each sampled cell's stored area and mean intensity against the value recomputed from the HDF5 stack, with a dashed identity line | Every point sits on the line; a point off it is a cell whose stored column disagrees with its mask (L2a) |
+| `data_quality_tracking_qc_whole_chamber[_<split>].png` | Four panels: median track length and short-track fraction per position × channel, the daughters-over-mother area ratio of every division, and cells per frame | Diagnostics, never a pass or fail: this pipeline's healthy divisions sit near 1.5, not on the dashed line at 1 |
+| `data_quality_medium_switch_whole_chamber.png` | Cell size and elongation rate per position and over positions, the backgrounds when the tables carry any, with a line at each declared switch (black, dashed), disturbance (orange) and growth change (purple) | Where a candidate sits against your declared switch; confirm on the depth × time map before declaring a split (*How to interpret* 5) |
+
+## How to interpret
+
+1. **Verdict first.** TRUSTWORTHY → proceed. REVIEW NEEDED → read `coverage.complete` and
+   `splits_without_result` first (a job or split that produced no result: re-run once its cause is
+   fixed), then the per-layer summaries to see *which* check failed and on which
+   positions/channels. Check `coverage.sampled` to see how broad the claim is, and
+   `parity_l2b.raw_complete` to see whether L2b's raw-image arm ran everywhere.
+2. **L2b raw correlation is the sensitive one.** It catches a specific real bug class: raw images
+   mis-stabilised relative to their masks (which corrupts intensity columns and the h5 montage while
+   leaving area/growth — derived from masks — fine). On one validated, correctly registered run, L2b
+   raw correlation was ≥ 0.99999999 with mask IoU 1.0.
+3. **What's affected by an L2b failure?** Intensity-derived columns and the displayed images. Area,
+   centroid, axis length, lineage links, and **growth rates** come from the masks/labels and are
+   unaffected by raw mis-registration.
+4. **Look at the montage on every new experiment.** The verdict certifies that the tables match
+   the segmentation and tracking, not that they match the cells: two unrelated cells merged then
+   split again form a valid, mass-conserving "division" that passes every check. Open the lowest-
+   and highest-growth strips of each channel in each split. What the reviews so far found, and
+   what to look for (how many experiments, and how often: *What earlier reviews found*, under
+   Reference):
+   - **The negative tail.** Under-segmentation or an identity hop in a packed field reads as
+     shrinkage. Sub-cell fragments show up at tiny area.
+   - **The positive tail.** A track's mask hops from one cell onto a longer strip covering two or
+     more cells end to end, which reads as fast growth. Look for a sudden jump in mask length
+     rather than a cell visibly elongating. A `_seg<k>` strip shows a track after the jump gate
+     split it at such a jump: those frames carry their own growth rate in every table, so judge
+     them on their own. The positive extreme of a near-arrested channel was often outline wobble,
+     not growth.
+   - **Flagged strips** mostly showed real growth, so the flag errs on the safe side.
+   - **A mask over a cell with little or no fluorescence in either channel.** The montage draws
+     the right image there; the mask is usually a real Phase object that the identity rule put in
+     that channel. Check the Phase row, though: a few sit on a Phase-bright gap between cells, or
+     on the chamber edge, and the gap's change in size reads as growth.
+   - **A cell sliding out across the image border** keeps its fluorescence right up to the edge
+     while its outline is cut there, so a cell that is leaving reads as shrinkage: look for a mask
+     that ends flat against the border as the cell moves out.
+   - **One outline joining a live cell end to end with a Phase-pale object** that has no
+     fluorescence in either channel, most likely a lysed cell. Its area stays flat for hours, so it
+     reads as a rate near zero, not as the fast growth of the two-cell strips above.
+
+   The last two are outline errors, the review's `artefact` verdict. A new kind of artefact is
+   worth recording as an issue. Record the look with `friendchip montage-review` (one verdict per
+   strip; [[Command montage-review]]); `friendchip status` asks for it until then — see
+   [[Command status]].
+5. **The medium switch and steady-state lines are pointers, not results.** Their thresholds are
+   not calibrated (how they were set: *What earlier reviews found*, under Reference). A
+   candidate switch says where to look in the movie; a steady interval says where the depth
+   profile held within tolerance, which a slow change can do for hours (one chamber group whose
+   growth rose gradually after its switch read steady throughout). Confirm on the map and the
+   switch figure before declaring a split from them.
+6. **"Cannot be checked" is not "agrees".** A declared switch inside untracked frames is listed in
+   `declared_unchecked`, and the settling after it is invisible: only the window after the gap is
+   judged. A tree tracked over the whole movie holds every frame from the first split's start to
+   the last split's end, so a switch there is checked. To see a split's settling, the split must
+   start at its switch: on such a tree, that takes re-running growth_analysis to cut it again; on a
+   tree tracked per split, or for a switch outside that span, it means re-tracking.
+7. **A window that spans two plateaus** (`plateaus_max` above 1) mixes two states; a window with
+   frames not steady includes a transient. Either is a reason to look, and perhaps to move the
+   window, not something the analysis corrects.
+8. **A change at a switch that the followed cells do not share is a change in which cells are
+   there.** Compare the pairs in `cohort_rates`: where the rate over all cells drops and the followed
+   cells' does not, slow cells arrived, fast ones left or tracks broke; where both move, the cells
+   changed pace. Check first that the followed cells are still much of the chamber
+   (`cohort_cells_at_end` against `cells_at_end`): a few say little about the rest.
+
+## Next step
+
+- TRUSTWORTHY and the montage reviewed: read the growth result, [[Analysis Growth Analysis]] and
+  [[Guide Read the Headline Result]].
+- Record the montage look: [[Command montage-review]].
+- Whether every stage of the experiment finished: [[Command status]] and
+  [[Guide Is My Experiment Done]].
+- A medium-switch candidate or a window that is not steady: the depth × time maps,
+  [[Analysis Chamber Depth]].
+- A crop that holds two chambers: cut it with **Add chamber** on the Crop / Stab page,
+  [[Configuration and the Webapp]].
+
 ## Background
 
 ### What question it answers
@@ -51,9 +161,8 @@ chosen to catch that kind of fault:
   every displayed image, while area and growth (which come from the masks) stay correct. L2b's
   raw-image correlation catches it at the data level. It found one such bug: raw frames
   mis-registered on split-range exports that do not start at frame 1. That bug class is fixed in
-  the code, and L2b remains the tripwire for it. Run `data_quality` on any experiment processed
-  by an older FriendChip version, or any split-range export, before trusting its on-disk intensity
-  columns.
+  the code, and L2b remains the tripwire for it. Run `data_quality` on any split-range export, and
+  on any experiment processed before that fix, before trusting its on-disk intensity columns.
 - **Bookkeeping.** A CSV row joined to the wrong cell in the HDF5 stack, or a stored rate fitted on
   a different time axis, agrees with nothing else once recomputed (L2a, the recompute).
 - **Chambers that stopped being measurable.** When every artifact agrees with every other, a
@@ -141,13 +250,16 @@ and the biomass-weighted gap never change it.
 - **More than it looked at.** A sampled run, an L2b run on masks alone, or a missing job makes a
   smaller claim; see *What TRUSTWORTHY does not cover* and *How many positions it checks*.
 - **Whether tracking is good.** The L3 numbers are tracker-dependent proxies. This pipeline's
-  healthy divisions sit near a mass ratio of 1.5, outside the `_MASS_CONSERVATION_BAND`, so read them as
-  diagnostics (*L3 — tracking QC (advisory)*).
+  healthy divisions sit near a mass ratio of 1.5, outside the band the mass-conservation flag
+  reads (*Fixed, not settable*, under Reference), so read them as diagnostics (*L3 — tracking QC
+  (advisory)*).
 - **What to do about a chamber.** A collapse, a strain washing out or a biomass-weighted gap is a
   fact about the data that the stage names. Whether to deselect or window the position is your
   decision.
 
-## The layers it checks
+## Reference
+
+### The layers it checks
 
 | Layer | What it verifies | Gates verdict? |
 |---|---|---|
@@ -186,7 +298,7 @@ the montage's (`montage_n_tracks` strips, each one segment).
 
 L2b compares the source TIFFs with the h5 stacks and reads neither table.
 
-## The L1 rules
+### The L1 rules
 
 Each rule is counted per position × channel in `data_quality_invariants_summary` (`n_<rule>`). A
 **hard** rule counts toward the L1 pass (below); the one **soft** rule is counted and flagged and
@@ -227,7 +339,7 @@ the rules that use them, the same as no violation, and `bbox_in_frame` also need
 stored `growth_rate_sliding_window` (a stand-alone run before `growth_analysis`) reads 0 checked and
 0 violations.
 
-### What the recompute reads
+#### What the recompute reads
 
 The recompute takes its settings from `growth_analysis`, not from the `data_quality` section, so it
 compares like with like: the window length `growth_analysis.min_image_number` (default 5, raised
@@ -240,7 +352,7 @@ recomputes with the new settings against rates fitted with the old ones, flags t
 moved, and can read REVIEW NEEDED for that reason. `growth_analysis.pixel_size_um` is read too, but a
 slope of ln(area) does not depend on it.
 
-## The verdict
+### The verdict
 
 Writes `data_quality_verdict.json` with an overall verdict:
 
@@ -283,7 +395,7 @@ verdict — its proxies are heuristic and tracker-dependent (this STRACK pipelin
 a mass-conservation ratio ~1.5, not ~1, so the band flags healthy divisions). Use the L3 numbers as a
 diagnostic, not a pass/fail. Plus per-layer summary CSVs and a visual montage.
 
-### A check that did not run is not a check that passed
+#### A check that did not run is not a check that passed
 
 Each ground-truth block carries an `evaluated` flag beside its `pass`. **Read `evaluated` first.**
 L2b is best-effort by design — with no source TIFFs on disk it reports `evaluated: false` and does
@@ -299,7 +411,7 @@ FriendChip version, on an experiment whose lineage uses absolute frame numbering
 `parity.evaluated: false` — its TRUSTWORTHY rests on two of the three ground-truth layers. Re-run the
 stage to get a real L2a verdict.
 
-### …and a PARTLY evaluated check is not a complete one either
+#### …and a PARTLY evaluated check is not a complete one either
 
 `evaluated: true` alone means only "*some* comparison survived". L2a joins the CSV and the
 recomputed regionprops on `(frame, trackID)`, so a job whose h5 could not be read — or a track
@@ -330,7 +442,7 @@ lineage drops artifact frames on purpose — so under the fallback the h5 legiti
 CSV does not. That is why only the CSV direction gates: requiring deliberately removed cells to
 reappear would fail a healthy experiment.
 
-### What TRUSTWORTHY does not cover
+#### What TRUSTWORTHY does not cover
 
 Three gaps can leave a verdict resting on less than every layer of every job. The verdict, the
 stage message and the log name each one. The first is reported only, so check it yourself before
@@ -378,7 +490,7 @@ code.
   figures sit at the base beside it. With splits declared the root is not checked at all (it is
   named as a stale folder).
 
-## L3 — tracking QC (advisory)
+### L3 — tracking QC (advisory)
 
 L3 reads the cleaned table and asks whether the tracks look like a tracker that held on to its
 cells. Every number is a proxy, so none of it gates the verdict.
@@ -436,7 +548,7 @@ Its `n_cells` and `n_tracks` are the invariants summary's, so on a table the jum
 `n_tracks` can exceed the tracks `fragmentation_rate` is a share of (the tracking summary's
 `n_tracks`).
 
-## L1c — population (advisory): did the segmentation keep finding the cells?
+### L1c — population (advisory): did the segmentation keep finding the cells?
 
 Every other layer cross-checks artifacts against each other, so a chamber whose cells stop being
 **resolvable** passes them all: the tables agree with the h5, the h5 with the source, and nothing
@@ -461,7 +573,7 @@ the other positions of the experiment are still fine. What to do with a named po
 with your channel names: Phase, the derived (green-family) channel, and the red-family source, which
 also carries the orphan columns. Under `Ch1`/`Ch2` declared from FITC/mCherry the rows read `Ch1` and
 `Ch2`. When that pair does not resolve (see *Which channels the derivation uses* on
-[Pipeline Stage Commands](Pipeline-Stage-Commands)), `population.reason` says so and names the
+[[Pipeline Stage Commands]]), `population.reason` says so and names the
 channels.
 
 **A strain washing out is not a collapse.** Each collapsed row carries `collapse_kind`,
@@ -497,7 +609,7 @@ onset of the qualifying episode.
 
 An experiment derived by a FriendChip version that did not write the record reads `evaluated: false` with the reason, never a pass.
 
-## Biomass-weighted gap (advisory): is cell size steering the reported rate?
+### Biomass-weighted gap (advisory): is cell size steering the reported rate?
 
 `growth_analysis` writes each reported growth rate beside a **biomass-weighted** twin: the same
 windows, each weighted by the cell's area ([[Analysis Growth Rate Metric]] → *The biomass-weighted
@@ -535,11 +647,12 @@ steady-state record, as it leaves the depth x time maps' reporter panels, and is
 not a frame-wide signal) still enter the medium-switch search, which looks
 for a step shared across positions; a steady glow raises a position's level without adding a step ([[Pipeline Stage Commands]] → *A position whose reporter readout is wrong*).
 
-## Medium switches and steady state (advisory)
+### Medium switches and steady state (advisory)
 
 Over the whole movie and every selected position (not the QC sample), `data_quality` also measures
-where the medium switched and where each stretch of the movie is steady. Both are written into the
-base verdict as advisory blocks, `medium_switch` and `steady_state` (`advisory` true,
+where the medium switched and where each stretch of the movie is steady, and counts the growth
+windows that hold a shared disturbance (below). They are written into the
+base verdict as advisory blocks, `medium_switch`, `steady_state` and `shared_disturbance_windows` (`advisory` true,
 `gates_verdict` false; `evaluated` false with a `reason` when there was nothing to read); they never
 change `trustworthy`, and they never write the config. They are
 there for an experiment whose switch frames are not known, or where the system drifts without
@@ -552,7 +665,8 @@ into each block's `thresholds`.
   `DISTURBANCE_MIN_POSITIONS`, or all of them when there are fewer) jump at once in a signal that
   should change smoothly, the median cell area or a background level: a pressure or focus jump when a
   syringe is swapped, or the new medium itself. A position jumps when the change from its previous
-  frame is at least `DISTURBANCE_Z` robust standard deviations of its own frame-to-frame changes;
+  frame is at least `DISTURBANCE_Z` robust standard deviations of its own frame-to-frame changes.
+  Consecutive disturbed frames are one disturbance, from its `frame` to its `last_frame`;
 - a **growth change**: a step in the chamber's elongation rate (the median over cells of the change
   in ln cell area between adjacent frames), found by cutting the series where two means differ by at
   least `ONSET_MIN_EFFECT_PER_H`, each side at least `ONSET_MIN_SEGMENT_H` long, with a t statistic
@@ -563,10 +677,36 @@ A disturbance followed within `SWITCH_RESPONSE_H` by a growth change is the stro
 `growth_change_only`). The block lists `disturbances`, `growth_changes` and `candidates`, the
 switches you declared (`declared_switches`, from `declared_source`: `movies.timelapse_labels`, else
 each split's first frame) and whether they agree within `SWITCH_AGREE_FRAMES` frames
-(`agrees_with_declared`: true, false, or null when nothing declared can be checked). A declared
+(`agrees_with_declared`: true, false, or null when nothing declared can be checked). That is one
+answer for all of them; each candidate has its own in `declared_switch`: the nearest declared switch
+within that many frames of its `frame`, one that cannot be checked left aside, or null. Its
+`growth_change_frame` is the growth change that answered a disturbance. A declared
 switch with no tracked frame after it (inside the frames between a switch and a split that starts
 later) cannot be checked and is listed in `declared_unchecked`; `n_positions` says how many
 positions were read.
+
+**The followed cells' growth at each declared switch** is in `cohort_rates`, beside every cell's. A
+rate over all cells also moves when slow cells arrive or fast ones leave; the rate of the same cells
+before and after does not. Each entry has the switch's `frame`, the `window` of frames read (one
+`SWITCH_COHORT_H` on each side) and, under `channels`, per channel:
+
+- `all_cells_before`, `all_cells_after`: the elongation rate over every cell (h⁻¹), the one the
+  switch search reads: the frame's median over cells, averaged over the side's frames;
+- `cohort_before`, `cohort_after`: the same, over the followed cells only. A cell present on the window's
+  first frame is followed while it, or a descendant, is there on every frame of the window. It is
+  followed through its divisions: a cell that kept its trackID for the whole window is one that did
+  not divide, which would pick the slow ones;
+- `cells_at_start` and `cells_followed`: the cells on the first frame, and how many of them were
+  followed to the last; `cells_at_end` and `cohort_cells_at_end`: the cells on the last frame, and how
+  many of them descend from a followed cell;
+- `n_positions` and `positions`: each rate is the median over the positions that give all four, the
+  counts are their sums, and every position's own numbers are listed.
+
+The frame step that ends on the switch itself is on neither side, since a focus or pressure jump at
+the swap lands there. No position is left out for being sparse or excluded: these are pointers
+beside the switch, not a level statistic. A channel that cannot be measured has a `reason` instead: the
+window runs past the tracked frames, or the tree is tracked per split, where the tracks restart at
+each split. The numbers carry no verdict and no threshold.
 
 **Steady state** is judged on the **depth profile** of each panel of the depth × time maps (a group
 median, or a position when the experiment is not grouped; the same panels, through the same gate),
@@ -591,6 +731,23 @@ Each declared analysis window (`splits.split_ranges`) is checked against the gro
 intervals (`windows`: `split`, `window`, `frames_not_steady_max`, `plateaus_max`, `per_panel`): how
 many of its frames are not steady in the worst panel, and whether it spans more than one plateau.
 
+**The growth windows that hold a shared disturbance** are counted in `shared_disturbance_windows`. A
+growth rate is fitted over several frames, so a jump of the cells' size at one frame, a focus jolt
+say, enters every window that spans it. `growth_analysis` labels those windows and leaves every
+rate as it is ([[Analysis Growth Analysis]] → *Windows that hold a shared disturbance*); this block
+counts its labels and never searches a second time for them. Under `splits`, each split has its
+`windows` (those with a rate), how many are `disturbed`, the `frames` of the disturbances they hold,
+and the same two counts for each of its `positions`; every channel's windows are counted together.
+`not_labelled` lists the positions whose windows carry no label, because they were fitted before the
+label existed or nobody could look. `agrees_with_disturbances` compares the frames the windows were
+labelled by with the `disturbances` of this run: false when they differ, which asks for a new
+`growth_analysis`, and null when there is nothing to compare (a run over other positions, no record,
+or a search that could not be made). `meaning` repeats what is counted.
+
+A window without a label holds no disturbance **shared by at least `DISTURBANCE_SHARE` of the
+positions**. It does not say that its own chamber was still: a jolt in one chamber alone is not
+marked.
+
 | Constant | Value |
 |---|---|
 | `friendchip.runners._helpers.timeline.DISTURBANCE_Z` | 4.0 |
@@ -601,6 +758,7 @@ many of its frames are not steady in the worst panel, and whether it spans more 
 | `friendchip.runners._helpers.timeline.ONSET_T` | 8.0 |
 | `friendchip.runners._helpers.timeline.SWITCH_RESPONSE_H` | 1.0 |
 | `friendchip.runners._helpers.timeline.SWITCH_AGREE_FRAMES` | 3 |
+| `friendchip.runners._helpers.timeline.SWITCH_COHORT_H` | 1.0 |
 | `friendchip.runners._helpers.timeline.STEADY_SMOOTH_H` | 0.25 |
 | `friendchip.runners._helpers.timeline.STEADY_MIN_H` | 1.0 |
 | `friendchip.runners._helpers.timeline.STEADY_FRAME_QUANTILE` | 0.9 |
@@ -611,20 +769,27 @@ many of its frames are not steady in the worst panel, and whether it spans more 
 | `friendchip.runners._helpers.timeline.DISTURBANCE_BREAK_H` | 1.0 |
 
 `growth_depth_analysis` draws the intervals as the bars above its depth × time maps, and
-`friendchip status` prints one line for the switch and one per window:
+`friendchip status` prints one line for the switch, one for each declared switch with the followed
+cells' growth beside every cell's, one per window, and then the shared disturbances: what is
+counted, and a line for each split whose growth windows hold one:
 
     · medium switch: candidates at frame 30 (disturbance + growth change), 67 (growth change only); declared 30, 77: agrees (77 not tracked after the switch)
+    · switch at frame 30: growth (h⁻¹) 1 h before to 1 h after, of all cells and of the cells followed across it: GFP 0.60 to 0.21, followed 0.60 to 0.45 (310 of 420 cells)
     · steady state: treated window 200-600: steady throughout
+    · shared disturbances (a frame where cell size or background jumped at once in at least 50% of the positions; a jolt in a single chamber is not marked): held by growth windows in late
+    · shared disturbance in late, frame 20: 80 of 480 growth windows hold one (Pos01 20 of 120, Pos02 20 of 120, Pos03 20 of 120, Pos04 20 of 120)
+
+A declared switch whose followed cells could not be measured has no line; its `reason` is in the block.
 
 `data_quality_medium_switch_whole_chamber.png` draws what the switch detector read: cell size and
 elongation rate per position and over positions, the backgrounds when the tables carry any, with a
 line at each declared switch (black, dashed), disturbance (orange) and growth change (purple).
 
-These lines, the two blocks and the figure are read from the command line and the files, not the
+These lines, the three blocks and the figure are read from the command line and the files, not the
 webapp: its Pipeline Status row for `data_quality` says only whether the stage ran, and the row
 under it whether the montage was reviewed ([[Configuration and the Webapp]], *What the webapp does not show*).
 
-## A crop that holds two chambers (advisory)
+### A crop that holds two chambers (advisory)
 
 Depth, the partner and own densities and every per-frame reporter background treat a crop as one
 chamber. When the crop rectangle was drawn over two chambers and the PDMS wall between them, they
@@ -647,7 +812,7 @@ re-run from segmentation.
 | `friendchip.runners.data_quality.CROP_WALL_MIN_UM` | 5.0 (µm, the narrowest empty band read as a wall) |
 | `friendchip.runners.data_quality.CROP_CHAMBER_MIN_UM` | 5.0 (µm, the narrowest occupied stretch either side of it) |
 
-## How many positions it checks
+### How many positions it checks
 
 **All of them, by default** (`data_quality.qc_positions: 0`). A verdict over the whole experiment is
 the strong claim, and it is affordable: L3 indexes each track's frames in one pass, so its cost does
@@ -730,17 +895,19 @@ experiment, as long as `complete` is true; a `sampled: true` there means a track
 lineage table in that split. A verdict written by an older FriendChip version has no job counts, and its base
 verdict on a split experiment has no `coverage` at all; re-run the stage to get them.
 
-## The visual montage covers every channel
+### The visual montage covers every channel
 
 `montage_n_tracks` (default 8) frame strips are rendered under
 `whole_chamber/data_quality/[<split>/]data_quality_montage/<Channel>/Pos<NN>_track_<id>[_seg<k>]_whole_chamber.png`, listed in
 `data_quality_montage_index_whole_chamber[_<split>].csv`. The file name carries the **position** because a
 trackID is local to one position's lineage file: without it, Pos01/GFP track 1 and Pos02/GFP track 1
 would write the same PNG — one strip surviving while two index rows claim distinct evidence, and the
-earlier row linking to the other position's cell. The draw is stratified two ways: by **category**
-(highest growth, lowest growth, divided, flagged) and by **channel** — the budget is split
-across the channels present and the category rule applied within each, so every channel gets at
-least one strip.
+earlier row linking to the other position's cell. Before it draws, a run removes every strip in each
+channel folder, including the old `track_<id>.png` strips that had no position in their name. That
+spelling is no longer written; a strip left by an earlier run is not evidence about this run's draw.
+The draw is stratified two ways: by **category** (highest growth, lowest growth, divided, flagged)
+and by **channel** — the budget is split across the channels present and the category rule
+applied within each, so every channel gets at least one strip.
 
 **A candidate is one jump-gate segment.** A track the jump gate split gives one candidate per kept
 segment, and a strip shows that segment's frames only: `segment_index` 0 the frames before the
@@ -770,7 +937,10 @@ and stabilisation the masks were made on. Judge segmentation on the Phase row: t
 segmented on Phase, a cell dark in its own channel is still a clear Phase cell, and on some microscopes the
 fluorescence row carries a constant optical offset of 1-3 px while the Phase row does not. The stabilisation shifts are read from the cache only; with stabilisation configured
 and no readable cache, the strip has no Phase row and its title says why, rather than drawing an
-unregistered one. A Phase channel's own strip has one row. The part of a window outside the frame
+unregistered one. So does a position whose rectangles the stages applying them refuse (overlapping,
+outside the frame, or an image turned with no crop rectangle, whose empty corners would be drawn as
+mirrored picture), naming the position; L2b skips that position's re-registration with the same
+reason in `parity_l2b.skipped`. A Phase channel's own strip has one row. The part of a window outside the frame
 is drawn flat blue-grey. A montage drawn by an older FriendChip version gives each panel its own
 zoom and contrast and has no Phase row; redrawing it changes only the PNGs: the index, and
 therefore a recorded `montage-review`, is unchanged.
@@ -801,7 +971,26 @@ frame — a ranking key, not a rate). Without the proxy a first-pass index would
 tracks (in one measured case a −1.06 h⁻¹ and a +1.29 h⁻¹ track) would never be shown to anyone.
 The pipeline order gives the real rate on every pass; the proxy is for a stand-alone run.
 
-## Re-running it is cheap
+### What earlier reviews found
+
+The reading in *How to interpret* 4 and 5 rests on these reviews. They are provenance and counts,
+not rules.
+
+- **The montage.** On the first four experiments checked, the artefacts sat in the **negative
+  tail**: under-segmentation or an identity hop in a packed field reads as shrinkage. Sub-cell
+  fragments showed up at tiny area, and the positive extreme of a near-arrested channel was often
+  outline wobble, not growth. Flagged strips mostly showed real growth. On three more experiments
+  reviewed later, the **positive tail** held artefacts too: a track's mask hops from one cell onto
+  a longer strip covering two or more cells end to end. Those reviews also showed masks over a cell
+  with little or no fluorescence in either channel, a few of them on a Phase-bright gap between
+  cells or on the chamber edge. On the two runs counted, at most 0.5% of masks and 0.12% of those
+  with a rate sit on such a gap or edge, moving a level's mean by at most 0.0006 h⁻¹. A later review found
+  the two further causes, the cell sliding out across the image border and the outline joining a
+  live cell to a Phase-pale object.
+- **The medium switch and steady state.** The thresholds were set by eye on two experiments
+  against their depth × time maps.
+
+### Re-running it is cheap
 
 A finished job is not recomputed. Each (position, channel) records what it computed in
 `whole_chamber/data_quality/[<split>/]_jobs/PosNN_<Channel>.json.gz`, and a re-run reuses that record when the
@@ -840,60 +1029,7 @@ recomputing`) and computes the job. A warning with no accompanying recompute cou
 signal to look at the directory: a cache that is never readable looks exactly like a stage that
 simply never resumes.
 
-## How to interpret
-
-1. **Verdict first.** TRUSTWORTHY → proceed. REVIEW NEEDED → read `coverage.complete` and
-   `splits_without_result` first (a job or split that produced no result: re-run once its cause is
-   fixed), then the per-layer summaries to see *which* check failed and on which
-   positions/channels. Check `coverage.sampled` to see how broad the claim is, and
-   `parity_l2b.raw_complete` to see whether L2b's raw-image arm ran everywhere.
-2. **L2b raw correlation is the sensitive one.** It catches a specific real bug class: raw images
-   mis-stabilised relative to their masks (which corrupts intensity columns and the h5 montage while
-   leaving area/growth — derived from masks — fine). On one validated, correctly registered run, L2b
-   raw correlation was ≥ 0.99999999 with mask IoU 1.0.
-3. **What's affected by an L2b failure?** Intensity-derived columns and the displayed images. Area,
-   centroid, axis length, lineage links, and **growth rates** come from the masks/labels and are
-   unaffected by raw mis-registration.
-4. **Look at the montage on every new experiment.** The verdict certifies that the tables match
-   the segmentation and tracking, not that they match the cells: two unrelated cells merged then
-   split again form a valid, mass-conserving "division" that passes every check. Open the lowest-
-   and highest-growth strips of each channel in each split. On the first four experiments
-   checked, the artefacts sat in the **negative tail**: under-segmentation or an identity
-   hop in a packed field reads as shrinkage. Sub-cell fragments showed up at tiny area, and the
-   positive extreme of a near-arrested channel was often outline wobble, not growth. Flagged
-   strips mostly showed real growth, so the flag errs on the safe side. On three more experiments
-   reviewed later, the **positive tail** held artefacts too: a track's mask hops from one
-   cell onto a longer strip covering two or more cells end to end, which reads as fast growth.
-   Look for a sudden jump in mask length rather than a cell visibly elongating. A `_seg<k>` strip
-   shows a track after the jump gate split it at such a jump: those frames carry their own growth
-   rate in every table, so judge them on their own. Those reviews also
-   showed masks over a cell with little or no fluorescence in either channel. The montage draws
-   the right image there; the mask is usually a real Phase object that the identity rule put in
-   that channel. Check the Phase row, though: a few sit on a Phase-bright gap between cells, or on the
-   chamber edge, and the gap's change in size reads as growth. On the two runs
-   counted, at most 0.5% of masks and 0.12% of those with a rate look like this, moving a level's
-   mean by at most 0.0006 h⁻¹. A later review found two more causes. A cell sliding out across
-   the image border keeps its fluorescence right up to the edge while its outline is cut there, so
-   a cell that is leaving reads as shrinkage: look for a mask that ends flat against the border as
-   the cell moves out. And one outline can join a live cell end to end with a Phase-pale object
-   that has no fluorescence in either channel, most likely a lysed cell; that strip's area stayed
-   flat for hours, so it read as a rate near zero, not as the fast growth of the two-cell strips
-   above. Both are outline errors, the review's `artefact` verdict. A new kind of artefact is worth recording as an issue. Record the look with `friendchip montage-review` (one verdict per strip;
-   [[Command montage-review]]); `friendchip status` asks for it until then — see [Command status](Command-status).
-
-
-5. **The medium switch and steady-state lines are pointers, not results.** The thresholds were
-   set by eye on two experiments against their depth × time maps. A candidate switch says where to
-   look in the movie; a steady interval says where the depth profile held within tolerance, which a
-   slow change can do for hours (one chamber group whose growth rose gradually after its switch read
-   steady throughout). Confirm on the map and the switch figure before declaring a split from them.
-6. **"Cannot be checked" is not "agrees".** A declared switch inside untracked frames is listed in
-   `declared_unchecked`, and the settling after it is invisible: only the window after the gap is
-   judged. To see a split's settling, the split must start at its switch, which means re-tracking.
-7. **A window that spans two plateaus** (`plateaus_max` above 1) mixes two states; a window with
-   frames not steady includes a transient. Either is a reason to look, and perhaps to move the
-   window, not something the analysis corrects.
-## Re-running: superseded files are removed
+### Re-running: superseded files are removed
 
 Each run clears its own previous output files from the directory it is about to write into,
 then writes the new set. Without this, anything that changes an output *name* — the grouping
@@ -924,7 +1060,7 @@ by `--positions` writes to `data_quality_selected_positions/` instead and writes
 resume records and the verdicts (`data_quality_verdict*.json`) are never cleared; each run
 writes its verdicts anew.
 
-## Outputs
+### Outputs
 
 Everything is under `Growth_rates_analysis/whole_chamber/data_quality/`, in a `<split>/`
 subdirectory per split, each name ending `_whole_chamber[_<split>]` (the verdicts end only
@@ -950,7 +1086,7 @@ not a failure.
 | `_jobs/PosNN_<Channel>.json.gz` | the resume record of one job | not under `--test` |
 | `data_quality_medium_switch` (png) | the switch detector's traces, at the base only | when any lineage table could be read |
 
-## Config
+### Config
 
 The thresholds of the parity and tracking checks, set in Pipeline Settings → *Growth
 Visualization & Statistics* → *Data-quality QC*, or in the `data_quality` section of the config
@@ -1004,7 +1140,7 @@ Two bars are not numbers: L2a compares the columns `area`, `x`, `y`, `intensity_
 `minor_axis_length` and `major_axis_length` (`parity`), and the L3 median cell radius behind the
 `centroid_jump` suspect is half the median `major_axis_length`, in px.
 
-## Notes
+### Notes
 
 - Position × channel-parallel; dose-independent; verify mirrors run. Verification requires the
   verdict and a row per position × channel in the invariants summary and, outside `--test`, in

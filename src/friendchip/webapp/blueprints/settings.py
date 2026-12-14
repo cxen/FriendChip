@@ -14,13 +14,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 from flask.typing import ResponseReturnValue
 
 from friendchip.config.store import default_config
 from friendchip.io.splits import non_list_split_selections
 from friendchip.webapp import server as srv
-from friendchip.webapp.blueprints._base import current_state
+from friendchip.webapp.blueprints._base import current_state, json_object
 from friendchip.webapp.settings_patches import (
     _acquisition_patch,
     _experiment_info_patch,
@@ -65,7 +65,9 @@ def api_factors() -> ResponseReturnValue:
 @bp.route("/api/save", methods=["POST"])
 def api_save() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return refused, 400
     config = payload.get("config")
     if not isinstance(config, Mapping):
         return "Payload must include a config object", 400
@@ -88,7 +90,9 @@ def api_save() -> ResponseReturnValue:
 
 @bp.route("/api/source-dir", methods=["POST"])
 def api_source_dir() -> ResponseReturnValue:
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     raw_path = payload.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
         return jsonify({"error": "Expected source directory path"}), 400
@@ -100,7 +104,9 @@ def api_source_dir() -> ResponseReturnValue:
 @bp.route("/api/validate", methods=["POST"])
 def api_validate() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     config = payload.get("config")
     if not isinstance(config, Mapping):
         config = state.config
@@ -110,7 +116,9 @@ def api_validate() -> ResponseReturnValue:
 @bp.route("/api/pipeline-settings", methods=["POST"])
 def api_pipeline_settings() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     adjusted: list[str] = []
     patch, error = _pipeline_settings_patch(state.config, payload, adjusted=adjusted)
     if error or patch is None:
@@ -138,7 +146,9 @@ def api_pipeline_settings() -> ResponseReturnValue:
 @bp.route("/api/optical-flow/settings", methods=["POST"])
 def api_optical_flow_settings() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     patch, error = _optical_flow_settings_patch(payload)
     if error:
         return jsonify({"error": error}), 400
@@ -151,7 +161,9 @@ def api_optical_flow_settings() -> ResponseReturnValue:
 @bp.route("/api/growth-of/settings", methods=["POST"])
 def api_growth_of_settings() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     patch, error = _growth_of_settings_patch(payload)
     if error:
         return jsonify({"error": error}), 400
@@ -164,7 +176,9 @@ def api_growth_of_settings() -> ResponseReturnValue:
 @bp.route("/api/experiment", methods=["POST"])
 def api_experiment() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     patch = _experiment_info_patch(payload)
     saved_path, save_error = srv.save_config_patch(state, patch)
     if save_error:
@@ -175,7 +189,9 @@ def api_experiment() -> ResponseReturnValue:
 @bp.route("/api/acquisition", methods=["POST"])
 def api_acquisition() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     patch, error = _acquisition_patch(payload)
     if error or patch is None:
         return jsonify({"error": error}), 400
@@ -188,7 +204,9 @@ def api_acquisition() -> ResponseReturnValue:
 @bp.route("/api/splits", methods=["POST"])
 def api_splits() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     patch, error, notes = _splits_patch_with_notes(state.config, payload)
     if error or patch is None:
         return jsonify({"error": error}), 400
@@ -206,7 +224,9 @@ def api_splits() -> ResponseReturnValue:
 @bp.route("/api/notifications/settings", methods=["POST"])
 def api_notifications_settings() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     patch, error = _notifications_settings_patch(payload)
     if error or patch is None:
         return jsonify({"error": error}), 400
@@ -222,8 +242,18 @@ def api_generate_slurm() -> ResponseReturnValue:
     from friendchip.slurm import write_slurm_scripts
 
     state = current_state()
-    payload = request.get_json(silent=True) or {}
-    slurm_patch = payload.get("slurm") or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
+    slurm_patch = payload.get("slurm")
+    if slurm_patch is None:
+        slurm_patch = {}
+    elif not isinstance(slurm_patch, dict):
+        # `dict.update` raised on a list, a 500 with no word.
+        return jsonify({
+            "error": f"slurm is a {type(slurm_patch).__name__}, not a JSON "
+            "object: nothing was done.",
+        }), 400
     # What the user sent is what is stored; the derived path below goes only into
     # the scripts and the message. Stored, it would count as typed from then on
     # (an explicit path always wins), and a later change of the share roots or

@@ -13,7 +13,8 @@ import json
 import logging
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -24,6 +25,7 @@ from friendchip.config.roi_import import rect_outside_frame
 from friendchip.config.store import (
     DEFAULT_INTERFACE_THRESHOLDS,
     DEFAULT_PIXEL_SIZE_UM,
+    DEFAULT_TIME_BETWEEN_IMAGES_MIN,
     PRE_CALIBRATION_INTERFACE_THRESHOLD,  # noqa: F401 - re-exported by _helpers
     legacy_interface_threshold,
     legacy_pixel_size_disagreement,
@@ -271,15 +273,22 @@ def _resolve_choice(
 #: uncropped frame beyond the crop rectangle, one number per frame (it misses
 #: whatever fills the chamber); ``local`` is per cell, the mean of the cell-free
 #: pixels in a box around it, so a field that varies across the chamber is not read
-#: as expression. Every reporter view is drawn and tabulated against EACH until a
-#: no-cell control settles which is right. The first is the default wherever one is
-#: picked (`movies.channels.*.paint_background`), so a new one goes last.
-REPORTER_BACKGROUNDS: tuple[str, ...] = ("gap", "outside", "local")
+#: as expression (it takes in a bright cluster's own light, so it reads a clustered
+#: bright cell low); ``band`` is per cell, the median of the cell-free in-chamber
+#: pixels in a band of chamber depth centred on the cell, across the chamber, which
+#: follows the field without being carried by one cluster. Every
+#: reporter view is drawn and tabulated against EACH until a no-cell control
+#: settles which is right. The first is the default wherever one is picked
+#: (`movies.channels.*.paint_background`), so a new one goes last.
+REPORTER_BACKGROUNDS: tuple[str, ...] = ("gap", "outside", "local", "band")
+#: The backgrounds of `REPORTER_BACKGROUNDS` that vary per cell; the rest are one
+#: number per frame.
+CELL_REPORTER_BACKGROUNDS: tuple[str, ...] = ("local", "band")
 #: The backgrounds of `REPORTER_BACKGROUNDS` that are one number per frame, the
 #: whole field's: what data_quality's switch detector reads as a frame-wide
-#: disturbance. ``local`` varies per cell, so it is not one of them.
+#: disturbance. ``local`` and ``band`` vary per cell, so they are not.
 FRAME_REPORTER_BACKGROUNDS: tuple[str, ...] = tuple(
-    bg for bg in REPORTER_BACKGROUNDS if bg != "local"
+    bg for bg in REPORTER_BACKGROUNDS if bg not in CELL_REPORTER_BACKGROUNDS
 )
 
 
@@ -398,6 +407,42 @@ def _config_switch_default(key: str) -> bool:
     return node
 
 
+#: Where `recorded_config_refusals` collects; ``None`` outside it.
+_REFUSALS: ContextVar[list[str] | None] = ContextVar("config_refusals", default=None)
+
+
+class ConfigRefusedError(ValueError):
+    """A config value every reader refuses, named in the message.
+
+    A `ValueError`, so a stage's own refusal catches it as before. Its own class
+    because a verifier returns the message as one of its verdict's complaints,
+    where it reads like any other: inside `recorded_config_refusals` each one
+    raised is noted, so `friendchip verify` can tell "the config is refused"
+    from "the outputs are wrong".
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        raised = _REFUSALS.get()
+        if raised is not None:
+            raised.append(message)
+
+
+@contextlib.contextmanager
+def recorded_config_refusals() -> Generator[list[str], None, None]:
+    """The text of every `ConfigRefusedError` raised inside the block, in order.
+
+    One caught and handled inside is listed too: the caller matches the texts
+    against what it was told. Raised in another thread or process, one is not.
+    """
+    raised: list[str] = []
+    token = _REFUSALS.set(raised)
+    try:
+        yield raised
+    finally:
+        _REFUSALS.reset(token)
+
+
 #: (setting, value) pairs a non-refusing `config_switch` has already named, so a
 #: sender read on every stage says a bad switch once, like `_warned_choices`.
 _warned_switches: set[tuple[str, str]] = set()
@@ -416,8 +461,9 @@ def config_switch(
     ``bool()`` reads the string ``"false"`` as on, so a hand-edited quoted switch
     ran the branch it names as off while the webapp drew its box unticked. Here a
     JSON ``true`` or ``false`` passes, an absent or null key gives the default, and
-    anything else (a string, a number, a list) raises `ValueError` naming the key
-    and the value, which a stage returns as rc=1 before any work.
+    anything else (a string, a number, a list) raises `ConfigRefusedError`, a
+    `ValueError`, naming the key and the value, which a stage returns as rc=1
+    before any work.
 
     Args:
         config: The experiment config, or `None` (the default value).
@@ -449,7 +495,7 @@ def config_switch(
                 setting, node, "on" if invalid else "off",
             )
         return invalid
-    raise ValueError(
+    raise ConfigRefusedError(
         f"{'.'.join(path)} = {node!r} is not a switch value: write true or false "
         "without quotes in friendchip_config.json. A quoted or numeric value is "
         "refused rather than read as on or off."
@@ -573,10 +619,25 @@ def _resolve_distances_microns(section: Mapping[str, Any]) -> list[float]:
     return out
 
 
+def _threshold_distance(key: Any) -> float:
+    """A distance key of a per-distance ``interface_threshold``, in µm."""
+    try:
+        return float(key)
+    except (TypeError, ValueError) as exc:
+        raise ConfigRefusedError(
+            "growth_radius_analysis.interface_threshold is keyed by distance in µm "
+            f"(5, 10, 15), got the key {key!r}"
+        ) from exc
+
+
 def _threshold_value(raw: Any, where: str) -> float:
-    value = float(raw)
+    problem = f"interface_threshold{where} must be in [0, 1], got {raw!r}"
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ConfigRefusedError(problem) from exc
     if not 0.0 <= value <= 1.0:
-        raise ValueError(f"interface_threshold{where} must be in [0, 1], got {raw!r}")
+        raise ConfigRefusedError(problem)
     return value
 
 
@@ -613,7 +674,7 @@ def interface_thresholds(
     if raw is None:
         table = DEFAULT_INTERFACE_THRESHOLDS
     elif isinstance(raw, Mapping):
-        table = {float(k): v for k, v in raw.items()}
+        table = {_threshold_distance(k): v for k, v in raw.items()}
     else:
         uniform = _threshold_value(raw, "")
         return {float(d): uniform for d in distances_um}
@@ -621,7 +682,7 @@ def interface_thresholds(
     for d in distances_um:
         key = next((k for k in table if abs(k - float(d)) < 1e-6), None)
         if key is None:
-            raise ValueError(
+            raise ConfigRefusedError(
                 f"interface_threshold has no cut for {float(d):g} µm — give one per "
                 "growth_radius_analysis.distances_microns entry "
                 f"(configured for {sorted(table)} µm)"
@@ -664,6 +725,49 @@ def _resolve_pixel_size_um(
     except (TypeError, ValueError):
         return default
     return value if value > 0 else default
+
+
+def declared_interval_min(
+    config: Mapping[str, Any], section: str = "growth_analysis"
+) -> float | None:
+    """``<section>.time_between_images_min`` in minutes, or None when it is unset.
+
+    Args:
+        config: The experiment config.
+        section: The config section holding the key: ``growth_analysis``, or
+            ``lineage_selection`` with its own copy.
+
+    Raises:
+        ConfigRefusedError: (a ValueError) when it is set to anything but a number
+            above zero, so a verify says the config is refused and judges nothing.
+    """
+    raw = _section(config, section).get("time_between_images_min")
+    if raw is None:
+        return None
+    problem = (
+        f"{section}.time_between_images_min must be a number of minutes > 0, got {raw!r}"
+    )
+    if isinstance(raw, bool):
+        raise ConfigRefusedError(problem)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ConfigRefusedError(problem) from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ConfigRefusedError(problem)
+    return value
+
+
+def frame_interval_min(config: Mapping[str, Any]) -> float:
+    """The nominal minutes between frames: ``growth_analysis.time_between_images_min``,
+    or its default when unset (`declared_interval_min`, which refuses a bad value).
+
+    Args:
+        config: The experiment config.
+    """
+    declared = declared_interval_min(config)
+    return DEFAULT_TIME_BETWEEN_IMAGES_MIN if declared is None else declared
+
 
 #: ---------------------------------------------------------------------------
 #: THE RESULT-USABILITY CONTRACT — defined once here, honoured by every consumer
@@ -1102,7 +1206,10 @@ def reporter_table_refusal(
                 files = split_lineage(pos_dir, ch, token)
                 if files is None or not files.updated_csv.exists():
                     continue
-                csv = files.updated_csv
+                # Beside a fit of an earlier lineage run, the table lineage wrote:
+                # the fit is growth_analysis's to redo (`stale_cut_refusal`), and
+                # "run lineage again" was a dead end.
+                csv = files.updated_or_raw()
                 try:
                     header = pd.read_csv(csv, nrows=0).columns
                 except (ValueError, OSError):
@@ -1237,30 +1344,30 @@ def split_left_uncut(config: Mapping[str, Any], split: str) -> bool:
     return bool(selection) and _normalize_token(str(split).strip()) not in selection
 
 
-def stale_cut_refusal(
+class _CutVerdict(NamedTuple):
+    """One split cut's standing, as `stale_cut_refusal` judges it."""
+
+    handle: SplitLineage
+    #: ``PosNN/<Channel>/<split>``, as the refusal names it.
+    label: str
+    #: `stale_cut_reason`'s answer: ``None`` for a cut a stage reads.
+    reason: str | None
+    #: ``growth_analysis.selected_splits`` leaves the split out.
+    left_out: bool
+    #: The cut folder is on disk.
+    on_disk: bool
+
+
+def _cut_verdicts(
     config: Mapping[str, Any], handles: Iterable[SplitLineage]
-) -> str | None:
-    """Why a stage cannot read these split cuts, or ``None``: every stale one named.
+) -> Iterable[_CutVerdict]:
+    """Each declared split cut among ``handles`` with its standing: the one rule.
 
-    A split cut out of a whole-movie lineage table is read only while it is the
-    cut of the current movie table over the window the config declares now
-    (`stale_cut_reason`): after lineage rebuilds the table, or a split is moved,
-    the cut on disk is an earlier one's until growth_analysis cuts it again. A declared split growth_analysis has not cut yet is named
-    too (`NOT_CUT_YET`), so a stage run before it names growth_analysis, never
-    lineage; unless ``growth_analysis.selected_splits`` leaves it out, which
-    growth_analysis will never cut: that split is skipped, named in one warning
-    (`LEFT_UNCUT`), as on a per-split tree (user, 2026-12-01). Runs
-    on the driver, before any output, beside the cell properties
-    refusal; a handle that is no cut passes, and so does the cut of a split the
-    config no longer declares (no stage reads it; growth_analysis removes it).
-
-    Args:
-        config: The experiment config, for each split's declared window.
-        handles: The lineage handles the stage reads, resolved with
-            ``unfinished=True`` so a stale cut is among them.
+    A handle that is no cut, and the cut of a split the config no longer
+    declares (no stage reads it; growth_analysis removes it), give none.
+    `stale_cut_refusal` and `left_out_stale_cuts` both read it, so the cuts
+    the cleanup removes are exactly those a stage refuses as left out.
     """
-    stale: list[str] = []
-    skipped: list[str] = []
     for lin in handles:
         if not lin.is_cut or lin.stacks_dir is None:
             continue
@@ -1268,17 +1375,143 @@ def stale_cut_refusal(
         declared = declared_cut_window(config, position, lin.split or "")
         if declared is None:
             continue  # a split no longer declared is read by no stage
-        reason = stale_cut_reason(lin, declared)
-        label = f"{position}/{lin.stacks_dir.parent.name}/{lin.split}"
-        if reason == NOT_CUT_YET and split_left_uncut(config, lin.split or ""):
-            skipped.append(f"{label}: {LEFT_UNCUT}")
-        elif reason:
-            stale.append(f"{label}: {reason}")
+        left_out = split_left_uncut(config, lin.split or "")
+        yield _CutVerdict(
+            lin,
+            f"{position}/{lin.stacks_dir.parent.name}/{lin.split}",
+            stale_cut_reason(lin, declared, left_out=left_out),
+            left_out,
+            lin.lineage_dir.is_dir(),
+        )
+
+
+def left_out_stale_cuts(
+    config: Mapping[str, Any], handles: Iterable[SplitLineage]
+) -> list[tuple[SplitLineage, str]]:
+    """The stale cuts on disk of splits growth_analysis leaves out, with the reason.
+
+    Exactly the cuts `stale_cut_refusal` refuses with `left_out_cut_advice`:
+    on disk, stale (`stale_cut_reason`), of a declared split
+    ``growth_analysis.selected_splits`` leaves out. No stage cuts such a split
+    again, so `friendchip cleanup` removes them; the split is then skipped
+    (`LEFT_UNCUT`). A selected split's stale cut, a current cut and a split
+    not cut are never among them.
+
+    Args:
+        config: The experiment config, for each split's declared window and
+            ``growth_analysis.selected_splits``.
+        handles: Lineage handles resolved with ``unfinished=True``, so a stale
+            cut is among them.
+    """
+    return [
+        (v.handle, v.reason)
+        for v in _cut_verdicts(config, handles)
+        if v.reason is not None and v.left_out and v.on_disk
+    ]
+
+
+def _fit_place(lin: SplitLineage) -> tuple[str, str | None]:
+    """``(label, split folder)`` of a handle that is no cut: ``PosNN/<Channel>`` and
+    ``None`` for a channel's root ``lineage/``, ``PosNN/<Channel>/<split>`` and the
+    folder's name for a split's own. Read off the path: a handle wrapped from a
+    directory carries neither its channel nor its split."""
+    folder = lin.lineage_dir.parent
+    above = [folder.name, folder.parent.name, folder.parent.parent.name]
+    if above[2].lower().startswith("pos") and _parse_position_index(above[2]) is not None:
+        return f"{above[2]}/{above[1]}/{above[0]}", above[0]
+    return f"{above[1]}/{above[0]}", None
+
+
+def _stale_fits(
+    config: Mapping[str, Any], handles: Iterable[SplitLineage]
+) -> list[str]:
+    """Each reason some of ``handles`` hold growth_analysis's fit of an earlier
+    lineage table (`SplitLineage.stale_fit_reason`), after the ones it holds for.
+
+    A handle that is a cut is judged by its own record (`_cut_verdicts`). With
+    splits declared, the root's table and one of a split no longer declared give
+    none, as there: no stage reads them and growth_analysis does not refit them,
+    unless ``growth_analysis.selected_splits`` names the folder.
+    """
+    from friendchip.io.splits import normalize_selected_splits, undeclared_split_folder
+
+    declared = [e[0] for e in _resolve_split_ranges(config, refuse_collisions=False)]
+    selecting = bool(normalize_selected_splits(
+        _section(config, "growth_analysis").get("selected_splits")))
+    by_reason: dict[str, list[str]] = {}
+    for lin in handles:
+        if lin.is_cut or (why := lin.stale_fit_reason()) is None:
+            continue
+        label, split = _fit_place(lin)
+        left_out = split is not None and split_left_uncut(config, split)
+        if undeclared_split_folder(split, declared) and (
+            split is None or left_out or not selecting
+        ):
+            continue
+        by_reason.setdefault(
+            f"{why}; {LEFT_OUT_FIT_ADVICE if left_out else RECUT_ADVICE}", []
+        ).append(label)
+    return [f"{', '.join(labels)}: {why}" for why, labels in by_reason.items()]
+
+
+def stale_cut_refusal(
+    config: Mapping[str, Any], handles: Iterable[SplitLineage], *, rates: bool = True
+) -> str | None:
+    """Why a stage cannot read these splits' growth tables, or ``None``: every
+    stale one named, a split's cut and, on a channel that is not cut, a fitted table.
+
+    A split cut out of a whole-movie lineage table is read only while it is the
+    cut of the current movie table over the window the config declares now
+    (`stale_cut_reason`): after lineage rebuilds the table, or a split is moved,
+    the cut on disk is an earlier one's until growth_analysis cuts it again. A declared split growth_analysis has not cut yet is named
+    too (`NOT_CUT_YET`), so a stage run before it names growth_analysis, never
+    lineage; one declared outside the span the movie was tracked over names
+    tracking and lineage, which growth_analysis would refuse it for
+    (`RETRACK_ADVICE`). A split with no cut folder that
+    ``growth_analysis.selected_splits`` leaves out, which growth_analysis will
+    never cut, is skipped, named in one warning (`LEFT_UNCUT`), as on a
+    per-split tree (user, 2026-12-01); a stale cut of such a split
+    is refused, saying that no stage cuts it again. Runs
+    on the driver, before any output, beside the cell properties
+    refusal; the cut of a split the config no longer declares passes (no stage
+    reads it; growth_analysis removes it).
+
+    An unsplit tree, or one tracked per split, has no cut: there growth_analysis's
+    fitted table beside a lineage table rebuilt since holds another tracking's
+    cells, and is refused the same way, naming growth_analysis
+    (`SplitLineage.stale_fit_reason`, which keeps a table no record speaks of).
+
+    Args:
+        config: The experiment config, for each split's declared window.
+        handles: The lineage handles the stage reads, resolved with
+            ``unfinished=True`` so a stale cut is among them.
+        rates: ``False`` for a stage that can do without growth_analysis's
+            rates and reads the table lineage wrote beside a stale fit
+            (`SplitLineage.updated_or_raw`): only cuts are judged.
+    """
+    handles = list(handles)
+    stale: list[str] = []
+    skipped: list[str] = []
+    for verdict in _cut_verdicts(config, handles):
+        # A split with no cut folder that growth_analysis.selected_splits leaves
+        # out is skipped whatever the reason it has none: not cut yet, or
+        # declared outside the tracked span. A cut on disk is
+        # refused when stale, left out or not; left out, its reason says that
+        # growth_analysis will not cut it again.
+        never_cut = verdict.reason is not None and not verdict.on_disk
+        if never_cut and verdict.left_out:
+            skipped.append(f"{verdict.label}: {LEFT_UNCUT}")
+        elif verdict.reason:
+            stale.append(f"{verdict.label}: {verdict.reason}")
     if skipped:
         logger.warning("Split(s) not read: %s", "; ".join(skipped))
-    if not stale:
-        return None
-    return "split cut(s) not readable: " + "; ".join(stale)
+    fits = _stale_fits(config, handles) if rates else []
+    return "; ".join(
+        f"{what} not readable: {'; '.join(found)}"
+        for what, found in (
+            ("split cut(s)", stale), ("growth table(s) of an earlier lineage run", fits),
+        ) if found
+    ) or None
 
 
 #: The bio2tiff export record's per-entry key for a channel's frames the microscope
@@ -1615,7 +1848,7 @@ def _resolve_split_ranges(
 
     problems = split_name_collisions(n for n, _s, _e in result)
     if problems:
-        raise ValueError(
+        raise ConfigRefusedError(
             "splits.split_ranges: " + "; ".join(problems)
             + ". Each split needs a folder of its own: two splits in one folder "
             "overwrite each other's outputs, and a reserved folder name is never "
@@ -1832,6 +2065,41 @@ def display_position_list(
     return sep.join(display_position_number(config, n) for n in numbers)
 
 
+def interface_scope_gaps(
+    config: Mapping[str, Any] | None, analysis_dir: Path, positions: Iterable[int]
+) -> str:
+    """What a stage's interface scopes lack because of how ``growth_analysis`` last
+    ran, as one sentence per gap for its message; empty when nothing is missing.
+
+    Args:
+        config: The experiment's config, or `None`.
+        analysis_dir: The ``Growth_rates_analysis/`` directory holding
+            ``growth_scopes.json``.
+        positions: The position numbers the stage reads.
+    """
+    from friendchip.io.scopes import (
+        positions_not_recorded,
+        scopes_a_narrowed_run_left_out,
+    )
+
+    notes: list[str] = []
+    unknown = positions_not_recorded(analysis_dir, positions)
+    if unknown:
+        notes.append(
+            f"Left out of the interface_<R>um scopes: "
+            f"{display_position_list(config, unknown)}, which the last growth_analysis "
+            "did not cover; re-run growth_analysis without --positions."
+        )
+    ran_over, missing = scopes_a_narrowed_run_left_out(analysis_dir)
+    if missing:
+        notes.append(
+            f"No {', '.join(missing)} outputs: the last growth_analysis ran over "
+            f"{display_position_list(config, ran_over)} alone, which has no rows "
+            "there; re-run growth_analysis without --positions."
+        )
+    return " ".join(notes)
+
+
 def position_labels(
     config: Mapping[str, Any] | None, numbers: Iterable[Any]
 ) -> dict[int, str]:
@@ -2008,6 +2276,87 @@ def _stab_rect_from_config(
             pass
     return None
 
+class _AngleRefused(ValueError):
+    """A hand-edited image angle that is no angle (`_rotation_from_config`).
+
+    Its text is ``"<image>: <what>"``, as every stage that fails a position
+    with it says; ``what`` alone is kept so `crop_stab_geometry_refusal`, which
+    names the position itself, says the name once.
+    """
+
+    def __init__(self, image: str, what: str) -> None:
+        super().__init__(f"{image}: {what}")
+        self.image = image
+        self.what = what
+
+    def __reduce__(self) -> tuple[type[_AngleRefused], tuple[str, str]]:
+        # Raised in workers: it must unpickle on the driver as it was raised.
+        return type(self), (self.image, self.what)
+
+
+def _rotation_from_config(config: Mapping[str, Any] | None, pos_name: str) -> float:
+    """The turn, in degrees, a position's frames get before the crop.
+
+    Read from ``crop_stabilisation.image_rotation_deg`` under the position's
+    IMAGE (`source_position`): a chamber turns with its image. Unset is 0, and
+    0 keeps every stage's arithmetic exactly what it was before rotation
+    existed. The crop and stabilisation rectangles are in the turned frame.
+
+    Args:
+        config: The experiment config; `None` gives 0.
+        pos_name: The position or chamber as the config keys it.
+
+    Raises:
+        ValueError: The value is not an angle `friendchip.image.rotation`
+            accepts (hand-edited): a stage applying it fails that position.
+    """
+    from friendchip.image.rotation import ROTATION_KEY, rotation_refusal
+
+    if config is None:
+        return 0.0
+    table = _section(config, "crop_stabilisation").get(ROTATION_KEY)
+    if table is None:
+        return 0.0
+    image = source_position(config, pos_name)
+    if not isinstance(table, Mapping):
+        raise _AngleRefused(
+            image,
+            f"crop_stabilisation.{ROTATION_KEY} must map image names to degrees, "
+            f"not {table!r}",
+        )
+    value = table.get(image)
+    if value is None:
+        return 0.0
+    refusal = rotation_refusal(value)
+    if refusal is not None:
+        raise _AngleRefused(image, f"crop_stabilisation.{ROTATION_KEY}: {refusal}")
+    return float(value)
+
+
+def _rotation_record(config: Mapping[str, Any] | None, pos_name: str) -> dict[str, float | str]:
+    """``{"rotation_deg": angle}`` for a resume record, or ``{}`` at 0.
+
+    Merged into each stage's geometry record beside ``crop_roi`` / ``stab_rect``.
+    Empty at 0, so a record written before rotation existed still matches: a
+    turn is a change of geometry, the absence of one is not.
+
+    Never raises: a record is built on the driver, for a resume decision, a
+    verification or a plan, and a hand-edited angle that is no angle must refuse
+    its own position where the turn is applied (`crop_stab_geometry_refusal`),
+    never stop the stage there. Such an angle gives ``{"rotation_refused": why}``,
+    which matches no record a run wrote, so the job is dispatched and refused. A valid angle's record is unchanged.
+
+    Args:
+        config: The experiment config.
+        pos_name: The position or chamber.
+    """
+    try:
+        angle = _rotation_from_config(config, pos_name)
+    except ValueError as exc:
+        return {"rotation_refused": str(exc)}
+    return {"rotation_deg": angle} if angle else {}
+
+
 def _rects_overlap(left: Sequence[int], right: Sequence[int]) -> bool:
     """Whether two ``[x0, y0, x1, y1]`` rectangles share area ([INV-06]).
 
@@ -2034,7 +2383,9 @@ def crop_stab_geometry_refusal(
     Returns a message when the crop and stabilisation rectangles overlap, or
     either lies outside the frame ([INV-06]: the webapp refuses to save such a
     rect, but a hand-edited or imported config reaches a stage unchecked, and
-    slicing past the frame would silently truncate), else ``None``.
+    slicing past the frame would silently truncate), else ``None``. A turned
+    image with no crop is refused too: the turn fills the frame's empty corners
+    by reflection, and only a crop inside the turned picture keeps them out.
     ``frame_shape()`` is the ``(height, width)`` of the raw frame the rects are
     drawn on, called lazily, at most once, and only when a rect exists; ``None``
     from it (no frame to measure) means unknown: no bounds check, no noise. The
@@ -2069,6 +2420,27 @@ def crop_stab_geometry_refusal(
     """
     crop = _crop_roi_from_config(config, pos_name)
     stab = _stab_rect_from_config(config, pos_name)
+    try:
+        rotation = _rotation_from_config(config, pos_name)
+    except ValueError as exc:
+        # The name once: the error names the image, so a position is named by
+        # its own name and a chamber beside its image's.
+        if not isinstance(exc, _AngleRefused):
+            what = str(exc)
+        elif exc.image == pos_name:
+            what = exc.what
+        else:
+            what = f"{exc.what} (the angle of its image {exc.image})"
+        return f"{pos_name}: {what}; set it again in the Crop / Stab page"
+    if rotation and crop is None:
+        # The turned frame's empty corners are filled by reflection, so without a
+        # crop inside the turned picture the stage would see mirrored image
+        # content as cells (user decision 2026-12-07).
+        return (
+            f"{pos_name}: the image is turned by {rotation:g} degrees but has no "
+            "crop rectangle, so its empty corners would be read as mirrored "
+            "image; draw a crop in the Crop / Stab page"
+        )
     crop_rect = None
     if crop is not None:
         x0, y0, w, h = crop
@@ -2076,11 +2448,16 @@ def crop_stab_geometry_refusal(
     shape = frame_shape() if frame_shape is not None and (crop or stab) else None
     if shape is not None:
         for label, rect in (("crop", crop_rect), ("stabilisation", stab)):
-            if rect is not None and rect_outside_frame(rect, shape):
+            if rect is not None and rect_outside_frame(rect, shape, rotation):
+                where = (
+                    f"the {shape[1]}x{shape[0]} (width x height) frame"
+                    if not rotation
+                    else f"the {shape[1]}x{shape[0]} (width x height) frame turned "
+                    f"by {rotation:g} degrees (it reaches the empty corners)"
+                )
                 return (
-                    f"{pos_name}: the {label} rectangle {rect} is not inside the "
-                    f"{shape[1]}x{shape[0]} (width x height) frame ([INV-06]); "
-                    "redraw it in the Crop / Stab page"
+                    f"{pos_name}: the {label} rectangle {rect} is not inside "
+                    f"{where} ([INV-06]); redraw it in the Crop / Stab page"
                 )
     if crop_rect is not None and stab is not None and _rects_overlap(crop_rect, stab):
         return (
@@ -2109,6 +2486,26 @@ def crop_stab_geometry_refusal(
                 pos_name, drawn_on, min(listed), max(listed),
             )
     return None
+
+
+def without_position_prefix(text: str, pos_name: str) -> str:
+    """``text`` without the position a refusal begins with, for a line that names it.
+
+    A refusal names its position itself, as ``"<pos>: ..."`` (the crop/stab door)
+    or ``"<pos>/<channel>: ..."`` (a denoised set's), and a run, plan or verify
+    line that puts the position first would name it twice. The first form loses
+    ``"<pos>: "``, the second ``"<pos>/"``, keeping the channel, whose name may
+    hold spaces (the user declares it); anything else (a
+    sibling chamber's name, an error that begins with a file path) is returned
+    as it is.
+
+    Args:
+        text: The refusal or error text the line quotes.
+        pos_name: The position the line already names.
+    """
+    return re.sub(
+        rf"\A{re.escape(pos_name)}(?:: |/(?=[^/:\s][^/:]*: ))", "", text, count=1
+    )
 
 
 def _overlapping_sibling_chamber(
@@ -2493,6 +2890,28 @@ class PositionSelection(NamedTuple):
         all-positions selection (which bio2tiff writes into every config) moves
         no existing record, and a record from another selection reads stale."""
         return {POSITIONS_SELECTED_KEY: self.numbers} if self.narrowed else {}
+
+    def moved_from(self, record: Mapping[str, Any]) -> str | None:
+        """Why a record a run wrote (holding its `record`) was written under
+        another ``positions.selected`` than this one, else None. A record without
+        the key was written from every position, as is any record from before it.
+
+        Args:
+            record: The run or skip record, as read from its JSON file.
+        """
+        recorded = record.get(POSITIONS_SELECTED_KEY)
+        recorded = sorted(int(p) for p in recorded) if recorded else None
+        wanted = self.record().get(POSITIONS_SELECTED_KEY)
+        if recorded == wanted:
+            return None
+
+        def _say(numbers: list[int] | None) -> str:
+            return self.shown(numbers) if numbers else "every position of the table"
+
+        return (
+            f"written from positions {_say(recorded)}; the config's "
+            f"positions.selected reads {_say(wanted)}"
+        )
 
     def requested(self, *, test: bool, analysed: Iterable[int]) -> list[int]:
         """The positions a run was asked for, for `report_positions_without_data`:
@@ -2927,8 +3346,9 @@ from friendchip.io.splits import (  # noqa: E402
 )
 
 from .lineage_outputs import (  # noqa: E402
+    LEFT_OUT_FIT_ADVICE,
     LEFT_UNCUT,
-    NOT_CUT_YET,
+    RECUT_ADVICE,
     SplitLineage,
     lineage_files,
     split_lineage,
@@ -4280,6 +4700,17 @@ CELL_NUMBER_COLUMNS: tuple[str, ...] = (
     "mean_cell_area_um2_start",
     "mean_cell_area_um2_end",
 )
+#: growth_data.csv: the share of the row's windows that hold a shared disturbance,
+#: a frame where at least `DISTURBANCE_SHARE` of the positions jumped at once
+#: (`timeline.shared_disturbances`). 0 does not rule out a jolt in this
+#: chamber alone; NaN, nobody could look.
+SHARED_DISTURBANCE_SHARE_COLUMN = "shared_disturbance_window_share"
+#: ``{headline rate: the same rate without those windows}``, the sensitivity beside
+#: it; like `BIOMASS_WEIGHTED_METRICS`, no stage fits or tests these.
+WITHOUT_SHARED_DISTURBANCE: dict[str, str] = {
+    "growth_rate": "growth_rate_without_shared_disturbance",
+    "growth_rate_all_windows": "growth_rate_all_windows_without_shared_disturbance",
+}
 
 
 def _frame_window_sums(

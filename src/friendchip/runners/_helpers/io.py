@@ -25,18 +25,21 @@ from friendchip.config.store import (
     save_text_atomic,  # noqa: F401 - re-exported
 )
 from friendchip.config.store import utc_now_iso as _now_utc
+from friendchip.io.names import position_name
 from friendchip.io.splits import LINEAGE_MANIFEST_NAME
 from friendchip.io.tempnames import TEMP_SUFFIX, temp_path, temp_prefix
 
 from .lineage_outputs import SplitLineage, lineage_files, window_planes
 from .scope import (
-    _section,
+    ConfigRefusedError,
     chamber_aliases,
     expression_columns,
     expression_value_column,
+    frame_interval_min,
     kept_split_tokens,
     logger,
     member_tiff_root,
+    name_list,
     reporter_columns,
 )
 
@@ -662,7 +665,8 @@ _RATE_TABLE_COLUMNS = frozenset({"trackID", "source_trackID", "frame", _RATE_COL
 
 
 def updated_or_raw_csv(midap_dir: Path) -> Path:
-    """The cleaned per-cell table, falling back to the raw one when absent.
+    """The cleaned per-cell table, falling back to the raw one when it is absent
+    or a fit of an earlier lineage table (`SplitLineage.updated_or_raw`).
 
     Args:
         midap_dir: A channel's lineage directory
@@ -1081,6 +1085,8 @@ def growth_time_clock(frame: Any, exp_dir: Path, config: Any) -> Any:
             ``paths.tiff_directory``, default ``Tiff/``).
         config: The member's config (a mapping); its
             ``growth_analysis.time_between_images_min`` is the fallback interval.
+            One that is no interval is read only where a position needs it: that
+            position gets no hours, and the log names the experiment.
     """
     import pandas as pd
 
@@ -1091,13 +1097,10 @@ def growth_time_clock(frame: Any, exp_dir: Path, config: Any) -> Any:
         session_offset_minutes,
     )
 
-    nominal = ((config or {}).get("growth_analysis") or {}).get(
-        "time_between_images_min"
-    )
-    if nominal is None:
-        from friendchip.config.store import default_config
-
-        nominal = default_config()["growth_analysis"]["time_between_images_min"]
+    try:
+        nominal, refusal = frame_interval_min(config or {}), None
+    except ConfigRefusedError as exc:
+        nominal, refusal = float("nan"), str(exc)
     # The member's own TIFF root (`paths.tiff_directory`), the one the study
     # and warehouse fingerprints hash.
     tiff_root = member_tiff_root(Path(exp_dir), config)
@@ -1109,17 +1112,26 @@ def growth_time_clock(frame: Any, exp_dir: Path, config: Any) -> Any:
     source = pd.Series(pd.NA, index=frame.index, dtype="string")
     positions = pd.to_numeric(frame["position"], errors="coerce")
     frames = pd.to_numeric(frame["frame"], errors="coerce")
+    untimed: list[int] = []
     for pos in positions.dropna().unique():
         rows = (positions == pos) & frames.notna()
         if not rows.any():
             continue
         values, src = frame_hours(
-            frames[rows].astype(int).tolist(), minutes.get(int(pos)), float(nominal)
+            frames[rows].astype(int).tolist(), minutes.get(int(pos)), nominal
         )
+        if src == "constant" and refusal:
+            untimed.append(int(pos))
+            continue
         if src == "acquisition":
             values = [h + offsets.get(int(pos), 0.0) / 60.0 for h in values]
         hours[rows] = values
         source[rows] = src
+    if untimed:
+        logger.warning(
+            "%s: no hours for %s, which hold no recorded frame times: %s",
+            exp_dir, name_list([position_name(p) for p in sorted(untimed)]), refusal,
+        )
     frame["hours"] = hours
     frame["time_source"] = source
     return frame
@@ -1156,16 +1168,13 @@ def clock_record(
         ``{"time_between_images_min": float, "frame_times_sha256": str | None}``,
         recorded under `CLOCK_PARAM`.
     """
-    from friendchip.config.store import DEFAULT_TIME_BETWEEN_IMAGES_MIN
     from friendchip.io.frame_times import (
         frame_minutes_by_position,
         read_frame_times,
         session_offset_minutes,
     )
 
-    nominal = _section(config, "growth_analysis").get("time_between_images_min")
-    if nominal is None:
-        nominal = DEFAULT_TIME_BETWEEN_IMAGES_MIN
+    nominal = frame_interval_min(config)
     record = read_frame_times(member_tiff_root(Path(source_dir), config))
     aliases = chamber_aliases(config)
     minutes = frame_minutes_by_position(record, aliases)
@@ -1182,7 +1191,7 @@ def clock_record(
         "sha256:" + hashlib.sha256(json.dumps(timed, sort_keys=True).encode()).hexdigest()
         if timed else None
     )
-    return {"time_between_images_min": float(nominal), "frame_times_sha256": digest}
+    return {"time_between_images_min": nominal, "frame_times_sha256": digest}
 
 
 def growth_time_files(

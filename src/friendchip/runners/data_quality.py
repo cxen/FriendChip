@@ -96,7 +96,6 @@ import pandas as pd
 from matplotlib.figure import Figure
 
 from friendchip.config.adapters import source_directory
-from friendchip.config.store import DEFAULT_TIME_BETWEEN_IMAGES_MIN
 from friendchip.image.channels import derivation_channels, is_phase_channel
 from friendchip.io.discovery import is_real_data_file
 from friendchip.io.frame_times import (
@@ -115,22 +114,21 @@ from friendchip.io.splits import (
     ROOT_SPLIT_TOKEN,
     TRACKING_MANIFEST_NAME,
     VERIFICATIONS_DIR_NAME,
-    analysis_split_run_order,
     split_file_suffix,
     split_label_or_none,
+    split_log_phrase,
     split_output_dir,
     stale_split_note,
 )
 from friendchip.runners._helpers import (
     ANALYSIS_DIR_NAME,
     BIOMASS_WEIGHTED_GAP_PER_HOUR,
-    CHANNEL_SPLIT_EXCLUDES,
     FILE_POSITIONS_KEY,
     LINEAGE_DIR_NAME,
     PLOT_DPI,
     PRESENCE_SMOOTHING_FRAMES,
     SEGMENTATION_DIR_NAME,
-    DeclaredExclusionError,
+    ConfigRefusedError,
     FrameIndex,
     ProgressCallback,
     SplitLineage,
@@ -145,12 +143,15 @@ from friendchip.runners._helpers import (
     _fit_title,
     _frame_number_from_name,
     _load_image,
+    _position_frame_shape,
     _read_stab_shifts_cached,
     _resolve_channels,
     _resolve_pixel_size_um,
     _resolve_positions_int,
     _resolve_split_ranges,
     _resolve_tracking_root,
+    _rotation_from_config,
+    _rotation_record,
     _save_figure_atomic,
     _section,
     _shift_for_frame,
@@ -163,12 +164,15 @@ from friendchip.runners._helpers import (
     channel_color_map,
     channel_colour,
     channel_legend,
+    crop_stab_geometry_refusal,
     display_position_list,
     display_position_names,
     display_position_number,
+    disturbed_window_summaries,
     draw_switch_figure,
     force_recompute,
     frame_index_inputs,
+    frame_interval_min,
     growth_channels,
     item_fingerprint,
     item_is_complete,
@@ -180,7 +184,9 @@ from friendchip.runners._helpers import (
     log_resume_decision,
     measure_timeline,
     min_cells_per_frame,
+    movie_split_order,
     open_h5_frames,
+    raw_tiffs_refusal,
     read_lineage_csv,
     replicate_gate,
     report_job_progress,
@@ -197,6 +203,7 @@ from friendchip.runners._helpers import (
     source_position,
     split_lineage,
     stale_cut_refusal,
+    switch_cohort_summaries,
     switch_summary,
     window_planes,
     window_summaries,
@@ -260,7 +267,6 @@ _DEFAULTS: dict[str, Any] = {
     "area_ratio_max": 4.0,
     # Mirrors growth_analysis so the recompute matches the stored growth rate.
     "min_image_number": 5,
-    "time_between_images_min": DEFAULT_TIME_BETWEEN_IMAGES_MIN,
 }
 
 # Soft geometry tolerance: the ellipse-area identity area ≈ (π/4)·major·minor
@@ -530,18 +536,7 @@ def _split_order(
     added) are named as stale, not QC'd. Raises ``ValueError`` on a
     split declaration two folders would share.
     """
-    return analysis_split_run_order(
-        tracking_root,
-        declared=[name for name, _s, _e in _resolve_split_ranges(config)],
-        # The channels this experiment actually holds a strain in — never the
-        # literal pair. Passing the pair here is HALF of why a Phase-only
-        # experiment reported "No lineage tables found" over 95929 tracks on
-        # disk: the pair discovered no split either, so the order fell back to
-        # the root token while `_resolve_jobs` separately opened no channel
-        # directory.
-        channels=growth_channels(config),
-        excludes=CHANNEL_SPLIT_EXCLUDES,
-    )
+    return movie_split_order(config, tracking_root)
 
 
 def preview_resume(
@@ -576,16 +571,20 @@ def preview_resume(
             "data_quality", note="no tracking output to QC yet"
         )
 
-    params = _params(config, test=test)
     base_out = _dq_base_out(config, source_dir, test=False)
     try:
+        params = _params(config, test=test)
         split_order, _stale = _split_order(config, tracking_root)
     except ValueError as exc:
         return ResumePreview("data_quality", note=str(exc))
 
+    jobs_by_split = _jobs_by_split(config, split_order, test=test)
+    refusal = _cell_props_refusal(config, jobs_by_split)
+    if refusal:
+        return ResumePreview("data_quality", note=refusal)
     skip = redo = 0
     reasons: list[str] = []
-    for split_token, jobs in _jobs_by_split(config, split_order, test=test).items():
+    for split_token, jobs in jobs_by_split.items():
         cache_dir = split_output_dir(base_out, split_token) / _DQ_CACHE_DIR_NAME
         for job in jobs:
             pos_num, channel, _lineage_dir = job
@@ -647,7 +646,7 @@ def _cell_props_refusal(
     jobs_by_split: Mapping[str, Sequence[tuple[int, str, Path]]],
 ) -> str | None:
     """The refusal of a lineage table built without its cell properties, or of a
-    split cut out of date, over every job ``run()`` checks; shared with the verifier."""
+    split cut or a fitted table out of date, over every job ``run()`` checks; shared with the verifier and the preview."""
     dirs = [
         lineage_dir
         for jobs in jobs_by_split.values()
@@ -1183,6 +1182,22 @@ def _parity_from_h5(
     return diffs, merged[keep].copy() if keep else pd.DataFrame(), coverage
 
 
+def _position_geometry_refusal(
+    config: Mapping[str, Any], tiff_root: Path, pos_name: str
+) -> str | None:
+    """Why ``pos_name``'s crop/stab geometry cannot be re-applied, else ``None``.
+
+    The one question L2b's re-crop and the montage's Phase row ask before they
+    apply the turn, crop and shifts ([INV-06] at use, `crop_stab_geometry_refusal`): the frame measured is the raw one the rects were drawn on.
+    """
+    return crop_stab_geometry_refusal(
+        config, pos_name,
+        frame_shape=lambda: _position_frame_shape(
+            tiff_root, source_position(config, pos_name)
+        ),
+    ) or raw_tiffs_refusal(config, pos_name, tiff_root, _resolve_channels(config))
+
+
 def _resolve_l2b_source_dirs(
     lineage_dir: Path, channel: str, source_dir: Path, config: Mapping[str, Any]
 ) -> tuple[Path, Path, str] | None:
@@ -1294,6 +1309,13 @@ def _parity_from_source(
 
     roi = _crop_roi_from_config(config, pos_name)
     tiff_root = _tiff_root(config, source_dir)
+    # [INV-06] at use: the re-crop cannot be made on geometry the stages applying
+    # the rects refuse (a hand-edited angle that is no angle; a turn
+    # with no crop, whose corners are mirrored image), said by name.
+    refusal = _position_geometry_refusal(config, tiff_root, pos_name)
+    if refusal is not None:
+        return {"skipped": True, "reason": refusal}
+    rotation = _rotation_from_config(config, pos_name)
     shifts: list[tuple[float, float]] | None = None
     stab_uncached = False
     stab_reason: str | None = None
@@ -1340,7 +1362,9 @@ def _parity_from_source(
             else:
                 fn = _frame_number_from_name(raw_path)
                 tx, ty = _shift_for_frame(shifts, fn, first_fn)
-                tr = _apply_shift_and_crop(raw.astype(np.float32), tx, ty, roi)
+                tr = _apply_shift_and_crop(
+                    raw.astype(np.float32), tx, ty, roi, rotation_deg=rotation
+                )
                 if tr.shape == img_fi.shape:
                     raw_corrs.append(_safe_corr(tr, img_fi))
 
@@ -1822,6 +1846,7 @@ def _dq_resume_params(
         pos_name = dirs[2]
         out["crop_roi"] = _crop_roi_from_config(config, pos_name)
         out["stab_rect"] = _stab_rect_from_config(config, pos_name)
+        out.update(_rotation_record(config, pos_name))
     return out
 
 
@@ -2716,6 +2741,8 @@ class _MontagePhase(NamedTuple):
     #: A raw export, stretched on read as the export would have, so
     #: the row looks as it does on a stretched tree.
     restore_contrast: bool = False
+    #: The image's turn, applied with the crop as the masks were made.
+    rotation_deg: float = 0.0
 
 
 def _montage_phase_source(
@@ -2733,6 +2760,14 @@ def _montage_phase_source(
     ) if pos_dir.is_dir() else None
     if phase_dir is None:
         return none._replace(reason="no Phase TIFFs")
+    # Asked on the driver: geometry the stages applying the rects refuse (a
+    # hand-edited angle that is no angle; a turn with no crop, whose
+    # corners are mirrored image) leaves this position's strips
+    # without a Phase row, said, never a raise.
+    refusal = _position_geometry_refusal(config, tiff_root, pos_name)
+    if refusal is not None:
+        return none._replace(reason=refusal)
+    rotation = _rotation_from_config(config, pos_name)
     shifts: list[tuple[float, float]] | None = None
     if _stab_rect_from_config(config, pos_name) is not None:
         cached = _read_stab_shifts_cached(config, pos_name, tiff_root)
@@ -2753,6 +2788,7 @@ def _montage_phase_source(
         _first_listed_frame(phase_dir, default=1),
         None,
         restore_export_contrast(config, tiff_root, pos_name, phase_dir.name),
+        rotation,
     )
 
 
@@ -2769,7 +2805,9 @@ def _registered_phase(phase: _MontagePhase, frame: int, shape: tuple[int, ...]) 
     if raw is None:
         return None
     tx, ty = _shift_for_frame(phase.shifts, frame, phase.first_fn)
-    reg = _apply_shift_and_crop(raw.astype(np.float32), tx, ty, phase.roi)
+    reg = _apply_shift_and_crop(
+        raw.astype(np.float32), tx, ty, phase.roi, rotation_deg=phase.rotation_deg
+    )
     return reg if reg.shape == tuple(shape) else None
 
 
@@ -3696,7 +3734,6 @@ def _params(config: Mapping[str, Any], *, test: bool) -> dict[str, Any]:
         v = cfg.get(key)
         return v if v is not None else _DEFAULTS[key]
 
-    _dt = ga.get("time_between_images_min")
     _min_img = ga.get("min_image_number")
     return {
         "test": test,
@@ -3712,7 +3749,7 @@ def _params(config: Mapping[str, Any], *, test: bool) -> dict[str, Any]:
             MIN_IMAGE_NUMBER_FLOOR,
             int(_min_img if _min_img is not None else _DEFAULTS["min_image_number"]),
         ),
-        "time_between_images_min": float(_dt if _dt is not None else _DEFAULTS["time_between_images_min"]),
+        "time_between_images_min": frame_interval_min(config),
         "pixel_size_um": _resolve_pixel_size_um(config),
     }
 
@@ -4095,8 +4132,8 @@ def run(
             `data_quality` section, the selected channels, the pixel size and, from
             `growth_analysis`, the frame interval, `min_image_number` and the
             declared position exclusions.
-        test: Test mode (`--test`): only the first two tracked positions of the
-            selection (instead of the `data_quality.qc_positions` sample drawn from
+        test: Test mode (`--test`): only the first `_TEST_MAX_POSITIONS` tracked
+            positions of the selection (instead of the `data_quality.qc_positions` sample drawn from
             it), with the L2 parity layers that read
             `tracking_strack.h5` and the source TIFFs skipped and no resume record kept;
             writes under
@@ -4132,9 +4169,9 @@ def run(
             log_reporter_exclusions(reporter_out, "data_quality")
             if reporter_channels(config) else {}
         )
-    except DeclaredExclusionError as exc:
+        params = _params(config, test=test)
+    except ConfigRefusedError as exc:
         return StageResult("data_quality", 1, str(exc))
-    params = _params(config, test=test)
     expt_config: str | None = resolve_expt_config(
         config, source_dir, "data_quality"
     )
@@ -4449,8 +4486,9 @@ def _timeline_pass(
     test: bool,
     written: list[str],
 ) -> tuple[list[str], dict[str, Any]]:
-    """Measure switches and steady state, add both blocks to the base verdict and
-    draw the switch figure; ``(message lines, details)``. Appends the figure's
+    """Measure switches and steady state and count the growth windows that hold a
+    shared disturbance, add the three blocks to the base verdict and draw the
+    switch figure; ``(message lines, details)``. Appends the figure's
     name to *written*. Advisory: a failure here is logged, never fatal."""
     positions = list(_discover_tracking_positions(tracking_root, _selected_positions(config), config=config))
     if test:
@@ -4467,14 +4505,18 @@ def _timeline_pass(
         verdict = {}
     verdict["medium_switch"] = timeline["medium_switch"]
     verdict["steady_state"] = timeline["steady_state"]
+    verdict["shared_disturbance_windows"] = timeline["shared_disturbance_windows"]
     save_json_atomic(verdict_path, verdict)
     _clear_stale_outputs(base_out, ("data_quality_medium_switch*.png",))
     name = f"data_quality_medium_switch{_SCOPE_SUFFIX}.png"
     if draw_switch_figure(timeline["signals"], timeline["hours"],
-                          timeline["medium_switch"], base_out / name):
+                          timeline["medium_switch"], base_out / name,
+                          step_h=timeline["step_h"]):
         written.append(name)
     lines = [switch_summary(timeline["medium_switch"]),
-             *window_summaries(timeline["steady_state"])]
+             *switch_cohort_summaries(timeline["medium_switch"]),
+             *window_summaries(timeline["steady_state"]),
+             *disturbed_window_summaries(timeline["shared_disturbance_windows"])]
     for line in lines:
         logger.info("data_quality: %s", line)
     details = {
@@ -4485,6 +4527,7 @@ def _timeline_pass(
             {k: w[k] for k in ("split", "window", "frames_not_steady_max", "plateaus_max")}
             for w in timeline["steady_state"].get("windows") or []
         ],
+        "shared_disturbance_windows": timeline["shared_disturbance_windows"],
     }
     return lines, details
 
@@ -4566,8 +4609,7 @@ def _crop_wall_pass(
                 files = split_lineage(pos_dir, ch, tok)
                 if files is None:
                     continue
-                csv = files.updated_csv if files.updated_csv.exists() else files.raw_csv
-                table = read_lineage_csv(csv, wanted=(_COL_BB_MINC, _COL_BB_MAXC),
+                table = read_lineage_csv(files.updated_or_raw(), wanted=(_COL_BB_MINC, _COL_BB_MAXC),
                                          required=(_COL_BB_MINC, _COL_BB_MAXC))
                 if table is not None:
                     parts.append(table)
@@ -4651,8 +4693,8 @@ def verify_data_quality_outputs(
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
-        test: Check what a `test=True` run writes (the first two tracked positions
-            of the selection, under `Growth_rates_analysis/Verifications/whole_chamber/data_quality/`)
+        test: Check what a `test=True` run writes (the first `_TEST_MAX_POSITIONS`
+            tracked positions of the selection, under `Growth_rates_analysis/Verifications/whole_chamber/data_quality/`)
             instead of the full run's outputs; the scope is `run()`'s own
             ([INV-11]).
         jobs_by_split: The jobs `run()` resolved for each split, which it passes
@@ -4663,6 +4705,10 @@ def verify_data_quality_outputs(
         return {"ok": False, "error": "source_directory not set"}
     source_dir = Path(src_str)
     base_out = _dq_base_out(config, source_dir, test=test)
+    try:
+        frame_interval_min(config)
+    except ConfigRefusedError as exc:
+        return {"ok": False, "error": str(exc), "found": [], "missing": []}
 
     tracking_root = _resolve_tracking_root(source_dir)
     # [INV-11] run()'s own splits, through its door; with no Tracking tree, only
@@ -4727,7 +4773,7 @@ def verify_data_quality_outputs(
             continue
         if no_result:
             missing.append(
-                f"a result for split {split_name}: every job failed this run, so "
+                f"a result for {split_log_phrase(split_token)}: every job failed this run, so "
                 "its summaries on disk are a previous run's"
             )
             continue
@@ -4746,7 +4792,7 @@ def verify_data_quality_outputs(
             for pc in sorted(expected - present):
                 missing.append(
                     f"{kind} row for {display_position_number(config, pc[0])}/{pc[1]} "
-                    f"({split_label or 'root'})"
+                    f"({split_log_phrase(split_token)})"
                 )
 
     return {"ok": not missing, "found": found, "missing": missing}

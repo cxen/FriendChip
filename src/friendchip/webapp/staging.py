@@ -263,7 +263,7 @@ def preflight(origin: Path, work_dir: Path) -> dict[str, Any]:
 
     Args:
         origin: The experiment's origin directory, where the raw ``.lif`` /
-            ``.nd2`` files are sized.
+            ``.nd2`` files (or the images of a ``.tiffset``) are sized.
         work_dir: The directory the user chose, a parent; resolved first with
             ``resolve_working_directory``.
     """
@@ -280,11 +280,21 @@ def preflight(origin: Path, work_dir: Path) -> dict[str, Any]:
 
     image_bytes = 0
     if origin.is_dir():
-        for pattern in ("*.lif", "*.nd2"):
-            for path in origin.glob(pattern):
-                image_bytes += path.stat().st_size
+        from friendchip.io.discovery import (
+            TIFF_SET_SUFFIX,
+            iter_microscopy_files,
+            no_raw_files_message,
+        )
+        from friendchip.io.tiff_set import tiff_set_bytes
+
+        for path in iter_microscopy_files(origin):
+            image_bytes += (
+                tiff_set_bytes(path)
+                if path.suffix.lower() == TIFF_SET_SUFFIX
+                else path.stat().st_size
+            )
         if image_bytes == 0:
-            warnings.append(f"No .lif or .nd2 found in {origin}.")
+            warnings.append(f"{no_raw_files_message(origin)}.")
 
     # Measured on the 2026-04-23 experiment: a 101 GiB .lif produced 102 GB Tiff + 32 GB masks +
     # 35 GB tracking = 169 GB, i.e. ~1.7x the raw image. Rounded up for headroom.

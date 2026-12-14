@@ -11,12 +11,75 @@ views. Read-only of the data directory.
 It runs for **both** growth trajectories by default (`metric = both`), writing metric-tokened
 files so the positive-only and signed results coexist. See [[Analysis Growth Rate Metric]].
 
-> **Naming.** Outputs are `<descriptor>_<metric-token>_<scope>[_<split>].ext` — the
-> metric qualifier (`positive_only` / `all_windows`) follows the descriptor, then the scope, then
-> the split (absent on an unsplit experiment). Under `normalized/` the qualifier is the normalised
-> column's own name instead (`growth_rate_normalised`, `growth_rate_all_windows_normalised`; see
-> *Output files*). Files written by an older FriendChip version may use a
-> metric-first spelling; the `explore` notebook and the warehouse accept both.
+## What you do with it
+
+You have one experiment's growth table from `growth_analysis` and want to know whether the levels
+of the grouping factor (usually drug doses) differ in growth rate, which pairs differ, and by how
+much.
+
+- Run the `growth_significance` stage once `growth_analysis` has written each scope's
+  `growth_data.csv` (*Splits*, under Reference).
+- Read the CLD letters on the box plot first, then the effect sizes beside the p-values, then the
+  per-cell distributions for whether a falling mean is slowing or stalling.
+- On a numeric dose axis with a zero, read the Dunnett table for which doses differ from the
+  drug-free level, and the mixed-effects slope for how growth changes per unit of dose.
+- Read each scope and each split on its own: they are never pooled.
+
+## Reading the figures
+
+Each figure is written into `<scope>/significance/[<split>/]`, once per metric (*Naming*, under
+Reference). The per-cell figures are drawn for the whole chamber only, and four of the figures need
+a numeric axis (*Categorical grouping axes*, under Reference).
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `vs_<axis>_<channel>_<metric>_<scope>[_<split>].png` | A box and strip plot per level with the CLD letters and the Tukey brackets; drawn on any axis | Levels that share a letter do not differ; a bracket with stars marks a pair Tukey rejected |
+| `effect_sizes_eta2_<metric>_<scope>[_<split>].png` | η² per cell type as bars, with the small / medium / large benchmarks marked | How much of the variance the level explains: a significant test with a small η² is a real but small difference |
+| `mean_ci95_vs_<axis>_<channel>_<metric>_<scope>[_<split>].png` | Level means ± 95% CI against the dose; numeric axis only | The shape of the dose response of one channel |
+| `strain_overlay_vs_<axis>_<metric>_<scope>[_<split>].png` | Every channel's mean ± 95% CI on one axis; numeric axis only | The two strains' responses side by side |
+| `strain_paired_scatter_<metric>_<scope>[_<split>].png` | Each position's growth of the two strains, the prototroph on x and the auxotroph on y, with the y=x line, coloured by level | Points off the line show one strain consistently out-growing the other. On a categorical axis the colour is the level's rank |
+| `percell_growth_distribution_<channel>_<scope>[_<split>].png` | Violin plots of the per-cell signed growth across dose, per channel | A bimodal violin is a growing and a stalled population that the mean hides |
+| `percell_dormant_fraction_vs_<axis>_<scope>[_<split>].png` | The share of sliding-window observations with \|growth\| below `dormant_threshold`, against dose | The stalled subpopulation read directly: a rising share says a falling mean is more cells stalling |
+| `percell_mixed_effects_fit_vs_<axis>_<scope>[_<split>].png` | The mixed-effects fit of growth against dose, with its CI band | The slope is the change in growth per unit of dose with position as the replicate; read `random_intercept_degenerate` before its CI (*How to interpret* 4) |
+
+On an axis with a zero level, the same tables and figures, the per-cell family excepted, go to
+`normalized/` with each channel's values divided by its own level-0 mean: their axes are a ratio to
+the baseline, not h⁻¹.
+
+## How to interpret
+
+1. **CLD letters first** — the quickest read: which doses are distinguishable.
+2. **Check the effect size, not just p.** A significant ANOVA with a tiny eta² means the difference is
+   real but small; with a few positions per level, a large eta² can also fall short of
+   significance.
+3. **Read the distributions, not only the means.** A dropping mean could be uniform slowing *or* a
+   growing fraction of dormant cells — the violin + dormant-fraction plots tell you which.
+4. **Read the mixed-effects slope beside the ANOVA for "does dose matter".** Neither
+   pseudoreplicates: the ANOVA has one mean per position, and the mixed model uses every window
+   while keeping position as the unit — but read
+   `random_intercept_degenerate` beside it. When that is 1 the between-position variance came out at
+   0 after retrying every optimiser, so the model has collapsed to plain OLS and its SE/CI/p pool
+   windows as if independent; `read_instead` says so in the row, and the slope is still usable as a
+   point estimate. **`converged` is not the gate** — it reads `True` on degenerate fits too.
+   `position_icc` is the readable form of the variance (the fraction of total variance
+   that is between positions); a bare variance without its residual scale cannot be interpreted.
+   `fit_optimiser` records which optimiser answered, so a 0 tagged `boundary` is a statement about
+   the data rather than about the solver, which a single pinned optimiser can rail to 0 on its own
+   (*Why the optimiser is recorded*, under Reference). `fit_optimiser = start` is the other
+   failure: on millions of window rows the gradient optimisers can hand back statsmodels'
+   *starting* variance (ICC exactly 0.5) with `converged=True`. Such a row has `random_intercept_degenerate = 1`, a blank
+   `position_intercept_var` / `position_icc`, and SE/CI/p that are not MLEs.
+5. **Compare metrics.** If significance appears in signed but not positive-only (or vice versa), that's
+   the stalled-fraction story again.
+
+## Next step
+
+- To ask whether a difference holds across dated acquisitions, pool them with [[Command aggregate]]
+  and run [[Command growth-significance-multi]] ([[Analysis Two-Way ANOVA]]).
+- For a trend across doses, see the dose-response fit in [[Analysis Growth Model]].
+- For what the two metrics measure, see [[Analysis Growth Rate Metric]].
+- Before quoting the comparisons of a split that follows a medium switch, read
+  [[Analysis Growth Over Time]] → *Reading a split that follows a medium switch*.
 
 ## Background
 
@@ -127,9 +190,20 @@ Mixed model           growthₘ = β₀ + β₁·doseₚ + uₚ + εₘ
   a slope near zero.
 - **Significance is not size.** Read the p-values beside η²/ω² and the group means.
 
-## What it computes
+## Reference
 
-### 1. One-way ANOVA + Tukey HSD + CLD
+### Naming
+
+> **Naming.** Outputs are `<descriptor>_<metric-token>_<scope>[_<split>].ext` — the
+> metric qualifier (`positive_only` / `all_windows`) follows the descriptor, then the scope, then
+> the split (absent on an unsplit experiment). Under `normalized/` the qualifier is the normalised
+> column's own name instead (`growth_rate_normalised`, `growth_rate_all_windows_normalised`; see
+> *Output files*). Files written by an older FriendChip version may use a
+> metric-first spelling; the `explore` notebook and the warehouse accept both.
+
+### What it computes
+
+#### 1. One-way ANOVA + Tukey HSD + CLD
 For each channel, an ANOVA across doses asks "does dose affect growth at all?", Tukey HSD does the
 pairwise dose-vs-dose comparisons, and a **compact letter display (CLD)** annotates each dose group
 with letters — groups sharing a letter are *not* significantly different.
@@ -192,27 +266,36 @@ rate of 1 h⁻¹.
 > excluded from the normalised view only; its raw analysis is untouched, and the refusal is named in the stage message and in
 > `details.normalisation_refused_channels`.
 
-> **The baseline is also read at 40 cells per frame**, as a sensitivity reported beside the
-> threshold, never a second cut. `min_cells_per_frame` stays 20, and no chamber leaves any test, figure or row for
-> the 40. The normalised `significance_summary_*.csv` carries, as **columns on its existing rows** (a second set
+> **The baseline is also read at `SENSITIVITY_MIN_CELLS` cells per frame**, as a sensitivity
+> reported beside the threshold, never a second cut. `min_cells_per_frame` stays 20, and no chamber
+> leaves any test, figure or row for the sensitivity. The normalised `significance_summary_*.csv` carries, as **columns on its existing rows** (a second set
 > of rows would be counted twice by anything that averages a level, the warehouse and the notebooks included):
-> `min_cells_gate` (the stage's threshold), `min_cells_gate_sensitivity` (40), `baseline_level0` (the level-0 mean
-> the ratio divides by) and `baseline_level0_min_cells_40` (the same through the 40-cell gate, so the
+> `min_cells_gate` (the stage's threshold), `min_cells_gate_sensitivity` (`SENSITIVITY_MIN_CELLS`), `baseline_level0` (the level-0 mean
+> the ratio divides by) and `baseline_level0_min_cells_40` (the same through the sensitivity gate, so the
 > prototroph / auxotroph pairing comes with it), `mean_min_cells_40` and `n_min_cells_40` (the level's
-> normalised mean and row count at 40). The row's own `mean`, `n` and every test stay the stage's. A channel that
-> loses its baseline at 40, or has no chamber left at 40, has blank 40 columns and `n_min_cells_40` 0 (and the
+> normalised mean and row count through the sensitivity gate). The row's own `mean`, `n` and every test stay the stage's. A channel that
+> loses its baseline at that count, or has no chamber left at it, has blank `*_min_cells_40` columns and
+> `n_min_cells_40` 0 (and the
 > figure's line still fires: the baseline moved to nothing); a categorical axis, which has no zero to
-> divide by, writes no normalised table and so none of this; a threshold you already set to 40 or more adds
-> none. A normalised figure whose numbers move at 40 carries one line saying so.
+> divide by, writes no normalised table and so none of this; a threshold you already set to
+> `SENSITIVITY_MIN_CELLS` or more adds none. A normalised figure whose numbers move at that count
+> carries one line saying so.
+
+The sensitivity count is a module constant, checked against the code:
+
+| Constant | Value |
+|---|---|
+| `friendchip.runners._helpers.factors.SENSITIVITY_MIN_CELLS` | 40 (cells per frame) |
 
 > **A normalisation does not outlive its baseline either.** If a re-run no longer has a level-0
 > group at all — a metadata edit, a sparse-channel exclusion — the normalised analysis is skipped,
 > and the *previous* run's `normalized/` tables and plots for that metric are **removed** rather
 > than left standing beside the current raw statistics with nothing saying they are inapplicable.
 > Only that metric's files go; another metric's normalisation is not this one's to delete. The
-> skip is named in the message and in `details.normalisation_inapplicable` as `<split>:<metric>`.
+> skip is named in the message, with its split, and in `details.normalisation_inapplicable` as
+> `<split>:<metric>` (`root:<metric>` for an unsplit run).
 
-### 2. Strain views
+#### 2. Strain views
 - **Strain overlay** — both channels' growth-vs-dose (mean ± 95% CI) on one axis, for direct
   side-by-side comparison.
 - **Per-position paired scatter** — the two strains' growth per position with a y=x parity line,
@@ -221,7 +304,7 @@ rate of 1 h⁻¹.
   **categorical** axis the colour encodes level *rank* and the colourbar is labelled with the level
   names — a colour ramp is not a dose axis, and coercing one would make this view vanish.
 
-### 3. Per-cell distributions
+#### 3. Per-cell distributions
 - **Violin plots** of the per-cell signed growth across dose, per channel
   (`percell_growth_distribution_<channel>.png`) — reveals heterogeneity the means hide (e.g. a
   bimodal growing/stalled population).
@@ -251,13 +334,13 @@ A strain that left only because its **prototroph / auxotroph partner** is below 
 
 > **`percell_`, not `singlecell_`.** These five outputs are statistics of the *growth metric* at
 > cell resolution, and they belong to this stage — it reads the lineage CSVs itself. The
-> `singlecell_` prefix names a different runner, [[Analysis Single Cell Physiology]], whose outputs
+> `singlecell_` prefix names a different runner, [[Analysis Single-Cell Physiology]], whose outputs
 > live in `single_cell/` and measure per-cell *physiology* (shape, division, heritability). Files
 > written by an older FriendChip version may carry the `singlecell_` prefix. The `explore` notebook
 > still reads the old `singlecell_distribution_summary.csv`; a re-run neither reads nor removes an
 > old `singlecell_` file, so delete one by hand.
 
-### 4. Mixed-effects (hierarchical) dose–response
+#### 4. Mixed-effects (hierarchical) dose–response
 A `growth_rate_sliding_window ~ level` model per channel (the level of the bound grouping factor)
 with a **random intercept per position**, fitted on every
 sliding window the lineage tables hold — windows nested in positions nested in dose. Unlike the
@@ -275,7 +358,7 @@ in *How to interpret* 4. A fit-vs-dose plot with a proper CI band is drawn besid
 positions or fewer than 20 windows is skipped with a log line, and a fit that fails is skipped
 the same way; neither stops the stage.
 
-## Output files
+### Output files
 
 Every name below is `<descriptor>_<metric>_<scope>[_<split>].ext`: `<metric>` is `positive_only` or
 `all_windows` (or the column's own name, see *Config* → `metric`), `<scope>` the analysis scope (see *Scopes*), and the split token is dropped on an
@@ -285,7 +368,7 @@ two levels in that channel; the per-cell family drops the metric token.
 
 | File | What it holds |
 |---|---|
-| `significance_summary_<metric>_<scope>[_<split>].csv` | One row per (channel, level): n, mean, sd, sem and the 95% CI; the normalised copy adds the 40-cell sensitivity columns above |
+| `significance_summary_<metric>_<scope>[_<split>].csv` | One row per (channel, level): n, mean, sd, sem and the 95% CI; the normalised copy adds the sensitivity columns above |
 | `anova_results_<metric>_<scope>[_<split>].csv` | One-way ANOVA per channel: `F`, `p`, `df_between`, `df_resid`, `k_groups`, `n_total` |
 | `kruskal_results_<metric>_<scope>[_<split>].csv` | Kruskal–Wallis per channel: `H`, `p`, `df`, `k_groups`, `n_total` |
 | `tukey_<channel>_<metric>_<scope>[_<split>].csv` | Tukey HSD, one row per pair of levels (statsmodels' `group1` … `reject`) |
@@ -304,33 +387,7 @@ to `normalized/` beside them, their
 `<metric>` spelled as the normalised column (`growth_rate_normalised`,
 `growth_rate_all_windows_normalised`).
 
-## How to interpret
-
-1. **CLD letters first** — the quickest read: which doses are distinguishable.
-2. **Check the effect size, not just p.** A significant ANOVA with a tiny eta² means the difference is
-   real but small; with a few positions per level, a large eta² can also fall short of
-   significance.
-3. **Read the distributions, not only the means.** A dropping mean could be uniform slowing *or* a
-   growing fraction of dormant cells — the violin + dormant-fraction plots tell you which.
-4. **Read the mixed-effects slope beside the ANOVA for "does dose matter".** Neither
-   pseudoreplicates: the ANOVA has one mean per position, and the mixed model uses every window
-   while keeping position as the unit — but read
-   `random_intercept_degenerate` beside it. When that is 1 the between-position variance came out at
-   0 after retrying every optimiser, so the model has collapsed to plain OLS and its SE/CI/p pool
-   windows as if independent; `read_instead` says so in the row, and the slope is still usable as a
-   point estimate. **`converged` is not the gate** — it reads `True` on every degenerate fit
-   measured. `position_icc` is the readable form of the variance (the fraction of total variance
-   that is between positions); a bare variance without its residual scale cannot be interpreted.
-   `fit_optimiser` records which optimiser answered, so a 0 tagged `boundary` is a statement about
-   the data rather than about the solver — a fit pinned to `lbfgs` railed 5 of 12 synthetic fits to
-   0 against a true variance of 0.25. `fit_optimiser = start` is the other failure: on millions
-   of window rows the gradient optimisers hand back statsmodels' *starting* variance (ICC exactly
-   0.5) with `converged=True`. Such a row has `random_intercept_degenerate = 1`, a blank
-   `position_intercept_var` / `position_icc`, and SE/CI/p that are not MLEs.
-5. **Compare metrics.** If significance appears in signed but not positive-only (or vice versa), that's
-   the stalled-fraction story again.
-
-## Scopes
+### Scopes
 
 The stage runs once per **analysis scope** `growth_analysis`
 wrote (`growth_scopes.json`): `whole_chamber/significance/` over every cell, and
@@ -358,7 +415,7 @@ per scope: `details.scopes[<scope>].normalisation_refused_channels`, and the sta
 is the whole chamber's. The list holds channels refused for at least one metric; the log names the
 metric.
 
-## Splits
+### Splits
 
 A multi-split timelapse is analysed **separately per split**, into
 `significance/<split>/` subfolders, and each file carries the split token after its scope token
@@ -376,6 +433,12 @@ each row's split. A tree that holds only per-split `growth_data_<split>.csv` fil
 stops (rc=1, "growth_data.csv not found … Run growth_analysis first") and asks for
 `growth_analysis` to be re-run.
 
+Which level each position belongs to comes from the grouping axis the sample sheet binds. Only on
+an experiment with no sample sheet does the stage fall back to
+`Growth_rates_analysis/cm_concentrations.csv`, the older per-position `Cm` table, when one is
+there (`growth_analysis` writes it only for a legacy-schema sheet). It is an input here, never an
+output: this stage reads it and does not rewrite or remove it.
+
 One consequence for these tests: every cell in a split contributes to that split's distribution,
 transient included. Where a split begins with a re-adaptation, the test is being run on a mixture
 of two physiological states, which inflates the spread (measured on one experiment: ×1.68 on the
@@ -385,7 +448,7 @@ drug-only split — which carries the dose-response conclusions — was unaffect
 [[Analysis Growth Over Time]] → *Reading a split that follows a medium switch*.
 
 
-## Narrowing to some positions (`--positions`)
+### Narrowing to some positions (`--positions`)
 
 `positions.selected` (which `--positions` sets for one run) picks the rows of each scope's
 `growth_data.csv` the tests read, before level coverage and the sparse and coupled gates, which
@@ -395,14 +458,51 @@ analysed, and `friendchip verify growth_significance` does not expect it. The ou
 rewritten in place from the selected positions alone, so run the stage again without the flag
 to get back the analysis of every position. When the selection leaves a position of the table
 out, the message says *Narrowed by positions.selected (--positions) to …* and
-`details.positions_selected` lists the positions read. The stage keeps no record of it beside
-its files, so a later `verify` or `friendchip status` cannot tell a narrowed run's output from a
-full one: only that run's message and stage report say so. A selected position the table does
+`details.positions_selected` lists the positions read. Each scope's `significance/` folder
+holds `_significance_run.json`, the record of the last run over it: the `growth_data.csv` it
+read (fingerprinted) and, when narrowed, the positions; each split has its own beside its files
+(*Which splits a re-run redoes*, below). `friendchip verify growth_significance`
+and `friendchip status` read a folder written from other positions than the config's
+`positions.selected`, or from rows that have changed since, as stale and say which. A folder
+written before the record existed has none and is checked as before. A selected position the table does
 not hold is named in the message and in `details.positions_without_data`, and a selection naming
 no position of the table stops the stage with exit code 1, the previous results left as they
 were.
 
-## Re-running: superseded files are removed
+### Which splits a re-run redoes
+
+In each scope, a split whose outputs are current is kept as it stands, and only the others are
+tested again. No file here holds two splits; the summary, ANOVA and effect-size tables, the strain
+overlay and the paired scatter hold every channel of one split, so a change in one channel redoes
+the split. The log says which, and why (`Skipping growth significance (whole_chamber), split
+'starved' — complete`, `Running growth significance (whole_chamber), split 'starveddrug' — its rows
+of growth_data.csv changed`), the stage's message counts them (`7 of 14 split(s) unchanged since the
+last run over 7 scopes, outputs kept`), and `details.splits_reused` names the whole chamber's, each
+scope's being under `details.scopes`. The gates and the normalisation baselines are judged again on
+every run, so what they left out is reported for a kept split too.
+
+Each split's directory (the `significance/` folder itself when the experiment has no splits) holds a
+record, `_job.json`, of what its files, those in `normalized/` included, were made from. The split
+is redone when any of this differs, or when a file the record lists is gone:
+
+| What | When it changes |
+|---|---|
+| The split's own rows of the scope's `growth_data.csv` | any value in them, compared by content: the table holds every split, and `growth_analysis` writes it whole, so a rewrite that changed another split's rows does not redo this one |
+| The lineage tables the per-cell views read (whole chamber) | a position's `_updated.csv` for this split was rewritten (by name, size and modification time), appeared or went, or its split cut is out of date |
+| The positions | another `positions.selected` that leaves some of the split's rows out, or lets them in |
+| The levels | a position moved to another level, or the tests group by another column of the sample sheet |
+| What the gates left out | `growth_analysis.min_cells_per_frame`, `growth_analysis.excluded_positions` or its reasons, `analysis.factors.dose_splits`, or a chamber of **this** split that crossed the cell count |
+| The other settings | `metric`, `alpha`, `dormant_threshold`, the channels |
+| The figures' look | a strain's colour or name, a chamber's shown name |
+
+A split is also redone when a test, a fit or a figure of it could not be made last time, and once
+after an upgrade from a FriendChip version that kept no such record. `--test` and `--force` redo
+every split. Use `--force` after changing the code that writes these files.
+
+`verify` asks the same question of each split's record, so it calls stale exactly the splits whose
+record no longer matches. A split with no record is judged by `_significance_run.json` (above).
+
+### Re-running: superseded files are removed
 
 Each run removes its own previous output files from the directory it writes into and puts the
 new set in their place. Without this, anything that changes an output *name* — the grouping
@@ -418,7 +518,7 @@ run that produces nothing never deletes a previous good one: a run with no rows,
 metric column, and one whose analysis fails part-way all stop at an error and leave the
 previous results exactly as they were.
 
-## Config
+### Config
 
 | Key | Effect |
 |---|---|
@@ -437,7 +537,7 @@ previous results exactly as they were.
 > so they're skipped in `--test` mode and best-effort (skipped with a log line if lineage isn't
 > present, e.g. when significance is run from an exported `growth_data.csv` alone).
 
-## Categorical grouping axes
+### Categorical grouping axes
 
 ANOVA, Kruskal–Wallis, Tukey, Dunn, CLD and the box plots work on any axis (Dunnett, which needs a drug-free level, is skipped on a categorical one), so binding `analysis.factors.group_by` to a categorical factor (e.g. `Medium`) is fully supported — this is the right instrument for comparing named levels. Output filenames carry the factor slug (`…_vs_medium_…`); a `Cm` axis keeps `…_vs_cm_…`. See [[Experiment Factors]].
 
@@ -454,7 +554,16 @@ log line** — their absence there is by design, not a failure:
 The paired strain scatter and the per-cell violins are still drawn. Like Dunnett, the normalised
 view needs a level 0 as well, so a categorical axis writes no `normalized/` tables either.
 
-## Groups are channels — unless a plate mixes orientations
+### Why the optimiser is recorded
+
+The between-position variance is fitted through statsmodels' sequence of optimisers, and the one
+that answered is `fit_optimiser`. Pinned to a single optimiser, the fit fails silently: on
+simulated data with a true between-position variance of 0.25, a fit pinned to `lbfgs` railed 5 of
+12 synthetic fits to a variance of 0 while reporting `converged=True`. Every degenerate fit seen so
+far read `converged=True`, which is why `random_intercept_degenerate`, not `converged`, is the
+gate.
+
+### Groups are channels — unless a plate mixes orientations
 
 The statistics compare the levels of each **channel**, because within one experiment a channel
 normally carries one cell type. A plate that images the pair both ways round (the prototroph on

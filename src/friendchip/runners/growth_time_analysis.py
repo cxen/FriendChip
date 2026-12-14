@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import matplotlib
 
@@ -88,13 +88,17 @@ from friendchip.runners._helpers import (
     ANALYSIS_DIR_NAME,
     CELL_NUMBER_METRIC,
     CHANNEL_SPLIT_EXCLUDES,
+    CLOCK_PARAM,
     PLOT_DPI,
     PROXIMITY_FINGERPRINTED,
+    SHARED_DISTURBANCE_NOTE,
     GroupAxis,
     GroupingUnavailable,
     PartialLevelCoverage,
     ProgressCallback,
     ReplicateGate,
+    ResumeDecision,
+    SparseChannelPairs,
     SplitLineage,
     _apply_plot_style,
     _clear_stale_outputs,
@@ -109,27 +113,36 @@ from friendchip.runners._helpers import (
     _section,
     _tiff_root,
     active_exclusions,
+    active_footnote,
     axis_slug,
     build_group_map,
     cell_number_series,
     chamber_aliases,
     channel_colour,
     channel_style,
+    clock_record,
     default_replicate_gate,
     display_position_list,
     display_position_number,
     experiment_cell_group,
     factor_token,
+    force_recompute,
+    frame_interval_min,
+    frames_inside,
+    frames_text,
     group_axis,
     group_map_or_pooled,
     growth_channels,
     has_track_rows,
+    interface_scope_gaps,
     interface_thresholds,
     interface_verdicts,
+    job_manifest_path,
     left_out_items,
     level_coverage,
     level_label,
     log_declared_exclusions,
+    log_resume_decision,
     manifest_contradicts_disk,
     member_cell_identity,
     metric_label,
@@ -137,6 +150,7 @@ from friendchip.runners._helpers import (
     name_with_metric,
     note_sparse,
     read_job_manifest,
+    recorded_disturbed_frames,
     rekey_by_source_track,
     replicate_gate,
     replicate_gate_record,
@@ -145,15 +159,19 @@ from friendchip.runners._helpers import (
     resolve_expt_config,
     run_jobs_parallel,
     save_csv_atomic,
+    shown_names,
     skipped_cell_props_refusal,
     sparse_channel_pairs,
     split_input_files,
     split_lineage,
     split_range_for_token,
+    split_record_decision,
+    splits_preview,
     stale_cut_refusal,
     style_or_blank,
     test_frame_window,
     test_scope_positions,
+    wrap_footnote,
     write_job_manifest,
 )
 from friendchip.runners.growth_analysis import (
@@ -163,9 +181,13 @@ from friendchip.runners.growth_analysis import (
     TIME_BETWEEN_IMAGES_MIN,
     read_window_rates,
 )
-from friendchip.stages.base import StageResult
+from friendchip.stages.base import ResumePreview, StageResult
 
 logger = logging.getLogger("friendchip.growth_time_analysis")
+
+#: A re-run skips a split whose outputs are current. Read by
+#: ``friendchip plan``; the decision is `_split_decision`.
+RESUMES_WORK = True
 
 # This runner's own output files, cleared before a write (see _combine_results).
 _OUTPUT_GLOBS: tuple[str, ...] = (
@@ -239,6 +261,17 @@ TIME_METRICS = (SIGNED_METRIC, POSITIVE_METRIC, CELL_NUMBER_TIME_METRIC)
 #: run failed because a preserved out-of-scope split's CSV named other positions.
 PROVENANCE_SCOPE = "inputs+params"
 
+#: What a reused split cannot say without its workers, in its whole-chamber
+#: record: the positions that produced curves, and why any got no interface ones.
+_WITH_DATA = "positions_with_data"
+_NO_INTERFACE = "interface_skipped"
+
+#: What the tables and figures MEAN, recorded in each split's ``_job.json``. A
+#: split whose record still matches is reused as it stands, so bump this with any
+#: change to what a file here holds or shows: without it the change reaches an
+#: analysed experiment only under ``--force``.
+_OUTPUT_DEFINITION = "per-split-resume-v1"
+
 #: The run-level record beside the split directories: which of the requested
 #: splits produced output, and which legitimately produced none. Without it a
 #: DELETED split directory reads exactly like a split that had no data.
@@ -281,8 +314,11 @@ def _measurement_params(
     start_frame: int,
     end_frame: int,
     scope: str,
+    positions: Sequence[int],
 ) -> dict[str, Any]:
-    """Everything that changes a curve, as one dict — writer and verifier.
+    """The settings that change a curve, as one dict. With what the split's
+    positions resolve to (`_figure_params`) it is the parameter half of a
+    split's record, for the writer, the resume decision and the verifier.
 
     The frame window and, for an interface scope, the threshold and the channel
     it leaves unselected are in here, because each changes the numbers without
@@ -290,16 +326,21 @@ def _measurement_params(
     """
     return {
         "provenance": PROVENANCE_SCOPE,
+        "output_definition": _OUTPUT_DEFINITION,
         "start_frame": int(start_frame),
         "end_frame": int(end_frame),
         "min_frames": int(settings.min_frames),
+        # The cell-number rate's window length and the areas' unit; its clock is
+        # the caller's (`clock_record`).
+        "min_image_number": int(settings.min_image_number),
+        "pixel_size_um": float(settings.pixel_size_um),
         "scope": scope,
         "interface_threshold": (
             _scope_cut(settings, interface_distance(scope))
             if is_interface_scope(scope) else None
         ),
         "unselected_channel": unselected_channel_record(
-            settings.source_directory / ANALYSIS_DIR_NAME, scope
+            settings.source_directory / ANALYSIS_DIR_NAME, scope, positions
         ) if is_interface_scope(scope) else None,
         "channels": list(settings.channels),
         "metrics": list(TIME_METRICS),
@@ -308,6 +349,217 @@ def _measurement_params(
         # declaration change them without changing a filename.
         **replicate_gate_record(settings.gate),
     }
+
+
+class _RunInputs(NamedTuple):
+    """What one run analyses, resolved once for every split: for `run`, its
+    preview and the verifier alike ([INV-11])."""
+
+    positions: list[tuple[int, Path]]
+    #: ``{position: level}``, None when the experiment is ungrouped.
+    levels: Mapping[int, Any] | None
+    #: Grouped or POOLED: the empty axis `group_axis` returns for a pooled run
+    #: labels every figure after Cm.
+    axis: Any
+    identity: Mapping[str, Any] | None
+    clock: Mapping[str, Any]
+    scopes: list[str]
+    #: The shared disturbances growth_analysis labelled the windows by, from its
+    #: record, never searched for here; empty without one.
+    disturbed_frames: list[int]
+
+
+class _SplitRecord(NamedTuple):
+    """One (scope, split) directory and what its ``_job.json`` must match."""
+
+    output_dir: Path
+    inputs: list[Path]
+    params: dict[str, Any]
+
+
+class _SplitJob(NamedTuple):
+    """One split: its frame window, what the gate says of it, and its records."""
+
+    start_frame: int
+    end_frame: int
+    sparse: SparseChannelPairs
+    records: dict[str, _SplitRecord]
+    #: False when no analysed position holds tracking output for the split.
+    has_tables: bool
+    #: The shared disturbances inside the split, shaded on its figures.
+    disturbed_frames: tuple[int, ...]
+
+
+def _run_inputs(
+    config: Mapping[str, Any],
+    settings: _TimeSettings,
+    positions: list[tuple[int, Path]],
+    levels: Mapping[int, Any] | None,
+) -> _RunInputs:
+    source_dir = settings.source_directory
+    analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    numbers = [p for p, _ in positions]
+    identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
+    return _RunInputs(
+        positions=positions,
+        levels=levels,
+        axis=_combine_axis(source_dir, config, numbers),
+        identity=identity,
+        clock=clock_record(source_dir, config, numbers),
+        # The scopes growth_analysis wrote (its record, never the config): an
+        # interface scope is absent legitimately on a monoculture or without a
+        # proximity table, and this stage must not invent one.
+        scopes=scopes_available(analysis_dir),
+        disturbed_frames=recorded_disturbed_frames(analysis_dir),
+    )
+
+
+def _figure_params(
+    settings: _TimeSettings,
+    run_inputs: _RunInputs,
+    handles: Mapping[tuple[int, str], SplitLineage],
+    sparse: SparseChannelPairs,
+) -> dict[str, Any]:
+    """What one split's positions, levels, colours and gate RESOLVE to.
+
+    The resolved values, never the files they come from: the sample sheet and
+    ``growth_data.csv`` hold every split's rows, and a change to another split's
+    must not redo this one. ``handles`` are the lineage outputs the split reads,
+    by (position, channel): the folder's own label names the per-position files.
+    """
+    mixed = mixed_channels(run_inputs.identity)
+    read = {
+        f"{position_name(number)}/{ch}": [
+            lin.split or "",
+            experiment_cell_group(run_inputs.identity, number, ch, mixed),
+        ]
+        for (number, ch), lin in handles.items()
+    }
+    groups = {*settings.channels, *(group for _split, group in read.values())}
+    numbers = [number for number, _ in run_inputs.positions]
+    levels, axis = run_inputs.levels, run_inputs.axis
+    return {
+        "positions": [position_name(number) for number in numbers],
+        "shown_as": shown_names(settings.gate, numbers),
+        "read": read,
+        "styles": {
+            group: list(_channel_look(settings.expt_config, group))
+            for group in sorted(groups)
+        },
+        "axis": None if levels is None else [axis_slug(axis), _axis_text(axis)],
+        "levels": None if levels is None else {
+            position_name(number): [
+                level_label(levels[number], prefix=_axis_text(axis)),
+                factor_token(levels[number]),
+            ]
+            for number in numbers
+        },
+        "left_out_of_levels": sorted([int(p), str(ch)] for p, ch in sparse.pairs),
+        "left_out_reasons": [
+            list(item) for item in left_out_items(sparse, settings.gate)
+        ],
+        CLOCK_PARAM: dict(run_inputs.clock),
+    }
+
+
+def _split_job(
+    config: Mapping[str, Any],
+    settings: _TimeSettings,
+    run_inputs: _RunInputs,
+    split_token: str,
+    *,
+    test: bool,
+) -> _SplitJob:
+    """One split's window, gate verdict and the record each scope must match.
+
+    Raises ``ValueError`` for an interface scope the config names no cut for.
+    """
+    # The test window is clamped INTO this split, never computed once for the
+    # whole run: a single `start_frame + TEST_MAX_FRAMES` is frames 0-60, which lies
+    # outside every split but the first, so `starvedDrug` — the only split the dose
+    # conclusions live in — reported "No valid results" on every test
+    # run.
+    start_frame, end_frame = (
+        test_frame_window(
+            settings.start_frame,
+            settings.end_frame,
+            split_range_for_token(config, split_token),
+            max_frames=TEST_MAX_FRAMES,
+        )
+        if test
+        else (settings.start_frame, settings.end_frame)
+    )
+    # The sparse-channel gate for this split's per-level curves, decided once
+    # from growth_analysis's whole-chamber count (it serves every scope). The
+    # PRODUCTION table in test mode too: this stage's inputs are the
+    # production lineage tables, and the count is theirs — a test-mode
+    # growth_data.csv covers growth_analysis's own test positions, not
+    # necessarily these, and a position it lacks would pass ungated.
+    sparse = sparse_channel_pairs(
+        settings.source_directory / ANALYSIS_DIR_NAME, split_token, settings.gate
+    )
+    handles = {
+        (number, ch): lin
+        for number, pos_dir in run_inputs.positions for ch in settings.channels
+        if (lin := _channel_resources(pos_dir, ch, split_token, log=None)) is not None
+    }
+    figure_params = _figure_params(settings, run_inputs, handles, sparse)
+    window = split_range_for_token(config, split_token)
+    disturbed = tuple(
+        run_inputs.disturbed_frames if window is None
+        else frames_inside(run_inputs.disturbed_frames, window)
+    )
+    if disturbed:
+        # Only where there is one to draw: a split without stays as it is recorded.
+        figure_params["shared_disturbance_frames"] = list(disturbed)
+    records = {}
+    for scope in run_inputs.scopes:
+        interface = is_interface_scope(scope)
+        # An interface scope's cells are cut by the proximity tables,
+        # fingerprinted beside the lineage tables, and lineage's own
+        # table says whether a partner was tracked at all.
+        inputs = split_input_files(
+            run_inputs.positions, settings.channels, split_token, proximity=interface
+        )
+        if interface:
+            inputs += [lin.raw_csv for lin in handles.values()]
+        records[scope] = _SplitRecord(
+            # `<scope>/time_analysis/<split>/` — the scope layout above the one split
+            # layout (io/scopes.py, io/splits.py); a test run's root stays outermost.
+            split_output_dir(
+                _time_root(settings.source_directory, scope, test=test), split_token
+            ),
+            inputs,
+            {
+                **_measurement_params(
+                    settings, start_frame=start_frame, end_frame=end_frame, scope=scope,
+                    positions=[number for number, _ in run_inputs.positions],
+                ),
+                **figure_params,
+            },
+        )
+    return _SplitJob(
+        start_frame, end_frame, sparse, records, bool(handles), disturbed
+    )
+
+
+def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
+    """May this split be skipped? Only when every scope's record is current.
+
+    One pass over the positions fills every scope, so one stale scope redoes the
+    split; so does a scope that got no curves in it, which leaves no record to
+    trust. The one decision `run` and `preview_resume` take; the verifier asks
+    the same of each scope's record (`_verify_scope_root`).
+    """
+    for scope, record in job.records.items():
+        decision = split_record_decision(
+            record.output_dir, record.inputs, record.params, force=force
+        )
+        if not decision.complete:
+            return decision if scope == WHOLE_CHAMBER else ResumeDecision(
+                False, f"{scope}: {decision.reason}"
+            )
+    return ResumeDecision(True, "complete")
 
 
 # ---------------------------------------------------------------------------
@@ -376,7 +628,9 @@ def _scope_cut(settings: _TimeSettings, distance_um: float) -> float:
     return float(settings.interface_threshold[key])
 
 
-def _build_settings(config: Mapping[str, Any]) -> _TimeSettings:
+def _build_settings(config: Mapping[str, Any], *, quiet: bool = False) -> _TimeSettings:
+    # ``quiet`` is the verifier's: the run printed the gate's notes on the
+    # declared exclusions, so the check does not repeat them.
     from friendchip.config.adapters import source_directory as get_source_dir
     src = Path(get_source_dir(config)).expanduser().resolve()
     section = _section(config, "growth_time_analysis")
@@ -408,9 +662,7 @@ def _build_settings(config: Mapping[str, Any]) -> _TimeSettings:
         interface_threshold=interface_thresholds(
             config, _resolve_distances_microns(_section(config, "growth_radius_analysis"))
         ),
-        time_between_images_min=float(
-            ga.get("time_between_images_min", TIME_BETWEEN_IMAGES_MIN)
-        ),
+        time_between_images_min=frame_interval_min(config),
         min_image_number=max(
             MIN_IMAGE_NUMBER_FLOOR,
             int(ga.get("min_image_number", MIN_IMAGE_NUMBER)),
@@ -419,7 +671,7 @@ def _build_settings(config: Mapping[str, Any]) -> _TimeSettings:
         frame_minutes=load_frame_minutes(
             _tiff_root(config, src), chamber_aliases(config)
         ),
-        gate=replicate_gate(config),
+        gate=replicate_gate(config, quiet=quiet),
     )
 
 
@@ -629,24 +881,31 @@ def cell_number_frame_table(
 # ---------------------------------------------------------------------------
 
 def _channel_resources(
-    pos_dir: Path, channel: str, split_token: str
+    pos_dir: Path,
+    channel: str,
+    split_token: str,
+    *,
+    log: logging.Logger | None = logger,
 ) -> SplitLineage | None:
     """The channel's lineage outputs for the split, or None if any is missing.
 
     Through the door (`split_lineage`); the handle's ``split`` is the folder's
     label as tracking wrote it. An empty *split_token* asks for the unsplit
-    ``lineage/``.
+    ``lineage/``. ``log=None`` looks without saying what is missing: the worker
+    that reads the folder says it.
     """
-    lin = split_lineage(pos_dir, channel, split_token or ROOT_SPLIT_TOKEN, log=logger)
+    lin = split_lineage(pos_dir, channel, split_token or ROOT_SPLIT_TOKEN, log=log)
     if lin is None:
-        logger.warning("Missing lineage directory for %s in %s", channel, pos_dir)
+        if log is not None:
+            log.warning("Missing lineage directory for %s in %s", channel, pos_dir)
         return None
     updated_csv, h5 = lin.updated_csv, lin.tracks_h5
     if not updated_csv.exists() or not h5.exists():
-        logger.warning(
-            "Missing tracking outputs for %s in %s (updated_csv: %s, h5: %s)",
-            channel, pos_dir, updated_csv.exists(), h5.exists(),
-        )
+        if log is not None:
+            log.warning(
+                "Missing tracking outputs for %s in %s (updated_csv: %s, h5: %s)",
+                channel, pos_dir, updated_csv.exists(), h5.exists(),
+            )
         return None
     return lin
 
@@ -982,16 +1241,64 @@ def _channel_look(expt_config: str, channel: str) -> tuple[str, str]:
     return channel_colour(colours, channel), labels.get(str(channel).lower(), channel)
 
 
+class _Shading(NamedTuple):
+    """The shared disturbances a split's figures shade, and the fit's window length."""
+
+    frames: tuple[int, ...]
+    window_len: int
+
+
+_DISTURBANCE_LEGEND = "Shared disturbance"
+
+
+def _shade_disturbances(
+    ax: Any, frames: Any, shading: _Shading | None, metric: str
+) -> str | None:
+    """Shade each shared disturbance behind the curves drawn over *frames*, and give
+    the note that says what it is; None when none is shaded.
+
+    A point sits on its window's middle frame, so the windows drawn over *frames*
+    reach half a window past them: a disturbance is shaded when one of them can hold
+    it, which is when the split does.
+    """
+    if shading is None or not len(frames):
+        return None
+    before, after = shading.window_len - 1 - shading.window_len // 2, (
+        shading.window_len // 2 - 1)
+    lo, hi = min(frames) - after, max(frames) + before
+    shaded = [f for f in shading.frames if lo <= f <= hi]
+    for i, f in enumerate(shaded):
+        ax.axvspan(
+            f - 0.5, f + 0.5, color="#ff5a1f", alpha=0.18, linewidth=0, zorder=0,
+            label=_DISTURBANCE_LEGEND if i == 0 else None, gid="shared-disturbance",
+        )
+    if not shaded:
+        return None
+    note = (
+        f"Shaded: shared disturbance at {frames_text(shaded)} ({SHARED_DISTURBANCE_NOTE})."
+    )
+    if metric != CELL_NUMBER_TIME_METRIC:
+        note += (
+            f" Each point averages windows of {shading.window_len} frames around it, so "
+            f"the points from {before} before a shaded frame to {after} after it can "
+            "hold the jump."
+        )
+    return note
+
+
 def _style_and_save(
-    fig: Figure, ax: Any, out_path: Path, *, metric: str, title: str
+    fig: Figure, ax: Any, out_path: Path, *, metric: str, title: str,
+    note: str | None = None,
 ) -> None:
-    """The finishing shared by both curve figures: style, y = 0, legend, save."""
+    """The finishing shared by both curve figures: style, y = 0, legend, foot note,
+    save."""
     ax.axhline(0.0, color="grey", linestyle="--", alpha=0.7)
     _apply_plot_style(ax, xlabel="Frame", ylabel=metric_label(metric), title=title)
     if ax.get_legend_handles_labels()[0]:
         ax.legend(fontsize=9)
     fig.tight_layout()
-    _save_figure_atomic(fig, out_path, dpi=PLOT_DPI, bbox_inches="tight")
+    with active_footnote(wrap_footnote(fig, note)):
+        _save_figure_atomic(fig, out_path, dpi=PLOT_DPI, bbox_inches="tight")
 
 
 def _draw_position_curve(
@@ -1004,6 +1311,7 @@ def _draw_position_curve(
     scope_text: str = "",
     metric: str = SIGNED_METRIC,
     position_label: str | None = None,
+    shading: _Shading | None = None,
 ) -> None:
     """One position's curve for one channel: the per-frame mean, with ±1 SD of
     that frame's windows as a band, named in the legend — or, for
@@ -1052,6 +1360,7 @@ def _draw_position_curve(
             f"{metric_label(metric, units=False)} over time{scope_text}"
             f"{where} — {label}"
         ),
+        note=_shade_disturbances(ax, frames, shading, metric),
     )
 
 
@@ -1088,6 +1397,11 @@ def _combine_axis(source_dir: Path, config: Mapping[str, Any], positions: list) 
     return axis
 
 
+def _axis_text(axis: Any) -> str:
+    """The axis as a level's label names it."""
+    return axis.label if axis is not None and axis.label else "Cm"
+
+
 def _scope_title(scope: str) -> str:
     """The scope in a title: nothing for the whole chamber; the distance and, for
     the default interface view, that the prototroph is the whole chamber's."""
@@ -1114,6 +1428,7 @@ def _write_scope_outputs(
     identity: Mapping[str, Any] | None = None,
     left_out: tuple[tuple[str, str], ...] = (),
     labels: Mapping[int, str] | None = None,
+    shading: _Shading | None = None,
 ) -> None:
     """Every table and figure of one (scope, split) directory.
 
@@ -1123,7 +1438,8 @@ def _write_scope_outputs(
     files of positions this run did not attempt — then writes each metric in
     ``TIME_METRICS`` order. ``sparse_pairs`` (the declared positions among
     them) are left out of the per-level curves only (see
-    ``_write_metric_outputs``); ``declared`` footnotes those curves.
+    ``_write_metric_outputs``); ``declared`` footnotes those curves. ``shading`` is
+    drawn on every figure (`_shade_disturbances`).
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     _clear_stale_outputs(
@@ -1151,6 +1467,7 @@ def _write_scope_outputs(
             identity=identity,
             left_out=left_out,
             labels=labels,
+            shading=shading,
         )
 
 
@@ -1183,6 +1500,7 @@ def _write_metric_outputs(
     identity: Mapping[str, Any] | None = None,
     left_out: tuple[tuple[str, str], ...] = (),
     labels: Mapping[int, str] | None = None,
+    shading: _Shading | None = None,
 ) -> None:
     """One metric's files: a curve per position × channel, a combined table per
     channel, the curve pooled over every position and one per level.
@@ -1232,6 +1550,7 @@ def _write_metric_outputs(
                 scope_text=scope_text,
                 metric=metric,
                 position_label=(labels or {}).get(int(position)),
+                shading=shading,
             )
     if not by_channel:
         return
@@ -1255,6 +1574,7 @@ def _write_metric_outputs(
         expt_config=expt_config,
         scope_text=scope_text,
         metric=metric,
+        shading=shading,
     )
     draw(
         {ch: [t for _, t, _c in entries] for ch, entries in by_channel.items()},
@@ -1264,7 +1584,7 @@ def _write_metric_outputs(
 
     if level_map is None:
         return
-    axis_text = axis.label if axis is not None and axis.label else "Cm"
+    axis_text = _axis_text(axis)
     for level in _levels_present(level_map, results):
         members = {pos for pos, lvl in level_map.items() if lvl == level}
         at_level = {
@@ -1294,6 +1614,7 @@ def _draw_pooled_curve(
     scope_text: str,
     metric: str,
     subtitle: str,
+    shading: _Shading | None = None,
 ) -> None:
     """The curve over a set of positions, per channel, each position weighted
     equally on every frame.
@@ -1343,6 +1664,9 @@ def _draw_pooled_curve(
         out_path,
         metric=metric,
         title=f"{metric_label(metric, units=False)} over time{scope_text} — {subtitle}",
+        note=_shade_disturbances(
+            ax, [f for tables in tables_by_channel.values() for t in tables
+                 for f in t["frame"]], shading, metric),
     )
 
 
@@ -1388,6 +1712,11 @@ def run(
     the unsplit root (from before splits were added) are named in the message and
     `details["stale_split_folders"]`, not analysed.
 
+    A split whose records match what it would be computed from now is skipped and its
+    files stay untouched; `details["splits_reused"]` names it, and every
+    other entry of `details` covers it as if it had run. ``--force`` and test mode
+    skip nothing.
+
     Args:
         config: The experiment config (the loaded `friendchip_config.json`);
             `paths.source_directory`, the `growth_time_analysis` and `growth_analysis`
@@ -1417,19 +1746,6 @@ def run(
     positions = _discover_tracking_positions(tracking_root, settings.positions or None, config=config)
     if not positions:
         return StageResult("growth_time_analysis", 1, "No positions available for processing", {})
-
-    start_frame = settings.start_frame
-    end_frame = settings.end_frame
-
-    # The scopes growth_analysis wrote (its record, never the config): an
-    # interface scope is absent legitimately on a monoculture or without a
-    # proximity table, and this stage must not invent one.
-    scopes = scopes_available(settings.source_directory / ANALYSIS_DIR_NAME)
-    identity, _source = member_cell_identity(
-        settings.source_directory, dict(config), settings.source_directory / ANALYSIS_DIR_NAME
-    )
-    interface_scopes = tuple(s for s in scopes if is_interface_scope(s))
-    unselected = {s: _unselected(settings, s) for s in interface_scopes}
 
     try:
         split_order, stale_folders = _split_order(config, settings, tracking_root)
@@ -1469,6 +1785,17 @@ def run(
             f"at most each split's first frame and the {TEST_MAX_FRAMES} frames "
             "after it",
         )
+    run_inputs = _run_inputs(config, settings, positions, cm_map)
+    scopes = run_inputs.scopes
+    interface_scopes = tuple(s for s in scopes if is_interface_scope(s))
+    unselected = {s: _unselected(settings, s) for s in interface_scopes}
+    scope_gaps = interface_scope_gaps(
+        config, settings.source_directory / ANALYSIS_DIR_NAME, [p for p, _ in positions]
+    )
+    if scope_gaps:
+        _emit(progress_callback, scope_gaps)
+    redo_all = test or force_recompute(config)
+    splits_reused: list[str] = []
     declared_excluded = log_declared_exclusions(settings.gate, "growth_time_analysis")
     any_success = False
     splits_with_data = 0
@@ -1499,86 +1826,75 @@ def run(
         split_label = describe_split_token(split_token)  # a dict key, not log text
         split_text = split_log_phrase(split_token)
         split_cap = split_log_phrase(split_token, capital=True)
-        # The test window is clamped INTO this split, never computed once for the
-        # whole run: a single `start_frame + TEST_MAX_FRAMES` is frames 0-60, which lies
-        # outside every split but the first, so `starvedDrug` — the only split the dose
-        # conclusions live in — reported "No valid results" on every test
-        # run.
-        split_start, split_end = (
-            test_frame_window(
-                start_frame,
-                end_frame,
-                split_range_for_token(config, split_token),
-                max_frames=TEST_MAX_FRAMES,
-            )
-            if test
-            else (start_frame, end_frame)
-        )
-        _emit(progress_callback, f"Growth rate over time: {split_text}, {len(positions)} position(s)")
-
-        # Positions are independent (each reads its own lineage CSVs/HDF5 and
-        # returns a result dict). The heavy work is GIL-bound pandas density/stats,
-        # so the default native backend gives true multi-process speedup with RAM
-        # admission; the worker (_process_position) is pyplot-free — this module's
-        # plotting happens in _write_scope_outputs on the main thread.
+        # Decided before any work, from what the split would be computed from now
+        # ([INV-21]); a cut the config no longer names stops the stage here.
+        try:
+            job = _split_job(config, settings, run_inputs, split_token, test=test)
+        except ValueError as exc:
+            return StageResult("growth_time_analysis", 1, str(exc))
+        decision = _split_decision(job, force=redo_all)
+        log_resume_decision(f"growth rate over time, {split_text}", decision)
         results: dict[int, dict[str, Any]] = {}
-        result_list, failures = run_jobs_parallel(
-            list(positions),
-            partial(
-                _process_position_job,
-                settings=settings,
-                split_token=split_token,
-                interface_scopes=interface_scopes,
-                start_frame=split_start,
-                end_frame=split_end,
-                unselected=unselected,
-            ),
-            config=config,
-            ram_per_job_bytes=_DEFAULT_RAM_PER_JOB_BYTES,
-            progress_callback=progress_callback,
-            dashboard_title=f"growth_time_analysis · {split_token}",
-        )
-        for pos_num, result in result_list:
-            if result and _result_has_data(result):
-                results[pos_num] = result
-                positions_ok += 1
-                positions_with_data.add(pos_num)
-            else:
-                positions_failed += 1
-        for job, exc in failures:
-            logger.error("%s failed in growth_time_analysis: %s", display_position_number(config, job[0]), exc)
-            positions_failed += 1
-            exec_failures += 1
+        failures: list = []
+        if decision.complete:
+            # What its workers found, from the record they left: the rest of the
+            # report below is worked out the same way as for a split that ran.
+            record = read_job_manifest(job.records[WHOLE_CHAMBER].output_dir) or {}
+            with_data = {int(p) for p in record.get(_WITH_DATA, ())}
+            interface_skipped = dict(record.get(_NO_INTERFACE, {}))
+            splits_reused.append(split_label)
+        else:
+            _emit(progress_callback, f"Growth rate over time: {split_text}, {len(positions)} position(s)")
 
-        if not results:
+            # Positions are independent (each reads its own lineage CSVs/HDF5 and
+            # returns a result dict). The heavy work is GIL-bound pandas density/stats,
+            # so the default native backend gives true multi-process speedup with RAM
+            # admission; the worker (_process_position) is pyplot-free — this module's
+            # plotting happens in _write_scope_outputs on the main thread.
+            result_list, failures = run_jobs_parallel(
+                list(positions),
+                partial(
+                    _process_position_job,
+                    settings=settings,
+                    split_token=split_token,
+                    interface_scopes=interface_scopes,
+                    start_frame=job.start_frame,
+                    end_frame=job.end_frame,
+                    unselected=unselected,
+                ),
+                config=config,
+                ram_per_job_bytes=_DEFAULT_RAM_PER_JOB_BYTES,
+                progress_callback=progress_callback,
+                dashboard_title=f"growth_time_analysis · {split_token}",
+            )
+            results = {p: r for p, r in result_list if r and _result_has_data(r)}
+            for failed, exc in failures:
+                logger.error("%s failed in growth_time_analysis: %s", display_position_number(config, failed[0]), exc)
+            exec_failures += len(failures)
+            with_data = set(results)
+            interface_skipped = {}
+            for p, r in sorted(results.items()):
+                if r.get("interface_skipped"):
+                    interface_skipped.setdefault(str(r["interface_skipped"]), []).append(p)
+        positions_ok += len(with_data)
+        positions_failed += len(positions) - len(with_data)
+        positions_with_data |= with_data
+
+        if not with_data:
             logger.warning("No valid results for %s", split_text)
             continue
 
         # Reported here, on the main thread: the worker's log lines never reach
         # the console, so a worker-side note would be invisible.
-        skipped: dict[str, list[int]] = {}
-        for p, r in results.items():
-            if r.get("interface_skipped"):
-                skipped.setdefault(str(r["interface_skipped"]), []).append(p)
-        for reason, pos_list in sorted(skipped.items()):
+        for reason, pos_list in sorted(interface_skipped.items()):
             logger.warning(
                 "%s: no interface curves for %s (%s)", split_cap,
                 display_position_list(config, sorted(pos_list)), reason,
             )
 
-        # The sparse-channel gate for this split's per-level curves, decided once
-        # from growth_analysis's whole-chamber count (it serves every scope). The
-        # PRODUCTION table in test mode too: this stage's inputs are the
-        # production lineage tables, and the count is theirs — a test-mode
-        # growth_data.csv covers growth_analysis's own test positions, not
-        # necessarily these, and a position it lacks would pass ungated.
-        sparse = sparse_channel_pairs(
-            settings.source_directory / ANALYSIS_DIR_NAME,
-            split_token,
-            settings.gate,
-        )
+        sparse = job.sparse
         report_coupled(
-            logger, "Growth-time split", split_label, sparse.verdict,
+            logger, f"Growth-time analysis, {split_text}", split_label, sparse.verdict,
             coupled_excluded, sparse_notes,
         )
         if sparse.verdict.dropped:
@@ -1591,9 +1907,8 @@ def run(
             sparse_excluded[split_label] = list(sparse.verdict.dropped)
         note_sparse(logger, split_cap, split_label, sparse.verdict, sparse_notes)
 
-        axis = _combine_axis(settings.source_directory, config, [p for p, _ in positions])
-        for scope in scopes:
-            scope_results = {
+        by_scope = {
+            scope: {
                 p: {
                     "metrics": r["scopes"][scope],
                     "split_suffix": r.get("split_suffix"),
@@ -1601,36 +1916,45 @@ def run(
                 }
                 for p, r in results.items() if scope in r.get("scopes", {})
             }
-            if not scope_results:
+            for scope in scopes
+        }
+        # Every record goes before the first file it vouches for is replaced: a
+        # run killed part-way leaves a split the next run redoes.
+        for scope, scope_results in by_scope.items():
+            if scope_results:
+                job_manifest_path(job.records[scope].output_dir).unlink(missing_ok=True)
+        for scope, scope_results in by_scope.items():
+            output_root, inputs, params = job.records[scope]
+            if scope_results:
+                output_root.mkdir(parents=True, exist_ok=True)
+                _write_scope_outputs(
+                    scope_results,
+                    output_root,
+                    settings.expt_config,
+                    scope,
+                    cm_map,
+                    run_inputs.axis,
+                    in_scope_positions={p for p, _ in positions},
+                    sparse_pairs=sparse.pairs,
+                    split_token=split_token,
+                    declared=settings.gate.excluded,
+                    identity=run_inputs.identity,
+                    left_out=left_out_items(sparse, settings.gate),
+                    labels=settings.gate.labels,
+                    shading=_Shading(job.disturbed_frames, settings.min_image_number),
+                )
+            elif not decision.complete:
                 continue
-            # `<scope>/time_analysis/<split>/` — the scope layout above the one split
-            # layout (io/scopes.py, io/splits.py); a test run's root stays outermost.
-            output_root = split_output_dir(
-                _time_root(settings.source_directory, scope, test=test), split_token
-            )
-            output_root.mkdir(parents=True, exist_ok=True)
-            _write_scope_outputs(
-                scope_results,
-                output_root,
-                settings.expt_config,
-                scope,
-                cm_map,
-                # Grouped or POOLED: the empty axis `group_axis` returns for a
-                # pooled run labels every figure after Cm.
-                axis,
-                in_scope_positions={p for p, _ in positions},
-                sparse_pairs=sparse.pairs,
-                split_token=split_token,
-                declared=settings.gate.excluded,
-                identity=identity,
-                left_out=left_out_items(sparse, settings.gate),
-                labels=settings.gate.labels,
-            )
-            # What THIS split just wrote — the combine cleared the stale ones first.
+            # What this split holds — the combine cleared the stale ones first.
             # The whole chamber's only: the notification carries key plots, and one
             # set per scope quadrupled it past Telegram's rate limit (measured).
             if scope == WHOLE_CHAMBER:
                 key_plots.extend(str(p) for p in sorted(output_root.glob("pooled*.png")))
+            splits_written[scope].append(split_token)
+            # No record over a position that failed: the next run redoes the split
+            # rather than reuse curves that lack it.
+            if decision.complete or failures:
+                continue
             # The record THIS run wrote, beside the outputs it describes:
             # inputs, frame window and scope, fingerprinted.
             write_job_manifest(
@@ -1641,39 +1965,31 @@ def run(
                     pth for pattern in ("all_positions_*.csv", "*pooled*.png", "Pos*.png")
                     for pth in output_root.glob(pattern)
                 ),
-                # An interface scope's cells are cut by the proximity
-                # tables, fingerprinted beside the lineage tables.
-                inputs=split_input_files(
-                    list(positions), growth_channels(config), split_token,
-                    proximity=is_interface_scope(scope),
-                ),
-                params=_measurement_params(
-                    settings,
-                    start_frame=split_start,
-                    end_frame=split_end,
-                    scope=scope,
-                ),
-                # The frame window travels with the record: the verifier
-                # rebuilds the params from it, and a test run's window is
-                # clamped into each split, so without it every test-mode
-                # record read "stage parameters changed".
+                inputs=inputs,
+                params=params,
                 extra={
                     "provenance": PROVENANCE_SCOPE,
-                    "start_frame": int(split_start),
-                    "end_frame": int(split_end),
+                    "start_frame": int(job.start_frame),
+                    "end_frame": int(job.end_frame),
                     **(
                         {PROXIMITY_FINGERPRINTED: True}
                         if is_interface_scope(scope) else {}
                     ),
+                    # Not recomputable without the workers; read back when the
+                    # split is reused.
+                    **(
+                        {_WITH_DATA: sorted(with_data), _NO_INTERFACE: interface_skipped}
+                        if scope == WHOLE_CHAMBER else {}
+                    ),
                 },
             )
-            splits_written[scope].append(split_token)
         splits_with_data += 1
         any_success = True
-        logger.info(
-            "Completed growth rate over time for %s (%s positions)",
-            split_text, len(results),
-        )
+        if not decision.complete:
+            logger.info(
+                "Completed growth rate over time for %s (%s positions)",
+                split_text, len(results),
+            )
 
     # The run-level record per scope, written last: which requested splits
     # produced output there.
@@ -1729,6 +2045,11 @@ def run(
         f"Growth rate over time complete: {splits_with_data} split(s), "
         f"{positions_ok} position(s) OK"
     )
+    if splits_reused:
+        msg += (
+            f"; {len(splits_reused)} of {len(split_order)} split(s) unchanged since "
+            "the last run, outputs kept"
+        )
     if positions_missing:
         msg += (
             f"; {len(positions_missing)} position(s) produced no data: "
@@ -1750,6 +2071,8 @@ def run(
         )
     if stale_note:
         msg += "." + stale_note
+    if scope_gaps:
+        msg = f"{msg.rstrip('.')}. {scope_gaps}"
     return StageResult(
         "growth_time_analysis", rc, msg,
         {
@@ -1758,6 +2081,9 @@ def run(
             "positions_without_data": positions_missing,
             "exec_failures": exec_failures,
             "splits_with_data": splits_with_data,
+            # The splits whose outputs were current and kept.
+            "splits_reused": splits_reused,
+            "outputs_changed": len(splits_reused) < len(split_order),
             "verification": verification,
             "key_plots": key_plots,
             "sparse_excluded": sparse_excluded,
@@ -1772,6 +2098,51 @@ def run(
             "stale_split_folders": stale_folders,
         },
     )
+
+
+def preview_resume(
+    config: Mapping[str, Any], *, test: bool = False
+) -> ResumePreview:
+    """How many splits a re-run would KEEP, and how many it would redo, for
+    ``friendchip plan``: the decision `run` takes on each split. A
+    split with no tracking output yet is counted as unknown.
+
+    Args:
+        config: The experiment config (the loaded `friendchip_config.json`).
+        test: Preview the test-mode run, which never resumes: the answer is a note that
+            every split is recomputed, not a count.
+    """
+    stage = "growth_time_analysis"
+    if test or force_recompute(config):
+        return ResumePreview(
+            stage, note="test/force runs recompute by construction, never resuming"
+        )
+    try:
+        settings = _build_settings(config, quiet=True)
+        tracking_root = _resolve_tracking_root(settings.source_directory)
+        if tracking_root is None:
+            return ResumePreview(stage, note="no tracking output to analyse yet")
+        split_order, _stale = _split_order(config, settings, tracking_root)
+        positions, levels = _resolve_positions(
+            settings, config, tracking_root, test=False
+        )
+        if not positions:
+            return ResumePreview(stage, note="no positions available")
+        refusal = _cell_props_refusal(config, positions, split_order)
+        if refusal:
+            return ResumePreview(stage, note=refusal)
+        run_inputs = _run_inputs(config, settings, positions, levels)
+        jobs = {
+            token: _split_job(config, settings, run_inputs, token, test=False)
+            for token in split_order
+        }
+    except Exception as exc:  # noqa: BLE001 - besteffort: plan must not raise
+        return ResumePreview(stage, note=f"cannot be previewed: {exc}")
+    decisions = [
+        (split_log_phrase(token), _split_decision(job, force=force_recompute(config)))
+        for token, job in jobs.items() if job.has_tables
+    ]
+    return splits_preview(stage, decisions, unknown=len(jobs) - len(decisions))
 
 
 # ---------------------------------------------------------------------------
@@ -1803,7 +2174,7 @@ def verify_growth_time_analysis_outputs(
             full run's outputs; the scope is `run()`'s own ([INV-11]).
     """
     try:
-        settings = _build_settings(config)
+        settings = _build_settings(config, quiet=True)
     except Exception as exc:  # noqa: BLE001 - besteffort
         return {"ok": False, "error": str(exc), "found": [], "missing": []}
 
@@ -1815,6 +2186,7 @@ def verify_growth_time_analysis_outputs(
     tracking_root = _resolve_tracking_root(settings.source_directory)
     from friendchip.io.splits import ROOT_SPLIT_TOKEN
     split_order: list[str] = []
+    positions, levels = _verified_positions(settings, config, tracking_root, test=test)
     if tracking_root is not None:
         try:
             split_order, _stale = _split_order(config, settings, tracking_root)
@@ -1824,11 +2196,7 @@ def verify_growth_time_analysis_outputs(
             # run() analysed nothing: what is on disk is an earlier run's.
             return {"ok": False, "error": "no declared split has tracking output to check (every folder is stale)", "found": [], "missing": []}
         # What run() would refuse is not verified on an earlier run's.
-        refusal = _cell_props_refusal(
-            config,
-            _verified_positions(settings, config, tracking_root, test=test),
-            split_order,
-        )
+        refusal = _cell_props_refusal(config, positions, split_order)
         if refusal:
             return {"ok": False, "error": refusal, "found": [], "missing": []}
     # With no Tracking tree the requested split set is UNKNOWABLE — an analysis
@@ -1845,12 +2213,21 @@ def verify_growth_time_analysis_outputs(
         ) or [ROOT_SPLIT_TOKEN]
 
     # [INV-11] the scopes run() looped: growth_analysis's record, never config.
-    scopes = scopes_available(settings.source_directory / ANALYSIS_DIR_NAME)
+    # Each split's records are the ones run() would write now, from the same
+    # builder its resume decision reads.
+    run_inputs = _run_inputs(config, settings, positions, levels)
+    try:
+        jobs = {
+            token: _split_job(config, settings, run_inputs, token, test=test)
+            for token in split_order
+        }
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "found": [], "missing": []}
     found_all: list[str] = []
-    for scope in scopes:
+    for scope in run_inputs.scopes:
         result = _verify_scope_root(
-            config, settings, _time_root(settings.source_directory, scope, test=test),
-            scope, split_order, tracking_root, test=test,
+            config, _time_root(settings.source_directory, scope, test=test),
+            {token: job.records[scope] for token, job in jobs.items()}, test=test,
         )
         if not result.get("ok"):
             return result
@@ -1864,25 +2241,23 @@ def _verified_positions(
     tracking_root: Path | None,
     *,
     test: bool,
-) -> list[tuple[int, Path]]:
-    """The positions `run` analysed, for the record check — through the same
-    door (`_resolve_positions`). A partly-covered sheet stops `run` before it
-    writes anything, so there the configured set is what is left to compare."""
+) -> tuple[list[tuple[int, Path]], Mapping[int, Any] | None]:
+    """The positions `run` analysed and their levels, for the record check —
+    through the same door (`_resolve_positions`). A partly-covered sheet stops
+    `run` before it writes anything, so there the configured set, without levels,
+    is what is left to compare."""
     if tracking_root is None:
-        return []
+        return [], None
     try:
-        return _resolve_positions(settings, config, tracking_root, test=test)[0]
+        return _resolve_positions(settings, config, tracking_root, test=test)
     except PartialLevelCoverage:
-        return _discover_tracking_positions(tracking_root, settings.positions or None, config=config)
+        return _discover_tracking_positions(tracking_root, settings.positions or None, config=config), None
 
 
 def _verify_scope_root(
     config: Mapping[str, Any],
-    settings: _TimeSettings,
     analysis_dir: Path,
-    scope: str,
-    split_order: list[str],
-    tracking_root: Path | None,
+    records: Mapping[str, _SplitRecord],
     *,
     test: bool,
 ) -> dict[str, Any]:
@@ -1899,8 +2274,8 @@ def _verify_scope_root(
     png_found: list[Path] = []
     missing: list[str] = []
     stale: list[str] = []
-    for split_token in split_order:
-        out_dir = split_output_dir(analysis_dir, split_token)
+    for split_token, expected in records.items():
+        out_dir = expected.output_dir
         if not out_dir.is_dir():
             # (The flat pre-split layout is no longer accepted: 0 in-corpus roots
             # hold it after the 2026 corpus rerun.) A split with
@@ -1937,18 +2312,8 @@ def _verify_scope_root(
         if current:
             reason = manifest_contradicts_disk(
                 out_dir,
-                inputs=split_input_files(
-                    _verified_positions(settings, config, tracking_root, test=test),
-                    growth_channels(config),
-                    split_token,
-                    proximity=bool(record.get(PROXIMITY_FINGERPRINTED)),
-                ),
-                params=_measurement_params(
-                    settings,
-                    start_frame=record.get("start_frame", settings.start_frame),
-                    end_frame=record.get("end_frame", settings.end_frame),
-                    scope=scope,
-                ),
+                inputs=expected.inputs,
+                params=expected.params,
                 check_inputs=True,
                 owns_dir=False,
             )

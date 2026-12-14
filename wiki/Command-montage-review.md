@@ -2,6 +2,11 @@
 
 > Task-first guide: [[Guide Is My Experiment Done]].
 
+## When to use it
+
+On every newly processed experiment, once `data_quality` has run, and again whenever it is re-run
+and draws other strips: `friendchip status` reminds you until it is done.
+
 **What it is for.** `data_quality` checks that the growth tables match the cell outlines, but it
 cannot tell whether an outline is right. If the segmentation joined two cells, or a track jumped from
 one cell to its neighbour, every automatic check still passes and the error shows up as an unusually
@@ -9,7 +14,7 @@ high or low growth rate. So `data_quality` draws the cells with the most extreme
 filmstrips, and a person looks at them. This command walks you through that look and records it.
 `friendchip status` reminds you on every newly processed experiment until it is done.
 
-## What you do
+## Do this
 
 ```bash
 CFG=<experiment>/friendchip_config.json
@@ -81,8 +86,13 @@ growth is partly made of errors, so its spread and tails are less reliable than 
 kind of artefact, one not described above, is worth reporting as an issue. After `--record`,
 `friendchip status` stops asking; if `data_quality` is re-run and draws other strips, it asks again.
 
-Related: [Data quality](Analysis-Data-Quality) → *The visual montage covers every channel* (how the
+Related: [[Analysis Data Quality]] → *The visual montage covers every channel* (how the
 strips are chosen) and *How to interpret*, item 4.
+
+## Next step
+
+Check that `friendchip status` no longer asks for the review ([[Command status]]), then read the
+experiment's results: [[Guide Is My Experiment Done]] says which to read first.
 
 ## Reference
 
@@ -117,7 +127,7 @@ One row per strip, in the montage indexes' order:
 | `growth_source` | `sliding_window`: the segment's mean windowed growth rate from `growth_analysis`, in h⁻¹. `ln_area_proxy`: `data_quality` ran before `growth_analysis` had written that rate, so the slope of ln(area) per frame stands in; it ranks the tracks and is not a rate |
 | `divided` | the track records a division |
 | `look_for` | what to look for in this strip, from why it was drawn (see *How to judge a strip*) |
-| `flagged` | the track has an L1 flag row (geometry, lineage links, growth-rate recompute; see [Data quality](Analysis-Data-Quality)), the soft ellipse-area check included. Flag rows are kept for the first 500 offending cells or tracks per rule in each position × channel, so a track past that cap reads unflagged. A geometry or lineage flag names the whole lineage track, so it flags every segment's strip; a growth-rate recompute flag names one segment and flags that strip only |
+| `flagged` | the track has an L1 flag row (geometry, lineage links, growth-rate recompute; see [[Analysis Data Quality]]), the soft ellipse-area check included. Flag rows are kept for the first 500 offending cells or tracks per rule in each position × channel, so a track past that cap reads unflagged. A geometry or lineage flag names the whole lineage track, so it flags every segment's strip; a growth-rate recompute flag names one segment and flags that strip only |
 | `verdict` | **yours to fill**: `artefact`, `real` or `unsure` (case does not matter) |
 | `note` | optional: what you saw |
 

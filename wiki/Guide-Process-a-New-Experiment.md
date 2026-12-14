@@ -11,7 +11,7 @@ environment each step needs.
 
 - **One folder per experiment.** Put the raw file in a folder of its own. Everything FriendChip
   writes goes beside it (the config, the TIFFs, the masks, the tables), and the raw file is never
-  changed.
+  changed. Only TIFFs, no raw file? Follow [[Guide Start from TIFF Files]] instead.
 - **A sample sheet.** `Metadata.txt` in that folder, one row per position, says what each position
   holds: the strain, its role in a co-culture, the dose, the medium. Every analysis groups and
   compares positions by its columns, and which channel carries which strain is the sheet's to say
@@ -68,11 +68,11 @@ On **Pipeline Settings**:
 
 Everything else has a working default. Each setting's icon opens a note on what it does.
 
-## 5. Preview one stage on a few positions
+## 5. Preview one stage with `--test`
 
-Almost every stage takes `--test`: it runs on one or two positions (fewer frames, in some stages)
-and writes under a `Verifications/` folder, leaving the real outputs alone. Try segmentation before
-committing hours to it:
+Almost every stage takes `--test`: it runs on one position in most stages, the highest-numbered
+(fewer frames, in some stages), and writes under a `Verifications/` folder, leaving the real outputs alone (each stage's counts:
+[[CLI Common Flags]] → *What `--test` reads*). Try segmentation before committing hours to it:
 
 ```bash
 pixi run -e omnipose friendchip segmentation --config <exp>/friendchip_config.json --test

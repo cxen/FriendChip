@@ -47,7 +47,7 @@ The steps on one frame of the demo dataset (`examples/`), as the `segmentation` 
 
 ## Step 1: Outline every cell, on Phase contrast
 
-**What.** Omnipose (`bact_phase_omni`) segments the Phase image. Every cell shows in Phase whatever
+**What.** Omnipose (`bact_phase_omni`, unless you set another model) segments the Phase image. Every cell shows in Phase whatever
 its colour, so each cell is outlined exactly once, and both strains share one set of outlines.
 
 **Drift correction comes first.** The chamber drifts over a long timelapse. On every frame,
@@ -67,16 +67,34 @@ The measurements and the values that fixed them are on the stage page. A constan
 area cancels in the ln(area) growth slope, so experiments segmented with different settings
 compare.
 
+**The model, the smallest object and the flow check** are settings too. Leave them as they are
+unless you have a reason of your own: no value but the default has been shown to give better masks.
+
+| Setting | What it does | When to change it |
+|---|---|---|
+| `segmentation.omnipose.model_phase` | The network that outlines cells in Phase. Blank is `bact_phase_omni`; give another built-in's name or the path of a model file. | You trained an Omnipose model on your own images. |
+| `segmentation.omnipose.model_fluorescence` | The same for the fluorescence images of Step 2. Blank is `bact_fluor_omni`. | As above, for fluorescence. |
+| `segmentation.omnipose.min_size` | The smallest object kept, an area in pixels. 0 keeps every object. | Your images are at another scale, so the default drops real cells or keeps specks. |
+| `segmentation.omnipose.flow_threshold` | Above 0, Omnipose drops a mask whose shape disagrees with the flow field it was drawn from by more than this. 0 is off. | Omnipose draws badly formed masks on your images. On 12 crowded frames 0.4 gave no better masks for tracking and took 80% longer. |
+
+All the Omnipose settings apply to the channels `segmentation.omnipose.channels` lists, Phase alone
+by default, so **a fluorescence model changes nothing until you add its channel there**; the run
+says so when one is set and unused. Adding the channel hands it the other Omnipose settings as
+well. Changing any of them segments the channels it applies to again, and everything built on
+those masks after it. The names the two model settings accept, and what is refused, are on the
+stage page: [[Pipeline Stage Commands]] → `segmentation`.
+
 **Filters applied to every Omnipose result.**
 
 | Filter | What it does | Why |
 |---|---|---|
-| Small objects | Objects under `OMNIPOSE_MIN_SIZE_PX` px (an area) are dropped. | Specks and junction slivers are not cells. |
+| Small objects | Objects under `OMNIPOSE_MIN_SIZE_PX` px (an area) are dropped, or under `segmentation.omnipose.min_size` on the channels it covers. | Specks and junction slivers are not cells. |
 | Field-sized labels | A label covering more than a quarter of the frame is dropped, in every channel, when masks are saved and again when they are read back. | A confluent chamber holds about 1,000 cells. One label at a quarter of the field is hundreds of merged cells, which only appears when a model masks an empty frame or an empty chamber. On an empty red frame such a label once called every cell red. |
 | Edge cells | A tracked mask with any pixel within `BOUNDARY_THICKNESS_PX` px of the crop edge is removed. | This is Omnipose's own edge cleaning (its `clean_boundary` step), which removes masks touching the image edge because cells touching walls segment badly. The cost is the first few µm at the chamber opening and very long cells that reach the edge. Keeping cells at the opening was measured and changed no growth, dose-response or significance result. |
-| Near-empty frames | Omnipose's clustering needs at least five candidate points. A frame with fewer is retried on its own with clustering off. | One near-empty frame must not move the whole position onto other settings. The frames that ran off your configured settings are listed in the channel's `_job.json` (`off_settings_frames`). |
+| Near-empty frames | Omnipose's clustering needs at least five candidate points. A frame with fewer is retried on its own with clustering off; its model, smallest object and flow check stay as set. | One near-empty frame must not move the whole position onto other settings. The frames that ran off your configured settings are listed in the channel's `_job.json` (`off_settings_frames`). |
 
-The two fixed sizes are module constants, checked against the code. Both are pixel values that no
+The two sizes are module constants, checked against the code; the first is the default of
+`segmentation.omnipose.min_size`, the second is fixed. Both are pixel values that no
 stage scales by the pixel size: [[Configuration and the Webapp]] → *Settings that are in pixels*.
 
 | Constant | Value |
@@ -167,6 +185,23 @@ outlined it in red) called 47 wrong: dim red cells with no red outline, called g
 | `identity_frames.json` | Per frame: which rule ran, each strain's presence window, where the green reference came from, and how many cells each guard moved or kept (wash-out guard, green-evidence veto, both-mask cells, unassigned debris and band cells, ignored blobs). |
 | `identity_confidence.json` | Per cell: the raw and the calibrated share of the called colour. `lineage` carries it into the growth tables as `assignment_confidence`. |
 | `_job.json`, `_derived_job.json` | What was segmented and derived, from what, with which settings, and which frames ran off your configured Omnipose settings. |
+
+A channel with no frame to segment gets no masks, and the run goes on to the next channel. Its
+exported folder is empty, no frame in it is in the frame range, or the folder is missing at a
+position where the sample sheet declares the strain. That alone is not a failure, so read the
+stage's message: it names the channel, as in "No frames to segment in Pos01/GFP: no masks were made
+there." The log warns once per channel, and `details.channels_without_frames` in the stage report
+gives the folder and which of the three it was. When that channel is the derived one (GFP), nothing
+is derived at that position, so by default the red strain has no tracked masks there either. A
+channel the sample sheet declares absent at the position is not listed. To get the masks, export the
+channel again with `bio2tiff` or correct the frame range, then segment again.
+
+It is a failure when the missing channel is one the derivation needs. Every derived mask is a Phase
+cell, so a position whose selected Phase channel gave no frame fails, and the message names the
+folder and the channels that were lost, as in "Pos01: Phase: no TIFF files in …/Tiff/Pos01/Phase, so
+GFP and mCherry cannot be derived". A position whose red channel gave no frame fails where the
+sample sheet declares the red strain is there. `friendchip verify` gives the same line for the same
+position.
 
 [[Analysis Data Quality]] draws a montage of the fastest- and slowest-growing tracks in every
 channel. Looking at it is how a new failure mode is found.

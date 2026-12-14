@@ -8,7 +8,6 @@ from flask import (
     Blueprint,
     Response,
     jsonify,
-    request,
     send_from_directory,
     stream_with_context,
 )
@@ -25,7 +24,7 @@ from friendchip.config.store import (
 from friendchip.stages.registry import stage_statuses
 from friendchip.stages.reports import montage_review_status, read_stage_reports
 from friendchip.webapp import server as srv
-from friendchip.webapp.blueprints._base import current_state
+from friendchip.webapp.blueprints._base import current_state, json_object
 from friendchip.webapp.detected import detected_settings
 from friendchip.webapp.settings_patches import (
     _DENOISING_PARAM_DEFAULTS,
@@ -244,8 +243,10 @@ def api_update_dismiss() -> ResponseReturnValue:
     """Hide the update notice for one release version; a later one shows again."""
     from friendchip import update_check
 
-    body = request.get_json(silent=True)
-    version = body.get("version") if isinstance(body, dict) else None
+    body, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
+    version = body.get("version")
     if not isinstance(version, str) or not update_check.dismiss(version):
         return jsonify({"error": "not a release version, or the check is off"}), 400
     return jsonify(update_check.notice_payload())

@@ -157,7 +157,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import matplotlib
 
@@ -182,6 +182,7 @@ from friendchip.io.splits import (
     analysis_split_run_order,
     split_file_suffix,
     split_label_or_none,
+    split_log_phrase,
     split_output_dir,
     stale_split_note,
     stale_split_output_dirs,
@@ -192,6 +193,8 @@ from friendchip.runners._helpers import (
     CHANNEL_SPLIT_EXCLUDES,
     CLOCK_PARAM,
     DEFAULT_CHAMBER_DEPTH_UM,
+    DIVISION_COUNT_COLUMNS,
+    DIVISION_FAIL_COLUMNS,
     DIVISION_LINEAGE_COLUMNS,
     DIVISION_MASK_FILE,
     LARGE_DAUGHTER_MIN_SHARE,
@@ -202,7 +205,11 @@ from friendchip.runners._helpers import (
     DeclaredExclusionError,
     GroupAxis,
     GroupingUnavailable,
+    PositionSelection,
     ProgressCallback,
+    ReplicateGate,
+    ResumeDecision,
+    SparseChannelPairs,
     _apply_plot_style,
     _chamber_depth_um,
     _chamber_orientation,
@@ -243,13 +250,19 @@ from friendchip.runners._helpers import (
     declared_pair_mask,
     display_position_list,
     display_position_number,
+    division_refusal,
+    division_validation_counts,
     experiment_cell_groups,
     expression_columns,
     expression_value_column,
     fit_category_ticks,
+    force_recompute,
+    frame_interval_min,
     group_axis,
     group_map_or_pooled,
     growth_channels,
+    job_manifest_path,
+    kept_warnings,
     left_out_items,
     level_colours,
     level_coverage,
@@ -258,10 +271,12 @@ from friendchip.runners._helpers import (
     lineage_files,
     log_declared_exclusions,
     log_reporter_exclusions,
+    log_resume_decision,
     manifest_contradicts_disk,
     member_cell_identity,
     name_axis_columns,
     note_sparse,
+    pooled_keep_fraction,
     position_numbers,
     position_selection_record,
     read_job_manifest,
@@ -289,27 +304,46 @@ from friendchip.runners._helpers import (
     split_input_files,
     split_lineage,
     split_range_for_token,
+    split_rate_tables,
+    split_record_decision,
+    split_view_params,
+    splits_preview,
     stale_cut_refusal,
     validate_divisions,
     without_sparse_pairs,
     wrap_footnote,
     write_job_manifest,
 )
-from friendchip.stages.base import StageResult
+from friendchip.stages.base import ResumePreview, StageResult
 
 logger = logging.getLogger("friendchip.single_cell_analysis")
+
+#: A re-run skips a split whose outputs are current. Read by
+#: ``friendchip plan``; the decision is `_split_decision`.
+RESUMES_WORK = True
 
 # Runner-local: single use, no cross-runner duplication to centralise.
 SINGLE_CELL_DIR_NAME = "single_cell"
 #: Every name under ``whole_chamber/single_cell/`` carries the scope token.
 _SCOPE_SUFFIX = scope_file_suffix(WHOLE_CHAMBER)
 
-#: The marker a split's record carries once it fingerprints the lineage tables
-#: the split read (`split_input_files`). A record written before carries none: it
-#: was written with no inputs, so it is read against that narrower contract
-#: (its settings and clock), and a processed experiment does not turn stale on
-#: the upgrade.
+#: The marker a split's record carries: it fingerprints the files the split read
+#: as well as what decided its numbers.
 PROVENANCE_SCOPE = "inputs+params"
+
+#: What a reused split cannot say without reading its tables again, in its record:
+#: the positions that gave rows, every warning its analysis logged (a refused
+#: division metric, a level left without positions), and the views that raised.
+_WITH_DATA = "positions_with_data"
+_WARNINGS = "warnings"
+_NOT_DRAWN = "views_not_drawn"
+
+#: What the tables and figures MEAN, recorded in each split's ``_job.json``. A
+#: split whose record still matches is reused as it stands, so bump this with any
+#: change to what a file here holds or shows, the division validation's constants
+#: (`_helpers/divisions.py`) included: without it the change reaches an analysed
+#: experiment only under ``--force``.
+_OUTPUT_DEFINITION = "per-split-resume-v1"
 
 _DEFAULTS: dict[str, Any] = {
     "expt_config": None,
@@ -753,22 +787,10 @@ def _track_end_fate(
 #: counted than the growth accounts for, i.e. EXTRA divisions.
 BALANCED_GROWTH_PER_DIVISION = 1.0 / float(np.log(2.0))
 
-#: Where a division is refused (the chosen design: validate here, never in
-#: tracking). Set from the tuning sweep's calibration (where
-#: its per-date table is recorded).
-#: RELATIVE: a level keeping < 0.85 × the reference level's fraction loses far
-#: more to validation than the control does. The cut is set so that the control's
-#: own variation from one date to the next does not trip it, while a treated level
-#: losing markedly more than its own date's control does.
-#: FLOOR: a level keeping < 0.50 is refused whatever the reference — more than
-#: half its recorded divisions are artefacts, so the raw rate is over 2× the
-#: validated one. A reference below it (a strain that barely grows there, for
-#: example) is no clean control.
-_DIV_KEEP_RELATIVE_MIN = 0.85
-_DIV_KEEP_FLOOR = 0.50
-#: Fewer checkable divisions than this at a level (or at its reference) and the
-#: keep fraction is too noisy to judge: the level is `unassessed`, not refused.
-_DIV_MIN_CHECKED = 20
+# Where a division is refused, and why at those thresholds: the one rule,
+# `_helpers.division_refusal` (`_DIV_KEEP_FLOOR`, `_DIV_KEEP_RELATIVE_MIN`,
+# `_DIV_MIN_CHECKED`). What a refusal blanks here stays here.
+
 #: The division metrics blanked where a level is refused. The counts, the keep
 #: fraction and the elongation rate stay: they are the evidence for the refusal.
 _DIV_REFUSED_METRICS: tuple[str, ...] = (
@@ -1657,22 +1679,23 @@ def _load_single_cell_data(
     frame_minutes: Mapping[int, Mapping[int, float]] | None = None,
     reporters: tuple[str, ...] = (),
     long_cell_threshold_um: float = _DEFAULTS["long_cell_threshold_um"],
-) -> dict[str, pd.DataFrame]:
+) -> tuple[dict[str, pd.DataFrame], int]:
     """Gather per-cell / per-track / per-division data across positions.
 
     Position-parallel via ``run_jobs_parallel``. Returns merged frames keyed
     ``cells`` / ``tracks`` / ``pairs`` (any may be empty when no lineage CSVs or
-    no relevant columns are present). The positions are `analysis_positions`':
-    ``positions.selected`` narrows the tracked tree.
+    no relevant columns are present), and how many positions could not be read:
+    a split that lost one leaves no record to resume from. The positions are
+    `analysis_positions`': ``positions.selected`` narrows the tracked tree.
     """
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
-        return _empty_data()
+        return _empty_data(), 0
     pos_entries = analysis_positions(config, tracking_root).entries
     if max_positions is not None:
         pos_entries = pos_entries[:max_positions]
     if not pos_entries:
-        return _empty_data()
+        return _empty_data(), 0
 
     results, failures = run_jobs_parallel(
         pos_entries,
@@ -1713,7 +1736,7 @@ def _load_single_cell_data(
             and not r[key].empty
         ]
         merged[key] = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-    return merged
+    return merged, len(failures)
 
 
 # ---------------------------------------------------------------------------
@@ -2554,62 +2577,6 @@ def _draw_division_calibration(
     ax.legend(fontsize=7.5, loc="best")
 
 
-_DIV_FAIL_COLUMNS: tuple[tuple[str, str], ...] = (
-    ("division_fail_containment", "n_rejected_containment"),
-    ("division_fail_persistence", "n_rejected_persistence"),
-    ("division_fail_remerge", "n_rejected_remerge"),
-)
-#: Per-position/level count columns of the validation, summed when pooling.
-_DIV_COUNT_COLUMNS: tuple[str, ...] = (
-    "n_divisions_checked", "n_divisions_validated", "n_divisions_censored",
-    "n_divisions_unverifiable", "n_divisions_unvalidated",
-    *(count for _, count in _DIV_FAIL_COLUMNS),
-    "n_divisions_small_daughter", "n_divisions_small_daughter_validated",
-)
-
-
-def _division_validation_counts(divided: pd.DataFrame) -> dict[str, float]:
-    """Validation counts over one group's dividing tracks.
-
-    A frame without ``division_check`` (built before validation existed, or by a
-    test) counts every division as ``unvalidated``, never as valid.
-    """
-    if "division_check" in divided.columns:
-        check = divided["division_check"]
-    else:
-        check = pd.Series("unvalidated", index=divided.index, dtype=object)
-    checked = divided[check == "checked"]
-    fails = pd.DataFrame(
-        {col: (pd.to_numeric(checked[col], errors="coerce").fillna(0.0) > 0)
-         if col in checked.columns else False
-         for col, _ in _DIV_FAIL_COLUMNS},
-        index=checked.index,
-    )
-    n_checked = int(len(checked))
-    n_valid = int((~fails.any(axis=1)).sum()) if n_checked else 0
-    counts: dict[str, float] = {
-        "n_divisions_checked": n_checked,
-        "n_divisions_validated": n_valid,
-        "n_divisions_censored": int((check == "censored").sum()),
-        "n_divisions_unverifiable": int((check == "unverifiable").sum()),
-        "n_divisions_unvalidated": int((check.isna() | (check == "unvalidated")).sum()),
-    }
-    for col, count in _DIV_FAIL_COLUMNS:
-        counts[count] = int(fails[col].sum()) if n_checked else 0
-    # The small-daughter shape, counted over the same divisions and
-    # removing none of them: recorded, and among those that passed all three
-    # criteria. A frame without the flag (built before it) has no count, not 0.
-    if "division_small_daughter" in divided.columns:
-        shaped = pd.to_numeric(divided["division_small_daughter"], errors="coerce").fillna(0) > 0
-        counts["n_divisions_small_daughter"] = int(shaped.sum())
-        passed = checked.index[~fails.any(axis=1)] if n_checked else checked.index
-        counts["n_divisions_small_daughter_validated"] = int(shaped.loc[passed].sum())
-    else:
-        counts["n_divisions_small_daughter"] = _NAN
-        counts["n_divisions_small_daughter_validated"] = _NAN
-    return counts
-
-
 def _small_daughter_shares(frame: pd.DataFrame) -> pd.DataFrame:
     """``small_daughter_share`` (of the recorded divisions) and
     ``small_daughter_share_validated`` (of the validated ones), from the counts."""
@@ -2705,9 +2672,9 @@ def _division_summary(tracks: pd.DataFrame, dt_h: float) -> pd.DataFrame:
         elong = pd.to_numeric(grp["growth_rate"], errors="coerce").dropna()
         g_sum, g_n = _cell_frame_growth(obs if n_obs else grp)
         if n_obs:
-            counts = _division_validation_counts(obs[obs[div_col].astype(bool)])
+            counts = division_validation_counts(obs[obs[div_col].astype(bool)])
         else:
-            counts = dict.fromkeys(_DIV_COUNT_COLUMNS, _NAN)
+            counts = dict.fromkeys(DIVISION_COUNT_COLUMNS, _NAN)
         n_chk = counts["n_divisions_checked"]
         keep = counts["n_divisions_validated"] / n_chk if n_chk and n_chk > 0 else _NAN
         rows.append({
@@ -2750,113 +2717,6 @@ def _cell_frame_growth(tracks: pd.DataFrame) -> tuple[float, float]:
         return (total, n) if n > 0 else (_NAN, 0.0)
     elong = pd.to_numeric(tracks["growth_rate"], errors="coerce").dropna()
     return (float(elong.mean()), 1.0) if not elong.empty else (_NAN, 0.0)
-
-
-def _division_refusal(pooled: pd.DataFrame) -> pd.DataFrame:
-    """Decide, per (channel, level), whether the division metrics may be read.
-
-    The chosen design (validate here, never in tracking): refuse them,
-    with a stated reason, where validation removes
-    far more recorded divisions than at the reference level of the same channel
-    (the caller passes one split at a time, so "same split" holds by
-    construction). Adds ``reference_level``, ``reference_keep_fraction``,
-    ``division_metrics_status`` (``ok`` / ``refused`` / ``unassessed`` /
-    ``unvalidated``) and ``division_status_reason``. Thresholds and their
-    justification: ``_DIV_KEEP_RELATIVE_MIN`` / ``_DIV_KEEP_FLOOR``.
-
-    **The reference.** Level 0 of a NUMERIC axis — the untreated control, as in
-    the filamentation threshold. An axis with no level 0 (categorical, or numeric
-    without a zero) names no control, so the level of this channel that keeps the
-    LARGEST fraction stands in for it: the refusal then asks "does validation
-    remove far more here than at this channel's cleanest level?". A single level
-    (an ungrouped run) is judged on the floor alone. The basis is stated in the
-    reason, never assumed.
-    """
-    out = pooled.copy()
-    for col in ("reference_level", "division_status_reason", "division_metrics_status"):
-        out[col] = pd.Series([None] * len(out), index=out.index, dtype=object)
-    out["reference_keep_fraction"] = _NAN
-    if out.empty:
-        return out
-    numeric = axis_is_numeric(out)
-    lvl_num = pd.to_numeric(out["level"], errors="coerce") if numeric else None
-    has_zero = bool(lvl_num is not None and (lvl_num == 0).any())
-    for _, grp in out.groupby(out["channel"].astype(str), sort=False):
-        n_chk = pd.to_numeric(grp["n_divisions_checked"], errors="coerce")
-        keep = pd.to_numeric(grp["division_keep_fraction"], errors="coerce")
-        n_unvalidated = pd.to_numeric(grp["n_divisions_unvalidated"], errors="coerce")
-        enough = (n_chk >= _DIV_MIN_CHECKED) & keep.notna()
-        ref_idx: Any = None
-        if has_zero and lvl_num is not None:
-            zero = [i for i in grp.index if lvl_num.loc[i] == 0]
-            if zero and bool(enough.loc[zero[0]]):
-                ref_idx = zero[0]
-                no_ref = ""
-            else:
-                no_ref = (f"level 0, the reference, has fewer than {_DIV_MIN_CHECKED} "
-                          "checkable divisions for this channel")
-            basis = "the untreated control"
-        else:
-            cands = keep[enough]
-            if len(grp) > 1 and not cands.empty:
-                ref_idx = cands.idxmax()
-            why_best = "the axis is categorical" if not numeric else "no level 0"
-            basis = f"the best-kept level; {why_best}, so no level is the control"
-            no_ref = (f"no level of this channel has {_DIV_MIN_CHECKED} checkable "
-                      "divisions to serve as the reference")
-        ref_keep = float(keep.loc[ref_idx]) if ref_idx is not None else _NAN
-        ref_label = (level_label(out.loc[ref_idx, "level"], prefix="")
-                     if ref_idx is not None else None)
-        for i in grp.index:
-            k, n = float(keep.loc[i]), n_chk.loc[i]
-            n_unval = n_unvalidated.loc[i]
-            if ref_idx is not None:
-                out.at[i, "reference_level"] = ref_label
-                out.at[i, "reference_keep_fraction"] = ref_keep
-            if pd.isna(out.loc[i, "n_divisions"]):
-                status, why = "unassessed", "no division could be observed (the lineage table has no split column)"
-            elif (pd.isna(n) or n == 0) and n_unval > 0:
-                status, why = "unvalidated", (
-                    f"divisions could not be validated: no {DIVISION_MASK_FILE} mask stack, "
-                    "or no labelID/bounding-box columns, beside the lineage table")
-            elif not bool(enough.loc[i]):
-                status, why = "unassessed", (
-                    f"only {0 if pd.isna(n) else int(n)} checkable divisions "
-                    f"(fewer than {_DIV_MIN_CHECKED})")
-            elif k < _DIV_KEEP_FLOOR:
-                status, why = "refused", (
-                    f"validation kept only {k:.2f} of {int(n)} checkable divisions "
-                    f"(below {_DIV_KEEP_FLOOR:.2f}): most recorded divisions here are "
-                    "tracker artefacts")
-            elif i == ref_idx:
-                status, why = "ok", (
-                    f"reference level ({basis}): validation kept {k:.2f} of "
-                    f"{int(n)} checkable divisions")
-            elif ref_idx is None:
-                if len(grp) == 1:
-                    status, why = "ok", (
-                        f"one level, judged on the floor alone: validation kept "
-                        f"{k:.2f} of {int(n)} checkable divisions")
-                else:
-                    status, why = "unassessed", f"no reference: {no_ref}"
-            elif ref_keep < _DIV_KEEP_FLOOR:
-                status, why = "refused", (
-                    f"the reference level {ref_label} itself keeps only "
-                    f"{ref_keep:.2f} (below {_DIV_KEEP_FLOOR:.2f}), so there is no "
-                    "clean control to judge this level against")
-            elif k < _DIV_KEEP_RELATIVE_MIN * ref_keep:
-                status, why = "refused", (
-                    f"validation kept {k:.2f} of {int(n)} checkable divisions against "
-                    f"{ref_keep:.2f} at the reference level {ref_label} ({basis}); "
-                    f"below {_DIV_KEEP_RELATIVE_MIN:.2f}× the reference, far more "
-                    "recorded divisions here are tracker artefacts")
-            else:
-                status, why = "ok", (
-                    f"validation kept {k:.2f} of {int(n)} checkable divisions against "
-                    f"{ref_keep:.2f} at the reference level {ref_label} ({basis})")
-            out.at[i, "division_metrics_status"] = status
-            out.at[i, "division_status_reason"] = why
-    return out
 
 
 def _division_tables(
@@ -2920,7 +2780,7 @@ def _division_tables(
             n_tracks=("n_tracks", "sum"),
             n_tracks_division_observed=("n_tracks_division_observed", "sum"),
             n_divisions=("n_divisions", _sum),
-            **{c: (c, _sum) for c in _DIV_COUNT_COLUMNS},
+            **{c: (c, _sum) for c in DIVISION_COUNT_COLUMNS},
             rate_split=("rate_split", "mean"),
             rate_split_validated=("rate_split_validated", "mean"),
             rate_interdiv=("rate_interdiv", "mean"),
@@ -2957,11 +2817,7 @@ def _division_tables(
             pooled["k_div_pooled"], pooled[CELL_NUMBER_METRIC])
         pooled["k_div_validated_over_cell_number"] = _over_cell_number(
             pooled["k_div_validated_pooled"], pooled[CELL_NUMBER_METRIC])
-    n_chk = pd.to_numeric(pooled["n_divisions_checked"], errors="coerce")
-    pooled["division_keep_fraction"] = (
-        pd.to_numeric(pooled["n_divisions_validated"], errors="coerce")
-        / n_chk.where(n_chk > 0)
-    )
+    pooled["division_keep_fraction"] = pooled_keep_fraction(pooled)
     pooled = _small_daughter_shares(pooled)
     pooled["elong_div_balance"] = _elong_div_balance(
         pooled["growth_rate_cell_frames"], pooled["k_div_pooled"])
@@ -2977,7 +2833,7 @@ def _division_tables(
         for lam, ng in zip(pooled["growth_rate_cell_frames"], no_growth, strict=True)
     ]
     pooled.loc[no_growth, ["elong_div_balance", "elong_div_balance_validated"]] = _NAN
-    pooled = _division_refusal(pooled)
+    pooled = division_refusal(pooled)
     status_cols = ["reference_level", "reference_keep_fraction",
                    "division_metrics_status", "division_status_reason"]
     per_pos = per_pos.merge(
@@ -3075,7 +2931,7 @@ def _plot_division_and_decoupling(
     Writes the per (channel, Cm) summary CSVs and the vs-Cm plots (mean ± 95% CI
     across positions; growth per division is pooled per level with the positions
     as dots, see ``_division_tables``). A (channel, level) whose division metrics are REFUSED
-    (``_division_refusal``) is blank in the summaries and left out of
+    (``division_refusal``) is blank in the summaries and left out of
     the figures, which say so; ``singlecell_division_validation.csv`` keeps every
     per-position value beside the status, as the evidence.
 
@@ -3242,7 +3098,7 @@ def _plot_division_and_decoupling(
     # Pooled summary CSVs (division + decoupling), raw and validated side by side.
     division_cols = [
         "channel", "level", "n_positions", "n_tracks", "n_tracks_division_observed",
-        "n_divisions", *_DIV_COUNT_COLUMNS, "division_keep_fraction",
+        "n_divisions", *DIVISION_COUNT_COLUMNS, "division_keep_fraction",
         "small_daughter_share", "small_daughter_share_validated",
         "rate_split", "rate_split_validated", "rate_interdiv",
         "median_generation_time_h", "elongation_rate", "growth_rate_cell_frames",
@@ -3492,7 +3348,7 @@ def _end_division_valid(tracks: pd.DataFrame) -> pd.Series:
     if "division_check" not in tracks.columns or "divided" not in tracks.columns:
         return pd.Series(False, index=tracks.index)
     ok = tracks["divided"].astype(bool) & (tracks["division_check"] == "checked")
-    for col, _count in _DIV_FAIL_COLUMNS:
+    for col, _count in DIVISION_FAIL_COLUMNS:
         if col in tracks.columns:
             # A checked division always carries its three flags; a missing one is
             # not evidence that the criterion passed.
@@ -4480,6 +4336,65 @@ def _correlations(x: np.ndarray, y: np.ndarray) -> tuple[float, float, int]:
     return out[0], out[1], int(x.size)
 
 
+def _pooled_reporter_rows(
+    bucket: pd.DataFrame,
+    sparse_pairs: SparsePairs,
+    reporter_excluded: Mapping[int, str] | None,
+) -> tuple[pd.DataFrame, pd.Series]:
+    """The reporter rows every POOLED reporter view reads: those with a level,
+    minus the ``sparse_pairs`` rows, minus the positions whose reporter readout
+    is declared out; and beside them, per (reporter, level), how many
+    positions that declaration took out. The one rule the writers draw by and
+    the split's record of what it owes is taken from."""
+    if bucket is None or bucket.empty or "reporter" not in bucket.columns:
+        return pd.DataFrame(columns=["reporter", "level"]), pd.Series(dtype=int)
+    df = without_sparse_pairs(bucket.dropna(subset=["level"]), sparse_pairs)
+    if df.empty:
+        return df, pd.Series(dtype=int)
+    out_rows = reporter_row_mask(df, reporter_excluded)
+    n_out = (
+        df[out_rows].groupby(["reporter", "level"])["position"].nunique()
+        if out_rows.any() else pd.Series(dtype=int)
+    )
+    return df[~out_rows], n_out
+
+
+#: The split record's key for the reporter files that split owes.
+_REPORTER_VIEWS_KEY = "reporter_views"
+
+
+def _reporter_views_owed(
+    data: Mapping[str, pd.DataFrame],
+    sparse_pairs: SparsePairs,
+    reporter_excluded: Mapping[int, str] | None,
+) -> dict[str, Any]:
+    """What one split's reporter view owes, decided from the split's own rows
+    by `_pooled_reporter_rows`, never from what was written (a view that
+    failed still owes its files): the reporters with a time course
+    (``over_time``; the pooled summary is owed with any), those with a total
+    (``total_over_time``, from the lineage-total rows), and whether the
+    per-position table is (some row with a level whose position is not
+    declared out). A split whose rows are all declared out, or all below the
+    sparse gate, owes none of them; run() records this beside the outputs and
+    verify reads it, because the gate is per split."""
+    every = data.get("reporter", pd.DataFrame())
+    pooled, _ = _pooled_reporter_rows(every, sparse_pairs, reporter_excluded)
+    totals, _ = _pooled_reporter_rows(
+        data.get("reporter_total", pd.DataFrame()), sparse_pairs, reporter_excluded
+    )
+    rows = (
+        every.dropna(subset=["level"])
+        if not every.empty and "reporter" in every.columns else pd.DataFrame()
+    )
+    return {
+        "over_time": sorted(pooled["reporter"].astype(str).unique()),
+        "total_over_time": sorted(totals["reporter"].astype(str).unique()),
+        "positions_table": bool(
+            not rows.empty and not reporter_row_mask(rows, reporter_excluded).all()
+        ),
+    }
+
+
 def _plot_reporter_expression(
     axis: GroupAxis | None,
     bucket: pd.DataFrame,
@@ -4552,27 +4467,18 @@ def _draw_reporter_expression(
         save_csv_atomic(out / positions_name, name_axis_columns(per_position, axis),
                         index=False)
         written.append(positions_name)
-    df = without_sparse_pairs(df, sparse_pairs)
+    df, n_out = _pooled_reporter_rows(df, sparse_pairs, reporter_excluded)
+    pooled_keys = set(zip(df["reporter"], df["level"], strict=True))
+    for key in n_out.index:
+        if key not in pooled_keys:
+            name, lvl = key
+            logger.warning(
+                "Reporter %s, %s: every position's reporter readout is declared "
+                "out (acquisition.reporter_excluded_positions) — no pooled row",
+                name, level_text(lvl, axis),
+            )
     if df.empty:
         return written
-    out_rows = reporter_row_mask(df, reporter_excluded)
-    n_out = (
-        df[out_rows].groupby(["reporter", "level"])["position"].nunique()
-        if out_rows.any() else pd.Series(dtype=int)
-    )
-    if out_rows.any():
-        everything_out = out_rows.groupby([df["reporter"], df["level"]]).all()
-        for key, gone in everything_out.items():
-            if gone:
-                name, lvl = key
-                logger.warning(
-                    "Reporter %s, %s: every position's reporter readout is declared "
-                    "out (acquisition.reporter_excluded_positions) — no pooled row",
-                    name, level_text(lvl, axis),
-                )
-        df = df[~out_rows]
-        if df.empty:
-            return written
 
     def n_excluded(name: str, lvl: Any) -> int:
         return int(n_out.get((name, lvl), 0))
@@ -4816,13 +4722,7 @@ def _plot_reporter_total(
     """
     if bucket.empty or "reporter" not in bucket.columns:
         return []
-    df = bucket.dropna(subset=["level"])
-    out_rows = reporter_row_mask(df, reporter_excluded)
-    n_out = (
-        df[out_rows].groupby(["reporter", "level"])["position"].nunique()
-        if out_rows.any() else pd.Series(dtype=int)
-    )
-    df = df[~out_rows]
+    df, n_out = _pooled_reporter_rows(bucket, frozenset(), reporter_excluded)
     if df.empty:
         return []
     note = "\n".join(
@@ -6513,12 +6413,13 @@ def _plot_lag_time(
 
 def _safe_view(
     written: list[str],
+    not_drawn: list[str],
     label: str,
     fn: Any,
     *args: Any,
     **kwargs: Any,
 ) -> None:
-    """Render one view, best-effort.
+    """Render one view, best-effort; one that raised is added to ``not_drawn``.
 
     These are VISUALISATIONS of tables that have already been computed. A figure
     that cannot be drawn — most commonly a "vs dose" line against a categorical
@@ -6531,6 +6432,7 @@ def _safe_view(
         written += fn(*args, **kwargs)
     except Exception as exc:  # noqa: BLE001 - besteffort
         logger.warning("Skipping %s: %s", label, exc)
+        not_drawn.append(label)
 
 
 def _render_single_cell_outputs(
@@ -6551,9 +6453,11 @@ def _render_single_cell_outputs(
     clock: _SplitClock = _NO_CLOCK,
     reporter_excluded: Mapping[int, str] | None = None,
     labels: Mapping[int, str] | None = None,
+    not_drawn: list[str] | None = None,
 ) -> list[str]:
     """Render every single-cell view for one split's data into ``out``. Returns
-    the written file names (relative to ``out``).
+    the written file names (relative to ``out``). The views that raised are added
+    to ``not_drawn``, so the split's record can say it lacks them.
 
     ``labels`` (`chamber_labels`) names a chamber ``PosNN-kk`` on a
     figure.
@@ -6576,6 +6480,7 @@ def _render_single_cell_outputs(
     post-switch transient (``_switch_window``).
     """
     written: list[str] = []
+    not_drawn = [] if not_drawn is None else not_drawn
     every = data
     data = {k: without_sparse_pairs(v, sparse_pairs) for k, v in data.items()}
     tracks, pairs = data["tracks"], data["pairs"]
@@ -6586,12 +6491,13 @@ def _render_single_cell_outputs(
         # the views that inherit it are skipped rather than drawn unrefused.
         logger.warning("Division verdict unavailable (%s): the validated-cycle views "
                        "(heritability, D1, D2, cycle completion, lag) are skipped", exc)
+        not_drawn.append("division verdict")
         status = None
     # Both halves of the one split output layout: `out` is the split
     # subdirectory, `suffix` decorates every filename written into it. Bound once
     # here so no view helper can be added without it — the failure mode is a file
     # that silently stops saying which split it describes.
-    view = partial(_safe_view, written, suffix=suffix)
+    view = partial(_safe_view, written, not_drawn, suffix=suffix)
     _emit(progress_callback, "Filamentation / shape vs dose")
     view("filamentation / shape", _plot_filamentation, axis,
                data["cells"], out, filament_percentile, color_map)
@@ -6726,6 +6632,11 @@ def run(
     unsplit root (from before splits were added) are named in the message and
     `details["stale_split_folders"]`, not analysed.
 
+    A split whose record matches what it would be computed from now is skipped and its
+    files stay untouched; `details["splits_reused"]` names it, and every
+    other entry of `details` covers it as if it had run. ``--force`` and test mode
+    skip nothing.
+
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); reads the
             source directory, the `single_cell_analysis` section, the frame times, the
@@ -6746,7 +6657,7 @@ def run(
     # One resolution for the run and its record.
     try:
         settings = _measurement_params(config)
-    except ValueError as exc:  # a DeclaredExclusionError, or a switch refused
+    except ValueError as exc:  # a DeclaredExclusionError, or a setting refused
         return StageResult("single_cell_analysis", 1, str(exc))
     filament_percentile = float(settings["filament_percentile"])
     long_cell_threshold_um = float(settings["long_cell_threshold_um"])
@@ -6761,9 +6672,6 @@ def run(
         _tiff_root(config, source_dir), chamber_aliases(config)
     )
     pixel_size_um = float(settings["pixel_size_um"])
-    expt_config: str | None = resolve_expt_config(
-        config, source_dir, "single_cell_analysis"
-    )
 
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
     # Lineages cross the interface: whole chamber only.
@@ -6792,9 +6700,6 @@ def run(
     if refusal:
         return StageResult("single_cell_analysis", 1, refusal)
     discovered = selection.numbers
-    # What each split's record fingerprints: the settings, and the clock its
-    # tables were timed on, by content.
-    record_params = _record_params(config, source_dir, settings, discovered)
     # One door for grouped AND pooled: `group_by: "none"`, or a sheet
     # whose only varying column is a blocking factor, is ONE level over every
     # position — not "Metadata.txt is missing", which is what the empty map
@@ -6817,7 +6722,6 @@ def run(
             "single_cell_analysis", 1,
             coverage_message(coverage, axis),
         )
-    color_map = channel_color_map(expt_config)
     _emit(
         progress_callback,
         f"Single-cell analysis: pixel={pixel_size_um} µm/px, dt={time_between_min} min, "
@@ -6887,103 +6791,161 @@ def run(
     #: {split: position x channel left out ONLY because its prototroph /
     #: auxotroph partner is below the gate}.
     coupled_excluded: dict[str, list[str]] = {}
-    identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
+    run_inputs = _run_inputs(
+        config, source_dir, settings, selection, axis, cm_map, gate, test=test
+    )
+    identity, color_map = run_inputs.identity, run_inputs.palette
+    redo_all = test or force_recompute(config)
+    splits_reused: list[str] = []
     #: The positions whose lineage tables gave single-cell rows in any split.
     positions_with_data: set[int] = set()
     for split_token in split_order:
         split_label = (
             split_label_or_none(split_token)
         )
-        _emit(progress_callback, f"── split '{split_label or 'root'}' ──")
-        data = _load_single_cell_data(
-            source_dir, cm_map, channels, pixel_size_um, dt_h,
-            config, progress_callback, max_positions=max_positions,
-            split_token=split_token, frame_minutes=frame_minutes,
-            reporters=reporters, long_cell_threshold_um=long_cell_threshold_um,
-        )
-        for df in data.values():
-            if "position" in df.columns:
-                positions_with_data.update(
-                    int(p) for p in position_numbers(df["position"]).dropna()
-                )
-        if all(df.empty for df in data.values()):
-            logger.info("No single-cell data for split '%s'; skipping", split_label or "root")
+        # The split as a line names it ("the unsplit run" on an unsplit
+        # experiment, never split 'root'); the details keep the "root" key.
+        split_text = split_log_phrase(split_token)
+        split_where = f"Single-cell analysis, {split_text}"
+        _emit(progress_callback, f"── {split_text} ──")
+        split_key = split_label or "root"
+        # Decided before any work, from what the split would be computed from now
+        # ([INV-21]).
+        job = _split_job(config, run_inputs, sc_dir, split_token)
+        decision = _split_decision(job, force=redo_all)
+        log_resume_decision(f"single-cell analysis, {split_text}", decision)
+        out, sparse = job.output_dir, job.sparse
+        data: dict[str, pd.DataFrame] = {}
+        read_failures = 0
+        with_data: set[int] = set()
+        record: Mapping[str, Any] = {}
+        if decision.complete:
+            # What its tables gave, from the record they left; the rest of the
+            # report below is worked out the same way as for a split that ran.
+            record = read_job_manifest(out) or {}
+            with_data.update(int(p) for p in record.get(_WITH_DATA, ()))
+            splits_reused.append(split_key)
+        else:
+            data, read_failures = _load_single_cell_data(
+                source_dir, cm_map, channels, pixel_size_um, dt_h,
+                config, progress_callback, max_positions=max_positions,
+                split_token=split_token, frame_minutes=frame_minutes,
+                reporters=reporters, long_cell_threshold_um=long_cell_threshold_um,
+            )
+            for df in data.values():
+                if "position" in df.columns:
+                    with_data.update(
+                        int(p) for p in position_numbers(df["position"]).dropna()
+                    )
+        positions_with_data |= with_data
+        if not decision.complete and all(df.empty for df in data.values()):
+            logger.info("No single-cell data for %s; skipping", split_text)
             continue
-        # Every pooled statistic's group is (channel, cell type): a channel that
-        # carries two cell types (a plate mixing orientations) splits.
-        data = {key: experiment_cell_groups(df, identity) for key, df in data.items()}
         any_data = True
-        # `split_output_dir` is the ONE door to a split output directory; this
-        # was a hand-rolled copy of it, which is exactly why a search for the
-        # helper could not see that this runner writes per-split at all.
-        out = split_output_dir(sc_dir, split_token)
-        suffix = _SCOPE_SUFFIX + split_file_suffix(split_token)
-        out.mkdir(parents=True, exist_ok=True)
-        # After the "this split has data" guard above, so a failed run never wipes
-        # a previous good one.
-        _clear_stale_outputs(out, _OUTPUT_GLOBS)
-        tr = data["tracks"]
-        first_frame = (float(pd.to_numeric(tr["birth_frame"], errors="coerce").min())
-                       if not tr.empty and "birth_frame" in tr.columns else None)
-        switch = _switch_window(config, split_token, dt_h,
-                                first_recorded_frame=first_frame)
-        _emit(progress_callback, f"Post-switch transient: {switch.basis}")
         # The sparse-channel gate for this split, decided once from
         # growth_analysis's whole-chamber count. The PRODUCTION table in test
         # mode too (`analysis_dir` is never the Verifications/ tree): the inputs
         # here are the production lineage tables, and a test-mode growth_data.csv
         # covers growth_analysis's own test positions, not necessarily these.
-        sparse = sparse_channel_pairs(analysis_dir, split_token, gate)
-        split_key = split_label or "root"
         report_coupled(
-            logger, "Single-cell split", split_key, sparse.verdict,
+            logger, split_where, split_key, sparse.verdict,
             coupled_excluded, sparse_notes,
         )
         if sparse.verdict.dropped:
             logger.warning(
-                "Single-cell split '%s': left %d sparse position/channel(s) out of "
+                "%s: left %d sparse position/channel(s) out of "
                 "every pooled statistic (%s): %s",
-                split_key, len(sparse.verdict.dropped), sparse.verdict.reason,
+                split_where, len(sparse.verdict.dropped), sparse.verdict.reason,
                 ", ".join(sparse.verdict.dropped),
             )
             sparse_excluded[split_key] = list(sparse.verdict.dropped)
-            for gone in _levels_left_without_positions(data["tracks"], sparse.pairs):
-                logger.warning(
-                    "Single-cell split '%s': %s has only sparse positions — no "
-                    "pooled row for it", split_key, gone,
-                )
         note_sparse(
-            logger, f"Single-cell split '{split_key}'", split_key, sparse.verdict,
-            sparse_notes,
+            logger, split_where, split_key, sparse.verdict, sparse_notes,
         )
-        # Every view here pools positions: each figure names the declared
-        # exclusions it leaves out.
-        with active_exclusions(gate, left_out_items(sparse, gate)):
-            written = _render_single_cell_outputs(
-                data, out, filament_percentile, intensity_analysis, dt_h,
-                color_map, progress_callback, axis, suffix,
-                long_cell_threshold_um=long_cell_threshold_um, switch=switch,
-                sparse_pairs=sparse.pairs,
-                reporters=reporters, frame_minutes=frame_minutes,
-                clock=_split_clock(config, split_token, _first_size_frame(data)),
-                reporter_excluded=reporter_out, labels=gate.labels,
+        if decision.complete:
+            for line in record.get(_WARNINGS, ()):
+                logger.warning("%s", line)
+            written = [str(name) for name in record["outputs"]]
+        else:
+            # Every pooled statistic's group is (channel, cell type): a channel that
+            # carries two cell types (a plate mixing orientations) splits.
+            data = {key: experiment_cell_groups(df, identity) for key, df in data.items()}
+            suffix = _SCOPE_SUFFIX + split_file_suffix(split_token)
+            out.mkdir(parents=True, exist_ok=True)
+            # After the "this split has data" guard above, so a failed run never wipes
+            # a previous good one. The record goes first: a run killed part-way
+            # leaves a split the next run redoes.
+            job_manifest_path(out).unlink(missing_ok=True)
+            _clear_stale_outputs(out, _OUTPUT_GLOBS)
+            tr = data["tracks"]
+            first_frame = (float(pd.to_numeric(tr["birth_frame"], errors="coerce").min())
+                           if not tr.empty and "birth_frame" in tr.columns else None)
+            switch = _switch_window(config, split_token, dt_h,
+                                    first_recorded_frame=first_frame)
+            _emit(progress_callback, f"Post-switch transient: {switch.basis}")
+            not_drawn: list[str] = []
+            # Every view here pools positions: each figure names the declared
+            # exclusions it leaves out.
+            with (
+                kept_warnings(logger) as warned,
+                active_exclusions(gate, left_out_items(sparse, gate)),
+            ):
+                for gone in (
+                    _levels_left_without_positions(data["tracks"], sparse.pairs)
+                    if sparse.verdict.dropped else ()
+                ):
+                    logger.warning(
+                        "%s: %s has only sparse positions — no "
+                        "pooled row for it", split_where, gone,
+                    )
+                written = _render_single_cell_outputs(
+                    data, out, filament_percentile, intensity_analysis, dt_h,
+                    color_map, progress_callback, axis, suffix,
+                    long_cell_threshold_um=long_cell_threshold_um, switch=switch,
+                    sparse_pairs=sparse.pairs,
+                    reporters=reporters, frame_minutes=frame_minutes,
+                    clock=_split_clock(config, split_token, _first_size_frame(data)),
+                    reporter_excluded=reporter_out, labels=gate.labels,
+                    not_drawn=not_drawn,
+                )
+            # What this split's reporter view owes, from its own rows:
+            # a split whose every row is declared out or sparse-gated draws none.
+            owed = (
+                _reporter_views_owed(data, sparse.pairs, reporter_out)
+                if reporters else None
             )
-        # The record THIS run wrote, beside what it describes: the
-        # verifier could only ask whether the core files exist, which an earlier
-        # run with other settings answers just as well. `owns_dir=False`: most
-        # views are best-effort. Written for every split directory run() made.
-        write_job_manifest(
-            out,
-            stage="single_cell_analysis",
-            job=split_token,
-            outputs=[out / f for f in written],
-            # The tables this split read, by the verifier's door.
-            inputs=split_input_files(
-                selection.entries[:max_positions], channels, split_token, masks=True
-            ),
-            params=record_params,
-            extra={"provenance": PROVENANCE_SCOPE},
-        )
+            if owed is not None:
+                undrawn = [r for r in reporters if r not in owed["over_time"]]
+                if undrawn:
+                    logger.info(
+                        "%s: no reporter time course for %s — every "
+                        "row is below the sparse gate or its position's reporter "
+                        "readout is declared out", split_where, ", ".join(undrawn),
+                    )
+            # The record THIS run wrote, beside what it describes: the
+            # verifier could only ask whether the core files exist, which an earlier
+            # run with other settings answers just as well. `owns_dir=False`: most
+            # views are best-effort. No record over a position that could not be
+            # read: the next run redoes the split rather than reuse tables that
+            # lack it.
+            if not read_failures:
+                write_job_manifest(
+                    out,
+                    stage="single_cell_analysis",
+                    job=split_token,
+                    outputs=[out / f for f in written],
+                    inputs=job.inputs,
+                    params=job.params,
+                    extra={
+                        "provenance": PROVENANCE_SCOPE,
+                        # Not known without reading the tables; read back when the
+                        # split is reused.
+                        _WITH_DATA: sorted(with_data),
+                        _WARNINGS: warned,
+                        _NOT_DRAWN: not_drawn,
+                        **({_REPORTER_VIEWS_KEY: owed} if owed is not None else {}),
+                    },
+                )
         prefix = f"{split_label}/" if split_label else ""
         all_written += [prefix + f for f in written]
         key_plots += [str(out / f) for f in written if f.endswith(".png")]
@@ -7023,6 +6985,11 @@ def run(
         + (f" across {n_splits} split(s)" if n_splits > 1 else "")
         + f" in {sc_dir}."
     )
+    if splits_reused:
+        msg += (
+            f" {len(splits_reused)} of {len(split_order)} split(s) unchanged since "
+            "the last run, outputs kept."
+        )
     msg += selection.note()
     if positions_missing:
         msg += (
@@ -7080,6 +7047,9 @@ def run(
             # The positions read, when positions.selected narrowed the run, and
             # those asked for that gave no row.
             **selection_details,
+            # The splits whose outputs were current and kept.
+            "splits_reused": splits_reused,
+            "outputs_changed": len(splits_reused) < len(split_dirs),
             "outputs": all_written,
             "verification": verification,
             "key_plots": key_plots,
@@ -7093,18 +7063,21 @@ def run(
     )
 
 
-def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
+def _measurement_params(
+    config: Mapping[str, Any], *, quiet: bool = False
+) -> dict[str, Any]:
     """Every config setting the analysis reads, resolved — what ``run()`` uses and
     what each split's ``_job.json`` records, so ``verify_*`` checks the values
     that ran. The division-validation thresholds are module
     constants (`_helpers/divisions.py`), part of the code, not of the record;
     the two small-daughter cuts are the exception: they decide
     columns of the tables, so a record without them reads stale.
+    ``quiet`` is the verifier's: the run printed the gate's notes on the declared
+    exclusions, so the check does not repeat them.
     """
     sc_cfg = _section(config, "single_cell_analysis")
     _pct = sc_cfg.get("filament_percentile")
     _lc = sc_cfg.get("long_cell_threshold_um")
-    _dt = _section(config, "growth_analysis").get("time_between_images_min")
     params: dict[str, Any] = {
         "filament_percentile": float(
             _pct if _pct is not None else _DEFAULTS["filament_percentile"]
@@ -7117,11 +7090,9 @@ def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
         "intensity_analysis": config_switch(
             config, "single_cell_analysis.intensity_analysis", default=bool(_DEFAULTS["intensity_analysis"])
         ),
-        "time_between_images_min": float(
-            _dt if _dt is not None else _DEFAULT_TIME_BETWEEN_MIN
-        ),
+        "time_between_images_min": frame_interval_min(config),
         "pixel_size_um": float(_resolve_pixel_size_um(config)),
-        **replicate_gate_record(replicate_gate(config)),
+        **replicate_gate_record(replicate_gate(config, quiet=quiet)),
         # What decides the small-daughter counts: a record from before
         # them reads stale, since its tables lack the columns.
         "small_daughter_max_share": SMALL_DAUGHTER_MAX_SHARE,
@@ -7148,24 +7119,195 @@ def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
     return params
 
 
-def _record_params(
+class _RunInputs(NamedTuple):
+    """What one run analyses, resolved once for every split: for `run`, its
+    preview and the verifier alike ([INV-11])."""
+
+    entries: list[tuple[int, Path]]
+    channels: tuple[str, ...]
+    settings: Mapping[str, Any]
+    axis: GroupAxis | None
+    levels: Mapping[int, Any]
+    identity: Mapping[str, Any] | None
+    palette: dict[str, str]
+    gate: ReplicateGate
+    clock: Mapping[str, Any]
+    analysis_dir: Path
+
+
+class _SplitJob(NamedTuple):
+    """One split: its directory, what its ``_job.json`` must match, and what the
+    gate says of it."""
+
+    output_dir: Path
+    inputs: list[Path]
+    params: dict[str, Any]
+    sparse: SparseChannelPairs
+    #: False when no analysed position holds a rate table for the split.
+    has_tables: bool
+
+
+def _run_inputs(
     config: Mapping[str, Any],
     source_dir: Path,
     settings: Mapping[str, Any],
-    positions: list[int],
-) -> dict[str, Any]:
-    """What a split's ``_job.json`` fingerprints: ``settings``
-    (`_measurement_params`) and, under `CLOCK_PARAM`, the clock the timed views
-    were read on (`clock_record` over ``positions``, the tracked positions the
-    selection reads).
+    selection: PositionSelection,
+    axis: GroupAxis | None,
+    levels: Mapping[int, Any],
+    gate: ReplicateGate,
+    *,
+    test: bool,
+) -> _RunInputs:
+    analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
+    return _RunInputs(
+        entries=selection.entries[: _TEST_MAX_POSITIONS if test else None],
+        channels=tuple(growth_channels(config)),
+        settings=settings,
+        axis=axis,
+        levels=levels,
+        identity=identity,
+        palette=channel_color_map(
+            resolve_expt_config(config, source_dir, "single_cell_analysis")
+        ),
+        gate=gate,
+        # The cell-number rate's size slope, the expression time courses,
+        # d(total)/dt and the lineage trees are timed on each position's recorded
+        # minutes, so a re-timed export reads stale; an identical rewrite of
+        # ``Tiff/_frame_times.json`` does not.
+        clock=clock_record(source_dir, config, selection.numbers),
+        analysis_dir=analysis_dir,
+    )
 
-    The cell-number rate's size slope, the expression time courses, d(total)/dt
-    and the lineage trees are timed on each position's recorded acquisition
-    minutes, so a re-timed export reads stale; an identical rewrite of
-    ``Tiff/_frame_times.json`` does not. A record written before
-    the clock joined it reads stale: it cannot say which clock it ran on.
+
+def _split_job(
+    config: Mapping[str, Any],
+    run_inputs: _RunInputs,
+    sc_dir: Path,
+    split_token: str,
+) -> _SplitJob:
+    """One split's gate verdict and the record its outputs must match: the files
+    it reads, and what its positions, levels, looks, chambers, medium switch and
+    gate RESOLVE to.
+
+    The resolved values, never the files they come from: the sample sheet, the
+    config and ``growth_data.csv`` describe every split, and a change to another
+    split's must not redo this one.
     """
-    return {**settings, CLOCK_PARAM: clock_record(source_dir, config, positions)}
+    settings, axis, gate = run_inputs.settings, run_inputs.axis, run_inputs.gate
+    entries, channels = run_inputs.entries, run_inputs.channels
+    sparse = sparse_channel_pairs(run_inputs.analysis_dir, split_token, gate)
+    handles = split_rate_tables(entries, channels, split_token)
+    # Without its own range the split's origin is its first recorded frame, in the
+    # tables fingerprinted above; which switch precedes it is then any of them.
+    switch = _switch_window(
+        config, split_token, float(settings["time_between_images_min"]) / 60.0
+    )
+    clock = _split_clock(config, split_token, None)
+    params = {
+        **settings,
+        "output_definition": _OUTPUT_DEFINITION,
+        CLOCK_PARAM: dict(run_inputs.clock),
+        **split_view_params(
+            config, entries=entries, channels=channels, handles=handles,
+            sparse=sparse, gate=gate, axis=axis, levels=run_inputs.levels,
+            identity=run_inputs.identity, palette=run_inputs.palette,
+            more_groups=settings.get("reporter_channels", ()),
+            more_named=reporter_exclusions(config),
+        ),
+        "medium_switch": {
+            "transient": [switch.switch_frame, switch.end_frame, switch.basis],
+            "split_start": clock.start_frame,
+            "before_split": clock.switch_frame,
+            "all": None if clock.start_frame is not None
+            else _condition_switch_frames(config),
+        },
+    }
+    return _SplitJob(
+        split_output_dir(sc_dir, split_token),
+        # The rate tables and, for the division validation, the mask stack beside
+        # each with the track stack its frame numbers come from.
+        [
+            *split_input_files(entries, channels, split_token, masks=True),
+            *(lin.tracks_h5 for lin in handles.values()),
+        ],
+        params,
+        sparse,
+        bool(handles),
+    )
+
+
+def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
+    """May this split be skipped? The one decision `run` and `preview_resume`
+    take; the verifier asks the same of the record. A split some view of which
+    raised is redone even so: the failure may have been the machine's."""
+    return split_record_decision(
+        job.output_dir, job.inputs, job.params, force=force,
+        unmade_key=_NOT_DRAWN, unmade_phrase="not drawn last time",
+    )
+
+
+def preview_resume(
+    config: Mapping[str, Any], *, test: bool = False
+) -> ResumePreview:
+    """How many splits a re-run would KEEP, and how many it would redo, for
+    ``friendchip plan``: the decision `run` takes on each split. A
+    split with no rate table yet is counted as unknown.
+
+    Args:
+        config: The experiment config (the loaded `friendchip_config.json`).
+        test: Preview the test-mode run, which never resumes: the answer is a note that
+            every split is recomputed, not a count.
+    """
+    stage = "single_cell_analysis"
+    if test or force_recompute(config):
+        return ResumePreview(
+            stage, note="test/force runs recompute by construction, never resuming"
+        )
+    try:
+        src_str = source_directory(config)
+        if not src_str:
+            return ResumePreview(stage, note="source_directory not set in config")
+        source_dir = Path(src_str)
+        settings = _measurement_params(config, quiet=True)
+        tracking_root = _resolve_tracking_root(source_dir)
+        if tracking_root is None:
+            return ResumePreview(stage, note="no tracking output to analyse yet")
+        selection = analysis_positions(config, tracking_root)
+        split_order, _stale = _split_order(config, tracking_root)
+        channels = growth_channels(config)
+        reporters = tuple(settings.get("reporter_channels", ()))
+        refusal = (
+            selection.refusal(tracking_root)
+            or (reporter_table_refusal(
+                [d for _, d in selection.entries], channels, split_order, reporters,
+            ) if reporters else None)
+            or _cell_props_refusal(config, selection.entries, channels, split_order)
+        )
+        if refusal:
+            return ResumePreview(stage, note=refusal)
+        axis, levels = group_map_or_pooled(source_dir, dict(config), selection.numbers)
+        coverage = level_coverage(selection.numbers, levels)
+        if coverage.status == "partial":
+            return ResumePreview(stage, note=coverage_message(coverage, axis))
+        run_inputs = _run_inputs(
+            config, source_dir, settings, selection, axis, levels,
+            replicate_gate(config, quiet=True), test=False,
+        )
+        sc_dir = analysis_output_dir(
+            run_inputs.analysis_dir, WHOLE_CHAMBER, SINGLE_CELL_DIR_NAME
+        )
+        jobs = {
+            token: _split_job(config, run_inputs, sc_dir, token)
+            for token in split_order
+        }
+    except Exception as exc:  # noqa: BLE001 - besteffort: plan must not raise
+        return ResumePreview(stage, note=f"cannot be previewed: {exc}")
+    decisions = [
+        (split_log_phrase(token), _split_decision(job, force=force_recompute(config)))
+        for token, job in jobs.items() if job.has_tables
+    ]
+    return splits_preview(stage, decisions, unknown=len(jobs) - len(decisions))
 
 
 def _reporter_view_positions(
@@ -7183,6 +7325,27 @@ def _reporter_view_positions(
     read = read[: _TEST_MAX_POSITIONS if test else None]
     out = reporter_exclusions(config)
     return [int(p) for p in read if int(p) not in out]
+
+
+def _recorded_reporter_views(
+    record: Mapping[str, Any] | None, reporters: Sequence[str]
+) -> dict[str, Any]:
+    """The reporter files one split directory owes, for verify: what its record
+    says the split's rows owed (`_reporter_views_owed`), held to
+    the ``reporters`` verify expects; a record from before that key, or none,
+    owes every one of them, the run-wide rule it was written under."""
+    every = {"over_time": list(reporters), "total_over_time": list(reporters),
+             "positions_table": bool(reporters)}
+    views = (record or {}).get(_REPORTER_VIEWS_KEY)
+    if not reporters or not isinstance(views, Mapping):
+        return every
+    return {
+        "over_time": [r for r in reporters if r in (views.get("over_time") or ())],
+        "total_over_time": [
+            r for r in reporters if r in (views.get("total_over_time") or ())
+        ],
+        "positions_table": bool(views.get("positions_table")),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -7239,6 +7402,10 @@ def verify_single_cell_analysis_outputs(
         analysis_dir = analysis_dir / VERIFICATIONS_DIR_NAME
     out_dir = analysis_output_dir(analysis_dir, WHOLE_CHAMBER, SINGLE_CELL_DIR_NAME)
     # What run() would refuse is not verified on an earlier run's.
+    try:
+        frame_interval_min(config)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "found": [], "missing": []}
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is not None:
         try:
@@ -7301,21 +7468,30 @@ def verify_single_cell_analysis_outputs(
         split_subdirs = [d for d in split_subdirs if d not in left_out]
         split_of = {split_output_dir(out_dir, t): t for t in order}
     search_dirs = split_subdirs or ([] if out_dir in left_out else [out_dir])
-    # The positions run() timed its record's clock over ([INV-11]), and those
-    # whose tables it read (the first `_TEST_MAX_POSITIONS` under ``test``).
-    selection = (
-        analysis_positions(config, tracking_root)
-        if tracking_root is not None else None
-    )
-    record_positions = selection.numbers if selection is not None else []
-    read_entries = (
-        selection.entries[: _TEST_MAX_POSITIONS if test else None]
-        if selection is not None else []
-    )
+    # Each split's record is the one run() would write now, from the same builder
+    # its resume decision reads ([INV-11]). With no Tracking tree
+    # there is nothing to build it from: the record is then held to its files.
+    run_inputs: _RunInputs | None = None
+    refused = ""
+    if tracking_root is not None:
+        try:
+            selection = analysis_positions(config, tracking_root)
+            run_axis, levels = group_map_or_pooled(
+                source_dir, dict(config), selection.numbers
+            )
+            run_inputs = _run_inputs(
+                config, source_dir, _measurement_params(config, quiet=True), selection,
+                run_axis, levels, replicate_gate(config, quiet=True), test=test,
+            )
+        except (GroupingUnavailable, ValueError, OSError) as exc:  # run() refused it too
+            refused = str(exc)
     found: list[str] = []
     missing: list[str] = []
     stale: list[str] = []
+    reporters = reporter_channels(config) if reporter_view else []
     for sd in search_dirs:
+        record = read_job_manifest(sd)
+        owed = _recorded_reporter_views(record, reporters)
         # [INV-11] mirror the FILENAME too: inside a split subfolder run() writes
         # `<name>_<split>.ext`. `sd.name` IS the sanitised split token, because
         # `split_output_dir` created it from exactly that.
@@ -7335,20 +7511,21 @@ def verify_single_cell_analysis_outputs(
             # every position read is a reporter-only exclusion. The
             # total view is written beside it from the same tables, so a run
             # from before that view reads incomplete.
+            # Per split, what run() recorded the split owes.
             *(
                 f"singlecell_expression_{name}_{view}.{ext}"
-                for name in (reporter_channels(config) if reporter_view else [])
                 for view in ("over_time", "total_over_time")
+                for name in owed[view]
                 for ext in ("png", "csv")
             ),
             # ...and beside them, one each per split, the pooled summary and
             # the per-position table. With every position read
             # declared out neither is written (user 2026-11-30);
             # with some, the per-position table keeps their rows, flagged.
+            *(("singlecell_expression_summary.csv",) if owed["over_time"] else ()),
             *(
-                ("singlecell_expression_summary.csv",
-                 "singlecell_expression_positions.csv")
-                if reporter_view and reporter_channels(config) else ()
+                ("singlecell_expression_positions.csv",)
+                if owed["positions_table"] else ()
             ),
             *(
                 [f"singlecell_filament_fraction_vs_{axis_slug(axis)}.png"]
@@ -7365,40 +7542,24 @@ def verify_single_cell_analysis_outputs(
                 found.append(str(p.relative_to(source_dir)))
             else:
                 missing.append(str(p.relative_to(source_dir)))
-        # Written by THIS run, with these settings. No record, or
-        # one without a parameter fingerprint, is an output from before the
-        # record existed and reads stale until the stage re-runs (user, 2026-10-18).
-        try:
-            params = _record_params(
-                config, source_dir, _measurement_params(config), record_positions
-            )
-        except ValueError as exc:  # run() refused it too
-            stale.append(f"{sd.name if sd != out_dir else 'root'}: {exc}")
-            continue
-        # The tables the split read, against the record of a run that
-        # fingerprinted them; one from before is read as it was written, and
-        # with no Tracking tree there are no tables to compare.
-        record = read_job_manifest(sd)
-        tables_recorded = (
-            selection is not None and record is not None
-            and record.get("provenance") == PROVENANCE_SCOPE
-        )
         token = split_of.get(
             sd, ROOT_SPLIT_TOKEN if sd == out_dir else sd.name
         )
-        reason = manifest_contradicts_disk(
-            sd, owns_dir=False, params=params,
-            inputs=(
-                split_input_files(
-                    read_entries, growth_channels(config), token, masks=True
-                )
-                if tables_recorded else None
-            ),
-            check_inputs=tables_recorded,
+        # Written by THIS run, from what it would read now. No record,
+        # or one from before it said as much, reads stale until the stage re-runs.
+        job = (
+            _split_job(config, run_inputs, out_dir, token)
+            if run_inputs is not None else None
+        )
+        reason = refused or manifest_contradicts_disk(
+            sd, owns_dir=False,
+            params=job.params if job is not None else None,
+            inputs=job.inputs if job is not None else None,
+            check_inputs=job is not None,
             require_params=True, require_manifest=True,
         )
         if reason:
-            stale.append(f"{sd.name if sd != out_dir else 'root'}: {reason}")
+            stale.append(f"{split_log_phrase(token, capital=True)}: {reason}")
     return {
         "ok": bool(found) and not missing and not stale,
         "found": found,

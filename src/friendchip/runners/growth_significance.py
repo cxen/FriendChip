@@ -38,14 +38,16 @@ from __future__ import annotations
 
 import contextlib
 import filecmp
+import hashlib
+import json
 import logging
 import math
 import os
 import shutil
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import matplotlib
 
@@ -63,6 +65,7 @@ from statsmodels.stats.multicomp import pairwise_tukeyhsd
 
 from friendchip.config.adapters import source_directory
 from friendchip.config.store import DEFAULT_DORMANT_THRESHOLD_PER_HOUR
+from friendchip.io.names import position_name
 from friendchip.io.scopes import (
     WHOLE_CHAMBER,
     growth_data_csv,
@@ -74,6 +77,7 @@ from friendchip.io.splits import (
     ROOT_SPLIT_TOKEN,
     VERIFICATIONS_DIR_NAME,
     split_file_suffix,
+    split_log_phrase,
     split_output_dir,
 )
 from friendchip.io.tempnames import TEMP_SUFFIX
@@ -87,6 +91,8 @@ from friendchip.runners._helpers import (
     PositionSelection,
     ProgressCallback,
     ReplicateGate,
+    ResumeDecision,
+    SplitLineage,
     _apply_plot_style,
     _clear_stale_outputs,
     _emit,
@@ -100,6 +106,7 @@ from friendchip.runners._helpers import (
     active_footnote,
     active_scope,
     analysis_positions,
+    axis_column,
     axis_is_numeric,
     axis_label,
     axis_slug,
@@ -110,6 +117,7 @@ from friendchip.runners._helpers import (
     channel_colour,
     channel_display_order,
     channel_legend,
+    channel_styles,
     count_only_gate,
     coverage_message,
     deterministic_jitter,
@@ -118,16 +126,22 @@ from friendchip.runners._helpers import (
     drop_sparse_channels,
     dunnett_against_level_zero,
     experiment_cell_groups,
+    fingerprint_inputs,
+    force_recompute,
     friendchip_tempdir,
     group_map_or_pooled,
     growth_channels,
     has_positive_baseline,
+    inputs_fingerprint_matches,
+    job_manifest_path,
+    kept_warnings,
     left_out_items,
     level_coverage,
     level_group_label,
     level_text,
     levels_are_dose,
     log_declared_exclusions,
+    log_resume_decision,
     member_cell_identity,
     metric_label,
     metric_owner,
@@ -138,23 +152,49 @@ from friendchip.runners._helpers import (
     note_coupling,
     note_sparse,
     position_numbers,
+    read_job_manifest,
     replicate_gate,
+    replicate_gate_record,
     report_positions_without_data,
     resolve_expt_config,
     resolve_growth_metrics,
     run_jobs_parallel,
     save_csv_atomic,
+    save_json_atomic,
     sensitivity_gate,
     set_active_axis,
+    shown_names,
     sort_for_output,
     split_lineage,
+    split_rate_tables,
+    split_record_decision,
+    splits_preview,
     stale_cut_refusal,
     table_position_selection,
     wrap_level,
+    write_job_manifest,
 )
-from friendchip.stages.base import StageResult
+from friendchip.stages.base import ResumePreview, StageResult
 
 logger = logging.getLogger("friendchip.growth_significance")
+
+#: A re-run skips a split whose outputs are current. Read by
+#: ``friendchip plan``; ``preview_resume`` counts them.
+RESUMES_WORK = True
+
+#: What the tables and figures MEAN, recorded in each split's ``_job.json``. A
+#: split whose record still matches is reused as it stands, so bump this with any
+#: change to what a file here holds or shows: without it the change reaches an
+#: analysed experiment only under ``--force``.
+_OUTPUT_DEFINITION = "per-split-resume-v1"
+
+#: Record keys: the fingerprint of the split's own ``growth_data.csv`` rows, the
+#: warnings its analysis gave (repeated while the split is kept), the per-cell
+#: files it wrote, and the parts that raised (the split is then redone).
+_ROWS = "growth_rows"
+_WARNINGS = "warnings"
+_PERCELL_FILES = "percell_outputs"
+_NOT_WRITTEN = "parts_not_written"
 
 # Runner-local: single use, no cross-runner duplication to centralise.
 SIGNIFICANCE_DIR_NAME = "significance"
@@ -190,6 +230,9 @@ _OBSERVATION_UNIT = "sliding_window"
 
 #: Normalised track-identity column on the frame `_single_cell_job` returns.
 _TRACK_KEY = "track_key"
+
+#: ``attrs`` key of that frame: the tables the job found and could not read.
+_UNREADABLE = "unreadable_tables"
 
 # Both growth trajectories (positive-only + signed) are carried side-by-side via
 # the shared resolver (`resolve_growth_metrics`); `metric="both"` (the default)
@@ -365,6 +408,7 @@ def read_growth_with_levels(
     coupled_out: list[str] | None = None,
     sensitivity_out: list[pd.DataFrame] | None = None,
     verdict_out: list[Any] | None = None,
+    quiet: bool = False,
 ) -> pd.DataFrame:
     """One scope's growth rows, each carrying its grouping level and group label.
 
@@ -417,7 +461,10 @@ def read_growth_with_levels(
             frame, when given and it applies.
         verdict_out: Appended to with the gate's verdict over the whole table, when
             given.
+        quiet: Say nothing of what the gates left out: a check or a preview of a run
+            that says it itself.
     """
+    say = logger.debug if quiet else logger.warning
     if not Path(growth_csv).exists():
         raise FileNotFoundError(f"Growth data not found: {growth_csv}")
     frame = pd.read_csv(growth_csv)
@@ -455,14 +502,14 @@ def read_growth_with_levels(
     if verdict_out is not None:
         verdict_out.append(sparse)
     if sparse.declared:
-        logger.warning(
+        say(
             "Left %d declared-excluded position(s) out of the level statistics: %s",
             len(sparse.declared), ", ".join(sparse.declared),
         )
         if declared_out is not None:
             declared_out.extend(sparse.declared)
     if sparse.dropped:
-        logger.warning(
+        say(
             "Excluded %d sparse position/channel row(s) from the level "
             "statistics (%s): %s",
             len(sparse.dropped),
@@ -474,9 +521,9 @@ def read_growth_with_levels(
     elif not sparse.applied and sparse.reason and verdict_out is None:
         # A caller collecting the verdict says it once per split itself
         # (`note_sparse`); this runs once per (split, metric).
-        logger.warning("Sparse-channel gate: %s", sparse.reason)
+        say("Sparse-channel gate: %s", sparse.reason)
     if sparse.coupled:
-        logger.warning(
+        say(
             "Excluded %d position/channel row(s) whose prototroph / auxotroph "
             "partner is below the gate (coupled gate): %s",
             len(sparse.coupled), ", ".join(sparse.coupled),
@@ -496,7 +543,7 @@ def read_growth_with_levels(
             sensitivity_out.append(_prepare_level_frame(strict, metric, quiet=True))
         except ValueError:
             sensitivity_out.append(strict.iloc[0:0].assign(metric_value=[]))
-    return _prepare_level_frame(sparse.kept, metric)
+    return _prepare_level_frame(sparse.kept, metric, quiet=quiet)
 
 
 def _prepare_level_frame(kept: pd.DataFrame, metric: str, *, quiet: bool = False) -> pd.DataFrame:
@@ -1236,6 +1283,9 @@ def _write_dunnett(
     alpha: float,
     axis: GroupAxis | None,
     named: Any,
+    *,
+    failed: list[str],
+    metric: str,
 ) -> None:
     """Dunnett's test of each dose against level 0, for one channel.
 
@@ -1259,6 +1309,7 @@ def _write_dunnett(
         table = dunnett_against_level_zero(samples, levels, alpha=alpha)
     except Exception as exc:  # noqa: BLE001 - besteffort
         logger.warning("Dunnett failed for %s: %s", channel, exc)
+        failed.append(f"Dunnett ({channel}, {metric})")
         return
     if isinstance(table, str):
         logger.info("%s: Dunnett skipped (%s)", channel, table)
@@ -1278,6 +1329,8 @@ def _plot_mean_ci95(
     colours: dict[str, str],
     axis: GroupAxis | None,
     split_suffix: str,
+    *,
+    failed: list[str],
 ) -> None:
     """Per channel: group means ± 95% CI against a NUMERIC level axis.
 
@@ -1322,6 +1375,7 @@ def _plot_mean_ci95(
             plt.close(fig)
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Mean ± CI plot failed for %s: %s", channel, exc)
+            failed.append(f"mean ± CI plot ({channel}, {metric})")
             plt.close("all")
 
 
@@ -1391,6 +1445,7 @@ def analyse_levels(
     axis: GroupAxis | None = None,
     split_suffix: str = "",
     sensitivity: pd.DataFrame | None = None,
+    failed: list[str] | None = None,
 ) -> None:
     """Compare the grouping levels within each channel, and write every table
     and figure of one (scope, split, metric) into ``out_dir``.
@@ -1424,7 +1479,10 @@ def analyse_levels(
             suffix (e.g. `_whole_chamber_<split>`).
         sensitivity: The `SENSITIVITY_MIN_CELLS` columns from
             `sensitivity_level_columns`, merged onto the summary; `None` adds none.
+        failed: Appended to with the name of each best-effort part that raised (it is
+            also in the log), when given.
     """
+    failed = [] if failed is None else failed
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     _clear_metric_outputs(out, metric)
@@ -1485,6 +1543,7 @@ def analyse_levels(
             )
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("One-way ANOVA failed for %s: %s", channel, exc)
+            failed.append(f"ANOVA ({channel}, {metric})")
 
         try:
             h_stat, h_p = kruskal(*samples.values())
@@ -1501,6 +1560,7 @@ def analyse_levels(
             )
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Kruskal–Wallis failed for %s: %s", channel, exc)
+            failed.append(f"Kruskal–Wallis ({channel}, {metric})")
 
         try:
             _write_table(
@@ -1508,6 +1568,7 @@ def analyse_levels(
             )
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Dunn post-hoc failed for %s: %s", channel, exc)
+            failed.append(f"Dunn ({channel}, {metric})")
 
         try:
             effect_rows.append(
@@ -1515,6 +1576,7 @@ def analyse_levels(
             )
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Effect sizes failed for %s: %s", channel, exc)
+            failed.append(f"effect sizes ({channel}, {metric})")
 
         comparisons: pd.DataFrame | None = None
         try:
@@ -1522,9 +1584,12 @@ def analyse_levels(
             _write_table(comparisons, _named(f"tukey_{channel}", "csv"), axis)
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Tukey HSD failed for %s: %s", channel, exc)
+            failed.append(f"Tukey HSD ({channel}, {metric})")
             comparisons = None
 
-        _write_dunnett(rows, samples, channel, alpha, axis, _named)
+        _write_dunnett(
+            rows, samples, channel, alpha, axis, _named, failed=failed, metric=metric
+        )
 
         plot_levels_box_strip(
             rows,
@@ -1548,13 +1613,15 @@ def analyse_levels(
             _plot_strain_overlay(summary, out_dir, metric, colours, axis, split_suffix)
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Strain overlay failed: %s", exc)
+            failed.append(f"strain overlay ({metric})")
         try:
             _plot_strain_paired_scatter(
                 axis, frame, out_dir, metric, split_suffix, palette=colours
             )
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Paired strain scatter failed: %s", exc)
-        _plot_mean_ci95(summary, out, metric, colours, axis, split_suffix)
+            failed.append(f"paired scatter ({metric})")
+        _plot_mean_ci95(summary, out, metric, colours, axis, split_suffix, failed=failed)
 
     for table_rows, stem in (
         (anova_rows, "anova_results"),
@@ -1571,6 +1638,7 @@ def analyse_levels(
             )
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Effect-size plot failed: %s", exc)
+            failed.append(f"effect-size plot ({metric})")
             plt.close("all")
 
 
@@ -1604,6 +1672,7 @@ def _single_cell_job(
     """
     pos_num, pos_dir = job
     frames: list[pd.DataFrame] = []
+    unreadable: list[str] = []
     wanted = {_SINGLE_CELL_COL, *_TRACK_ID_COLS}
     for ch in channels:
         if eligible is not None and (pos_num, ch) not in eligible:
@@ -1618,9 +1687,12 @@ def _single_cell_job(
             # A callable `usecols` takes what is there instead of raising on an
             # absent optional column, so track identity costs no second read.
             d = pd.read_csv(csv, usecols=lambda c: c in wanted)
-        except (ValueError, OSError):
-            # ValueError: column absent (older CSV); OSError: unreadable file.
+        except OSError as exc:
+            # Named by the driver: a table that could not be read is not an empty one.
+            unreadable.append(f"{display_position_number(None, pos_num)}/{ch}: {exc}")
             continue
+        except ValueError:
+            continue  # no such column, or no table in it (older CSV)
         if _SINGLE_CELL_COL not in d.columns:
             continue
         vals = pd.to_numeric(d[_SINGLE_CELL_COL], errors="coerce")
@@ -1640,7 +1712,23 @@ def _single_cell_job(
             _TRACK_KEY: track_key,
             _SINGLE_CELL_COL: vals[keep].to_numpy(dtype=float),
         }))
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    held = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    held.attrs[_UNREADABLE] = unreadable
+    return held
+
+
+def _stale_cuts(
+    config: Mapping[str, Any],
+    entries: list[tuple[int, Path]],
+    channels: tuple[str, ...],
+    split_token: str,
+) -> str | None:
+    """Why the per-cell tables of one split cannot be read: its stale split cuts."""
+    return stale_cut_refusal(config, [
+        lin
+        for _number, pos_dir in entries for ch in channels
+        if (lin := split_lineage(pos_dir, ch, split_token, unfinished=True)) is not None
+    ])
 
 
 def _load_single_cell_growth(
@@ -1651,6 +1739,7 @@ def _load_single_cell_growth(
     progress_callback: ProgressCallback | None,
     split_token: str = ROOT_SPLIT_TOKEN,
     eligible: frozenset[tuple[int, str]] | None = None,
+    failed: list[str] | None = None,
 ) -> pd.DataFrame:
     """Gather per-cell signed growth across positions (position-parallel).
 
@@ -1666,35 +1755,33 @@ def _load_single_cell_growth(
 
     Raises ``ValueError`` naming each split cut out of date (cut from a movie
     table since rebuilt, or over a window the config no longer declares) rather
-    than read it; the caller's boundary reports it.
+    than read it; the caller's boundary reports it. A position whose
+    read failed is logged and added to ``failed``, when given.
     """
+    failed = [] if failed is None else failed
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
         return pd.DataFrame()
     pos_entries = analysis_positions(config, tracking_root).entries
     if not pos_entries:
         return pd.DataFrame()
-    refusal = stale_cut_refusal(config, [
-        lin
-        for _p, pos_dir in pos_entries for ch in channels
-        if (lin := split_lineage(pos_dir, ch, split_token, unfinished=True)) is not None
-    ])
+    refusal = _stale_cuts(config, pos_entries, channels, split_token)
     if refusal:
         raise ValueError(refusal)
 
     if eligible is None:
         logger.info(
-            "Per-cell read for split %s is unrestricted: no growth rows defined "
-            "an eligible position/channel set for it.", split_token,
+            "Per-cell read for %s is unrestricted: no growth rows defined "
+            "an eligible position/channel set for it.", split_log_phrase(split_token),
         )
     else:
         on_disk = {int(p) for p, _d in pos_entries}
         skipped = sorted(on_disk - {p for p, _c in eligible})
         if skipped:
             logger.info(
-                "Per-cell read for split %s skips %d position(s) absent from the "
+                "Per-cell read for %s skips %d position(s) absent from the "
                 "level statistics: %s",
-                split_token, len(skipped),
+                split_log_phrase(split_token), len(skipped),
                 display_position_list(config, skipped),
             )
 
@@ -1711,6 +1798,11 @@ def _load_single_cell_growth(
     )
     for job, exc in failures:
         logger.warning("Single-cell read failed for %s: %s", display_position_number(config, job[0]), exc)
+        failed.append(f"per-cell read ({display_position_number(config, job[0])})")
+    for held in results:
+        for table in held.attrs.get(_UNREADABLE, ()) if held is not None else ():
+            logger.warning("Single-cell read failed for %s", table)
+            failed.append(f"per-cell read ({table})")
     dfs = [r for r in results if isinstance(r, pd.DataFrame) and not r.empty]
     return pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
 
@@ -1720,6 +1812,12 @@ def _load_single_cell_growth(
 #: Metric-free families (per-cell statistics of the growth metric, once per scope);
 #: the metric-scope guard in `run()` must tell them from another metric's files.
 _METRIC_FREE_PREFIXES: tuple[str, ...] = ("percell_", "singlecell_")
+
+#: The record a scope's run writes into its ``significance/`` directory after the
+#: swap: the table it read (fingerprinted) and the positions, when narrowed. The
+#: verifier reads a tree from another table or another selection as stale; without
+#: it a `--positions` run's files passed the full config's verify.
+RUN_RECORD_NAME = "_significance_run.json"
 
 _OUTPUT_GLOBS: tuple[str, ...] = (
     # The one unconditional output: reaching the clear means the scope has rows,
@@ -1762,6 +1860,7 @@ def _plot_single_cell_distributions(
     dormant_threshold: float,
     channel_color_map: dict[str, str],
     split_suffix: str = "",
+    failed: list[str] | None = None,
 ) -> list[str]:
     """Per-dose violins of signed single-cell growth + dormant-fraction-vs-Cm.
 
@@ -1805,6 +1904,8 @@ def _plot_single_cell_distributions(
             )
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Violin failed for %s: %s", channel, exc)
+            if failed is not None:
+                failed.append(f"per-cell violin ({channel})")
             plt.close(fig)
             continue
         ax.axhline(0.0, color="#444", linewidth=0.8, linestyle="dashed")
@@ -1929,6 +2030,7 @@ def _fit_mixed_effects(
     out_dir: str,
     channel_color_map: dict[str, str],
     split_suffix: str = "",
+    failed: list[str] | None = None,
 ) -> list[str]:
     """Hierarchical dose-response (review §1.4): per-cell growth ~ Cm with a
     random intercept per position (cells nested in positions nested in dose).
@@ -1990,6 +2092,8 @@ def _fit_mixed_effects(
             result, optimiser = _fit_random_intercept(model)
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning("Mixed-effects fit failed for %s: %s", channel, exc)
+            if failed is not None:
+                failed.append(f"mixed-effects fit ({channel})")
             continue
         slope = float(result.params.get("level", float("nan")))
         slope_se = float(result.bse.get("level", float("nan")))
@@ -2168,10 +2272,11 @@ def _sig_dir(analysis_dir: Path, scope: str, *, test: bool) -> Path:
 # --- the SENSITIVITY_MIN_CELLS sensitivity beside the normalised summary
 
 #: Said on the face of every normalised figure whose baseline moves at
-#: SENSITIVITY_MIN_CELLS cells.
+#: SENSITIVITY_MIN_CELLS cells. The count is the constant's; the column names it
+#: points at are public schema and keep their spelling.
 _SENSITIVITY_FOOTNOTE = (
-    "Level-0 baseline also counted at 40 cells per frame: see the "
-    "*_min_cells_40 columns of the normalised significance_summary."
+    f"Level-0 baseline also counted at {SENSITIVITY_MIN_CELLS:g} cells per frame: "
+    "see the *_min_cells_40 columns of the normalised significance_summary."
 )
 
 
@@ -2266,6 +2371,468 @@ def sensitivity_level_columns(
     return pd.DataFrame(rows), differs
 
 
+# ---------------------------------------------------------------------------
+# What a run computes from, per split ([INV-21], [INV-11])
+# ---------------------------------------------------------------------------
+
+
+class _ScopeRefused(Exception):
+    """A scope that cannot be analysed; ``result`` is what `run` returns for it."""
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.result = StageResult("growth_significance", 1, message, details or {})
+
+
+class _LevelRows(NamedTuple):
+    """One metric's rows of one split, as the tests take them."""
+
+    frame: pd.DataFrame
+    #: The same rows at `SENSITIVITY_MIN_CELLS`, None when that gate does not apply.
+    sensitivity: pd.DataFrame | None
+    #: The chambers the split's verdict took out, named on its figures.
+    left_out: tuple[tuple[str, str], ...]
+
+
+class _PerCellSource(NamedTuple):
+    """Where the whole chamber's per-cell views read from."""
+
+    entries: list[tuple[int, Path]]
+    channels: tuple[str, ...]
+    levels: dict[int, Any]
+    dormant_threshold: float
+
+
+class _ScopeInputs(NamedTuple):
+    """What one scope's run computes from, resolved once for every split: for
+    `run`, its preview and the verifier alike ([INV-11])."""
+
+    source_dir: Path
+    scope: str
+    metrics: list[str]
+    alpha: float
+    expt_config: Any
+    selection: PositionSelection
+    axis: GroupAxis | None
+    gate: ReplicateGate
+    #: The splits analysed, ``[None]`` for an unsplit table.
+    splits: list[str | None]
+    #: split → metric → its rows; a metric that has none in the split is absent.
+    rows: dict[str | None, dict[str, _LevelRows]]
+    #: split → the fingerprint of its own rows of ``growth_data.csv``, as written.
+    table_rows: dict[str | None, str]
+    #: split → the (position, channel) pairs that entered its level statistics; no
+    #: entry for a split with none, whose per-cell read is then unrestricted.
+    eligible: dict[str | None, set[tuple[int, str]]]
+    #: None where the per-cell family is not drawn.
+    per_cell: _PerCellSource | None
+    sparse_dropped: list[str]
+    declared_dropped: list[str]
+    coupled_dropped: list[str]
+    notes: dict[str, str]
+
+
+class _SplitJob(NamedTuple):
+    """One (scope, split): its directory and what its ``_job.json`` must match."""
+
+    output_dir: Path
+    inputs: list[Path]
+    params: dict[str, Any]
+    table_rows: str
+
+
+def _rows_digest(frame: pd.DataFrame) -> str:
+    """The fingerprint of a table's header and rows, in order."""
+    text = frame.to_csv(index=False)  # atomic-exempt: hashed, never written
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+def _table_rows(
+    growth_csv: Path, splits: list[str | None], positions: Collection[int] | None
+) -> dict[str | None, str]:
+    """Each split's own rows of the growth table, fingerprinted by their TEXT.
+
+    Never the file: it holds every split's rows, and growth_analysis rewrites it
+    whole when one split changes. With ``positions`` only those positions' rows.
+    """
+    table = pd.read_csv(growth_csv, dtype=str, keep_default_na=False)
+    if positions is not None:
+        table = table[position_numbers(table["position"]).isin(list(positions))]
+    return {
+        split: _rows_digest(
+            table if split is None
+            else table[table["split_label"].str.strip() == split]
+        )
+        for split in splits
+    }
+
+
+def _scope_inputs(
+    config: Mapping[str, Any],
+    source_dir: Path,
+    scope: str,
+    *,
+    test: bool,
+    progress_callback: ProgressCallback | None = None,
+    quiet: bool = False,
+) -> _ScopeInputs:
+    """Read one scope's growth table and resolve what its tests compute from.
+
+    The gates are judged here on every run, so a split that is kept is reported
+    with what they take from it now. ``quiet`` is the preview's and the
+    verifier's: the run says what the gates left out, they do not repeat it.
+
+    Raises `_ScopeRefused` where the run stops, before anything is written.
+    """
+    say: ProgressCallback | None = (lambda _message: None) if quiet else progress_callback
+    sig_cfg = _section(config, "growth_significance")
+    metrics = _resolve_metrics(sig_cfg.get("metric"))
+    # `is None` (not `or`) so a configured alpha that happens to be falsy isn't
+    # silently rewritten to the default.
+    _alpha = sig_cfg.get("alpha")
+    alpha = float(_alpha if _alpha is not None else _DEFAULTS["alpha"])
+    expt_config = resolve_expt_config(config, source_dir, "growth_significance")
+
+    analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    growth_csv = growth_data_csv(analysis_dir, scope)
+    cm_path = str(analysis_dir / "cm_concentrations.csv")
+    _emit(say, f"Growth significance: metrics={metrics}, alpha={alpha}")
+
+    # growth_analysis owns the combined growth_data.csv; this stage only reads it.
+    # A split-only pre-scope tree (root growth_data_<split>.csv, no combined
+    # table) is no longer combined here: it is re-analysed.
+    if not growth_csv.exists():
+        raise _ScopeRefused(
+            f"growth_data.csv not found: {growth_csv}. Run growth_analysis first"
+            + (
+                " (a full run: --test reads the full run's table, because the one "
+                "`growth_analysis --test` writes holds one position per level, which "
+                "leaves ANOVA, Tukey and Dunnett no residual degrees of freedom)."
+                if test else "."
+            )
+        )
+    growth_path = str(growth_csv)
+    # positions.selected (which --positions sets for one run) narrows the rows
+    # read, as in the other analyses, by the one derivation verify shares
+    # ([INV-11]). A selection naming no position of the table stops
+    # here, before the swap, so the previous files stay.
+    selection = table_position_selection(config, growth_csv)
+    read_positions: list[int] | None = None
+    if selection.narrowed:
+        refusal = selection.refusal(growth_csv, noun="position of")
+        if refusal:
+            raise _ScopeRefused(refusal)
+        read_positions = selection.numbers
+
+    # The ONE resolver `verify_*` shares ([INV-11]).
+    split_labels = _resolve_split_labels(analysis_dir, scope, selection)
+    if split_labels:
+        _emit(say, f"Splits detected — analysed separately: {', '.join(split_labels)}")
+    splits: list[str | None] = list(split_labels) or [None]
+
+    # Resolve the grouping axis once. Categorical is fine here — ANOVA / Kruskal
+    # / Tukey / Dunn / CLD and the box plots are exactly the right instruments
+    # for comparing named levels. It is the DOSE-RESPONSE runners that must
+    # refuse (growth_model), not this one.
+    # One door for grouped AND pooled: `group_by: "none"` is one
+    # level over every position in the table, on which every per-level test
+    # skips with its own stated reason ("fewer than two groups"). A pre-F2
+    # experiment with no sheet keeps its legacy read of the derived table
+    # (`_level_frame`), gated on the error's REASON, not its text.
+    axis: GroupAxis | None = None
+    try:
+        held = pd.read_csv(growth_path, usecols=["position"])["position"].dropna()
+        if read_positions is not None:
+            held = held[position_numbers(held).isin(read_positions)]
+        axis, _ = group_map_or_pooled(source_dir, dict(config), held.unique().tolist())
+    except GroupingUnavailable as exc:
+        if exc.reason != "no_sheet":
+            raise _ScopeRefused(f"Cannot resolve the grouping axis: {exc}") from exc
+        axis = None  # derived-table-fallback: `_level_frame` reads cm_concentrations.csv
+    except (ValueError, OSError) as exc:
+        raise _ScopeRefused(f"Cannot resolve the grouping axis: {exc}") from exc
+    if axis is not None and axis.values and not axis.numeric:
+        _emit(say, f"Grouping by '{axis.name}' ({len(set(axis.values.values()))} levels, "
+                   f"categorical)")
+
+    # The replicate gate: read once, applied inside the
+    # loader so every test in this runner sees the same rows.
+    gate = replicate_gate(config, quiet=quiet)
+    # What each (position, channel) holds: a level statistic's group is
+    # (channel, cell type), which splits a channel only on a plate mixing
+    # orientations (`experiment_cell_groups`).
+    identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
+
+    out = _ScopeInputs(
+        source_dir=source_dir, scope=scope, metrics=metrics, alpha=alpha,
+        expt_config=expt_config, selection=selection, axis=axis, gate=gate,
+        splits=splits, rows={split: {} for split in splits},
+        table_rows=_table_rows(growth_csv, splits, read_positions), eligible={},
+        per_cell=_per_cell_source(config, source_dir, sig_cfg, scope, test=test),
+        sparse_dropped=[], declared_dropped=[], coupled_dropped=[], notes={},
+    )
+    # A metric whose column is absent from growth_data.csv (e.g. an older run) is
+    # skipped with a warning rather than failing the whole stage; a table that
+    # cannot be read at all is fatal.
+    for metric in metrics:
+        _emit(say, f"[{metric}] loading + merging growth + cm data")
+        sens_frames: list[pd.DataFrame] = []
+        verdicts: list[Any] = []
+        try:
+            table = read_growth_with_levels(
+                growth_path, cm_path, metric, axis,
+                gate=gate, positions=read_positions, verdict_out=verdicts,
+                dropped_out=out.sparse_dropped,
+                declared_out=out.declared_dropped,
+                coupled_out=out.coupled_dropped,
+                sensitivity_out=None if test else sens_frames,
+                quiet=quiet,
+            )
+        except Exception as exc:
+            if isinstance(exc, ValueError) and "missing required columns" in str(exc).lower():
+                if not quiet:
+                    logger.warning("Skipping metric %s: %s", metric, exc)
+                _emit(say, f"[{metric}] column absent — skipped")
+                continue
+            raise _ScopeRefused(
+                f"Failed to load input data: {exc}{selection.note()}", selection.record()
+            ) from exc
+        for split in splits:
+            df, sens = table, (sens_frames[0] if sens_frames else None)
+            if split:
+                df = _rows_of(df, split)
+                if df.empty:
+                    if not quiet:
+                        logger.info("No %s rows for split '%s'", metric, split)
+                    continue
+                sens = None if sens is None else _rows_of(sens, split)
+            if verdicts:
+                where = f"growth_significance ({scope}), {split_log_phrase(split)}"
+                log = None if quiet else logger
+                note_sparse(log, where, split or "root", verdicts[0], out.notes)
+                note_coupling(log, where, split or "root", verdicts[0], out.notes)
+            numbers = pd.to_numeric(df["position_norm"], errors="coerce")
+            # The (position, channel) pairs that actually entered each split's level
+            # statistics — i.e. after `drop_sparse_channels`. The per-cell views
+            # read the lineage CSVs directly and used to describe a DIFFERENT population
+            # from the ANOVA they sit beside; this is the one statement of
+            # scope both share. Captured before the test-mode row reduction, which is a
+            # speed cut rather than an eligibility decision.
+            out.eligible.setdefault(split, set()).update(
+                (int(p), str(c))
+                for p, c in zip(numbers, df["channel"].astype(str), strict=True)
+                if pd.notna(p)
+            )
+            out.rows[split][metric] = _LevelRows(
+                experiment_cell_groups(df, identity),
+                sens if sens is None or sens.empty
+                else experiment_cell_groups(sens, identity),
+                left_out_items(verdicts, gate, split=split or ""),
+            )
+    return out
+
+
+def _rows_of(frame: pd.DataFrame, split: str) -> pd.DataFrame:
+    """The rows of one split of a table holding several."""
+    return frame[frame["split_label"].astype(str).str.strip() == split].copy()
+
+
+def _per_cell_source(
+    config: Mapping[str, Any],
+    source_dir: Path,
+    sig_cfg: Mapping[str, Any],
+    scope: str,
+    *,
+    test: bool,
+) -> _PerCellSource | None:
+    """What the per-cell family reads, or None where it is not drawn.
+
+    It reads the lineage tables directly, every window of every cell: a
+    whole-chamber view. An interface scope has no per-cell selection here, so it
+    is not drawn there, nor in test mode (heavy lineage I/O).
+    """
+    if test or scope != WHOLE_CHAMBER:
+        return None
+    _dorm = sig_cfg.get("dormant_threshold")
+    # Shared resolver: the local pd.to_numeric copy this replaced came back
+    # EMPTY on a categorical axis, so the single-cell views silently vanished.
+    levels: dict[int, Any] = {}
+    try:
+        levels = build_group_map(source_dir, dict(config))
+    except Exception as exc:  # noqa: BLE001 - besteffort
+        logger.warning("Could not build the group map for single-cell views: %s", exc)
+    if not levels:
+        return None
+    return _PerCellSource(
+        entries=analysis_positions(config, _resolve_tracking_root(source_dir)).entries,
+        # The strain channels from config, not the pair.
+        channels=tuple(growth_channels(config)),
+        levels=levels,
+        dormant_threshold=float(
+            _dorm if _dorm is not None else _DEFAULTS["dormant_threshold"]
+        ),
+    )
+
+
+def _per_cell_handles(
+    inputs: _ScopeInputs, split: str | None
+) -> dict[tuple[int, str], SplitLineage]:
+    """The rate tables the per-cell views of one split read, by (position, channel):
+    of the pairs its level statistics hold, as `_single_cell_job` takes them."""
+    if inputs.per_cell is None:
+        return {}
+    eligible = inputs.eligible.get(split)
+    tables = split_rate_tables(
+        inputs.per_cell.entries, inputs.per_cell.channels, split or ROOT_SPLIT_TOKEN)
+    return {
+        pair: lin for pair, lin in tables.items() if eligible is None or pair in eligible
+    }
+
+
+def _split_job(
+    config: Mapping[str, Any],
+    inputs: _ScopeInputs,
+    split: str | None,
+    *,
+    test: bool,
+) -> _SplitJob:
+    """One split's directory and the record its outputs must match: the lineage
+    tables its per-cell views read, its own growth rows, and what its levels,
+    gates, looks and settings RESOLVE to.
+
+    The resolved values, never the files they come from: the sample sheet, the
+    config and ``growth_data.csv`` describe every split, and a change to another
+    split's must not redo this one. No clock: the rates are read from the tables.
+    """
+    axis, gate, rows = inputs.axis, inputs.gate, inputs.rows[split]
+    palette = channel_color_map(inputs.expt_config)
+    handles = _per_cell_handles(inputs, split)
+    per_cell = inputs.per_cell
+    groups = {
+        *(ch for _number, ch in handles),
+        *(str(g) for held in rows.values() for g in held.frame["channel"].unique()),
+    }
+    params: dict[str, Any] = {
+        "output_definition": _OUTPUT_DEFINITION,
+        "scope": inputs.scope,
+        "split": split or "",
+        "test": test,
+        "metrics": inputs.metrics,
+        "alpha": inputs.alpha,
+        **replicate_gate_record(gate),
+        "shown_as": shown_names(
+            gate, [*inputs.selection.numbers, *(gate.excluded or {})]),
+        "axis": [
+            axis_slug(axis), axis_column(axis), axis_label(axis),
+            axis_title_suffix(axis), axis is None or axis.numeric,
+        ],
+        "styles": channel_styles(palette, groups),
+        # After the levels, the gates and the cell types: what the tests read.
+        "tested": {
+            metric: {
+                "rows": _rows_digest(held.frame),
+                "sensitivity_rows": None if held.sensitivity is None
+                else _rows_digest(held.sensitivity),
+                "left_out_reasons": [list(item) for item in held.left_out],
+            }
+            for metric, held in rows.items()
+        },
+        "per_cell": None if per_cell is None else {
+            "dormant_threshold": per_cell.dormant_threshold,
+            "refused": _stale_cuts(
+                config, per_cell.entries, per_cell.channels, split or ROOT_SPLIT_TOKEN),
+            "read": {
+                f"{position_name(number)}/{ch}": [
+                    lin.split or "", list(lin.window or ()),
+                ]
+                for (number, ch), lin in handles.items()
+            },
+            "levels": {
+                position_name(number): level if isinstance(level, str) else float(level)
+                for number in sorted({number for number, _ch in handles})
+                if (level := per_cell.levels.get(number)) is not None
+            },
+        },
+    }
+    return _SplitJob(
+        split_output_dir(
+            _sig_dir(inputs.source_dir / ANALYSIS_DIR_NAME, inputs.scope, test=test), split
+        ),
+        [lin.updated_csv for lin in handles.values()],
+        params,
+        inputs.table_rows[split],
+    )
+
+
+def _current(
+    job: _SplitJob, *, force: bool = False, unmade_key: str | None = None
+) -> ResumeDecision:
+    """Is the split's record the one a run would write now? `run` and
+    `preview_resume` ask it through `_split_decision`, the verifier directly."""
+    if not force:
+        record = read_job_manifest(job.output_dir)
+        if record is not None and record.get(_ROWS) != job.table_rows:
+            return ResumeDecision(False, "its rows of growth_data.csv changed")
+    return split_record_decision(
+        job.output_dir, job.inputs, job.params, force=force, unmade_key=unmade_key
+    )
+
+
+def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
+    """May this split be skipped? The one decision `run` and `preview_resume`
+    take. A split some part of which raised is redone even so: the failure may
+    have been the machine's."""
+    return _current(job, force=force, unmade_key=_NOT_WRITTEN)
+
+
+def _scope_jobs(
+    config: Mapping[str, Any], source_dir: Path
+) -> Iterator[tuple[str, dict[str | None, _SplitJob]]]:
+    """Every scope's splits as a full run would decide them, for the preview."""
+    for scope in scopes_available(source_dir / ANALYSIS_DIR_NAME):
+        inputs = _scope_inputs(config, source_dir, scope, test=False, quiet=True)
+        yield scope, {
+            split: _split_job(config, inputs, split, test=False)
+            for split in inputs.splits
+        }
+
+
+def preview_resume(
+    config: Mapping[str, Any], *, test: bool = False
+) -> ResumePreview:
+    """How many splits a re-run would KEEP, and how many it would redo, for
+    ``friendchip plan``: the decision `run` takes on each split of each analysis
+    scope.
+
+    Args:
+        config: The experiment config (the loaded `friendchip_config.json`).
+        test: Preview the test-mode run, which never resumes: the answer is a note that
+            every split is recomputed, not a count.
+    """
+    stage = "growth_significance"
+    if test or force_recompute(config):
+        return ResumePreview(
+            stage, note="test/force runs recompute by construction, never resuming"
+        )
+    try:
+        src_str = source_directory(config)
+        if not src_str:
+            return ResumePreview(stage, note="source_directory not set in config")
+        decisions = [
+            (
+                ("" if scope == WHOLE_CHAMBER else f"{scope}, ") + split_log_phrase(split),
+                _split_decision(job, force=force_recompute(config)),
+            )
+            for scope, jobs in _scope_jobs(config, Path(src_str))
+            for split, job in jobs.items()
+        ]
+    except _ScopeRefused as exc:
+        return ResumePreview(stage, note=str(exc))
+    except Exception as exc:  # noqa: BLE001 - besteffort: plan must not raise
+        return ResumePreview(stage, note=f"cannot be previewed: {exc}")
+    return splits_preview(stage, decisions)
+
+
 def run(
     config: Mapping[str, Any],
     *,
@@ -2279,6 +2846,11 @@ def run(
     writes ``Growth_rates_analysis/<scope>/significance/[<split>/]`` with the scope
     token in every name. Scopes are never pooled. The whole chamber decides the
     stage's success; an interface scope that cannot be analysed is reported.
+
+    A split whose record matches what it would be computed from now is skipped and its
+    files stay untouched; `details["scopes"][<scope>]["splits_reused"]`
+    names it, and every other entry of `details` covers it as if it had run.
+    ``--force`` and test mode skip nothing.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`);
@@ -2341,10 +2913,19 @@ def run(
             "normalised analysis of that scope (raw unaffected): "
             + "; ".join(named) + "."
         )
+    kept = sum(len(r.details.get("splits_reused") or ()) for r in results.values())
+    total = sum(int(r.details.get("n_splits") or 0) for r in results.values())
+    if kept:
+        msg += (
+            f" {kept} of {total} split(s) unchanged since the last run"
+            + (f" over {len(results)} scopes" if others else "") + ", outputs kept."
+        )
     details = dict(whole.details)
+    details["outputs_changed"] = bool(failed) or kept < total
     details["scopes"] = {
         s: {
             "return_code": r.return_code,
+            "splits_reused": r.details.get("splits_reused") or [],
             "out_dir": r.details.get("out_dir"),
             "normalisation_refused_channels": refused_by_scope[s],
         }
@@ -2442,55 +3023,22 @@ def _run_scope_staged(
     if not src_str:
         return StageResult("growth_significance", 1, "source_directory not set in config")
     source_dir = Path(src_str)
-
-    sig_cfg = _section(config, "growth_significance")
-    metrics = _resolve_metrics(sig_cfg.get("metric"))
-    # `is None` (not `or`) so a configured alpha that happens to be falsy isn't
-    # silently rewritten to the default.
-    _alpha = sig_cfg.get("alpha")
-    alpha = float(_alpha if _alpha is not None else _DEFAULTS["alpha"])
-    expt_config: str | None = resolve_expt_config(
-        config, source_dir, "growth_significance"
-    )
-
-    analysis_dir = source_dir / ANALYSIS_DIR_NAME
-    growth_csv = growth_data_csv(analysis_dir, analysis_scope)
-    cm_path = str(analysis_dir / "cm_concentrations.csv")
+    try:
+        inputs = _scope_inputs(
+            config, source_dir, analysis_scope, test=test,
+            progress_callback=progress_callback,
+        )
+    except _ScopeRefused as exc:
+        return exc.result
+    metrics, alpha, expt_config = inputs.metrics, inputs.alpha, inputs.expt_config
+    axis, gate, selection = inputs.axis, inputs.gate, inputs.selection
+    set_active_axis(axis)  # [INV-22] figures must not name another factor
+    declared_excluded = log_declared_exclusions(gate, f"growth_significance ({analysis_scope})")
+    growth_csv = growth_data_csv(source_dir / ANALYSIS_DIR_NAME, analysis_scope)
     # Every write goes to the staging directory; `_publish_staged` moves it to
     # `final` once the whole scope has been analysed.
     out_dir = str(stage)
     scope_suffix = scope_file_suffix(analysis_scope)
-
-    _emit(progress_callback,
-          f"Growth significance: metrics={metrics}, alpha={alpha}")
-
-    # growth_analysis owns the combined growth_data.csv; this stage only reads it.
-    # A split-only pre-scope tree (root growth_data_<split>.csv, no combined
-    # table) is no longer combined here: it is re-analysed.
-    if not growth_csv.exists():
-        return StageResult(
-            "growth_significance",
-            1,
-            f"growth_data.csv not found: {growth_csv}. Run growth_analysis first"
-            + (
-                " (a full run: --test reads the full run's table, because the one "
-                "`growth_analysis --test` writes holds one position per level, which "
-                "leaves ANOVA, Tukey and Dunnett no residual degrees of freedom)."
-                if test else "."
-            ),
-        )
-    growth_path = str(growth_csv)
-    # positions.selected (which --positions sets for one run) narrows the rows
-    # read, as in the other analyses, by the one derivation verify shares
-    # ([INV-11]). A selection naming no position of the table stops
-    # here, before the swap, so the previous files stay.
-    selection = table_position_selection(config, growth_csv)
-    read_positions: list[int] | None = None
-    if selection.narrowed:
-        refusal = selection.refusal(growth_csv, noun="position of")
-        if refusal:
-            return StageResult("growth_significance", 1, refusal)
-        read_positions = selection.numbers
 
     normalisation_refused: list[str] = []
     #: `<split>:<metric>` pairs whose level-0 baseline is gone this run, so the
@@ -2534,58 +3082,6 @@ def _run_scope_staged(
         if not eligible:
             return None
         return _divide_by_baselines(source_df, eligible)
-
-    # Carry both growth trajectories through (positive-only + signed). Each
-    # metric's outputs are {metric}_-tokened so they coexist. A metric whose
-    # column is absent from growth_data.csv (e.g. an older run) is skipped with a
-    # warning rather than failing the whole stage; an analysis error is fatal
-    # (a real failure, not a missing optional column).
-    produced: list[str] = []
-    n_channels = 0
-
-    # One analysis per (split, metric). Iterating pairs rather than nesting keeps
-    # the per-metric body exactly as it was; only the output scope moves.
-    # The ONE resolver `verify_*` shares ([INV-11]). It reads the analysis dir,
-    # not `growth_path`, because a legacy experiment's splits live in its
-    # FILENAMES and the verifier never sees the temp combine.
-    split_labels = _resolve_split_labels(analysis_dir, analysis_scope, selection)
-    if split_labels:
-        _emit(progress_callback,
-              f"Splits detected — analysed separately: {', '.join(split_labels)}")
-    scopes: list[str | None] = list(split_labels) or [None]
-
-    # Resolve the grouping axis once. Categorical is fine here — ANOVA / Kruskal
-    # / Tukey / Dunn / CLD and the box plots are exactly the right instruments
-    # for comparing named levels. It is the DOSE-RESPONSE runners that must
-    # refuse (growth_model), not this one.
-    # One door for grouped AND pooled: `group_by: "none"` is one
-    # level over every position in the table, on which every per-level test
-    # skips with its own stated reason ("fewer than two groups"). A pre-F2
-    # experiment with no sheet keeps its legacy read of the derived table
-    # (`_level_frame`), gated on the error's REASON, not its text.
-    axis: GroupAxis | None = None
-    if src_str:
-        try:
-            held = pd.read_csv(growth_path, usecols=["position"])["position"].dropna()
-            if read_positions is not None:
-                held = held[position_numbers(held).isin(read_positions)]
-            table_positions = held.unique().tolist()
-            axis, _ = group_map_or_pooled(Path(src_str), dict(config), table_positions)
-        except GroupingUnavailable as exc:
-            if exc.reason != "no_sheet":
-                return StageResult(
-                    "growth_significance", 1, f"Cannot resolve the grouping axis: {exc}"
-                )
-            axis = None  # derived-table-fallback: `_level_frame` reads cm_concentrations.csv
-        except (ValueError, OSError) as exc:
-            return StageResult(
-                "growth_significance", 1, f"Cannot resolve the grouping axis: {exc}"
-            )
-    set_active_axis(axis)  # [INV-22] figures must not name another factor
-    if axis is not None and axis.values and not axis.numeric:
-        _emit(progress_callback,
-              f"Grouping by '{axis.name}' ({len(set(axis.values.values()))} levels, "
-              f"categorical)")
 
     # Clear each output directory ONCE. Once per directory and not once per
     # (split, metric): the patterns wildcard the metric token, so a per-metric
@@ -2655,116 +3151,32 @@ def _run_scope_staged(
         cleared.add(str(target))
         pending_clears.append((target, _belongs_to_another_metric))
 
-    # The replicate gate: read once, applied inside the
-    # loader so every test in this runner sees the same rows.
-    gate = replicate_gate(config)
-    declared_excluded = log_declared_exclusions(gate, f"growth_significance ({analysis_scope})")
-    sparse_dropped: list[str] = []
-    declared_dropped: list[str] = []
-    coupled_dropped: list[str] = []
-    # Per split, what the gates could not do, said once per split, not once per
-    # metric: the sparse gate's own reason and the coupled gate's "not
-    # applied" note.
-    sparse_notes: dict[str, str] = {}
-    # The (position, channel) pairs that actually entered each split's level
-    # statistics — i.e. after `drop_sparse_channels`. The per-cell views below
-    # read the lineage CSVs directly and used to describe a DIFFERENT population
-    # from the ANOVA they sit beside; this is the one statement of
-    # scope both share. Captured before the test-mode row reduction, which is a
-    # speed cut rather than an eligibility decision.
-    eligible_by_split: dict[str | None, set[tuple[int, str]]] = {}
-    #: Per split, the chambers its verdict took out: the captions of
-    #: the per-level figures, the single-cell family's included.
-    left_out_by_split: dict[str | None, tuple[tuple[str, str], ...]] = {}
-    # What each (position, channel) holds: a level statistic's group is
-    # (channel, cell type), which splits a channel only on a plate mixing
-    # orientations (`experiment_cell_groups`).
-    identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
+    # Carry both growth trajectories through (positive-only + signed). Each
+    # metric's outputs are {metric}_-tokened so they coexist. An analysis error is
+    # fatal. A split whose record matches what it would be computed from now keeps
+    # its files untouched.
+    produced: list[str] = []
+    n_channels = 0
+    splits_reused: list[str] = []
+    #: Single-cell distributions (Phase 2): per-dose violins of signed per-window
+    #: growth + dormant-fraction-vs-Cm, surfacing the heterogeneity the per-
+    #: position means hide. Metric-independent (always the signed sliding window),
+    #: so produced once per split. Best-effort.
+    single_cell_files: list[str] = []
+    # Reasons the ADVISORY per-cell family produced nothing for a scope.
+    # Reported, never swallowed.
+    single_cell_failures: list[str] = []
+    #: The splits analysed this run and what each one's record will hold.
+    to_record: list[tuple[str | None, _SplitJob, dict[str, Any]]] = []
+    split_suffix = scope_suffix
 
-    for split_label, metric in [(sp, m) for sp in scopes for m in metrics]:
-        # `split_output_dir` is the ONE door to a split output directory; this
-        # was a hand-rolled copy, which is why a search for the helper could not
-        # see that this runner writes per-split at all.
-        scope_out = str(split_output_dir(Path(out_dir), split_label))
-        split_suffix = scope_suffix + split_file_suffix(split_label)
-        try:
-            _emit(progress_callback, f"[{metric}] loading + merging growth + cm data")
-            sens_frames: list[pd.DataFrame] = []
-            verdicts: list[Any] = []
-            df = read_growth_with_levels(
-                growth_path, cm_path, metric, axis,
-                gate=gate, positions=read_positions, verdict_out=verdicts,
-                dropped_out=sparse_dropped,
-                declared_out=declared_dropped,
-                coupled_out=coupled_dropped,
-                sensitivity_out=None if test else sens_frames,
-            )
-            if split_label:
-                df = df[df["split_label"].astype(str).str.strip() == split_label]
-                df = df.copy()
-                if df.empty:
-                    logger.info("No %s rows for split '%s'", metric, split_label)
-                    continue
-                sens_frames = [
-                    f[f["split_label"].astype(str).str.strip() == split_label].copy()
-                    for f in sens_frames
-                ]
-        except ValueError as exc:
-            if "missing required columns" in str(exc).lower():
-                logger.warning(
-                    "Skipping metric %s: %s", metric, exc
-                )
-                _emit(progress_callback, f"[{metric}] column absent — skipped")
-                continue
-            return StageResult(
-                "growth_significance", 1,
-                f"Failed to load input data: {exc}{selection.note()}",
-                selection.record(),
-            )
-        except Exception as exc:  # noqa: BLE001 - boundary
-            return StageResult(
-                "growth_significance", 1,
-                f"Failed to load input data: {exc}{selection.note()}",
-                selection.record(),
-            )
-
-        if verdicts:
-            where = (
-                f"growth_significance ({analysis_scope}), split {split_label or 'root'}"
-            )
-            note_sparse(logger, where, split_label or "root", verdicts[0], sparse_notes)
-            note_coupling(logger, where, split_label or "root", verdicts[0], sparse_notes)
-        _pos_nums = pd.to_numeric(df["position_norm"], errors="coerce")
-        eligible_by_split.setdefault(split_label, set()).update(
-            (int(p), str(c))
-            for p, c in zip(_pos_nums, df["channel"].astype(str), strict=True)
-            if pd.notna(p)
-        )
-
-        df = experiment_cell_groups(df, identity)
-        sens_df = (
-            (sens_frames[0] if sens_frames[0].empty
-             else experiment_cell_groups(sens_frames[0], identity))
-            if sens_frames else None
-        )
-
-        # Test mode: restrict to the first channels and rows per group
-        channels_filter: list[str] | None = None
-        if test:
-            all_channels = sorted(df["channel"].unique().tolist())
-            channels_filter = all_channels[:_TEST_MAX_CHANNELS]
-            if channels_filter:
-                df = df[df["channel"].isin(channels_filter)].copy()
-            # Limit the rows per (channel, level) group
-            df = df.groupby(["channel", "level_label"], group_keys=False).head(
-                _TEST_ROWS_PER_GROUP
-            )
-            _emit(
-                progress_callback,
-                f"Test mode: restricted to channels {channels_filter}, "
-                f"{_TEST_ROWS_PER_GROUP} rows/group",
-            )
-
+    def _analyse_metric(
+        scope_out: str, metric: str, held: _LevelRows, df: pd.DataFrame,
+        normed_df: pd.DataFrame | None, channels_filter: list[str] | None,
+        failed: list[str],
+    ) -> None:
+        """One metric's raw and zero-dose-normalised analysis of one split; raises
+        `_ScopeRefused` when the raw one fails."""
         _emit(progress_callback,
               f"[{metric}] analysing {df['channel'].nunique()} channel(s)")
         # `analyse_levels` computes and writes interleaved, so the clear is only
@@ -2772,70 +3184,113 @@ def _run_scope_staged(
         # finished.
         Path(scope_out).mkdir(parents=True, exist_ok=True)
         _clear_once(scope_out)
-        # The chambers THIS split's verdict took out, named on its figures.
-        split_left_out = left_out_items(verdicts, gate, split=split_label or "")
-        left_out_by_split[split_label] = split_left_out
         try:
-            with active_exclusions(gate, split_left_out):
+            with active_exclusions(gate, held.left_out):
                 analyse_levels(
                     df, scope_out, metric, alpha, expt_config,
                     channels=channels_filter, axis=axis, split_suffix=split_suffix,
+                    failed=failed,
                 )
         except Exception as exc:
             logger.error("Analysis failed for %s: %s", metric, exc, exc_info=True)
-            return StageResult(
-                "growth_significance", 1, f"Analysis failed for {metric}: {exc}"
-            )
+            raise _ScopeRefused(f"Analysis failed for {metric}: {exc}") from exc
 
-        # Cm=0-normalized variant
-        normed_df = _normalise_to_cm0(df)
-        if normed_df is not None:
-            norm_metric = f"{metric}_normalised"
-            normed_out = str(Path(scope_out) / "normalized")
-            _emit(progress_callback, f"[{metric}] zero-dose-normalised analysis")
-            Path(normed_out).mkdir(parents=True, exist_ok=True)
-            _clear_once(normed_out)
-            # The SENSITIVITY_MIN_CELLS sensitivity: columns beside the
-            # summary's means, the footnote only where it moves a number. A categorical
-            # axis never reaches here (no level 0, `_normalise_to_cm0` is None).
-            sens_cols, sens_differs = (
-                sensitivity_level_columns(
-                    df, sens_df, (float(gate.min_cells), SENSITIVITY_MIN_CELLS)
-                )
-                if sens_df is not None else (None, False)
-            )
-            try:
-                with active_footnote(
-                    _SENSITIVITY_FOOTNOTE if sens_differs else None
-                ), active_exclusions(gate, split_left_out):
-                    analyse_levels(
-                        normed_df, normed_out, norm_metric, alpha, expt_config,
-                        channels=channels_filter, axis=axis,
-                        split_suffix=split_suffix, sensitivity=sens_cols,
-                    )
-            except Exception as exc:  # noqa: BLE001 - besteffort
-                logger.warning("Normalised analysis failed for %s: %s", metric, exc)
-        else:
+        norm_metric = f"{metric}_normalised"
+        if normed_df is None:
             # A baseline this run does NOT have cannot leave the one a previous
             # run had standing beside the current raw statistics: a metadata edit
             # or a sparse-channel exclusion removes the level-0 group, the
             # normalisation is skipped, and the old `normalized/` tables and plots
             # read as current with nothing saying they are inapplicable.
             # Only THIS metric's normalised files go.
-            norm_metric = f"{metric}_normalised"
             _clear_metric_only(Path(scope_out) / "normalized", norm_metric)
-            normalisation_inapplicable.append(f"{split_label or 'root'}:{metric}")
-            logger.info(
-                "No level-0 group; skipping the normalised analysis for %s "
-                "(and removing any previous one, which described a different "
-                "baseline)", metric,
+            return
+        normed_out = str(Path(scope_out) / "normalized")
+        _emit(progress_callback, f"[{metric}] zero-dose-normalised analysis")
+        Path(normed_out).mkdir(parents=True, exist_ok=True)
+        _clear_once(normed_out)
+        # The SENSITIVITY_MIN_CELLS sensitivity: columns beside the
+        # summary's means, the footnote only where it moves a number. A categorical
+        # axis never reaches here (no level 0, `_normalise_to_cm0` is None).
+        sens_cols, sens_differs = (
+            sensitivity_level_columns(
+                df, held.sensitivity, (float(gate.min_cells), SENSITIVITY_MIN_CELLS)
             )
+            if held.sensitivity is not None else (None, False)
+        )
+        try:
+            with active_footnote(
+                _SENSITIVITY_FOOTNOTE if sens_differs else None
+            ), active_exclusions(gate, held.left_out):
+                analyse_levels(
+                    normed_df, normed_out, norm_metric, alpha, expt_config,
+                    channels=channels_filter, axis=axis,
+                    split_suffix=split_suffix, sensitivity=sens_cols, failed=failed,
+                )
+        except Exception as exc:  # noqa: BLE001 - besteffort
+            logger.warning("Normalised analysis failed for %s: %s", metric, exc)
+            failed.append(f"normalised analysis ({metric})")
 
-        if metric not in produced:
-            produced.append(metric)
-        n_channels = max(n_channels, int(df["channel"].nunique()))
+    def _analyse_per_cell(
+        split: str | None, scope_out: str, source: _PerCellSource, failed: list[str],
+    ) -> list[str]:
+        """One split's per-cell family; the names written, [] when it has no data.
 
-    if not produced:
+        The per-cell family OWNS its failures. `run` and the wiki both
+        document it as best-effort, and the helpers catch selected fit
+        and violin errors — but `save_csv_atomic`, `_save_figure_atomic`,
+        the scatter/errorbar construction and the final overlay saves can
+        all still raise, and nothing here stood between them and the
+        caller. A filesystem or plotting failure in this OPTIONAL family
+        therefore escaped `run` AFTER the raw and normalised statistics
+        had already been written, losing a completed analysis to an
+        advisory extra. The boundary is per split, so one
+        split's failure does not cost the others, and it is reported —
+        never swallowed: the reasons reach the message and `details`.
+        """
+        written: list[str] = []
+        try:
+            # The same split-specific eligibility the level statistics used.
+            # A split that contributed no growth rows has no entry, and `None` means
+            # "unrestricted" — said out loud by `_load_single_cell_growth` rather
+            # than left to be inferred.
+            eligible = inputs.eligible.get(split)
+            sc_df = _load_single_cell_growth(
+                source_dir, source.levels, source.channels, config,
+                progress_callback,
+                split_token=(split or ROOT_SPLIT_TOKEN),
+                eligible=frozenset(eligible) if eligible is not None else None,
+                failed=failed,
+            )
+            if sc_df.empty:
+                return written
+            colour_map = channel_color_map(expt_config)
+            # Usually a no-op — the metrics above cleared this directory — but a
+            # split with no rows for any metric still reaches here.
+            _clear_once(scope_out)
+            left_out = next(
+                (held.left_out for held in reversed(inputs.rows[split].values())), ())
+            with active_exclusions(gate, left_out):
+                written += _plot_single_cell_distributions(
+                    axis, sc_df, scope_out, source.dormant_threshold, colour_map,
+                    split_suffix, failed=failed,
+                )
+                # Hierarchical dose-response (§1.4): the full single-cell data
+                # under a random-intercept-per-position model — the complement
+                # to the per-position-mean ANOVA above. Best-effort,
+                # metric-independent.
+                written += _fit_mixed_effects(
+                    axis, sc_df, scope_out, colour_map, split_suffix, failed=failed,
+                )
+            return written
+        except Exception as exc:  # noqa: BLE001 - boundary: an advisory family
+            where = split or "(unsplit)"
+            logger.warning("Single-cell distributions failed for %s: %s", where, exc)
+            single_cell_failures.append(f"{where}: {exc}")
+            failed.append("per-cell distributions")
+            return []
+
+    if not any(inputs.rows.values()):
         return StageResult(
             "growth_significance",
             1,
@@ -2843,106 +3298,99 @@ def _run_scope_staged(
             f"(tried {metrics}). Re-run growth_analysis." + selection.note(),
             selection.record(),
         )
+    if inputs.per_cell is not None:
+        _emit(progress_callback, "Single-cell distributions: reading lineage CSVs")
+    for split_label in inputs.splits:
+        # `split_output_dir` is the ONE door to a split output directory; this
+        # was a hand-rolled copy, which is why a search for the helper could not
+        # see that this runner writes per-split at all.
+        scope_out = str(split_output_dir(Path(out_dir), split_label))
+        split_suffix = scope_suffix + split_file_suffix(split_label)
+        split_where = split_log_phrase(split_label)
+        # Read whether the split is kept or redone: the refused and the missing
+        # baselines are reported either way.
+        ready: dict[str, tuple[pd.DataFrame, pd.DataFrame | None, list[str] | None]] = {}
+        for metric, held in inputs.rows[split_label].items():
+            df = held.frame
+            # Test mode: restrict to the first channels and rows per group
+            channels_filter: list[str] | None = None
+            if test:
+                channels_filter = sorted(df["channel"].unique().tolist())[:_TEST_MAX_CHANNELS]
+                if channels_filter:
+                    df = df[df["channel"].isin(channels_filter)].copy()
+                # Limit the rows per (channel, level) group
+                df = df.groupby(["channel", "level_label"], group_keys=False).head(
+                    _TEST_ROWS_PER_GROUP
+                )
+                _emit(
+                    progress_callback,
+                    f"Test mode: restricted to channels {channels_filter}, "
+                    f"{_TEST_ROWS_PER_GROUP} rows/group",
+                )
+            # Cm=0-normalized variant
+            normed_df = _normalise_to_cm0(df)
+            if normed_df is None:
+                normalisation_inapplicable.append(f"{split_label or 'root'}:{metric}")
+                logger.info(
+                    "No level-0 group; skipping the normalised analysis for %s "
+                    "(and removing any previous one, which described a different "
+                    "baseline)", metric,
+                )
+            ready[metric] = (df, normed_df, channels_filter)
+            if metric not in produced:
+                produced.append(metric)
+            n_channels = max(n_channels, int(df["channel"].nunique()))
 
-    # Single-cell distributions (Phase 2): per-dose violins of signed per-window
-    # growth + dormant-fraction-vs-Cm, surfacing the heterogeneity the per-
-    # position means hide. Metric-independent (always the signed sliding window),
-    # so produced once. Best-effort and skipped in test mode (heavy lineage I/O).
-    single_cell_files: list[str] = []
-    # Reasons the ADVISORY per-cell family produced nothing for a scope.
-    # Reported, never swallowed.
-    single_cell_failures: list[str] = []
-    # The per-cell family reads the lineage tables directly, every window of
-    # every cell: a whole-chamber view. An interface scope has no per-cell
-    # selection here, so it is not drawn there.
-    if not test and analysis_scope == WHOLE_CHAMBER:
-        _dorm = sig_cfg.get("dormant_threshold")
-        dormant_threshold = float(
-            _dorm if _dorm is not None else _DEFAULTS["dormant_threshold"]
-        )
-        # Shared resolver: the local pd.to_numeric copy this replaced came back
-        # EMPTY on a categorical axis, so the single-cell views silently vanished.
-        cm_map: dict[int, Any] = {}
+        job = _split_job(config, inputs, split_label, test=test)
+        decision = _split_decision(job, force=test or force_recompute(config))
+        log_resume_decision(
+            f"growth significance ({analysis_scope}), {split_where}", decision)
+        prefix = f"{split_label}/" if split_label else ""
+        if decision.complete:
+            record = read_job_manifest(job.output_dir) or {}
+            for line in record.get(_WARNINGS, ()):
+                logger.warning("%s", line)
+            single_cell_files += [prefix + str(f) for f in record.get(_PERCELL_FILES, ())]
+            splits_reused.append(split_label or ROOT_SPLIT_TOKEN)
+            continue
+        failed: list[str] = []
+        percell: list[str] = []
         try:
-            cm_map = build_group_map(source_dir, dict(config))
-        except Exception as exc:  # noqa: BLE001 - besteffort
-            logger.warning("Could not build the group map for single-cell views: %s", exc)
-        if cm_map:
-            _emit(progress_callback, "Single-cell distributions: reading lineage CSVs")
-            # Per split, for the same reason as the ANOVA above: these read the
-            # lineage CSVs directly, so pooling would mix media conditions into
-            # one violin and one mixed-effects fit.
-            # `split_output_dir` (not `out_dir / sp`) so this names the SAME
-            # directory the metric loop above wrote into — `_clear_once` keys on
-            # the path, and two spellings of one directory would record two
-            # clears of it with different keeps.
-            sc_scopes: list[tuple[str | None, str]] = (
-                [(sp, str(split_output_dir(Path(out_dir), sp))) for sp in split_labels]
-                if split_labels else [(None, out_dir)]
-            )
-            for sc_split, sc_out in sc_scopes:
-              # The per-cell family OWNS its failures. `run` and the wiki both
-              # document it as best-effort, and the helpers catch selected fit
-              # and violin errors — but `save_csv_atomic`, `_save_figure_atomic`,
-              # the scatter/errorbar construction and the final overlay saves can
-              # all still raise, and nothing here stood between them and the
-              # caller. A filesystem or plotting failure in this OPTIONAL family
-              # therefore escaped `run` AFTER the raw and normalised statistics
-              # had already been written, losing a completed analysis to an
-              # advisory extra. The boundary is per SCOPE, so one
-              # split's failure does not cost the others, and it is reported —
-              # never swallowed: the reasons reach the message and `details`.
-              try:
-                # The same split-specific eligibility the level statistics used.
-                # A split that contributed no growth rows has no entry, and `None` means
-                # "unrestricted" — said out loud by `_load_single_cell_growth` rather
-                # than left to be inferred.
-                  sc_eligible = eligible_by_split.get(sc_split)
-                  sc_df = _load_single_cell_growth(
-                      # The strain channels from config, not the pair.
-                      source_dir, cm_map, growth_channels(config), config,
-                      progress_callback,
-                      split_token=(sc_split or ROOT_SPLIT_TOKEN),
-                      eligible=frozenset(sc_eligible) if sc_eligible is not None else None,
-                  )
-                  if sc_df.empty:
-                      continue
-                  colour_map = channel_color_map(expt_config)
-                  prefix = f"{sc_split}/" if sc_split else ""
-                  sc_suffix = scope_suffix + split_file_suffix(sc_split)
-                  # Usually a no-op — the metric loop above cleared this scope —
-                  # but a split with no rows for any metric is `continue`d there and
-                  # still reaches here, so the guard is what makes the clear
-                  # unconditional without clearing twice.
-                  _clear_once(sc_out)
-                  with active_exclusions(gate, left_out_by_split.get(sc_split, ())):
-                      produced_here = _plot_single_cell_distributions(
-                          axis, sc_df, sc_out, dormant_threshold, colour_map,
-                          sc_suffix,
-                      )
-                      # Hierarchical dose-response (§1.4): the full single-cell data
-                      # under a random-intercept-per-position model — the complement
-                      # to the per-position-mean ANOVA above. Best-effort,
-                      # metric-independent.
-                      produced_here += _fit_mixed_effects(
-                          axis, sc_df, sc_out, colour_map, sc_suffix,
-                      )
-                  single_cell_files += [prefix + f for f in produced_here]
-              except Exception as exc:  # noqa: BLE001 - boundary: an advisory family
-                  scope = sc_split or "(unsplit)"
-                  logger.warning(
-                      "Single-cell distributions failed for %s: %s", scope, exc)
-                  single_cell_failures.append(f"{scope}: {exc}")
-            if single_cell_files:
-                _emit(
-                    progress_callback,
-                    f"Single-cell distributions: {len(single_cell_files)} file(s)",
-                )
-            if not single_cell_files:
-                _emit(
-                    progress_callback,
-                    "No single-cell sliding-window data found; skipping distributions",
-                )
+            with kept_warnings(logger) as warned:
+                for metric, (df, normed_df, channels_filter) in ready.items():
+                    _analyse_metric(
+                        scope_out, metric, inputs.rows[split_label][metric], df,
+                        normed_df, channels_filter, failed,
+                    )
+                if inputs.per_cell is not None:
+                    percell = _analyse_per_cell(
+                        split_label, scope_out, inputs.per_cell, failed)
+        except _ScopeRefused as exc:
+            return exc.result
+        single_cell_files += [prefix + f for f in percell]
+        to_record.append((split_label, job, {
+            _ROWS: job.table_rows, _WARNINGS: warned, _PERCELL_FILES: percell,
+            _NOT_WRITTEN: failed,
+        }))
+
+    if inputs.per_cell is not None:
+        _emit(
+            progress_callback,
+            f"Single-cell distributions: {len(single_cell_files)} file(s)"
+            if single_cell_files else
+            "No single-cell sliding-window data found; skipping distributions",
+        )
+
+    # What each redone split wrote, and no record of it until it is in place: a
+    # run killed during the swap leaves a split the next run redoes.
+    outputs = {
+        split: sorted(
+            str(f.relative_to(staged)) for f in staged.rglob("*") if f.is_file())
+        for split, _job, _extra in to_record
+        for staged in (split_output_dir(stage, split),)
+    }
+    for _split, job, _extra in to_record:
+        job_manifest_path(job.output_dir).unlink(missing_ok=True)
 
     # The swap: only now, with every analysis of the scope finished, do
     # the new files replace the previous run's.
@@ -2955,6 +3403,33 @@ def _run_scope_staged(
             "are still there, possibly beside some of the new ones.",
         )
     out_dir = str(final)
+    # Written after the swap, so a run that fails leaves the previous records with
+    # the previous files they describe.
+    try:
+        for split_label, job, extra in to_record:
+            names = outputs[split_label]
+            if not names:
+                continue  # nothing to keep: the split is read again every time
+            write_job_manifest(
+                job.output_dir,
+                stage="growth_significance",
+                job=f"{analysis_scope}/{split_label or ROOT_SPLIT_TOKEN}",
+                inputs=job.inputs,
+                params=job.params,
+                # Relative names: `normalized/` is the split's too.
+                extra={"outputs": names, "n_outputs": len(names), **extra},
+            )
+        run_record = {
+            "stage": "growth_significance",
+            "scope": analysis_scope,
+            "metrics": list(produced),
+            "inputs_fingerprint": fingerprint_inputs([growth_csv]),
+            **selection.record(),
+        }
+        if read_job_manifest(final, RUN_RECORD_NAME) != run_record:
+            save_json_atomic(final / RUN_RECORD_NAME, run_record)
+    except OSError as exc:
+        logger.warning("Could not write the records in %s: %s", final, exc)
 
     msg = (
         f"Growth significance complete ({analysis_scope}): {n_channels} channel(s) "
@@ -2977,14 +3452,14 @@ def _run_scope_staged(
             " Declared excluded from every level statistic: "
             + "; ".join(f"{p} ({r})" for p, r in declared_excluded.items()) + "."
         )
-    if sparse_dropped:
-        excluded = sorted(set(sparse_dropped))
+    if inputs.sparse_dropped:
+        excluded = sorted(set(inputs.sparse_dropped))
         msg += (
             f" Excluded {len(excluded)} sparse position/channel(s) from every level "
             f"statistic: {', '.join(excluded)}."
         )
-    if coupled_dropped:
-        gone = sorted(set(coupled_dropped))
+    if inputs.coupled_dropped:
+        gone = sorted(set(inputs.coupled_dropped))
         msg += (
             f" Excluded {len(gone)} position/channel(s) from every level statistic "
             f"because the partner is below the gate: {', '.join(gone)}."
@@ -2997,9 +3472,16 @@ def _run_scope_staged(
             "(raw unaffected)."
         )
     if normalisation_inapplicable:
-        gone = sorted(set(normalisation_inapplicable))
+        # ``<split>:<metric>`` in the details, ``root`` for an unsplit run; here
+        # the split is named as every line names it.
+        gone = ", ".join(
+            f"{name} ({split_log_phrase(None if key == 'root' else key)})"
+            for key, _, name in (
+                entry.rpartition(":") for entry in sorted(set(normalisation_inapplicable))
+            )
+        )
         msg += (
-            f" No level-0 group at all for {', '.join(gone)} — the normalised view "
+            f" No level-0 group at all for {gone} — the normalised view "
             "does not apply and any previous one was removed."
         )
     if single_cell_failures:
@@ -3037,18 +3519,18 @@ def _run_scope_staged(
             "alpha": alpha,
             # Report the losses, not just the survivors: a position excluded from
             # every level statistic must be visible in the run record.
-            "excluded_sparse_channels": sorted(set(sparse_dropped)),
+            "excluded_sparse_channels": sorted(set(inputs.sparse_dropped)),
             # What the partner's count left out: always present, so a
             # report from before the coupled gate is recognisable by its absence.
-            "coupled_excluded": sorted(set(coupled_dropped)),
+            "coupled_excluded": sorted(set(inputs.coupled_dropped)),
             # Per split, the sparse gate's "could not run" reason and the coupled
             # gate's "not applied" note, the key every gating
             # stage reports them under.
-            "sparse_gate_notes": sparse_notes,
+            "sparse_gate_notes": inputs.notes,
             # The user's declared exclusions, with their reasons,
             # and the rows of each that the tests actually left out.
             "declared_excluded": declared_excluded,
-            "declared_excluded_rows": sorted(set(declared_dropped)),
+            "declared_excluded_rows": sorted(set(inputs.declared_dropped)),
             # A channel with no usable level-0 baseline is absent from
             # `normalized/` rather than sitting there in absolute units
             # — name the refusal, never leave it silent.
@@ -3064,6 +3546,9 @@ def _run_scope_staged(
             "positions_without_data": positions_missing,
             "n_channels": n_channels,
             "out_dir": out_dir,
+            # The splits whose outputs were current and stayed as they were.
+            "splits_reused": splits_reused,
+            "n_splits": len(inputs.splits),
             "percell_outputs": single_cell_files,
             # The advisory family's own failures, per scope. It is documented as
             # best-effort, so it does not fail the stage — but "best-effort" is not
@@ -3108,14 +3593,74 @@ def verify_growth_significance_outputs(
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
     found: list[str] = []
     missing: list[str] = []
+    stale: list[str] = []
     expected: list[str] = []
     for scope in scopes_available(analysis_dir):
         result = _verify_scope(config, source_dir, scope, test=test)
         found += result["found"]
         missing += result["missing"]
+        stale += [f"{scope}: {s}" for s in result.get("stale") or []]
         if scope == WHOLE_CHAMBER:
             expected = result["metrics"]
-    return {"ok": not missing, "found": found, "missing": missing, "metrics": expected}
+    out: dict[str, Any] = {
+        "ok": not missing and not stale,
+        "found": found, "missing": missing, "metrics": expected,
+    }
+    if stale:
+        out["stale"] = stale
+    return out
+
+
+def _record_contradiction(
+    record_path: Path, growth_csv: Path, selection: PositionSelection, *, table: bool,
+) -> str | None:
+    """Why the run record says the tree is not from this selection and, with
+    ``table``, this growth table, else None; an absent or unreadable record says
+    nothing."""
+    if not record_path.is_file():
+        return None
+    try:
+        rec = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if table and not inputs_fingerprint_matches(
+        str(rec.get("inputs_fingerprint") or ""), [growth_csv]
+    ):
+        return f"{record_path.name}: written from a different {growth_csv.name}"
+    moved = selection.moved_from(rec)
+    return f"{record_path.name}: {moved}" if moved else None
+
+
+def _split_contradictions(
+    config: Mapping[str, Any], source_dir: Path, analysis_scope: str, *, test: bool,
+) -> tuple[list[str], bool]:
+    """Why each split's own record is not the one run() would write now, and
+    whether every split with files holds a record (one that does not is left to
+    the run's record of the whole table)."""
+    analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    out_dir = _sig_dir(analysis_dir, analysis_scope, test=test)
+    growth_csv = growth_data_csv(analysis_dir, analysis_scope)
+    splits: list[str | None] = list(_resolve_split_labels(
+        analysis_dir, analysis_scope, table_position_selection(config, growth_csv)
+    )) or [None]
+    written = [sp for sp in splits if split_output_dir(out_dir, sp).is_dir()]
+    recorded = [
+        sp for sp in written
+        if read_job_manifest(split_output_dir(out_dir, sp)) is not None
+    ]
+    if not recorded:
+        return [], False
+    try:
+        inputs = _scope_inputs(config, source_dir, analysis_scope, test=test, quiet=True)
+    except (_ScopeRefused, DeclaredExclusionError) as exc:  # run() refuses it too
+        return [str(exc)], True
+    reasons = [
+        f"{split_log_phrase(sp, capital=True)}: {decision.reason}"
+        for sp in recorded
+        if not (decision := _current(
+            _split_job(config, inputs, sp, test=test))).complete
+    ]
+    return reasons, len(recorded) == len(written)
 
 
 def _verify_scope(
@@ -3129,13 +3674,28 @@ def _verify_scope(
     if not out_dir.is_dir():
         return {"ok": False, "missing": [str(out_dir)], "found": [], "metrics": []}
 
+    # The records run() wrote: a tree from another table or another
+    # positions.selected is not this config's, and each split's own
+    # says whether IT is current, from the builder run() decides by.
+    # The table as a whole is asked only for a split without one, whose files are
+    # from before it. A tree with no record at all is read as before.
+    growth_csv = growth_data_csv(analysis_dir, analysis_scope)
+    selection = table_position_selection(config, growth_csv)
+    split_stale, every_split = _split_contradictions(
+        config, source_dir, analysis_scope, test=test)
+    whole = _record_contradiction(
+        out_dir / RUN_RECORD_NAME, growth_csv, selection, table=not every_split)
+    stale = [*([whole] if whole else []), *split_stale]
+    if stale:
+        return {"ok": False, "stale": stale, "found": [], "missing": [],
+                "metrics": []}
+
     sig_cfg = _section(config, "growth_significance")
     metrics = _resolve_metrics(sig_cfg.get("metric"))
 
     # [INV-11] Mirror run()'s actual scope: run() skips a metric whose column is
     # absent from growth_data.csv, so only require outputs for metrics whose
     # column is present. Read the CSV header to learn which those are.
-    growth_csv = growth_data_csv(analysis_dir, analysis_scope)
     present_cols: set[str] = set()
     if growth_csv.exists():
         try:
@@ -3155,9 +3715,7 @@ def _verify_scope(
     # reported missing here.
     # Through the shared resolver: the scope's growth_data.csv names its splits
     # in a column (a split-only pre-scope tree is refused by run()).
-    split_labels = _resolve_split_labels(
-        analysis_dir, analysis_scope, table_position_selection(config, growth_csv),
-    )
+    split_labels = _resolve_split_labels(analysis_dir, analysis_scope, selection)
     scope_dirs = [out_dir / sp for sp in split_labels if (out_dir / sp).is_dir()] \
         or [out_dir]
 

@@ -3,11 +3,16 @@
 Checks each division a lineage table records against the mask stack lineage
 writes beside it (``segmentations_strack.h5``) on three criteria (containment,
 persistence, no re-merge) and returns one verdict per mother.
-:func:`validate_divisions` is the one door; ``single_cell_analysis`` is its only
-caller today and owns what is done with the verdicts (validated rates, the
-refusal policy, the caveat). No per-division table is persisted (
-user decision). Depends on ``io`` (frame index, label ids, lazy HDF5 frames) and
-``scope.logger``; scipy is imported only when a division is checked.
+:func:`validate_divisions` is the one door. The verdicts are counted by
+:func:`division_validation_counts`, pooled into a keep fraction by
+:func:`pooled_keep_fraction`, and judged per (channel, level) by
+:func:`division_refusal`, the one refusal rule and its thresholds;
+what a stage does with a refused level (``single_cell_analysis`` blanks its
+division rates, the caveat travels with them) stays the stage's. No
+per-division table is persisted (user decision). Depends on
+``io`` (frame index, label ids, lazy HDF5 frames), ``factors`` (the level's
+axis and label) and ``scope.logger``; scipy is imported only when a division
+is checked.
 """
 from __future__ import annotations
 
@@ -17,6 +22,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .factors import axis_is_numeric, level_label
 from .io import label_stack_ids, load_frame_index, open_h5_frames
 from .lineage_outputs import (
     MASK_STACK_H5_NAME as DIVISION_MASK_FILE,
@@ -26,10 +32,18 @@ from .scope import logger
 
 __all__ = [
     "DIVISION_CHECKS",
+    "DIVISION_COUNT_COLUMNS",
+    "DIVISION_FAIL_COLUMNS",
     "DIVISION_LINEAGE_COLUMNS",
     "DIVISION_MASK_FILE",
     "LARGE_DAUGHTER_MIN_SHARE",
     "SMALL_DAUGHTER_MAX_SHARE",
+    "_DIV_KEEP_FLOOR",
+    "_DIV_KEEP_RELATIVE_MIN",
+    "_DIV_MIN_CHECKED",
+    "division_refusal",
+    "division_validation_counts",
+    "pooled_keep_fraction",
     "small_daughter_divisions",
     "validate_divisions",
 ]
@@ -377,4 +391,227 @@ def validate_divisions(
             "stack belongs to this lineage table", files.lineage_dir, n_bad, len(todo),
             files.masks_h5.name,
         )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Counting the verdicts, and the refusal: one rule for every stage that rests on
+# recorded divisions, moved here from single_cell_analysis.
+# ---------------------------------------------------------------------------
+
+_NAN = float("nan")
+
+#: Where a division is refused (the chosen design: validate here, never in
+#: tracking). Set from the tuning sweep's calibration (where
+#: its per-date table is recorded).
+#: RELATIVE: a level keeping < 0.85 × the reference level's fraction loses far
+#: more to validation than the control does. The cut is set so that the control's
+#: own variation from one date to the next does not trip it, while a treated level
+#: losing markedly more than its own date's control does.
+#: FLOOR: a level keeping < 0.50 is refused whatever the reference — more than
+#: half its recorded divisions are artefacts, so the raw rate is over 2× the
+#: validated one. A reference below it (a strain that barely grows there, for
+#: example) is no clean control.
+_DIV_KEEP_RELATIVE_MIN = 0.85
+_DIV_KEEP_FLOOR = 0.50
+#: Fewer checkable divisions than this at a level (or at its reference) and the
+#: keep fraction is too noisy to judge: the level is `unassessed`, not refused.
+_DIV_MIN_CHECKED = 20
+
+#: The three criteria's per-division fail flags (a verdict's ``division_fail_*``)
+#: and the count column each is summed into.
+DIVISION_FAIL_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("division_fail_containment", "n_rejected_containment"),
+    ("division_fail_persistence", "n_rejected_persistence"),
+    ("division_fail_remerge", "n_rejected_remerge"),
+)
+#: Per-position/level count columns of the validation, summed when pooling.
+DIVISION_COUNT_COLUMNS: tuple[str, ...] = (
+    "n_divisions_checked", "n_divisions_validated", "n_divisions_censored",
+    "n_divisions_unverifiable", "n_divisions_unvalidated",
+    *(count for _, count in DIVISION_FAIL_COLUMNS),
+    "n_divisions_small_daughter", "n_divisions_small_daughter_validated",
+)
+
+
+def division_validation_counts(divided: pd.DataFrame) -> dict[str, float]:
+    """Validation counts over one group's recorded divisions.
+
+    One row per division (a dividing track, or its mother), carrying its
+    verdict's ``division_check`` and, when ``checked``, the ``division_fail_*``
+    flags of ``DIVISION_FAIL_COLUMNS``. A frame without ``division_check`` (built
+    before validation existed, or by a test) counts every division as
+    ``unvalidated``, never as valid. Returns one value per
+    ``DIVISION_COUNT_COLUMNS`` entry; the small-daughter counts are NaN, not 0,
+    without a ``division_small_daughter`` column.
+
+    Args:
+        divided: The group's divisions, one row each: ``division_check`` (one of
+            ``DIVISION_CHECKS``), the fail flags, and optionally
+            ``division_small_daughter``.
+    """
+    if "division_check" in divided.columns:
+        check = divided["division_check"]
+    else:
+        check = pd.Series("unvalidated", index=divided.index, dtype=object)
+    checked = divided[check == "checked"]
+    fails = pd.DataFrame(
+        {col: (pd.to_numeric(checked[col], errors="coerce").fillna(0.0) > 0)
+         if col in checked.columns else False
+         for col, _ in DIVISION_FAIL_COLUMNS},
+        index=checked.index,
+    )
+    n_checked = int(len(checked))
+    n_valid = int((~fails.any(axis=1)).sum()) if n_checked else 0
+    counts: dict[str, float] = {
+        "n_divisions_checked": n_checked,
+        "n_divisions_validated": n_valid,
+        "n_divisions_censored": int((check == "censored").sum()),
+        "n_divisions_unverifiable": int((check == "unverifiable").sum()),
+        "n_divisions_unvalidated": int((check.isna() | (check == "unvalidated")).sum()),
+    }
+    for col, count in DIVISION_FAIL_COLUMNS:
+        counts[count] = int(fails[col].sum()) if n_checked else 0
+    # The small-daughter shape, counted over the same divisions and
+    # removing none of them: recorded, and among those that passed all three
+    # criteria. A frame without the flag (built before it) has no count, not 0.
+    if "division_small_daughter" in divided.columns:
+        shaped = pd.to_numeric(divided["division_small_daughter"], errors="coerce").fillna(0) > 0
+        counts["n_divisions_small_daughter"] = int(shaped.sum())
+        passed = checked.index[~fails.any(axis=1)] if n_checked else checked.index
+        counts["n_divisions_small_daughter_validated"] = int(shaped.loc[passed].sum())
+    else:
+        counts["n_divisions_small_daughter"] = _NAN
+        counts["n_divisions_small_daughter_validated"] = _NAN
+    return counts
+
+
+def pooled_keep_fraction(pooled: pd.DataFrame) -> pd.Series:
+    """The keep fraction of pooled counts: validated ÷ checked, NaN where none was checked.
+
+    Computed from the SUMMED counts, never averaged over positions, so a level's
+    fraction weighs each checked division once.
+
+    Args:
+        pooled: One row per pooled group, with the summed
+            ``n_divisions_checked`` and ``n_divisions_validated``.
+    """
+    n_chk = pd.to_numeric(pooled["n_divisions_checked"], errors="coerce")
+    return (
+        pd.to_numeric(pooled["n_divisions_validated"], errors="coerce")
+        / n_chk.where(n_chk > 0)
+    )
+
+
+def division_refusal(pooled: pd.DataFrame) -> pd.DataFrame:
+    """Decide, per (channel, level), whether the division metrics may be read.
+
+    The chosen design (validate here, never in tracking): refuse them,
+    with a stated reason, where validation removes
+    far more recorded divisions than at the reference level of the same channel
+    (the caller passes one split at a time, so "same split" holds by
+    construction). Adds ``reference_level``, ``reference_keep_fraction``,
+    ``division_metrics_status`` (``ok`` / ``refused`` / ``unassessed`` /
+    ``unvalidated``) and ``division_status_reason``. Thresholds and their
+    justification: ``_DIV_KEEP_RELATIVE_MIN`` / ``_DIV_KEEP_FLOOR``.
+
+    **The reference.** Level 0 of a NUMERIC axis — the untreated control, as in
+    the filamentation threshold. An axis with no level 0 (categorical, or numeric
+    without a zero) names no control, so the level of this channel that keeps the
+    LARGEST fraction stands in for it: the refusal then asks "does validation
+    remove far more here than at this channel's cleanest level?". A single level
+    (an ungrouped run) is judged on the floor alone. The basis is stated in the
+    reason, never assumed.
+
+    Args:
+        pooled: One split's pooled table, one row per (channel, level), with
+            ``channel``, ``level``, ``n_divisions`` (NaN when no division could
+            be observed), ``n_divisions_checked``, ``n_divisions_unvalidated``
+            and ``division_keep_fraction``. Returned as a copy with the four
+            columns added.
+    """
+    out = pooled.copy()
+    for col in ("reference_level", "division_status_reason", "division_metrics_status"):
+        out[col] = pd.Series([None] * len(out), index=out.index, dtype=object)
+    out["reference_keep_fraction"] = _NAN
+    if out.empty:
+        return out
+    numeric = axis_is_numeric(out)
+    lvl_num = pd.to_numeric(out["level"], errors="coerce") if numeric else None
+    has_zero = bool(lvl_num is not None and (lvl_num == 0).any())
+    for _, grp in out.groupby(out["channel"].astype(str), sort=False):
+        n_chk = pd.to_numeric(grp["n_divisions_checked"], errors="coerce")
+        keep = pd.to_numeric(grp["division_keep_fraction"], errors="coerce")
+        n_unvalidated = pd.to_numeric(grp["n_divisions_unvalidated"], errors="coerce")
+        enough = (n_chk >= _DIV_MIN_CHECKED) & keep.notna()
+        ref_idx: Any = None
+        if has_zero and lvl_num is not None:
+            zero = [i for i in grp.index if lvl_num.loc[i] == 0]
+            if zero and bool(enough.loc[zero[0]]):
+                ref_idx = zero[0]
+                no_ref = ""
+            else:
+                no_ref = (f"level 0, the reference, has fewer than {_DIV_MIN_CHECKED} "
+                          "checkable divisions for this channel")
+            basis = "the untreated control"
+        else:
+            cands = keep[enough]
+            if len(grp) > 1 and not cands.empty:
+                ref_idx = cands.idxmax()
+            why_best = "the axis is categorical" if not numeric else "no level 0"
+            basis = f"the best-kept level; {why_best}, so no level is the control"
+            no_ref = (f"no level of this channel has {_DIV_MIN_CHECKED} checkable "
+                      "divisions to serve as the reference")
+        ref_keep = float(keep.loc[ref_idx]) if ref_idx is not None else _NAN
+        ref_label = (level_label(out.loc[ref_idx, "level"], prefix="")
+                     if ref_idx is not None else None)
+        for i in grp.index:
+            k, n = float(keep.loc[i]), n_chk.loc[i]
+            n_unval = n_unvalidated.loc[i]
+            if ref_idx is not None:
+                out.at[i, "reference_level"] = ref_label
+                out.at[i, "reference_keep_fraction"] = ref_keep
+            if pd.isna(out.loc[i, "n_divisions"]):
+                status, why = "unassessed", "no division could be observed (the lineage table has no split column)"
+            elif (pd.isna(n) or n == 0) and n_unval > 0:
+                status, why = "unvalidated", (
+                    f"divisions could not be validated: no {DIVISION_MASK_FILE} mask stack, "
+                    "or no labelID/bounding-box columns, beside the lineage table")
+            elif not bool(enough.loc[i]):
+                status, why = "unassessed", (
+                    f"only {0 if pd.isna(n) else int(n)} checkable divisions "
+                    f"(fewer than {_DIV_MIN_CHECKED})")
+            elif k < _DIV_KEEP_FLOOR:
+                status, why = "refused", (
+                    f"validation kept only {k:.2f} of {int(n)} checkable divisions "
+                    f"(below {_DIV_KEEP_FLOOR:.2f}): most recorded divisions here are "
+                    "tracker artefacts")
+            elif i == ref_idx:
+                status, why = "ok", (
+                    f"reference level ({basis}): validation kept {k:.2f} of "
+                    f"{int(n)} checkable divisions")
+            elif ref_idx is None:
+                if len(grp) == 1:
+                    status, why = "ok", (
+                        f"one level, judged on the floor alone: validation kept "
+                        f"{k:.2f} of {int(n)} checkable divisions")
+                else:
+                    status, why = "unassessed", f"no reference: {no_ref}"
+            elif ref_keep < _DIV_KEEP_FLOOR:
+                status, why = "refused", (
+                    f"the reference level {ref_label} itself keeps only "
+                    f"{ref_keep:.2f} (below {_DIV_KEEP_FLOOR:.2f}), so there is no "
+                    "clean control to judge this level against")
+            elif k < _DIV_KEEP_RELATIVE_MIN * ref_keep:
+                status, why = "refused", (
+                    f"validation kept {k:.2f} of {int(n)} checkable divisions against "
+                    f"{ref_keep:.2f} at the reference level {ref_label} ({basis}); "
+                    f"below {_DIV_KEEP_RELATIVE_MIN:.2f}× the reference, far more "
+                    "recorded divisions here are tracker artefacts")
+            else:
+                status, why = "ok", (
+                    f"validation kept {k:.2f} of {int(n)} checkable divisions against "
+                    f"{ref_keep:.2f} at the reference level {ref_label} ({basis})")
+            out.at[i, "division_metrics_status"] = status
+            out.at[i, "division_status_reason"] = why
     return out

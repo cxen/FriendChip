@@ -1,9 +1,5 @@
 # Analysis: Radius Correlation (spatial interaction distance)
 
-> **The distances are the configured ones.** An older FriendChip version also wrote a derived
-> `auto` condition (`distance/auto/`); it is no longer produced, and the next run removes a bundle
-> an older version left. Passages below that mention `auto` describe such older output.
-
 **Stage:** `growth_radius_analysis` · **Env:** `bioio` · **Output:** `Growth_rates_analysis/whole_chamber/radius_analysis/`
 
 The spatial-interaction workhorse. It answers: **does a cell grow faster (or slower) when it has more
@@ -17,6 +13,67 @@ counts each distance once (growth against the partner occupancy of each ring). I
 not a second measurement of ℓ_s: it rises with ℓ_s only sublinearly and is shifted by the patch scale, so
 agreement with ℓ_s does not confirm it. The interface scopes of [[Analysis Growth Analysis]] are a partner-rich subset of
 cells, not this: their discs are nested.
+
+## What you do with it
+
+You have a co-culture and want to know whether a cell grows faster or slower when more of the
+partner strain is near it, and over what distance that holds, before assuming any mechanism.
+
+- Run the `growth_radius_analysis` stage on the co-culture; a declared monoculture is a stated skip
+  (*A monoculture is a skip, not a failure*, under Reference).
+- Read the ring (annulus) profile for range, the within-frame profile for whether a correlation is
+  a shared time trend, and `spearman_partial_self` in the correlations CSV for own-strain crowding.
+- Read the peak radius in the interaction-range table only where `peak_status` is `ok`.
+- For the growth effect of partner amount adjusted for own density and depth, read
+  `partner_effect_<R>um_whole_chamber.csv` at the top of the `radius_analysis/` tree.
+
+## Reading the figures
+
+The base folder, `whole_chamber/radius_analysis/[<split>/]`, holds six radius profiles per channel
+(three kinds, each in a Spearman and a Pearson copy, `<stat>`) and the nearest-donor figure; each
+`distance/manual_<R>um/` bundle holds the density panels. `<prefix>` is `output_prefix` (default
+`partner_fraction_radius`), and `…` stands for `_whole_chamber[_<split>]` (*Files and columns*,
+under Reference).
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `partner_fraction_radius_<channel>_<stat>_correlation_radius_whole_chamber[_<split>].png` | The partner↔growth correlation against the radius R, the partner share taken over the whole **disk**; one curve per level, each point the mean over positions with its 95% CI | The disks are nested, so a close-range effect is carried into every larger radius: this curve cannot say where the influence acts |
+| `partner_fraction_radius_<channel>_<stat>_annulus_radius_whole_chamber[_<split>].png` | The same correlation, the partner share taken over the **ring** between the previous swept radius and R | The profile to read for range: where it is highest, and how far out it falls to zero. The enlarged marker is the curve's first maximum |
+| `partner_fraction_radius_<channel>_<stat>_within_frame_radius_whole_chamber[_<split>].png` | The disk correlation after each frame's mean growth and mean partner share are removed | A disk correlation that vanishes here was a shared time trend; one that survives is spatial |
+| `<prefix>_<channel>_nearest_donor….png` | Growth against the distance to the nearest partner-strain cell (A2), one line per level | The most direct view of growth against distance, with no own-density or depth adjustment |
+| `partner_growth_density_<channel>_<level token>_radius<R>….png` | Growth against the partner fraction at the bundle's radius, as a density of cell-frames, one panel per channel and level | The bundle's partner-fraction bins table is its readable form |
+
+The dashed line on a profile is zero. A positive correlation says the cells with more partner around
+them grow faster, a negative one slower. None of the six profiles controls for own-strain crowding
+or for depth in the chamber (*Reading the correlation-vs-radius plots*, under Reference).
+
+## How to interpret
+
+1. **Sign of the correlation.** Positive: the cells with more partner around them grow faster;
+   negative: slower. It is an association. Own-strain crowding (in a packed chamber partner ≈
+   total − self), depth in the chamber and a dose laid out by position block produce a sign too, so
+   read `spearman_partial_self`, the within-frame curve, the control levels and splits, and
+   `partner_effect` before calling it an interaction between the strains.
+2. **The peak radius describes the arrangement, not a range of action.** It is where the annulus
+   correlation is highest, read only where `peak_status` is `ok`; it is not a diffusion length.
+   The mechanistic length is [[Analysis Interaction Model]]'s ℓ_s.
+3. **Use the own-density partial correlation** (`spearman_partial_self`) to rule out "they just grow
+   better where their own strain is sparse". The total-density partial removes almost nothing in a
+   packed chamber (see *Additional correlation flavours*).
+4. **A2 nearest-donor** is the most intuitive plot: it shows directly how growth changes with the
+   distance to the nearest partner. It is a raw distance with no own-density or depth adjustment,
+   so it carries the confounds of item 1; a fall-off with distance is not by itself evidence of an
+   interaction.
+
+## Next step
+
+- For the mechanistic screening length ℓ_s, and its cross-check against the peak radius, see
+  [[Analysis Interaction Model]].
+- For `partner_effect` and the interface scopes, see [[Analysis Growth Analysis]].
+- To see the interface cells coloured by growth, run `growth_radius_movies`
+  ([[Analysis Stage Commands]] → `growth_radius_movies`).
+- If a profile is still rising at the edge of the sweep, read [[Analysis Chamber Depth]] before
+  widening it.
 
 ## Background
 
@@ -129,29 +186,12 @@ Per condition (R = one entry of distances_microns)
   `partner_fraction` is the share of the **disk** covered by partner, not the share of the cell's
   **surroundings** (disk minus the cell): it cannot reach 1, and its ceiling is 1 − the cell's own
   share of the disk. The cell's own pixels are never in the numerator, which counts the other
-  channel's mask. The effect is small: own pixels fill 3–7% of a 5 µm disk (about 12% only for
-  cells over 12 µm), and using disk − self instead moves the growth-vs-partner slope by about 5%,
-  so the disk is kept deliberately. `self_fraction` (the crowding control) is measured on the
+  channel's mask. The effect is small (*Why the fraction is a share of the disk*, under
+  Reference), so the disk is kept deliberately. `self_fraction` (the crowding control) is taken from the
   cell's own channel with **the cell itself left out**, the one own-density definition FriendChip
   uses everywhere. The same numbers per cell-frame, at the `distances_microns` distances, are in
   the `proximity` stage's `proximity_strack.csv`.
-- The fixed numbers above and below are module constants, checked against the code; the text
-  names them:
-
-| Constant | Value |
-|---|---|
-| `friendchip.runners.growth_radius_analysis.MIN_PEAK_POSITIONS` | 2 (positions at a radius) |
-| `friendchip.runners.growth_radius_analysis.NEIGHBOURHOOD_FRAME_STRIDE` | 15 (every Nth frame for the centroid analyses) |
-| `friendchip.runners.growth_radius_analysis._A2_DISTANCE_BINS` | 8 (equal distance bins) |
-| `friendchip.runners.growth_radius_analysis.PARTNER_FRACTION_N_BINS` | 10 (bins over 0–1) |
-| `friendchip.runners.growth_radius_movies._TEST_FRAMES_PER_MOVIE` | 10 (frames per movie, under `--test`) |
-
-> **The correlation length ξ is retired.** An older FriendChip version also fitted an exponential
-> decay length ξ to the annulus profile (`correlation_length_um` and its gate in the
-> interaction-range table, and a `<prefix>_<channel>_interaction_range….png` figure). It was a
-> measurement in almost no group (an exponential cannot describe a humped profile), so nothing
-> writes it now; see *Retired analyses*. The physical **screening length ℓ_s** belongs to
-> [[Analysis Interaction Model]].
+- The fixed numbers in these formulas are module constants (*Constants*, under Reference).
 
 ### What it cannot tell you
 
@@ -167,7 +207,24 @@ Per condition (R = one entry of distances_microns)
 - **Cell-level inference.** The cell-frame rows are overlapping windows of the same tracks; only
   the across-position bars treat replicates correctly.
 
-## Every radius is configured in microns
+## Reference
+
+### The distances are the configured ones
+
+> **The distances are the configured ones.** An older FriendChip version also wrote a derived
+> `auto` condition (`distance/auto/`); it is no longer produced, and the next run removes a bundle
+> an older version left. Passages below that mention `auto` describe such older output.
+
+### The correlation length ξ is retired
+
+> **The correlation length ξ is retired.** An older FriendChip version also fitted an exponential
+> decay length ξ to the annulus profile (`correlation_length_um` and its gate in the
+> interaction-range table, and a `<prefix>_<channel>_interaction_range….png` figure). It was a
+> measurement in almost no group (an exponential cannot describe a humped profile), so nothing
+> writes it now; see *Retired analyses*. The physical **screening length ℓ_s** belongs to
+> [[Analysis Interaction Model]].
+
+### Every radius is configured in microns
 
 The sweep is
 `growth_radius_analysis.radius_range_um` (default **1.3 – 26 µm**) in steps of
@@ -218,11 +275,11 @@ section of the config file):
 
 | Key | Default | Effect |
 |---|---|---|
-| `growth_radius_analysis.output_prefix` | `partner_fraction_radius` | The `<prefix>` the sweep's and the bundles' tables and figures start with (`<prefix>_raw.csv`, `<prefix>_correlations.csv`, the bundles' `<prefix>_partner_fraction_bins.csv`, …). Not prefixed: `interaction_index`, the density panels (`partner_growth_density_*`), `partner_effect_*`, each bundle's `manifest.json` and the job records (`_job.json`, `_level_views_job.json`, `_partner_effect_job.json`). The sweep is reused only when its raw and correlations tables exist under the current prefix, so a new prefix re-measures. The warehouse and `interaction_model` find the tables under any prefix, and the `explore` notebook's Radius Correlation tab reads this key from the experiment's config. Change it together with a re-run of this stage: the notebook looks for the name the config holds now |
+| `growth_radius_analysis.output_prefix` | `partner_fraction_radius` | The `<prefix>` the sweep's and the bundles' tables and figures start with (`<prefix>_raw.csv`, `<prefix>_correlations.csv`, the bundles' `<prefix>_partner_fraction_bins.csv`, …). Not prefixed: `interaction_index`, the density panels (`partner_growth_density_*`), `partner_effect_*`, each bundle's `manifest.json` and the job records (`_job.json`, `_level_views_job.json`, `_partner_effect_job.json`). The sweep is reused only when its raw and correlations tables exist under the current prefix, so a new prefix re-measures. The warehouse and `interaction_model` find the tables under any prefix; a re-run removes the range, raw and correlations tables another prefix left in its folder (*The peak radius*), and the `explore` notebook's Radius Correlation tab reads this key from the experiment's config. Change it together with a re-run of this stage: the notebook looks for the name the config holds now |
 | `growth_radius_analysis.density_radius_tolerance` | `1.0` | How far (µm) a condition's radius may lie from a swept radius and still be read at it. The tolerance applied is the larger of this and one sweep step, so on the default grid it is the step |
 | `growth_radius_analysis.min_peak_correlation` | `0.05` | The mean annulus correlation a group's peak must exceed to be reported; see *The peak radius* |
 
-## One frame window: the split
+### One frame window: the split
 
 The analysis reads every frame of the split it is run for, over the two channels' common span.
 Within it a frame is read when **either** channel holds it (the proximity stage's rule): a frame
@@ -238,11 +295,11 @@ only the correlation sweep would leave the point-pattern outputs on
 every frame, two frame populations in one bundle. The window is the split alone, resolved once
 per position and applied to both channels' tables before any consumer sees them.
 
-## Output structure
+### Output structure
 
 A distance-**independent base** plus per-condition `distance/<condition>/` bundles:
 
-### Base (always)
+#### Base (always)
 | Output | What it is |
 |---|---|
 | correlation-vs-radius sweep CSVs + plots | partner↔growth correlation (Spearman & Pearson) as a function of radius |
@@ -275,7 +332,7 @@ which is built from the gated level curves; every per-position row comes from a 
 every position (see *A chamber too sparse to be a replicate*). Pooling the per-position rows by
 level brings back the chambers the per-level views leave out; filter them first.
 
-### Per-condition `distance/<condition>/`
+#### Per-condition `distance/<condition>/`
 - density panels.
 - **`<prefix>_partner_fraction_bins_whole_chamber[_<split>].csv`** — growth per **fixed** partner-fraction bin
   (`PARTNER_FRACTION_N_BINS` equal bins over 0–1) at this condition's radius, one row per (position, channel, level, bin)
@@ -317,7 +374,7 @@ level brings back the chambers the per-level views leave out; filter them first.
   (the save still goes through) and in `friendchip status`, which reads it from the config, so it is
   said before the stage runs.
 
-### Retired analyses
+#### Retired analyses
 
 Earlier versions wrote these; nothing writes them now. Every run removes them from the directories
 it writes (each split's base directory and each `distance/<condition>/` bundle); a run that
@@ -334,7 +391,7 @@ not write. A `--test` run removes nothing from the real tree.
 | interaction matrix and time lag | `<prefix>_interaction_matrix….csv`, `<prefix>_interaction_matrix[_<level>]….png`, `<prefix>_time_lag….csv`, `<prefix>_time_lag….png` | bundle | the A3 2×2 correlation of growth with each strain's neighbour count and the A5 correlation of the partner count with the same cell's growth a few frames later; nothing read them. An older index's `a3_spearman_neighbour_<channel>` and `a5_spearman_lag<L>` rows are left out of the warehouse |
 | mark correlation | `<prefix>_mark_correlation….csv`, `<prefix>_<channel>_mark_correlation….png` | base | the A4 growth mark correlation g(r) with a permutation band; it was undefined wherever a strain's mean growth is near zero (every drug-split auxotroph), and only the warehouse read it, whose `radius_mark_correlation` table goes with it |
 
-### Files and columns
+#### Files and columns
 
 Every name below starts with `<prefix>` (`output_prefix`, default `partner_fraction_radius`) unless
 it says otherwise, and ends with `_whole_chamber[_<split>]` before the extension, written `…` here.
@@ -367,7 +424,7 @@ Notes on the columns:
   `partner_growth_density_<channel>_<level token>_radius<R>….png` (one per channel and level, no
   prefix).
 
-### How the neighbourhood outputs are measured
+#### How the neighbourhood outputs are measured
 
 A2 does not use the masks. They work on cell **centroids**, every
 `NEIGHBOURHOOD_FRAME_STRIDE`-th frame, and only on cells with a growth rate at that frame (the
@@ -376,7 +433,7 @@ partner fraction counts the mask pixels of every segmented cell.
 
 - **A2** (base): each cell's distance to the nearest partner centroid. The curve bins it on
   `_A2_DISTANCE_BINS` equal bins from 0 to the widest swept radius, plus the open last bin.
-### Additional correlation flavours (columns)
+#### Additional correlation flavours (columns)
 - **`spearman_partial_self`** — partner↔growth correlation **controlling for same-channel occupancy**.
   **This is the crowding control to read.** In a confluent chamber the neighbourhood is ~87 % full, so
   partner and same-channel occupancy are near-complementary (`partner ≈ total − self`): a raw
@@ -394,7 +451,7 @@ partner fraction counts the mask pixels of every segmented cell.
 > Both partials return **blank** when their covariate has no variation to control for (a constant
 > covariate, or perfect collinearity between partner and self). That is a refusal, not a zero.
 
-## Reading the correlation-vs-radius plots
+### Reading the correlation-vs-radius plots
 
 The base folder holds six figures per channel, the same chart drawn six ways, named
 `partner_fraction_radius_<channel>_<stat>_<kind>_radius_whole_chamber[_<split>].png` (the disk's pair is
@@ -469,7 +526,7 @@ move it much. When Pearson is much stronger than Spearman, a handful of outlying
   laid out by position block move the profile too; compare the level curves against the control
   levels and splits, not against zero.
 
-## The fixed distances are the question
+### The fixed distances are the question
 
 The analysis was built to answer one thing: **what is the growth of each partner at R µm from the
 interface**. `distances_microns` names those R (default **5, 10, 15 µm**) and each gets a full
@@ -487,7 +544,7 @@ grid may have snapped this way; re-run the stage to correct it.
 > `distances_microns` and removed by the schema-6 migration; set radii in **Interface distances
 > (µm)**.
 
-## The peak radius — a result, not a radius source
+### The peak radius — a result, not a radius source
 
 The correlation peak does not pick a radius: the distances are the configured ones. It is reported
 in the interaction-range table (`interaction_model` cross-checks its screening length against it),
@@ -523,9 +580,17 @@ per (channel, level): `n_radii`, `n_positions` (the most positions at any radius
 profile is the per-position mean annulus Spearman at each radius, over the chambers the
 sparse-chamber gate keeps. A table from an older FriendChip version also carries the retired ξ
 columns (`correlation_length_um`, `amp`, `fit_r_squared`, `profile_monotone`,
-`correlation_length_usable`); the next run rewrites it without them.
+`correlation_length_usable`); the next run rewrites it without them. Each run also removes, from the same
+folder, a range table written under another `growth_radius_analysis.output_prefix` (or an older
+spelling without the scope and split), so [[Analysis Interaction Model]], which finds the table by
+its name, reads the current one. It removes the sweep's `<prefix>_raw…csv` and
+`<prefix>_correlations…csv` written there under another prefix, for the same split or in the
+spelling without the scope and split (`<prefix>_raw.csv`), so the warehouse does not read them
+beside the current ones. A file in that spelling goes only when its header is a sweep table's
+(a `channel` and a radius column), so a file of your own named, say, `notes_raw.csv` stays. The
+current prefix's own tables stay in every spelling.
 
-### "No interaction radius here" is an answer
+#### "No interaction radius here" is an answer
 
 A group with no positive peak gets no length: `peak_radius_microns` is blank and `peak_status`
 says why. That is reported, never filled in with
@@ -550,7 +615,7 @@ keeps its peaks where they are.
 a profile still rising there is more likely picking up chamber-scale structure (how growth
 varies with depth, see [[Analysis Chamber Depth]]) than an interaction length.
 
-### The interface movies drawn at that radius
+#### The interface movies drawn at that radius
 
 The sibling stage `growth_radius_movies` renders one movie per position
 per condition, colouring every cell above the interface cut at the condition's radius
@@ -581,8 +646,8 @@ caption names the tint. Things to know when reading them:
   frame carries a burned-in
   caption naming its condition, each channel's radius and how it was resolved, and
   `_movies_manifest.json` records `radii_microns` per movie and the condition's
-  `partner_fraction_threshold` (whether a movie is cross-level comparable enters only its resume
-  fingerprint, a hash, so it cannot be read from the file). Movies from an older
+  `partner_fraction_threshold` (whether a movie is cross-level comparable is in its caption, not
+  in that file). Movies from an older
   version's `auto` condition used a radius per (channel, level), so their interface set is a
   WITHIN-level quantity: a wider radius calls a larger share of cell-frames interface, so levels
   drawn at different radii differ in that share because of the radius alone. Thresholding the
@@ -629,6 +694,19 @@ caption names the tint. Things to know when reading them:
   names carry the grouping level and the radius: a panel from a superseded level or radius is
   cleared rather than orphaned. One exception by design — a condition where this run rendered
   nothing clears nothing, so a run that failed cannot delete the output of one that worked.
+- **Which movies a re-run renders again.** A movie whose record still matches is kept as it
+  stands; the log names each one with why, as
+  `Running interface_both_10um/Pos01 (starved) — inputs changed`. A change to one split renders
+  that split's movies alone: its growth, label and proximity tables. A position tracked over the
+  whole movie has one label stack and one proximity table for all its splits, so a change to those
+  renders all of them, and a change to one split's frames that split. A distance added to
+  a split, or one whose cut (`interface_threshold`) changed, renders every movie of that split and
+  view, since they share one brightness ramp. The caption, the colours (the sheet's cell types or
+  `growth_radius_movies.expt_config`), the smoothing keys and `growth_movies.brightness_scale`
+  render every movie again. So does an upgrade from a FriendChip version that recorded less, once:
+  `friendchip plan` says so, and `friendchip verify` calls those movies stale until the stage has
+  run. With `--positions`, what the record says of the other positions is carried over. `--force`
+  renders every movie; use it after changing the code that draws them.
 - **The radius is the condition's own, exactly.** The proximity stage measures every
   `distances_microns` entry, so there is no swept radius to snap to; the
   `growth_radius_movies.radius_tolerance_microns` and `radius_analysis_prefix` keys are removed.
@@ -642,7 +720,7 @@ caption names the tint. Things to know when reading them:
   change what was drawn. A config that still holds it renders the same movies, and
   `friendchip migrate` drops it.
 
-### A monoculture is a skip, not a failure
+#### A monoculture is a skip, not a failure
 
 Partner proximity needs two fluorescence channels. The question "does this
 experiment hold a partner at all?" is answered by the **sample sheet** (the union of each
@@ -651,10 +729,12 @@ tracking use), and only falls back to `channels.selected` when the sheet cannot 
 generated from one template names every channel on a monoculture experiment too, and would
 otherwise stop a batch with an rc=1 "produced no output for any position/split". A declared
 monoculture returns rc=0 with
-a stated skip; a declared co-culture missing a channel on disk still fails. The interface
+a stated skip, decided before the tracking tree is read, so one with no `Tracking/` folder
+skips too, and its verification passes it the same way; a declared co-culture missing a channel
+on disk still fails. The interface
 movies use the same door.
 
-### Which positions the message names as lost
+#### Which positions the message names as lost
 
 *"N without partner data in any split"* names a position that produced **nothing under every
 split** — the per-split skips minus the positions that produced output somewhere. The union of
@@ -664,7 +744,7 @@ gives positions and position-splits separately (*"10 position(s) OK (30 position
 in `details`, `positions_ok` stays the position-split count and `positions_with_output` is the
 per-position one.
 
-### A chamber too sparse to be a replicate
+#### A chamber too sparse to be a replicate
 
 Every **per-level** view leaves out a position × channel whose `cells_per_frame_median` in the whole
 chamber's `growth_data.csv` (that split's row) is below `growth_analysis.min_cells_per_frame`
@@ -691,7 +771,7 @@ cells per frame, whose own correlation over its few cell-frames can be large and
 weighs as much as a full chamber and can pull the level's curve, and with it the peak radius, on
 its own.
 
-### The grouping axis
+#### The grouping axis
 
 Everything above is **per level of whatever factor is bound to `analysis.factors.group_by`** — a
 dose, a medium, a strain pairing. See [[Experiment Factors]].
@@ -728,25 +808,7 @@ table, figure and `interaction_index.parquet` of that split is on disk. A run ki
 before then leaves neither, so the next run measures that split again instead of reusing a sweep
 whose neighbourhood tables were never redrawn.
 
-## How to interpret
-
-1. **Sign of the correlation.** Positive: the cells with more partner around them grow faster;
-   negative: slower. It is an association. Own-strain crowding (in a packed chamber partner ≈
-   total − self), depth in the chamber and a dose laid out by position block produce a sign too, so
-   read `spearman_partial_self`, the within-frame curve, the control levels and splits, and
-   `partner_effect` before calling it an interaction between the strains.
-2. **The peak radius describes the arrangement, not a range of action.** It is where the annulus
-   correlation is highest, read only where `peak_status` is `ok`; it is not a diffusion length.
-   The mechanistic length is [[Analysis Interaction Model]]'s ℓ_s.
-3. **Use the own-density partial correlation** (`spearman_partial_self`) to rule out "they just grow
-   better where their own strain is sparse". The total-density partial removes almost nothing in a
-   packed chamber (see *Additional correlation flavours*).
-4. **A2 nearest-donor** is the most intuitive plot: it shows directly how growth changes with the
-   distance to the nearest partner. It is a raw distance with no own-density or depth adjustment,
-   so it carries the confounds of item 1; a fall-off with distance is not by itself evidence of an
-   interaction.
-
-## Companions
+### Companions
 
 - **Visualise it:** `growth_radius_movies` colours the interface cells (the proximity table's
   partner fraction ≥ threshold at the condition's distance) by growth — a visual check of the metric, in
@@ -760,7 +822,7 @@ whose neighbourhood tables were never redrawn.
   puts ℓ_s against this page's peak radius on a 1:1 plot. Agreement there does not validate ℓ_s.
   See *The length cross-check* there.
 
-## Where the output lives
+### Where the output lives
 
 `Growth_rates_analysis/whole_chamber/radius_analysis/` on an unsplit experiment, and
 `…/whole_chamber/radius_analysis/<split>/` when the experiment has splits — the same
@@ -776,3 +838,23 @@ its record `_partner_effect_job.json`; one level, `all`, on an ungrouped experim
 see [[Analysis Growth Analysis]]) sit at the top of this
 tree; the warehouse ingests them as `partner_effect`. The split is never affixed to the
 *directory* (`radius_analysis_<split>/`), so no consumer has to glob `radius_analysis*/`.
+
+### Why the fraction is a share of the disk
+
+`partner_fraction` divides by the whole disk, the cell's own pixels included, rather than by the
+disk minus the cell. On real data the difference is small: the cell's own pixels fill 3–7% of a
+5 µm disk (about 12% only for cells over 12 µm), and dividing by disk − self instead moves the
+growth-vs-partner slope by about 5%.
+
+### Constants
+
+The fixed numbers in the formulas under *Background* and in the text are module constants,
+checked against the code; the text names them:
+
+| Constant | Value |
+|---|---|
+| `friendchip.runners.growth_radius_analysis.MIN_PEAK_POSITIONS` | 2 (positions at a radius) |
+| `friendchip.runners.growth_radius_analysis.NEIGHBOURHOOD_FRAME_STRIDE` | 15 (every Nth frame for the centroid analyses) |
+| `friendchip.runners.growth_radius_analysis._A2_DISTANCE_BINS` | 8 (equal distance bins) |
+| `friendchip.runners.growth_radius_analysis.PARTNER_FRACTION_N_BINS` | 10 (bins over 0–1) |
+| `friendchip.runners.growth_radius_movies._TEST_FRAMES_PER_MOVIE` | 10 (frames per movie, under `--test`) |

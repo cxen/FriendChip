@@ -4,22 +4,40 @@
 pixi run -e bioio friendchip describe --json
 ```
 
-Prints what this FriendChip contains, as JSON: every stage, every command and flag, every config
-key with its default, the parameter help text, and the output-layout conventions. Reads no
+## When to use it
+
+A program, a script or an agent working with FriendChip needs to know what this installation
+contains: which stages exist, which environment each runs in, which flags a command takes, every
+config key with its default and its help text. `describe` prints all of it as JSON. It reads no
 experiment, needs no config, and imports no analysis code, so it is cheap enough to run first.
 
-Related: [[Command status]] says what happened in *one experiment*; `describe` says what the
-*tool* can do.
+[[Command status]] says what happened in *one experiment*; `describe` says what the *tool* can do.
 
-## Why it exists
+## Do this
 
-An agent working with FriendChip outside this repository (the Claude Code plugin skill, a script,
-a later MCP server) needs to know which stages exist, which environment each runs in and which
-flags a command takes. A list written into the skill goes stale the first time a stage or flag is
-added. This one cannot: every section is **derived** from the registry it describes, and a test
-fails if a registered stage, a default config key, a command or a help entry is missing.
+1. Run `friendchip describe --json` and read its stdout as JSON (it holds the JSON and nothing
+   else; any warning goes to stderr).
+2. Look up what you need by section (see *What it contains* below): `stages` for where a stage
+   runs and writes, `commands` for flags, `config_keys` for defaults, `parameter_help` for what a
+   setting means.
+3. Check `schema` before relying on a field: it is `friendchip.describe/1`, bumped only when a
+   field is renamed, removed or changes meaning.
 
-## What it contains
+## Next step
+
+To see which stages have run in one experiment and whether they finished, use
+[[Command status]]. For Tab completion of the same commands in a shell, see
+[[Command completion]].
+
+## Reference
+
+### Why it cannot go stale
+
+A list written into a skill or a script goes stale the first time a stage or flag is added. This
+one cannot: every section is **derived** from the registry it describes, and a test fails if a
+registered stage, a default config key, a command or a help entry is missing.
+
+### What it contains
 
 | Section | Derived from | Per item |
 |---|---|---|
@@ -29,8 +47,7 @@ fails if a registered stage, a default config key, a command or a help entry is 
 | `parameter_help` | the webapp's parameter help | an object, not a list: `keyed_by` and `joined_by` (one sentence each: what an entry's `key` names, and how an entry is joined to its config keys) and `entries`, the list. Each entry: `key`, `icon`, `title`, `text` (markup stripped), `why` (plain text: why the setting is there; empty for an entry without one), `config_keys` (what its control writes; empty for a control that writes none) |
 | `layout` | the scope / split naming constants | the analysis root, the scoped output pattern, the scope names, the scope record, and the two "never pool" rules |
 
-The top level also carries `schema` (`friendchip.describe/1`, bumped only when a field is renamed,
-removed or changes meaning) and `version`.
+The top level also carries `schema` (`friendchip.describe/1`) and `version`.
 
 A `config_keys` row has an empty `help` when no webapp control writes that key. The first three
 rows are of that kind and are **stamps, not settings**: `schema_version` is the config format
@@ -40,7 +57,7 @@ moment of the `describe` call would write (the current time and the installed ve
 "written by" version that `validate` prints is therefore the FriendChip that last *saved* the
 config, not the one that created it.
 
-## Where the two joins come from
+### Where the two joins come from
 
 - **`output_root`** is declared on each stage's registry entry, because `describe` imports no
   runner. A test imports every runner and requires each literal segment of its root to be one of
@@ -50,7 +67,6 @@ config, not the one that created it.
   `data-param-help` button in the webapp page, never from the Python that applies the setting.
   Every button carries one, and every key it names must exist in `default_config()`.
 
-## Exit code
+### Exit code
 
-Always `0`. Without `--json` it still prints JSON: its readers are programs. Stdout holds the
-JSON and nothing else; any warning goes to stderr.
+Always `0`. Without `--json` it still prints JSON: its readers are programs.

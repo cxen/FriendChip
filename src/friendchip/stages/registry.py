@@ -540,7 +540,8 @@ def _stage_resume_preview(
     """The NUMBERS behind ``RESUMES_WORK``, when the runner can produce them.
 
     ``None`` means this runner exposes no ``preview_resume`` yet — a different
-    fact from "nothing to skip", and reported as such rather than as zeros. Same import caveat as ``_stage_resumes_work``: ``plan``
+    fact from "nothing to skip", and reported as such rather than as zeros. Such a runner may expose ``config_refusal(config)``
+    instead, why its run would refuse the config: that is the note. Same import caveat as ``_stage_resumes_work``: ``plan``
     must answer from any environment, so a runner whose env is not the current
     one simply has no numbers.
 
@@ -554,7 +555,12 @@ def _stage_resume_preview(
         return None
     preview = getattr(module, "preview_resume", None)
     if preview is None:
-        return None
+        refuses = getattr(module, "config_refusal", None)
+        refusal = refuses(config) if refuses is not None else None
+        if refusal is None:
+            return None
+        stage = runner_module.rsplit(".", 1)[-1]
+        return ResumePreview(stage, note=f"{stage} would refuse to run: {refusal}")
     # An EXPENSIVE preview is one whose answer costs a data read rather than a
     # directory walk, and it is opt-in. Today only `bio2tiff` is gated whole: its
     # count opens each raw file's header (78 s on a 20-position experiment, its
@@ -805,13 +811,76 @@ def _listed(result_dict: Mapping[str, Any], keys: Sequence[str]) -> list[str]:
     return entries
 
 
+# What a failed verdict says besides its complaints. Anything else non-empty is
+# read as one, so a key not listed here keeps the failure on record.
+_NOT_A_COMPLAINT = frozenset({
+    "found", "growth_data_files", "positions_in_csv", "scopes", "metrics",
+    "channels", "analysis_dir", "expected_from", "expected_outputs", "note",
+    "reason", "not_applicable", "partial_derivations", "unreadable_sources",
+})
+
+
+def _only_config_refusals(
+    result_dict: Mapping[str, Any], raised: Sequence[str]
+) -> list[str]:
+    """The config refusals that are ALL a failed verdict complains of, else ``[]``.
+
+    Such a verdict judged no output: the verifier stopped at a config value the
+    stage refuses, or could not read its own settings to compare the records
+    with. One other complaint (a missing file, a stale record, a position refused
+    for its rectangles) and it did judge.
+
+    Args:
+        result_dict: The verdict a runner's verify function returned.
+        raised: The refusals raised while it ran (`recorded_config_refusals`). A
+            verdict quotes one as it is, or after a label: ``<split>: <refusal>``.
+            A label holding ``"; "`` is another reason joined before it, read
+            as a verdict on the outputs.
+    """
+    def quotes(complaint: str, refusal: str) -> bool:
+        label = complaint.removesuffix(f": {refusal}")
+        return complaint == refusal or (label != complaint and "; " not in label)
+
+    complaints = _listed(result_dict, [
+        key for key, value in result_dict.items()
+        if key not in _NOT_A_COMPLAINT
+        and isinstance(value, (str, list, tuple, set, dict))
+    ])
+    quoted: list[str] = []
+    for complaint in complaints:
+        refusal = next((r for r in raised if quotes(complaint, r)), None)
+        if refusal is None:
+            return []
+        if refusal not in quoted:
+            quoted.append(refusal)
+    return quoted
+
+
+def _not_judged(stage_name: str, refusals: Sequence[str]) -> StageResult:
+    """The result of a verification the config refused: rc=1, and no report.
+
+    It says nothing about the run, whose report stays as it was.
+    ``details.config_refused`` is how a caller tells it from a failed one.
+    """
+    return StageResult(
+        stage_name,
+        1,
+        f"Verification not done — the config is refused: "
+        f"{'; '.join(r.rstrip('. ') for r in refusals)}. No output was judged, and "
+        "the stage's report was left as it was.",
+        {"config_refused": list(refusals)},
+    )
+
+
 def _failure_message(result_dict: Mapping[str, Any]) -> str:
     """The message of a failed verification, naming every reason it gave.
 
     Missing or empty files are counted, stale records counted with the first
-    reason quoted, and the verdict's ``error`` quoted as written: a failure carried only by one of these never reads as
-    "0 expected output file(s) missing or empty". An error carries no re-run
-    hint, because some (an unset source directory) are not cured by one.
+    reason quoted, the verdict's ``error`` quoted as written, and refused jobs counted with the first quoted unless the error
+    already quotes it: a failure carried only by one of these
+    never reads as "0 expected output file(s) missing or empty". An error or a
+    refusal carries no re-run hint, because some (an unset source directory, a
+    turned image with no crop) are not cured by one.
 
     Args:
         result_dict: The verdict a runner's verify function returned.
@@ -820,6 +889,7 @@ def _failure_message(result_dict: Mapping[str, Any]) -> str:
     stale = _stale_reasons(result_dict)
     errors = [e.rstrip(". ") for e in _listed(result_dict, ("error",))]
     owed = _listed(result_dict, ("figures_not_drawn",))
+    refused = _listed(result_dict, ("refused",))
     parts = []
     if missing:
         parts.append(f"{len(missing)} expected output file(s) missing or empty")
@@ -830,6 +900,9 @@ def _failure_message(result_dict: Mapping[str, Any]) -> str:
         )
     if errors:
         parts.append(f"error: {'; '.join(errors)}")
+    # Segmentation and denoising also say their refusals in ``error``.
+    if refused and not any(refused[0].rstrip(". ") in e for e in errors):
+        parts.append(f"{len(refused)} job(s) refused, first: {refused[0]}")
     if owed:
         parts.append(
             f"{len(owed)} job(s) with figures not drawn, first: {owed[0]} "
@@ -837,8 +910,8 @@ def _failure_message(result_dict: Mapping[str, Any]) -> str:
         )
     if not parts:
         parts.append(
-            "the verifier named no missing file, stale record or error "
-            "(see details.verification)"
+            "the verifier named no missing file, stale record, refusal or "
+            "error (see details.verification)"
         )
     return f"Verification failed — {'; '.join(parts)}."
 
@@ -862,8 +935,12 @@ def verify_stage(
             verification runs. When ``True`` the stage report is not written.
             Otherwise it is written by ``write_verification_result()``, which
             keeps what the run that made the outputs recorded: when it ran
-            and its ``process`` block always, its details only when it
-            succeeded.
+            and its ``process`` block always, its details when it succeeded
+            or when the report is a skip (``skipped``), whose details stay
+            through failed verifications too. A verification the config
+            refuses (a switch that is neither true nor false, an unreadable
+            exclusion) judged no output: rc=1 with the refusal in the message,
+            and no report is written.
     """
     stage = get_stage(stage_name)
     module = importlib.import_module(stage.runner_module)
@@ -885,19 +962,41 @@ def verify_stage(
     # the runner; nothing is written.
     issue = _reporter_switch_issue(config, stage.name)
     if issue is not None:
-        return StageResult(stage_name, 1, issue.message)
+        return _not_judged(stage_name, [issue.message])
+
+    # Every other config refusal comes out of the verifier: raised, or caught
+    # there and returned among the verdict's complaints. Either way no output was
+    # judged, so the run's report is left alone: written as a failed
+    # verification, it turned a good run's record into a failed one.
+    from friendchip.runners._helpers.scope import (
+        ConfigRefusedError,
+        recorded_config_refusals,
+    )
 
     sig = inspect.signature(verify_fn)
-    if "test" in sig.parameters:
-        result_dict = verify_fn(config, test=test)
-    else:
-        result_dict = verify_fn(config)
+    with recorded_config_refusals() as raised:
+        try:
+            if "test" in sig.parameters:
+                result_dict = verify_fn(config, test=test)
+            else:
+                result_dict = verify_fn(config)
+        except ConfigRefusedError as exc:
+            return _not_judged(stage_name, [str(exc)])
 
     ok = bool(result_dict.get("ok") or result_dict.get("complete", False))
+    if not ok and (refusals := _only_config_refusals(result_dict, raised)):
+        return _not_judged(stage_name, refusals)
 
     if ok:
         n = len(result_dict.get("found", [])) or result_dict.get("verified_files", 0)
         message = f"Verification passed — {n} output file(s) present and non-empty."
+        if result_dict.get("skipped") is True and not n:
+            # The run's own rc=0 skip (a declared monoculture, no channel to
+            # denoise) writes nothing, so nothing is owed.
+            reason = result_dict.get("reason") or result_dict.get("skipped_reason")
+            message = "Verification passed — nothing to verify" + (
+                f" ({str(reason).replace('_', ' ')})." if reason else "."
+            )
         # Figures a verifier names without failing on them (given up after a
         # redraw, or drawn again by every run) are still said, with the first.
         named = _listed(result_dict, ("figures_given_up", "figures_not_drawn"))
@@ -920,8 +1019,9 @@ def verify_stage(
     # `status` and `batch` read. A real one keeps what the run that
     # made the outputs recorded: when it ran and which process ran it, whatever
     # that run's outcome; its declaration and coupled-gate
-    # details only when it succeeded. With no whole-stage report it
-    # names a producer only when every shard agrees on one.
+    # details when it succeeded, or when the report is a skip, which
+    # failed verifications do not end. With no whole-stage report
+    # it names a producer only when every shard agrees on one.
     if not test:
         write_verification_result(config, stage_result)
     return stage_result

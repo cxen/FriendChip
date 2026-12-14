@@ -13,6 +13,21 @@ enough: the file must carry the AppleDouble magic and be small.
 
 `sweep_superseded_tracking` takes the per-split tracking folders a re-track over the
 whole movie left beside the new tree, once that tree's lineage is built.
+
+`sweep_left_out_stale_cuts` takes the stale cuts, ``lineage/splits/<split>/`` of a
+whole-movie lineage, of the splits ``growth_analysis.selected_splits`` leaves out:
+every stage refuses them and no stage cuts them again. Which they are is the
+stages' own rule (`left_out_stale_cuts`), so the cleanup removes exactly what a
+stage refuses as left out.
+
+Both tracking sweeps list a folder for removal only when no path component from
+the experiment's ``Tracking/`` (itself included) down to the folder is a symbolic
+link (`reached_through_link`): a scratch copy of an experiment may link its
+``Tracking/``, a position, a channel or a ``lineage/`` into the real one, and
+removing through that link would delete in the real tree. Such a folder is in
+``skipped``, neither followed nor removed. The same rule guards
+segmentation's mask removers, `friendchip cleanup --config`'s absent-channel
+sweep among them.
 """
 from __future__ import annotations
 
@@ -40,9 +55,13 @@ from friendchip.io.tempnames import (
     staging_dir_owner,
 )
 
-from .lineage_outputs import split_lineage
+from .lineage_outputs import (
+    SPLIT_CUTS_DIR_NAME,
+    channel_lineages,
+    split_lineage,
+)
 from .resume import manifest_contradicts_disk
-from .scope import logger
+from .scope import left_out_stale_cuts, logger
 
 FRAME_DIR_GLOBS = ("frames_radius_*", "frames_*", "single_track_frames_*")
 
@@ -493,7 +512,8 @@ class SupersededTrackingReport:
     found: list[Path] = field(default_factory=list)
     sizes: dict[Path, int] = field(default_factory=dict)
     #: Superseded folders left on disk: the channel's whole-movie lineage is not
-    #: built (the analyses still read them), a symbolic link, or a raw name inside.
+    #: built (the analyses still read them), reached through a symbolic link, or a
+    #: raw name inside.
     skipped: list[tuple[Path, str]] = field(default_factory=list)
     removed: list[Path] = field(default_factory=list)
     failures: list[tuple[Path, str]] = field(default_factory=list)
@@ -532,6 +552,41 @@ def whole_movie_lineage_refusal(channel_dir: Path) -> str | None:
     return None if why is None else f"the channel's lineage is not complete ({why})"
 
 
+def reached_through_link(root: Path, folder: Path) -> str | None:
+    """Why ``folder`` may not be removed for being reached through a link, or None.
+
+    Every path component from ``root`` (itself included) down to ``folder``
+    (itself included) is checked with ``is_symlink``: a link anywhere on that
+    path means a removal would land inside the link's target, which may be
+    another experiment's tree. A folder not lexically under ``root``
+    is refused too. The one rule both tracking sweeps apply, and
+    segmentation's three mask removers: `friendchip cleanup`'s absent-channel
+    sweep, rooted at ``Segmentation_masks/``, the Tiff root and
+    ``Denoised_images/``, and the stage's own two.
+
+    Args:
+        root: The top folder the caller owns, as it was given it: ``Tracking/``,
+            ``Segmentation_masks/``, the Tiff root or ``Denoised_images/``. It is
+            checked too; the components above it are not.
+        folder: The folder the caller would remove, spelled under ``root``.
+    """
+    try:
+        parts = folder.relative_to(root).parts
+    except ValueError:
+        return f"not under {root}: neither followed nor removed"
+    if ".." in parts:
+        return f"not under {root}: neither followed nor removed"
+    path = root
+    for part in ("", *parts):  # "" is the root itself: path / "" is path
+        path = path / part
+        if path.is_symlink():
+            return (
+                f"reached through a symbolic link ({path}): neither followed "
+                "nor removed"
+            )
+    return None
+
+
 def find_superseded_tracking(tracking_root: str | Path) -> SupersededTrackingReport:
     """The per-split tracking folders a whole-movie tracking replaced. Read-only.
 
@@ -539,8 +594,10 @@ def find_superseded_tracking(tracking_root: str | Path) -> SupersededTrackingRep
     superseded is the split door's answer (`superseded_split_folders`, the folders
     lineage names and never builds). A folder is listed only once its channel's
     whole-movie lineage is built (`whole_movie_lineage_refusal`), and never when
-    it is a symbolic link or holds a ``lif``/``nd2`` name part; those are in
-    ``skipped`` with the reason. Sizes come from one lstat walk per folder.
+    it is reached through a symbolic link anywhere from ``Tracking/`` down
+    (`reached_through_link`) or holds a ``lif``/``nd2`` name part;
+    those are in ``skipped`` with the reason. Sizes come from one lstat walk per
+    folder.
 
     Args:
         tracking_root: The experiment's ``Tracking/`` directory.
@@ -553,13 +610,12 @@ def find_superseded_tracking(tracking_root: str | Path) -> SupersededTrackingRep
             continue
         refusal = whole_movie_lineage_refusal(channel_dir)
         for folder in folders:
+            linked = reached_through_link(tracking_root, folder)
+            if linked is not None:
+                report.skipped.append((folder, linked))
+                continue
             if refusal is not None:
                 report.skipped.append((folder, refusal))
-                continue
-            if folder.is_symlink():
-                report.skipped.append(
-                    (folder, "a symbolic link: neither followed nor removed")
-                )
                 continue
             try:
                 _newest, size, raw = _staging_tree(folder)
@@ -591,6 +647,97 @@ def sweep_superseded_tracking(
         apply: Remove what is found; ``False`` only lists it.
     """
     report = find_superseded_tracking(tracking_root)
+    report.applied = apply
+    if apply:
+        _rmtree_confirmed(report.found, report.removed, report.failures)
+    return report
+
+
+@dataclass
+class LeftOutCutReport(SupersededTrackingReport):
+    """What `find_left_out_stale_cuts` found under one tracking tree.
+
+    As `SupersededTrackingReport`, the folders being split cuts; ``reasons``
+    holds, per folder found, why a stage refuses it (`stale_cut_reason`).
+    """
+
+    reasons: dict[Path, str] = field(default_factory=dict)
+
+
+def find_left_out_stale_cuts(
+    config: Any, tracking_root: str | Path
+) -> LeftOutCutReport:
+    """The stale split cuts of splits growth_analysis leaves out. Read-only.
+
+    Every position and channel folder on disk (`tracked_channel_dirs`) whose
+    tracking is laid out over the whole movie; its cuts on disk
+    (`channel_lineages` with ``cuts`` and ``unfinished``) judged by the stages'
+    own rule, `left_out_stale_cuts`: a cut is listed exactly when a stage that
+    reads it refuses it with `left_out_cut_advice`. Only a folder directly
+    under the channel's ``lineage/splits/`` is listed; a cut reached through a
+    symbolic link anywhere from ``Tracking/`` down (`reached_through_link`)
+    or holding a ``lif``/``nd2`` name part is in ``skipped`` with the reason.
+
+    Args:
+        config: The experiment config: the declared splits, their windows and
+            ``growth_analysis.selected_splits``.
+        tracking_root: The experiment's ``Tracking/`` directory.
+    """
+    tracking_root = Path(tracking_root)
+    report = LeftOutCutReport(root=tracking_root)
+    for _pos, channel, channel_dir in tracked_channel_dirs(tracking_root):
+        if not tracked_layout(channel_dir).whole_movie:
+            continue
+        handles = channel_lineages(
+            channel_dir.parent, channel, cuts=True, unfinished=True
+        )
+        for lin, reason in left_out_stale_cuts(config, handles):
+            folder = lin.lineage_dir
+            cuts_dir = folder.parent
+            if (
+                cuts_dir.name != SPLIT_CUTS_DIR_NAME
+                or lin.stacks_dir is None
+                or cuts_dir.parent != lin.stacks_dir
+                or lin.stacks_dir.parent != channel_dir
+            ):
+                continue  # not a cut folder of this channel: not this sweep's
+            linked = reached_through_link(tracking_root, folder)
+            if linked is not None:
+                report.skipped.append((folder, linked))
+                continue
+            try:
+                _newest, size, raw = _staging_tree(folder)
+            except OSError as exc:
+                report.skipped.append((folder, f"unreadable: {exc}"))
+                continue
+            if raw is not None:
+                report.skipped.append(
+                    (folder, f"holds a raw-acquisition name ({raw})")
+                )
+                continue
+            report.found.append(folder)
+            report.sizes[folder] = size
+            report.reasons[folder] = reason
+            report.bytes_found += size
+    return report
+
+
+def sweep_left_out_stale_cuts(
+    config: Any, tracking_root: str | Path, *, apply: bool = False
+) -> LeftOutCutReport:
+    """`find_left_out_stale_cuts`, and with ``apply`` remove what it found.
+
+    Only the cut folders listed, each counted as removed once disk confirms it
+    gone (`_rmtree_confirmed`); the ``splits/`` folder, the movie's own tables
+    and every other cut stay. The caller refuses ``apply`` while a run holds
+    the experiment's config.
+
+    Args:
+        config: The experiment config, as `find_left_out_stale_cuts` reads it.
+        tracking_root: The experiment's ``Tracking/`` directory.
+        apply: Remove what is found; ``False`` only lists it.
+    """
+    report = find_left_out_stale_cuts(config, tracking_root)
     report.applied = apply
     if apply:
         _rmtree_confirmed(report.found, report.removed, report.failures)

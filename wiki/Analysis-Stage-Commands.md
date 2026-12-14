@@ -36,30 +36,94 @@ tracked over the whole movie a split's `_updated.csv` is in its cut folder,
 `Tracking/PosNN/<Channel>/lineage/splits/<split>/`, and the h5 files and `proximity_strack.csv` are
 the movie's, in `lineage/` (below).
 
-**Splits on a whole-movie tree.** With splits declared, tracking and lineage run once per
+## When to use it
+
+- **To run or re-run one analysis**: after changing one of its settings, after one stage failed,
+  or to add an analysis an earlier run skipped. Each stage below is one command.
+- **To re-run every analysis at once**, after a change that reaches all of them (a new split
+  declaration, re-tracked positions), use [[Command reanalyse]] instead: it runs these stages in
+  their order.
+- **To know what a stage reads and writes before you run it**: the table above.
+
+## Do this
+
+1. Make sure `lineage` has finished for every position ([[Command status]]).
+2. Run `proximity`, then `growth_analysis`: every other stage here reads what they write.
+
+```bash
+pixi run -e bioio friendchip proximity --config <exp>/friendchip_config.json
+pixi run -e bioio friendchip growth_analysis --config <exp>/friendchip_config.json
+```
+
+3. Preview the analysis you want with `--test` (it writes under `Verifications/` only), then run
+   it in full:
+
+```bash
+pixi run -e bioio friendchip growth_significance --config <exp>/friendchip_config.json --test
+pixi run -e bioio friendchip growth_significance --config <exp>/friendchip_config.json
+```
+
+4. Check the stage finished: `friendchip status` (it also warns when a stage reports success but a
+   stage it reads did not complete, or ran again since).
+
+## Next step
+
+- Read the result on the analysis page the table links for the stage (its *How to interpret*).
+- Every analysis at once: [[Command reanalyse]]. Did each one finish: [[Command status]].
+- The flags every stage takes (`--test`, `--positions`, `--print-plan`): [[CLI Common Flags]].
+- The stages before these (export, segmentation, tracking, lineage): [[Pipeline Stage Commands]].
+
+## Reference
+
+### Splits on a whole-movie tree
+
+With splits declared, tracking and lineage run once per
 position and channel over the declared split span ([[Pipeline Stage Commands]] → `tracking`).
 `growth_analysis` then cuts each declared split's rows out of the movie's lineage table into
 `lineage/splits/<split>/` (`track_output_strack.csv` and its `_updated.csv`, with
 `_split_cut.json`, written last), and runs the jump gate and the growth fit on the cut: a split's
 statistics come from its own frames only. The cut rule: a cell alive before the split's first
 frame is a founder (no mother, its `first_frame` the split's first), a track whose mother has no
-row in the split has no mother,
-`last_frame` stops at the split's last frame, and a division none of whose daughters has a row in
-the split is no division (its daughter ids are left empty on every row). `trackID` is kept as
-lineage wrote it, so the movie's h5 files and `proximity_strack.csv` serve every split.
+row in the split has no mother, `last_frame` stops at the split's last frame, and a division none
+of whose daughters has a row in the split is no division (its daughter ids are left empty on
+every row). `trackID` is kept as lineage wrote it, so the movie's h5 files and
+`proximity_strack.csv` serve every split.
 `_split_cut.json` records the split's window, the cut rule and the movie table it was cut from
 (its size and modification time). A stage reads a cut only while that record is current: a split
 moved in the config, a movie table lineage rebuilt, or a tree copied without its timestamps makes
 every stage that reads the split refuse (rc=1, a run and `friendchip verify` alike), naming the cut and
 ending `re-run growth_analysis`, which cuts it again. A split not cut yet reads
-`not cut yet: run growth_analysis`, unless `growth_analysis.selected_splits` leaves it out: then
+`not cut yet: run growth_analysis` (one declared outside the frames the movie was tracked over
+reads `…; re-run tracking and lineage`), unless `growth_analysis.selected_splits` leaves it out: then
 `growth_analysis` never cuts it, and a stage that reads it skips it with a warning naming it
 (`not cut, growth_analysis.selected_splits leaves it out: skipped`), as on a per-split tree; a
-stale cut of such a split is still refused. A real `growth_analysis` run also removes the cuts of splits
-no longer declared (`details.cleared_split_cuts`); a `--test` run cuts into a scratch folder,
-never the real tree. A per-split tree is read exactly as before.
+stale cut of such a split is still refused, its reason ending
+`growth_analysis.selected_splits leaves it out, so no stage cuts it again` and then naming the
+two ways out: `friendchip cleanup --config <config>` lists it and with `--apply` removes it, so
+the split is skipped, or select it in `growth_analysis.selected_splits` and re-run
+`growth_analysis` (`tracking, lineage and growth_analysis` when the split lies outside the
+frames the movie was tracked over). `friendchip status` names such a cut, and
+`friendchip cleanup --config` removes it with `--apply` ([[CLI Common Flags]] → *`--config` —
+stale cuts of a split `growth_analysis` leaves out*). A real `growth_analysis` run also removes
+the cuts of splits no longer declared (`details.cleared_split_cuts`); a `--test` run cuts into a
+scratch folder, never the real tree.
 
-**Which split folders a stage reads.** Without a split list of its own, every stage here except
+On an unsplit tree, or an older one tracked once per split, there is no cut: `growth_analysis` writes
+its rates (`track_output_strack_updated.csv`) beside the lineage table it fitted, and records that
+table. Once `lineage` has rebuilt the table, the rates on disk belong to another tracking's cells, so
+the same stages refuse in the same way, naming each position and channel:
+
+    growth table(s) of an earlier lineage run not readable: Pos01/GFP, Pos01/mCherry: track_output_strack.csv is not the table it was fitted from; re-run growth_analysis
+
+A split `growth_analysis.selected_splits` leaves out is named with the way out: select it there and
+re-run `growth_analysis`. A table with no such record (fitted by an older FriendChip version), and a
+tree whose timestamps were all lost in a copy, are read as before. `friendchip single-track-movie`,
+`friendchip movies` and the Tracking Viewer do not need the rates: they warn and read the table
+`lineage` wrote.
+
+### Which split folders a stage reads
+
+Without a split list of its own, every stage here except
 `growth_significance` and `growth_model` (which read `growth_data.csv`) and `growth_movies` (which
 follows `splits.split_ranges`) takes its splits from the lineage folders on disk;
 `growth_radius_movies` renders the bundles of the splits `growth_radius_analysis` swept. Once
@@ -86,9 +150,8 @@ that name (a real `CA` beside `+CA`), the split is analysed, but a position whos
 as it stands, and with no split declared every folder is a split as before (`growth_analysis`:
 [[Analysis Growth Analysis]] → *Restricting to some splits*).
 
----
 
-## `proximity`
+### `proximity`
 
 ```bash
 pixi run -e bioio friendchip proximity --config <exp>/friendchip_config.json
@@ -124,7 +187,7 @@ Under `--test` both files go to a `Verifications/` folder **inside** that lineag
 The radius sweep in `growth_radius_analysis` uses the same measurement, so the two agree exactly at
 these distances.
 
-## `growth_analysis`
+### `growth_analysis`
 
 ```bash
 pixi run -e bioio friendchip growth_analysis --config <exp>/friendchip_config.json
@@ -136,17 +199,18 @@ dose–response plots. On a whole-movie tree it is also the one writer of each s
 (*Splits on a whole-movie tree*, above), so it runs before every stage that reads a split.
 → [[Analysis Growth Analysis]]
 
-## `growth_time_analysis`
+### `growth_time_analysis`
 
 ```bash
 pixi run -e bioio friendchip growth_time_analysis --config <exp>/friendchip_config.json
 ```
 
 Growth-rate **time series** — how the growth rate of each strain evolves over the timelapse, drawn once per
-scope `growth_analysis` recorded (the whole chamber and any interface scopes).
+scope `growth_analysis` recorded (the whole chamber and any interface scopes). A re-run redoes only
+the splits whose curves would come out different.
 → [[Analysis Growth Over Time]]
 
-## `growth_radius_analysis`
+### `growth_radius_analysis`
 
 ```bash
 pixi run -e bioio friendchip growth_radius_analysis --config <exp>/friendchip_config.json
@@ -162,7 +226,7 @@ their record `_partner_effect_job.json` at the `radius_analysis/` root, not per 
 no `proximity_strack.csv` beside it is named in the run's progress output and left out of the fit.
 → [[Analysis Radius Correlation]]
 
-## `growth_depth_analysis`
+### `growth_depth_analysis`
 
 ```bash
 pixi run -e bioio friendchip growth_depth_analysis --config <exp>/friendchip_config.json
@@ -174,7 +238,7 @@ dose. Depth is measured from the true opening: the cropped-out entrance is added
 nominal `chamber.chamber_depth_microns`.
 → [[Analysis Chamber Depth]]
 
-## `growth_significance`
+### `growth_significance`
 
 ```bash
 pixi run -e bioio friendchip growth_significance --config <exp>/friendchip_config.json
@@ -184,9 +248,10 @@ The statistics stage: one-way ANOVA + Tukey HSD + compact-letter-display + Dunne
 drug-free level + effect sizes on the
 dose–response, strain-overlay and paired-scatter views, single-cell distributions, and a
 mixed-effects (hierarchical) dose–response fit. Reads `growth_data.csv` (read-only).
+A re-run redoes only the splits whose outputs are out of date.
 → [[Analysis Growth Significance]]
 
-## `single_cell_analysis`
+### `single_cell_analysis`
 
 ```bash
 pixi run -e bioio friendchip single_cell_analysis --config <exp>/friendchip_config.json
@@ -200,7 +265,7 @@ trees, growth-resumption lag and a track-QC panel; optionally fluorescence
 intensity (off by default), or each reporter's expression when fluorescence measures expression.
 → [[Analysis Single-Cell Physiology]]
 
-## `interaction_model`
+### `interaction_model`
 
 ```bash
 pixi run -e bioio friendchip interaction_model --config <exp>/friendchip_config.json
@@ -214,7 +279,7 @@ co-cultured channels (two monoculture positions, one per channel, are a skip too
 no split fits and a co-cultured split had too little data.
 → [[Analysis Interaction Model]]
 
-## `lineage_selection`
+### `lineage_selection`
 
 ```bash
 pixi run -e bioio friendchip lineage_selection --config <exp>/friendchip_config.json
@@ -227,7 +292,7 @@ fluorescence measures expression). Per-channel-safe. Note: it flags itself **non
 FOV-filling microfluidic chambers (see its page for the important geometry caveat).
 → [[Analysis Lineage Selection]]
 
-## `data_quality`
+### `data_quality`
 
 ```bash
 pixi run -e bioio friendchip data_quality --config <exp>/friendchip_config.json
@@ -239,7 +304,7 @@ regionprops-vs-h5 parity, and source-TIFF re-registration parity. Produces a
 `reanalyse`, after `proximity` and `growth_analysis` (whose cleaned track table its L3 layer validates) and
 before the statistics. → [[Analysis Data Quality]]
 
-## `growth_movies`
+### `growth_movies`
 
 ```bash
 pixi run -e bioio friendchip growth_movies --config <exp>/friendchip_config.json
@@ -250,15 +315,16 @@ Two-channel growth-rate movies (cells coloured by growth rate over time) into
 summary figures in `<scope>/plots/` are drawn by `growth_analysis`, so
 `growth_movies.skip_movies` leaves this stage nothing to do. A run removes its positions' movies
 from a `movies/` directory at the `Growth_rates_analysis/` root, where an older FriendChip version wrote them.
-With `--test` it renders and encodes the first 10 frames of the first position's movies into
+With `--test` it renders and encodes the first position's movies, each split cut to its first
+`growth_movies._TEST_FRAMES` frames, into
 `Growth_rates_analysis/Verifications/whole_chamber/movies/`, after removing the test movies an
 earlier `--test` run left there, and its verification checks those; the real tree is untouched.
 
 **What it reads.** Each channel's `lineage/tracking_strack.h5` (the label stack and its frame
 numbers), and the growth rate from the `growth_rate_sliding_window` column of
-`track_output_strack_updated.csv`, which `growth_analysis` writes. Without that table it falls back
-to the raw `track_output_strack.csv`, which has no growth rate: every cell is then drawn as a ghost
-(below) and the stage still ends rc=0. **Run `growth_analysis` first.**
+`track_output_strack_updated.csv`, which `growth_analysis` writes. Without that table, or when
+`lineage` has re-run since it was fitted, it falls back to the raw `track_output_strack.csv`, which
+has no growth rate: every cell is then drawn as a ghost (below) and the stage still ends rc=0. **Run `growth_analysis` first.**
 
 **One movie per split**, following the same layout as every other analysis here:
 
@@ -270,6 +336,27 @@ Each `<pos>_growth_movie_whole_chamber[_<split>].mp4` shows that position's segm
 split's frames, each cell coloured by its smoothed growth rate (below). Each movie directory also
 holds `_movies_manifest.json` (not under `--test`), the record a later
 run reads to reuse a movie that is still current and that verification checks the directory against.
+
+**Which movies a re-run renders again.** A movie whose record still matches is kept as it stands,
+and only the others are rendered: a change to one split renders that split's movies alone. The log
+says which, and why (`Skipping Pos01 (baseline) — complete`,
+`Running Pos01 (starved) — inputs changed`). A movie is rendered again when any of this differs, or
+when its file is gone:
+
+| What | When it changes |
+|---|---|
+| The split's own tables | that position's growth table was rewritten with other contents for this split (the growth movie only: the unfiltered one shows no rate) |
+| The label stacks | the position was tracked or its lineage built again. A position tracked over the whole movie has one stack for all its splits, so all of them follow |
+| The frames | the split was moved, on a position tracked over the whole movie |
+| The strains drawn | `growth_movies.channels`, or a channel that gained or lost its tracking output |
+| The colours | a cell type in the sample sheet, or `growth_movies.expt_config` |
+| How the rate is shown | the smoothing keys or `growth_movies.brightness_scale` (the growth movie only) |
+
+Each movie is also rendered once after an upgrade from a FriendChip version that recorded less:
+`friendchip plan` gives the reason, and `friendchip verify` calls those movies stale until the stage
+has run. A movie's entry leaves the record before its file is replaced and returns when the new
+file is complete, so a stopped run keeps what it finished. `--force` renders every movie again; use
+it after changing the code that draws them.
 
 **A position passed over is named, and its old movie is no longer vouched for.** A position with
 no `Tracking/PosNN/` directory or no lineage output under it, a split whose label stacks all fail
@@ -284,11 +371,19 @@ their entries in `_movies_manifest.json`, so neither verification nor the next r
 them as current; the MP4 files themselves are left on disk, as after a failed render, and
 verification lists them as not in the record.
 
+**One channel whose label stack does not load fails the split's movie.** When a position has
+lineage output for both channels and one channel's `tracking_strack.h5` is missing, unreadable or
+does not match its own frame record, neither movie of that split is drawn, because the other strain
+alone would look like a monoculture. The run ends rc=1 and names the position, the split, the
+channel and the file; the old movies lose their record entries as above. Run `lineage` again for
+that position. A position where one channel has no lineage output at all is drawn from the channel
+it has.
+
 An unsplit experiment gets no subdirectory and no suffix. The splits are **not** joined into one
 full-span movie, because a growth rate is only measurable within a single exponential regime — a
 movie spanning a medium switch would colour cells by a quantity that is not defined over its own
 span, the same reason split means are never pooled. For a whole-timelapse view use the raw
-[`movies`](Command-movies-and-single-track-movie) side tool, which is one continuous file with a
+`movies` side tool ([[Command movies and single-track-movie]]), which is one continuous file with a
 per-frame condition overlay.
 
 Re-rendering removes any full-span movie an older FriendChip version left, so a directory cannot end up
@@ -343,6 +438,7 @@ pair; the stored values are never rewritten by a change of mode.
 |---|---|
 | `friendchip.runners.growth_movies.SHIPPED_PERCENTILE_RANGE` | (5.0, 95.0) (percentiles, the default `range`) |
 | `friendchip.runners.growth_movies.ABSOLUTE_DEFAULT_WINDOW` | (0.0, 0.7) (h⁻¹, low and high) |
+| `friendchip.runners.growth_movies._TEST_FRAMES` | 10 (frames per split in a growth-movie test) |
 
 **Smoothing.** A cell's rate is smoothed over `growth_movies.movie_smoothing_window` (default 3;
 1 turns smoothing off) consecutive rated entries of its own track: the frames that have a
@@ -360,7 +456,7 @@ segmentation and the strain calls against the growth movie beside it.
 **When to use:** to visualise the spatial/temporal pattern of growth. The summary figures come from
 `growth_analysis` and `growth_model`, not from this stage.
 
-## `growth_radius_movies`
+### `growth_radius_movies`
 
 ```bash
 pixi run -e bioio friendchip growth_radius_movies --config <exp>/friendchip_config.json
@@ -397,7 +493,7 @@ counted apart (a fully resumed run reads *Rendered 0 …, reused N*). With `skip
 how many movies were due and left unrendered, so the report never certifies a render that did not
 happen.
 
-## `growth_model`
+### `growth_model`
 
 ```bash
 pixi run -e bioio friendchip growth_model --config <exp>/friendchip_config.json

@@ -6,8 +6,87 @@ Quantifies **natural selection acting on phenotypic states within a growing colo
 Nozoe–Kussell–Wakamoto (NKW) framework. It asks: do faster-growing (or brighter) cells leave more
 descendants — i.e. is there selection *within* the population for a phenotype?
 
-> **Read the geometry caveat at the bottom before using this on microfluidic data — on a
+> **Read *Critical geometry caveat*, under Reference, before using this on microfluidic data — on a
 > FOV-filling chamber the method does not apply and the runner flags it as such.**
+
+## What you do with it
+
+You have an experiment's lineage tables and want to know whether, within one chamber, cells with a
+given phenotype (faster growth, a brighter reporter) leave more descendants than the other cells,
+and whether that changes with the grouping factor.
+
+- Check the geometry first. The method needs a colony with empty borders; on a chamber filled to
+  its edges every row comes back `applicable = False`, which says the method does not fit the
+  experiment, not that there is no selection (*Critical geometry caveat*, under Reference).
+- Run it after `growth_analysis`, whose `growth_data.csv` the sparse gate reads: the
+  `lineage_selection` stage ([[Analysis Stage Commands]]) writes its tables and figures into
+  `Growth_rates_analysis/whole_chamber/lineage_selection/`, a folder per split.
+- Read each split on its own: splits are sequential medium switches, never pooled.
+- Open `lineage_selection_summary_whole_chamber[_<split>].csv` first. Per (channel, level,
+  phenotype) read `applicable`, then `division_metrics_status`, then `selection_strength_kl` and
+  `selection_differential` with their 95% half-widths and `n_positions`.
+- With reporters (`acquisition.fluorescence_is_expression`), each reporter is analysed against
+  four backgrounds side by side; read them together (*How to interpret* 3).
+
+## Reading the figures
+
+Each name ends `_whole_chamber[_<split>].png`; *Output files*, under Reference, lists them with the
+tables beside them. A figure's foot caption names the positions a gate or your declarations left
+out, and the levels refused for their division links.
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `lineage_selection_strength_vs_<axis>` | `S_KL` ± its 95% half-width against the level, both channels, one panel per phenotype; numeric axis only | 0 is no selection. Each level's `S_KL` is measured on its own bins, so compare levels on the differential. A "Not applicable" or "Boundary not tested" placeholder in its place means every group of the split was refused |
+| `lineage_selection_differential_vs_<axis>` | `Δ⟨s⟩` ± its 95% half-width against the level, with a zero line | Above zero, the ancestors of the cells present at the window's end had higher values than a cell followed forward; in the phenotype's own units (h⁻¹ for growth) |
+| `lineage_fitness_landscape_<channel>_<phenotype>` | `h(s)` against the phenotype value, one line per level | Above 0, a value is over-represented among the survivors' ancestors. The shape says whether more is always better; a break in the line is a bin empty in either distribution |
+| `lineage_selection_distributions_<channel>_<phenotype>` | The retrospective (solid) and chronological (dashed) distributions, one colour per level | How far the two have parted, which is what `S_KL` measures; the tails beyond the bins are not in them |
+
+## How to interpret
+
+1. **S_KL > 0 with positive Δ⟨s⟩ for growth** = faster cells leave more descendants — positive
+   selection for growth rate (the expected default in an expanding colony).
+2. **The fitness landscape h(s)** shows the *shape*: linear (more is always better) vs saturating vs
+   non-monotonic.
+3. **Intensity phenotype** (opt-in, `lineage_selection.intensity_phenotype`) asks the same of fluorescence — is a brighter/dimmer state favoured?
+   Under `acquisition.fluorescence_is_expression` (one strain carrying reporters) `intensity_mean`
+   is Phase brightness, so `intensity_phenotype` is overridden and never used: the phenotypes are
+   growth plus, for each reporter, `expression_<channel>_minus_gap`,
+   `expression_<channel>_minus_outside`, `expression_<channel>_minus_local` and
+   `expression_<channel>_minus_band` (the per-track mean
+   of the cell minus each background over the windowed frames, blanked after a jump like growth).
+   All four subtractions are always analysed side by side because no background is established as
+   right (see
+   [[Pipeline Stage Commands]] → *When fluorescence measures expression*); the summary's
+   `bleed_through_correction` column is `none` on those rows and each figure says so. A lineage
+   table written before the reporter columns is refused (rc=1) rather than read as Phase
+   brightness. The geometry caveat below still applies: on a FOV-filling chamber these rows are
+   `applicable=False` like the rest.
+4. **Compare across dose** — drug stress can change which phenotype is selected. `Δ⟨s⟩` compares
+   directly; the `S_KL` of two levels are measured on different bin grids (*What the bins leave
+   out*, under Reference), not at one common width.
+5. **Read `division_metrics_status` before comparing levels.** A `refused` level has no numbers,
+   because its tree's links are mostly tracker artefacts relative to the reference. An `ok` level
+   still rests on unvalidated links: the refusal only removes the levels where the artefacts are
+   far worse than at the reference, so a residual artefact share at an `ok` level biases its
+   numbers the same way, more weakly. `division_keep_fraction` beside each row says how large that
+   share is.
+6. **`applicable = False` is not "no selection".** It says the method could not be applied:
+   the chamber was filled to its edges, where a cell absent at the end may have left the field
+   rather than left no descendants, or its boundary could not be tested (`na_reason`). On a
+   chamber filled to its edges expect every group to read so (*Critical geometry caveat*, under
+   Reference).
+7. **Few colonies give wide bars.** With two colonies the 95% half-width is 12.71 × the
+   standard error; `n_positions` beside each row says how many contributed, and the
+   `n_positions_excluded_*` columns say why the others did not.
+
+## Next step
+
+- The growth rate behind the growth phenotype: [[Analysis Growth Analysis]] and
+  [[Analysis Growth Rate Metric]].
+- The division check this stage shares, and division-based views of the same cells:
+  [[Analysis Single-Cell Physiology]].
+- Whether the lineage tables can be trusted at all: [[Analysis Data Quality]].
+- The reporter backgrounds: [[Pipeline Stage Commands]] → *When fluorescence measures expression*.
 
 ## Background
 
@@ -99,7 +178,7 @@ S_KL            Σ over bins of p_retro · ln(p_retro / p_chrono)
 Δ⟨s⟩            Σᵢ w_retro(i) · sᵢ  −  Σᵢ w_chrono(i) · sᵢ          (every track, no bins)
 
 Per level       S_KL and Δ⟨s⟩: the mean over the n contributing colonies
-                ± t₀.₉₇₅,ₙ₋₁ · SD/√n         (n ≥ 2 colonies; 1 under --test)
+                ± t₀.₉₇₅,ₙ₋₁ · SD/√n         (NaN when n = 1)
 Landscape       p̄ = the mean over colonies of each colony's histogram
                 h(s) = ln(p̄_retro / p̄_chrono)  per bin, blank where either is 0
 
@@ -125,14 +204,20 @@ ancestors of the cells present at T\*.
   (*An adaptation of the paper*, above).
 - **Few colonies give wide intervals.** With two colonies the 95% half-width is 12.71 × the
   standard error (*What it reports*).
+- **Nothing where the tree's links are mostly tracker artefacts.** A lineage statistic needs every
+  division from founder to leaf to be real, so an error per division compounds along a chain. A
+  level whose recorded divisions fail validation far more than the reference level's is refused
+  (*Division links*, below).
 
-## What it reports
+## Reference
+
+### What it reports
 
 Per (channel, level, phenotype). **Growth** (each track's mean sliding-window growth rate over the
 window) is always analysed. The **intensity** phenotype (each track's mean `intensity_mean`) is
 added only when `lineage_selection.intensity_phenotype` is on, and it is off by default. With
 `acquisition.fluorescence_is_expression` on, `intensity` is never analysed and each reporter's
-expression phenotypes are analysed instead (*How to interpret*, item 3, below).
+expression phenotypes are analysed instead (*How to interpret*, item 3, above).
 
 | Quantity | Meaning |
 |---|---|
@@ -142,9 +227,10 @@ expression phenotypes are analysed instead (*How to interpret*, item 3, below).
 
 `S_KL` and `Δ⟨s⟩` are reported as the mean over the contributing colonies ± a 95% half-width:
 the Student-t quantile with n − 1 degrees of freedom × the standard error over those n colonies.
-A row may rest on two colonies (one under `--test`, where a row resting on one colony has a NaN
-half-width), and there the half-width is 12.71 × the standard error; with three it is 4.30 ×, with
-five 2.78 ×. A wide bar at few colonies is the honest width, not a fault.
+A row may rest on as few as `lineage_selection._MIN_POSITIONS` colonies
+(`lineage_selection._TEST_MIN_POSITIONS` under `--test`, where a row resting on one colony has a
+NaN half-width; both values are in the table at the end of these notes). At n = 2 the
+half-width is 12.71 × the standard error; at n = 3 it is 4.30 ×, at n = 5 2.78 ×. A wide bar at few colonies is the honest width, not a fault.
 
 **An empty bin in the landscape has no `h(s)`.** `fitness_h = ln(p_retro / p_chrono)` is written
 only where both probabilities are above zero; a bin empty in either distribution reads NaN (an
@@ -160,7 +246,7 @@ are weighted means over every track and keep them. The edges are set per level, 
 two levels differ in width, in phenotype units: each level's `S_KL` is measured on its own grid
 across its own span, not on one grid shared by every level.
 
-### Output files
+#### Output files
 
 In `whole_chamber/lineage_selection/[<split>/]`, every name ending `_whole_chamber[_<split>]` (see
 *Notes*). `<phenotype>` is `growth`, `intensity` (opt-in, `lineage_selection.intensity_phenotype`), or with
@@ -170,12 +256,12 @@ reporters on `expression_<channel>_minus_<background>`.
 |---|---|
 | `lineage_selection_summary_whole_chamber[_<split>].csv` | One row per (channel, level, phenotype): `S_KL`, `Δ⟨s⟩` and their 95% half-widths (t × SEM), the colony and track counts, and whether the group is applicable |
 | `lineage_selection_landscape_whole_chamber[_<split>].csv` | One row per (channel, level, phenotype, bin): `phenotype_bin` (the bin centre), `p_chrono` and `p_retro` (each the average over the contributing colonies of that colony's own normalised histogram, so every colony weighs the same), `fitness_h` (NaN where either probability is 0); only for an applicable group, and not written at all when no group of the split is applicable |
-| `lineage_selection_strength_vs_<axis>_whole_chamber[_<split>].png` | `S_KL` ± its 95% half-width (t × SEM) against the level (no bar where the half-width is NaN), both channels, per phenotype; numeric axis only (a categorical axis gets neither vs-axis figure, said in the log). When every group of the split is not applicable, a "Not applicable" placeholder takes its place |
+| `lineage_selection_strength_vs_<axis>_whole_chamber[_<split>].png` | `S_KL` ± its 95% half-width (t × SEM) against the level (no bar where the half-width is NaN), both channels, per phenotype; numeric axis only (a categorical axis gets neither vs-axis figure, said in the log). When every group of the split is not applicable or refused for its division links, a "Not applicable" placeholder takes its place |
 | `lineage_selection_differential_vs_<axis>_whole_chamber[_<split>].png` | `Δ⟨s⟩` ± its 95% half-width (t × SEM) against the level, with a zero line; numeric axis only, and the same placeholder rule |
 | `lineage_fitness_landscape_<channel>_<phenotype>_whole_chamber[_<split>].png` | `h(s)` against the phenotype, one line per level; only when the landscape CSV is written |
 | `lineage_selection_distributions_<channel>_<phenotype>_whole_chamber[_<split>].png` | The chronological and retrospective distributions per level; only when the landscape CSV is written |
 
-### The summary's columns
+#### The summary's columns
 
 Both CSVs name their level column after the grouping factor: `cm_concentration` on the default
 axis (or with nothing bound), the factor's slug otherwise, `pooled` on a pooled run. The
@@ -201,35 +287,15 @@ read for that (channel, level) that the sparse and declared gates kept.
 | `window_fraction` | **median over track rows** of each colony's window fraction |
 | `window_mode` | the **most common** value over track rows: `full`, `boundary`, `full_fallback` or `unchecked` |
 | `applicable`, `na_reason` | whether the row is a measurement; `na_reason` is `fov_filling_geometry` or `boundary_unchecked` when it is not, empty when it is |
+| `n_divisions`, `n_divisions_checked`, `n_divisions_validated`, `division_keep_fraction` | the (channel, level)'s forest links over its colonies past the sparse, coupled and declared gates: the recorded divisions the forests link, those whose three criteria could be evaluated, those that passed, and validated ÷ checked (*Division links*, below) |
+| `reference_level`, `reference_keep_fraction` | the level the keep fraction was judged against, and its keep fraction |
+| `division_metrics_status`, `division_status_reason` | `ok` / `refused` / `unassessed` / `unvalidated`, with the reason in words; a `refused` row has its scalars NaN |
 | `bleed_through_correction` | `none`, on an expression phenotype's rows only |
 
 `n_tracks`, `n_leaves`, `n_founders` and the four track-row diagnostics describe the (channel,
 level) group, so every phenotype's row of one group carries the same values.
 
-## How to interpret
-
-1. **S_KL > 0 with positive Δ⟨s⟩ for growth** = faster cells leave more descendants — positive
-   selection for growth rate (the expected default in an expanding colony).
-2. **The fitness landscape h(s)** shows the *shape*: linear (more is always better) vs saturating vs
-   non-monotonic.
-3. **Intensity phenotype** (opt-in, `lineage_selection.intensity_phenotype`) asks the same of fluorescence — is a brighter/dimmer state favoured?
-   Under `acquisition.fluorescence_is_expression` (one strain carrying reporters) `intensity_mean`
-   is Phase brightness, so `intensity_phenotype` is overridden and never used: the phenotypes are
-   growth plus, for each reporter, `expression_<channel>_minus_gap`,
-   `expression_<channel>_minus_outside` and `expression_<channel>_minus_local` (the per-track mean
-   of the cell minus each background over the windowed frames, blanked after a jump like growth).
-   All three subtractions are always analysed side by side because no background is established as
-   right (see
-   [[Pipeline Stage Commands]] → *When fluorescence measures expression*); the summary's
-   `bleed_through_correction` column is `none` on those rows and each figure says so. A lineage
-   table written before the reporter columns is refused (rc=1) rather than read as Phase
-   brightness. The geometry caveat below still applies: on a FOV-filling chamber these rows are
-   `applicable=False` like the rest.
-4. **Compare across dose** — drug stress can change which phenotype is selected. `Δ⟨s⟩` compares
-   directly; the `S_KL` of two levels are measured on different bin grids (*What the bins leave
-   out*, above), not at one common width.
-
-## ⚠️ Critical geometry caveat
+### ⚠️ Critical geometry caveat
 
 NKW selection **assumes an isolated, expanding microcolony with an interior period** (an agar pad with
 empty borders), where "absent at the end" reliably means "died/out-competed". FriendChip's microfluidic
@@ -275,12 +341,13 @@ gate exists to refuse. `validate` refuses an uncropped position anyway.
 
 **The gate is per COLONY, not per group.** Geometry is a property of one chamber, so
 each position is admitted or refused on its own, *before* it can contribute a scalar or a pooled
-distribution. A (channel, level, phenotype) row is `applicable = True` when at least two colonies
-with an interior period also have usable weights for that phenotype (one under `--test`), and its
-numbers come from those colonies alone. A level with interior colonies but fewer contributing ones
+distribution. A (channel, level, phenotype) row is `applicable = True` when at least
+`lineage_selection._MIN_POSITIONS` colonies with an interior period also have usable weights for
+that phenotype (`lineage_selection._TEST_MIN_POSITIONS` under `--test`), and its numbers come from
+those colonies alone. A level with interior colonies but fewer contributing ones
 than that gets no row for that phenotype, only a log line; a level with no interior colony at all
 still gets its `applicable = False` row. The counts reconcile in the summary (`n_positions_requested` is
-the sum of the other six), so you can always see what was left out:
+the sum of the others), so you can always see what was left out:
 
 | Column | Meaning |
 |---|---|
@@ -292,6 +359,7 @@ the sum of the other six), so you can always see what was left out:
 | `n_positions_excluded_coupled` | colonies left out only because their partner strain at the same position is below that threshold (the coupled gate, below); their own count may be above it |
 | `n_positions_excluded_declared` | positions you declared excluded (below) |
 | `n_positions_excluded_reporter` | on an expression phenotype's rows only: usable colonies whose reporter readout you declared out (below); 0 on the growth rows, which keep them |
+| `n_positions_excluded_divisions` | colonies with usable weights at a level refused for its division links (*Division links*, below); 0 elsewhere |
 
 A position you **declared excluded** (`growth_analysis.excluded_positions`, with its reason) leaves the same statistics, both channels, counted apart in `n_positions_excluded_declared`, named with its reason in `details.declared_excluded`, and on every figure's foot caption ([[Analysis Growth Analysis]] → *A position you exclude*).
 
@@ -322,20 +390,62 @@ Each split directory holds a `_job.json` naming the files the run wrote and ever
 (phenotype bins, minimum tracks, boundary margin, analysis end frame, intensity phenotype, frame
 interval, pixel size, sparse threshold, and `reporter_channels` when the expression mode is on),
 plus `output_definition`, a version of what the summary and landscape columns mean, and a
-fingerprint of each lineage table the split read (name, size and modification time), so a position
+fingerprint of each lineage table the split read and of the mask stack beside it (name, size and
+modification time), so a position
 whose lineage or growth fit was re-run reads stale, even when its table came out identical; a
 record written before the tables joined it (it carries no `provenance` key) is held to its settings
 only. `verify` checks the outputs against it. Output from an older FriendChip version has none and reads
 stale until the stage is re-run; so does output written before the current `output_definition`
-(an empty landscape bin written as a number, 1.96 × SEM half-widths, or coupled colonies counted
-as sparse).
+(an empty landscape bin written as a number, 1.96 × SEM half-widths, coupled colonies counted
+as sparse, or no division refusal).
 
 **So:** the analysis stays valid and runs normally for **agar-pad geometry** (`window_mode` = `full`
 or `boundary`), but on a family-machine / FOV-filling chamber treat an `applicable=False` result as
 "the method doesn't fit this experiment", not as "no selection". On a FOV-filling chamber, expect
 every group to come back `applicable=False`.
 
-## Which rows the forest is built from
+### Division links: the refusal
+
+Every link of a lineage tree is a division the tracker recorded, and some recorded divisions are
+artefacts: a fragment or a neighbour linked as the second daughter, two daughters that merge back
+within a few frames. A lineage statistic needs the whole chain from founder to leaf to be real, so
+an error per division compounds: a chain of n divisions each real with probability p is real with
+probability pⁿ. Where that probability changes with the grouping factor, the selection numbers
+carry a bias that moves with the dose, not noise.
+
+So, per split, each colony's divisions are checked against the mask stack lineage writes beside the
+table (`segmentations_strack.h5`), by the same three criteria and the same refusal rule
+`single_cell_analysis` applies to its division rates ([[Analysis Single-Cell Physiology]] → *The
+refusal*, where the thresholds `_DIV_KEEP_FLOOR`, `_DIV_KEEP_RELATIVE_MIN` and `_DIV_MIN_CHECKED`
+are given and justified):
+
+- **The divisions counted are the ones this forest links:** each mother with a daughter inside the
+  colony's window up to T\*, every jump-gate segment included, as the tree is built. A division
+  after T\* links nothing here and is not counted. They are pooled over the colonies the sparse,
+  coupled and declared gates keep, whatever their geometry, so the counts are this stage's own and
+  can differ from `single_cell_analysis`'s for the same level, which counts from each split's 5th
+  frame over the pre-jump segments.
+- A level is **`refused`** where validation keeps less than the floor of its checkable divisions,
+  or less than the relative share of the reference level's keep fraction (level 0 of a numeric
+  axis; the channel's best-kept level otherwise). Its row stays in the summary with every scalar
+  NaN, no landscape and no point on the figures, and its colonies are counted in
+  `n_positions_excluded_divisions`. A refused level's row is written even with fewer contributing
+  colonies than a row needs, since it states the refusal.
+- **`unassessed`** (too few checkable divisions, or no reference with enough) and
+  **`unvalidated`** (no mask stack, or a table without the `labelID` and bounding-box columns) are
+  reported, not refused: the scalars stay.
+
+The refusal is said in the stage message, in `details.division_refused` (the levels refused, per
+split; an unsplit run's under `root`, which the message leaves out, naming only the channel and
+level) and `details.division_unvalidated` (the levels whose divisions could not be checked), with
+every level's verdict, keep fraction and reason in `details.division_status`, and on the foot caption
+of the split's figures, which names the refused levels the figures would otherwise show (a level
+already not applicable for its geometry is missing from them for that reason). On a FOV-filling
+chamber, where every group is not applicable, a refused level is still named in the message and the
+details: its links are artefacts whatever the geometry. When every group of a split is refused or not applicable, the two vs-axis
+figures are replaced by the placeholder, which says which.
+
+### Which rows the forest is built from
 
 This is the one analysis that builds its tree from **every** segment of the jump-gate split policy
 (`data_quality` also reads every segment, but only to recompute each segment's rate and draw it), and
@@ -360,9 +470,10 @@ rows: the row is kept for its links, and the per-track mean skips it. A track th
 post-jump keeps its place in the tree and contributes no phenotype.
 
 Practical consequence: `n_founders` from an older FriendChip version that read only pre-jump rows is
-too high (and `n_leaves` / `n_tracks` too low). Re-running the stage is cheap — it reads only the lineage CSVs.
+too high (and `n_leaves` / `n_tracks` too low). Re-running the stage is cheap — it reads only the
+lineage CSVs and, for the division check, the mask stacks beside them.
 
-## Config
+### Config
 
 Every key is in the `lineage_selection` section of the config file. The first five are set in
 Pipeline Settings → *Growth Visualization & Statistics* → *Lineage selection*; `expt_config` by the
@@ -373,18 +484,19 @@ by Pipeline Settings → Growth analysis → *Frame interval*, which saves it wi
 | Key | Default | Effect |
 |---|---|---|
 | `lineage_selection.n_phenotype_bins` | `20` | Histogram bins of the chronological and retrospective phenotype distributions and of the fitness landscape: equal-width over each (channel, level, phenotype) group's 1st to 99th percentile, so the tails are left out of `S_KL` and `h(s)` (*What the bins leave out*, above). A value below 3 runs as 3 |
-| `lineage_selection.min_tracks_per_group` | `50` | A channel × level group with fewer in-window tracks than this is skipped, and has no row (a value below 1 runs as 1). `--test` uses 4 instead |
+| `lineage_selection.min_tracks_per_group` | `50` | A channel × level group with fewer in-window tracks than this is skipped, and has no row (a value below 1 runs as 1). `--test` uses `lineage_selection._TEST_MIN_TRACKS_PER_GROUP` instead (its value is in the table at the end of these notes) |
 | `lineage_selection.boundary_margin_um` | `5.0` | The edge band, in µm, that ends a colony's window (*The window*, above). At or below 0 the boundary cannot be tested: every colony is `unchecked` and every group is reported not applicable |
 | `lineage_selection.analysis_end_frame` | blank | An absolute frame number that caps each colony's T\*; blank = the boundary margin alone. It can shorten a window, never lengthen one, and never makes a refused colony applicable |
 | `lineage_selection.intensity_phenotype` | `false` | Adds the `intensity` phenotype (each track's mean fluorescence) beside growth. Ignored under `acquisition.fluorescence_is_expression`, where each reporter is analysed instead |
 | `lineage_selection.time_between_images_min` | `5.0` | Minutes per frame for Λ (`population_growth_rate`) when `Tiff/_frame_times.json` does not time both ends of the window. Read before `growth_analysis.time_between_images_min`, which is used only when this key is blank. The webapp's *Frame interval* shows the `growth_analysis` value and saves it to both keys, so a value typed into the file that differs from it is replaced at the next save of Pipeline Settings |
 | `lineage_selection.expt_config` | blank | The preset of the figures' channel colours and legend names (`ProtAux`, `AuxProt`, …); blank uses `general.experiment_type`, then the sample sheet. Figures only: no number changes |
 
-## Notes
+### Notes
 
 - **`--positions` narrows this stage.** `positions.selected` (which `--positions` sets for one run) picks the tracked positions it reads, and every pooled table and figure in `whole_chamber/lineage_selection/` is rebuilt from those alone; a later run over every position replaces them. When the selection leaves a tracked position out, the stage message says *Narrowed by positions.selected (--positions) to …*, `details.positions_selected` lists the positions read, and each split's `_job.json` records them, so `verify` and `friendchip status` call the output of a narrowed run stale under a config selecting other positions, and a full run's output stale under the narrowed one. A selection naming every tracked position (as the one `bio2tiff` saves does) records nothing. A selected position with no lineage rows in any split is named in the message and in `details.positions_without_data`, whatever the outcome; a selection naming no tracked position stops the stage with exit code 1. `--test` then reads the first `lineage_selection._TEST_MAX_POSITIONS` of the selected positions (its value is in the table at the end of these notes).
-- Reads the lineage CSV (trackID, mother, frames, x/y, growth, intensity) directly; dose-grouped (fails
-  fast on partial dose metadata).
+- Reads the lineage CSV (trackID, mother, frames, x/y, growth, intensity, and the label, bounding
+  box and area columns the division check needs) and the mask stack beside it directly;
+  dose-grouped (fails fast on partial dose metadata).
 - **`population_growth_rate`** (Λ = ln(N_T*/N_0) over the window) spans the recorded acquisition
   times of the window's two ends when `Tiff/_frame_times.json` has them, else
   `lineage_selection.time_between_images_min` per frame, or `growth_analysis.time_between_images_min`
@@ -400,8 +512,11 @@ by Pipeline Settings → Growth analysis → *Frame interval*, which saves it wi
   `lineage_selection/<split>/` subfolders (e.g. `lineage_selection/baseline/`, `lineage_selection/starved/`). Each file also carries the split token after its scope token (`lineage_selection_summary_whole_chamber_starved.csv`), so it still says which split it describes once it leaves the folder — the one `<analysis>/<split>/<name>_<scope>_<split>.ext` layout every split-aware analysis uses.
   An unsplit experiment writes flat to `lineage_selection/` and drops only the split folder and the split token; its names keep `_whole_chamber`. Whole chamber only (a genealogy is a whole-chamber object): the tree is `whole_chamber/<analysis>/`, every name carries `_whole_chamber` before the split (`lineage_selection_summary_whole_chamber_starved.csv`), and a copy an older version left at the `Growth_rates_analysis/` root is never read: re-run the stage.
 
-The fixed count these notes name is a module constant, checked against the code:
+The fixed counts these notes name are module constants, checked against the code:
 
 | Constant | Value |
 |---|---|
 | `friendchip.runners.lineage_selection._TEST_MAX_POSITIONS` | 2 (selected tracked positions a `--test` run reads) |
+| `friendchip.runners.lineage_selection._TEST_MIN_TRACKS_PER_GROUP` | 4 (in-window tracks a channel × level group needs under `--test`, in place of `min_tracks_per_group`) |
+| `friendchip.runners.lineage_selection._MIN_POSITIONS` | 2 (contributing colonies a (channel, level, phenotype) row needs) |
+| `friendchip.runners.lineage_selection._TEST_MIN_POSITIONS` | 1 (contributing colonies a row needs under `--test`, in place of `_MIN_POSITIONS`) |

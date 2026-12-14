@@ -36,6 +36,7 @@ import itertools
 import json
 import logging
 import re
+import shutil
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -88,17 +89,21 @@ from friendchip.runners._helpers import (
     _load_stab_shifts,
     _n_workers,
     _plan_gpu_execution,
+    _position_frame_shape,
     _resolve_channels,
     _resolve_frame_range_for_position,
     _resolve_pixel_size_um,
     _resolve_positions,
     _resolve_split_ranges,
+    _rotation_from_config,
+    _rotation_record,
     _section,
     _shift_for_frame,
     _stab_rect_from_config,
     _test_reduce_positions,
     _tiff_root,
     config_switch,
+    crop_stab_geometry_refusal,
     force_recompute,
     gpu_fft_module,
     job_is_complete,
@@ -107,12 +112,14 @@ from friendchip.runners._helpers import (
     log_resume_decision,
     manifest_contradicts_disk,
     not_acquired_frames,
+    raw_tiffs_refusal,
     report_job_progress,
     reporter_background_column,
     reporter_channels,
     reporter_columns,
     reporter_export_refusal,
     resolve_channel_scope,
+    rotate_frame,
     run_jobs_parallel,
     save_csv_atomic,
     save_h5_atomic,
@@ -120,6 +127,7 @@ from friendchip.runners._helpers import (
     save_text_atomic,
     sheet_channel_declaration,
     source_position,
+    without_position_prefix,
     write_job_manifest,
 )
 from friendchip.stages.base import ResumePreview, StageResult
@@ -604,6 +612,7 @@ def _load_raw_slots(
     n_frames: int,
     *,
     first_fn: int = 0,
+    rotation_deg: float,
 ) -> tuple[np.ndarray, list[int]]:
     """Load raw TIFFs slot for slot; return ``(stack, invalid slot indices)``.
 
@@ -634,7 +643,7 @@ def _load_raw_slots(
         if img is None:
             return None
         tx, ty = _shift_for_frame(stab_shifts, _frame_number_from_name(path), first_fn)
-        img = _apply_shift_and_crop(img, tx, ty, crop_roi)
+        img = _apply_shift_and_crop(img, tx, ty, crop_roi, rotation_deg=rotation_deg)
         return img.astype(np.float32)
 
     loaded = _read_images_ordered(list(enumerate(files)), _read_transform)
@@ -1206,6 +1215,67 @@ REPORTER_LOCAL_FOOTPRINT_SHARE = 0.5
 _FOOTPRINT_MIN_FRAMES = 3
 
 
+#: The height, in µm, of the band of chamber depth, centred on a cell's centroid
+#: row and across the whole chamber, whose cell-free in-chamber pixels give the
+#: ``band`` reporter background: their MEDIAN. Measured on a reporter
+#: experiment, 2026-11-27: it follows the field along the chamber as
+#: ``local`` does, but one bright cluster's light is a small share of a band's
+#: free pixels where it is most of a 6.6 µm box's, so a clustered ON cell read
+#: 0.66 of its band reading against ``local`` (isolated ON cells 0.85).
+#: Converted to an odd pixel count by `_band_px`.
+REPORTER_BAND_UM = 4.0
+
+
+def _band_px(pixel_size_um: float) -> int:
+    """`REPORTER_BAND_UM` as an odd pixel count, at least 3."""
+    half = round(REPORTER_BAND_UM / (2.0 * float(pixel_size_um)))
+    return max(3, 2 * int(half) + 1)
+
+
+def _reporter_band_backgrounds(
+    image: np.ndarray,
+    labels: np.ndarray,
+    cells: np.ndarray,
+    band_px: int,
+    chamber: np.ndarray | None = None,
+) -> np.ndarray:
+    """Each tracked cell's ``band`` background, in `_reporter_frame_measures`' order.
+
+    The median of the cell-free pixels (``cells == 0``, every segmented cell
+    counted) in the ``band_px`` rows centred on the cell's centroid row, across
+    the frame; with ``chamber`` (`_chamber_footprint`) only those inside it. The
+    chamber's depth runs along the rows, so the band follows the field along the
+    chamber like ``local``, and the median over a whole band is not carried by
+    one cluster's spill. NaN below `_REPORTER_MIN_BACKGROUND_PIXELS`
+    free pixels in the band.
+    """
+    free_mask = cells == 0
+    if chamber is not None:
+        free_mask &= chamber
+    inside = labels > 0
+    rows = np.nonzero(inside)[0]
+    ids, inverse = np.unique(labels[inside], return_inverse=True)
+    centroid = np.rint(
+        np.bincount(inverse, weights=rows.astype(np.float64), minlength=ids.size)
+        / np.maximum(np.bincount(inverse, minlength=ids.size), 1)
+    ).astype(np.int64)
+    half = band_px // 2
+    n_rows = image.shape[0]
+    by_row: dict[int, float] = {}
+    out = np.full(ids.size, np.nan, dtype=np.float64)
+    for i, r in enumerate(centroid.tolist()):
+        if r not in by_row:
+            lo, hi = max(0, r - half), min(n_rows, r + half + 1)
+            pixels = image[lo:hi][free_mask[lo:hi]]
+            by_row[r] = (
+                float(np.median(pixels))
+                if pixels.size >= _REPORTER_MIN_BACKGROUND_PIXELS
+                else float("nan")
+            )
+        out[i] = by_row[r]
+    return out
+
+
 def _reporter_dirs(
     config: Mapping[str, Any] | None, tiff_channel_dir: Path | None
 ) -> list[Path]:
@@ -1338,20 +1408,30 @@ def crop_mask_shape_refusal(
 
 
 def _outside_chamber_background(
-    image: np.ndarray, crop_roi: tuple[int, int, int, int] | None
+    image: np.ndarray,
+    crop_roi: tuple[int, int, int, int] | None,
+    rotation_deg: float = 0.0,
 ) -> float:
     """The median of the UNCROPPED frame beyond the crop rect and its margin.
 
     The other bound on a reporter's background. No cell's light reaches it, but
     neither does anything else filling the chamber, so subtracting it errs low and
     can read a cell dimmer than its surroundings as positive. NaN with no crop rect,
-    where the whole frame is the chamber.
+    where the whole frame is the chamber. On a turned image the crop
+    rect is in the turned frame, so the frame is turned first and the corners the
+    turn leaves empty are not background.
     """
     if crop_roi is None:
         return float("nan")
     x, y, w, h = crop_roi
     margin = _REPORTER_OUTSIDE_MARGIN_PX
     outside = np.ones(image.shape, dtype=bool)
+    if rotation_deg:
+        image = rotate_frame(image, rotation_deg, fill="zero")
+        imaged = rotate_frame(
+            np.ones(image.shape[:2], dtype=np.float32), rotation_deg, fill="zero"
+        )
+        outside &= (imaged >= 1.0 - 1e-6).reshape(outside.shape[:2] + (1,) * (outside.ndim - 2))
     outside[max(0, y - margin):y + h + margin, max(0, x - margin):x + w + margin] = False
     pixels = image[outside]
     if pixels.size < _REPORTER_MIN_BACKGROUND_PIXELS:
@@ -1628,14 +1708,17 @@ def _add_reporter_columns(
     crop_roi: Any,
     stab_shifts: Any,
     first_fn: int,
+    rotation_deg: float,
     local_box_px: int,
+    band_px: int,
     buf: _CsvText | None = None,
 ) -> int:
     """Merge a reporter's mean and its backgrounds into the table.
 
     The columns `reporter_columns` names: ``intensity_mean_<reporter>`` and one
     ``background_<bg>_<reporter>`` per `REPORTER_BACKGROUNDS` entry (``gap`` and
-    ``outside`` one number per frame, ``local`` per cell at ``local_box_px``).
+    ``outside`` one number per frame, ``local`` per cell at ``local_box_px``,
+    ``band`` per cell over ``band_px`` rows).
 
     Measured on the TIFF frame with the mask's frame number, through the tracked
     channel's crop and shifts: the channels of one position share a registration.
@@ -1661,9 +1744,11 @@ def _add_reporter_columns(
         if image is None or not np.any(image):
             unmeasured += 1
             continue
-        outside = _outside_chamber_background(image, crop_roi)
+        outside = _outside_chamber_background(image, crop_roi, rotation_deg)
         tx, ty = _shift_for_frame(stab_shifts, frame_number, first_fn)
-        image = _apply_shift_and_crop(image, tx, ty, crop_roi)
+        image = _apply_shift_and_crop(
+            image, tx, ty, crop_roi, rotation_deg=rotation_deg
+        )
         ids, means, gap = _reporter_frame_measures(
             image, label_stack[stack_ix], seg_stack[stack_ix]
         )
@@ -1673,6 +1758,9 @@ def _add_reporter_columns(
             "local": _reporter_local_backgrounds(
                 image, label_stack[stack_ix], seg_stack[stack_ix], local_box_px,
                 chamber,
+            ),
+            "band": _reporter_band_backgrounds(
+                image, label_stack[stack_ix], seg_stack[stack_ix], band_px, chamber,
             ),
         }
         parts.append(
@@ -1912,6 +2000,7 @@ def _lineage_job_params(
         "lineage": dict(_section(config, "lineage")),
         "crop_roi": _crop_roi_from_config(config, pos_name),
         "stab_rect": _stab_rect_from_config(config, pos_name),
+        **_rotation_record(config, pos_name),
     }
     # Omitted at schema 1, so a legacy record's hash is reproduced EXACTLY —
     # adding a key would make every pre-2026-09-19 record read "params changed".
@@ -1933,6 +2022,10 @@ def _lineage_job_params(
             # the footprint's rule, named so that changing it re-measures
             "local_footprint": "covered_since_first",
             "local_footprint_min_frames": _FOOTPRINT_MIN_FRAMES,
+            # The band background: a table from before it lacks the
+            # column and reads "params changed" here, so it is measured again.
+            "band_px": _band_px(_resolve_pixel_size_um(config)),
+            "band_statistic": "median",
         }
     return params
 
@@ -2000,6 +2093,97 @@ def _lineage_source_dirs(
     )
 
 
+def _lineage_geometry_refusal(config: Mapping[str, Any], pos_name: str) -> str | None:
+    """Why lineage refuses ``pos_name``'s crop/stab geometry, else ``None``.
+
+    [INV-06] at use: lineage applies the image's turn, crop and stabilisation to
+    every raw frame it measures, so a position the geometry door refuses (a turn
+    with no crop among them, whose empty corners would be read as mirrored image)
+    is refused here, by name, as in the stages that cut the masks.
+    One door for the job, `verify_lineage_outputs` and `preview_resume`
+    ([INV-11]); the frame is the raw one the rects were drawn on, read lazily.
+    """
+    tiff_root = _tiff_root(config, Path(source_directory(config)))
+    return crop_stab_geometry_refusal(
+        config, pos_name,
+        frame_shape=lambda: _position_frame_shape(
+            tiff_root, source_position(config, pos_name)
+        ),
+    ) or raw_tiffs_refusal(
+        config, pos_name, tiff_root,
+        [*_resolve_channels(config), *reporter_channels(config)],
+    )
+
+
+def _own_geometry_refusal(config: Mapping[str, Any], pos_name: str) -> str | None:
+    """The door's refusal of ``pos_name``'s OWN recorded geometry, else ``None``.
+
+    The door asked with every other position's entry left out and no frame to
+    measure: so only what this job's record fingerprints (its turn, crop and
+    stabilisation rect) can refuse it. A chamber refused because a SIBLING's
+    crop now overlaps it, or a rect refused against a frame re-exported since,
+    was not built under the refusal, and gives ``None`` here.
+    """
+    section = dict(_section(config, "crop_stabilisation"))
+    positions = section.get("positions") or {}
+    section["positions"] = {
+        name: entry for name, entry in positions.items() if str(name) == str(pos_name)
+    }
+    return crop_stab_geometry_refusal(
+        {**config, "crop_stabilisation": section}, pos_name
+    )
+
+
+def _disown_refused_outputs(
+    config: Mapping[str, Any], pos_name: str, output_dir: Path
+) -> tuple[list[str], list[str]]:
+    """Remove the job's ``lineage/`` folder while lineage refuses its own geometry.
+
+    A table an earlier run built under geometry the door refuses (a turn with
+    no crop rectangle: mirrored corners in every intensity) was left on disk,
+    and every later stage kept reading it. Its folder holds
+    nothing else worth keeping: lineage's table and stacks, and what later
+    stages derived from them in place (the rates table, the proximity table,
+    the split cuts), so the whole folder goes. The tracking tables, masks and
+    TIFFs it was built from are outside it and stay.
+
+    The record fingerprints the geometry, never spells it, so it cannot say
+    which turn and rects built the folder: one built under another refused
+    geometry (the turn changed from 2 to 3 degrees, still with no crop) kept
+    a record that no longer matched and stayed. So while this
+    position's OWN geometry is refused (`_own_geometry_refusal`: its turn,
+    crop and stabilisation rect, never a sibling chamber's crop or the
+    frame's size), the folder goes whatever settings its record holds (user,
+    2026-12-09): no table of a position lineage refuses is left for a later
+    stage to read. Only a folder lineage's own record (``_job.json``, stage
+    ``lineage``) shows it built; one without it is kept. A run under
+    ``--test`` holds only its own `Verifications/` folder here, never the
+    real one.
+
+    Returns ``(removed, survived)``: the files gone from disk and the files
+    the removal could not take, both relative to ``output_dir``, read back
+    from disk after the removal, never assumed.
+    """
+    if _recorded_job_extra(output_dir).get("stage") != "lineage":
+        return [], []
+    if _own_geometry_refusal(config, pos_name) is None:
+        return [], []
+    files = sorted(path for path in output_dir.rglob("*") if path.is_file())
+    shutil.rmtree(output_dir, ignore_errors=True)
+    removed = [str(p.relative_to(output_dir)) for p in files if not p.exists()]
+    survived = [str(p.relative_to(output_dir)) for p in files if p.exists()]
+    logger.warning(
+        "%s: lineage outputs of a position whose crop/stab geometry is refused "
+        "removed from %s: %s", pos_name, output_dir, ", ".join(removed) or "none",
+    )
+    if survived:
+        logger.warning(
+            "%s: could not remove from %s: %s",
+            pos_name, output_dir, ", ".join(survived),
+        )
+    return removed, survived
+
+
 def _lineage_input_dirs(
     seg_channel_dir: Path | None,
     tiff_channel_dir: Path | None,
@@ -2039,6 +2223,30 @@ def _process_lineage_task(
     use_gpu: bool = True,
 ) -> dict[str, Any]:
     split_tag = split_label or "(root)"
+
+    # [INV-06] at use, BEFORE the resume check: a table an earlier run built
+    # under geometry refused now (a turn with no crop) must not
+    # resume as done.
+    refusal = _lineage_geometry_refusal(config, pos_name) if config is not None else None
+    if refusal is not None:
+        # What an earlier run built for this position is disowned, whichever
+        # geometry it was built under, or every later stage keeps reading its
+        # intensities.
+        removed, survived = _disown_refused_outputs(
+            config or {}, pos_name, output_dir
+        )
+        error = refusal + (
+            f"; the lineage outputs an earlier run built for it were removed "
+            f"({len(removed)} file(s) in {output_dir})" if removed else ""
+        ) + (
+            f"; these could not be removed and a later stage may still read "
+            f"them: {', '.join(survived)}" if survived else ""
+        )
+        return {
+            "ok": False, "pos": pos_name, "channel": channel, "split": split_label,
+            "error": error, "removed_outputs": removed,
+            "outputs_not_removed": survived,
+        }
 
     # Resume ([INV-21]): a manifest INSIDE this job's lineage/ directory, validated
     # against disk, this stage's params and a fingerprint of the tracking tables;
@@ -2170,6 +2378,8 @@ def _process_lineage_task(
     _emit(progress_callback, f"{pos_name}/{channel}/{split_tag}: loading raw TIFFs")
     tiff_root = tiff_channel_dir.parent.parent
     crop_roi = _crop_roi_from_config(config, pos_name) if config is not None else None
+    # A hand-edited angle that is no angle was refused by name above.
+    rotation = _rotation_from_config(config, pos_name)
     stab_shifts = _load_stab_shifts(config, pos_name, tiff_root) if config is not None else None
     # shifts[0] aligns to the first frame of the channel's full Tiff listing
     # (the ECC reference); _load_raw_slots keys each raw frame's shift on its
@@ -2185,6 +2395,7 @@ def _process_lineage_task(
         raw_files = list(_collect_raw_tiffs(tiff_channel_dir, effective_n))
     raw_images, raw_invalid = _load_raw_slots(
         raw_files, crop_roi, stab_shifts, effective_n, first_fn=first_fn,
+        rotation_deg=rotation,
     )
     # The masks were cut from the crop as it was at segmentation; a crop redrawn
     # since then gives frames of another size, which the cell properties would
@@ -2298,7 +2509,9 @@ def _process_lineage_task(
             csv_file, reporter_dir,
             mask_files=mask_files, label_stack=label_stack, seg_stack=seg_stack,
             crop_roi=crop_roi, stab_shifts=stab_shifts, first_fn=first_fn,
+            rotation_deg=rotation,
             local_box_px=_local_box_px(_resolve_pixel_size_um(config or {})),
+            band_px=_band_px(_resolve_pixel_size_um(config or {})),
             buf=csv_buf,
         )
         # Loops the microscope did not take the reporter on (a mixed-cadence
@@ -2925,9 +3138,10 @@ def run(
                   f"  {job[0]}/{job[1]}/{job[3] or '(root)'}: {verb} — {reason}")
         if not result.get("ok"):
             split_tag = job[3] or "(root)"
-            failures.append(
-                f"{job[0]}/{job[1]}/{split_tag}: {result.get('error', 'unknown')}"
-            )
+            # A geometry refusal names its position itself ("<pos>: ..."): the
+            # line names it once, beside its channel and split.
+            error = without_position_prefix(str(result.get("error", "unknown")), job[0])
+            failures.append(f"{job[0]}/{job[1]}/{split_tag}: {error}")
 
     _, exec_failures = run_jobs_parallel(
         jobs,
@@ -3139,6 +3353,16 @@ def preview_resume(
     skip = redo = legacy = 0
     reasons: list[str] = []
     for pos_name, channel, tracking_dir, split, output_dir in jobs:
+        # The run refuses it before its resume check: never a skip.
+        refusal = _lineage_geometry_refusal(config, pos_name)
+        if refusal is not None:
+            redo += 1
+            if len(reasons) < _PREVIEW_REASON_SAMPLE:
+                reasons.append(
+                    f"{pos_name}/{channel}/{split or 'root'}: refused: "
+                    f"{without_position_prefix(refusal, pos_name)}"
+                )
+            continue
         seg_channel_dir, tiff_channel_dir = _lineage_source_dirs(
             config, pos_name, channel
         )
@@ -3215,6 +3439,7 @@ def verify_lineage_outputs(
     found: list[str] = []
     missing: list[str] = []
     stale_jobs: list[str] = []
+    refused: list[str] = []
 
     # [INV-11] Enumerate exactly the lineage output dirs run() produced, via the
     # shared resolver — same channel auto-discovery and test-mode split
@@ -3238,7 +3463,20 @@ def verify_lineage_outputs(
     if unresolved and not test:
         missing.extend(f"{item} (no lineage job resolved)" for item in unresolved)
 
+    geometry: dict[str, str | None] = {}
     for _pos, _channel, _tracking_dir, _split, output_dir in jobs:
+        # The position run() refuses at use ([INV-06]): whatever an
+        # earlier run left in its lineage/ is not this run's.
+        if _pos not in geometry:
+            geometry[_pos] = _lineage_geometry_refusal(config, _pos)
+        why = geometry[_pos]
+        if why is not None:
+            # The door names the position; the line names it once.
+            refused.append(
+                f"{_pos}/{_channel}/{_split or 'root'}: "
+                f"{without_position_prefix(why, _pos)}"
+            )
+            continue
         # The SAME arguments the resume path passes ([INV-11]).
         # `manifest_contradicts_disk` compares parameters only when it is given
         # them and leaves input checking off by default, so the bare call asked a
@@ -3273,8 +3511,10 @@ def verify_lineage_outputs(
                 missing.append(key)
 
     return {
-        "ok": not missing and not stale_jobs,
+        "ok": not missing and not stale_jobs and not refused,
         "found": found,
         "missing": missing,
         "stale_jobs": stale_jobs,
+        # Jobs of a position whose crop/stab geometry run() refuses ([INV-06]).
+        "refused": refused,
     }

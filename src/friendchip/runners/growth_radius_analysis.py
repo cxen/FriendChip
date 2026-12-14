@@ -136,6 +136,7 @@ from friendchip.io.splits import (
     apply_suffix_to_path,
     build_split_suffix,
     describe_split_token,
+    in_declared_order,
     normalize_selected_splits,
     sanitize_split_label,
     selected_split_dirs,
@@ -146,11 +147,8 @@ from friendchip.io.splits import (
     stale_split_note,
     stale_split_output_dirs,
 )
-
-# The partner_effect table's `vif_unreliable` threshold is the stats helper's own,
-# not a copy; the wiki names it by this module's spelling.
-from friendchip.runners._helpers import _VIF_UNRELIABLE as _VIF_UNRELIABLE_THRESHOLD
 from friendchip.runners._helpers import (
+    _VIF_UNRELIABLE,
     ANALYSIS_DIR_NAME,
     AXIS_FACTOR_COLUMN,
     CHANNEL_SPLIT_EXCLUDES,
@@ -514,7 +512,11 @@ class _RadiusSettings:
         return self.radius_step * self.pixel_size_um
 
 
-def _build_settings(config: Mapping[str, Any]) -> _RadiusSettings:
+def _build_settings(
+    config: Mapping[str, Any], *, quiet: bool = False
+) -> _RadiusSettings:
+    # ``quiet`` is the verifier's and the preview's: the run prints the gate's notes on the
+    # declared exclusions, so the check does not repeat them.
     from friendchip.config.adapters import source_directory as get_source_dir
     src = Path(get_source_dir(config)).expanduser().resolve()
     section = _section(config, "growth_radius_analysis")
@@ -580,7 +582,7 @@ def _build_settings(config: Mapping[str, Any]) -> _RadiusSettings:
         selected_splits=selected_splits_raw or None,
         pixel_size_um=_resolve_pixel_size_um(config, default=_DEFAULT_PIXEL_TO_MICRON),
         # Raises on an unreadable declaration: every caller reports it.
-        gate=replicate_gate(config),
+        gate=replicate_gate(config, quiet=quiet),
     )
 
 
@@ -825,8 +827,10 @@ def _sweep_reuse_decision(
     config: Mapping[str, Any],
     level_map: dict[str, Any],
     force: bool,
+    quiet: bool = False,
 ) -> _SweepReuse:
-    """May this split's sweep be reused? See `_SweepReuse` for the questions."""
+    """May this split's sweep be reused? See `_SweepReuse` for the questions.
+    ``quiet`` is the preview's: the run prints the gate's notes."""
     measurement = job_is_complete(
         base_dir,
         inputs=inputs,
@@ -840,7 +844,7 @@ def _sweep_reuse_decision(
         return _SweepReuse(measurement, csvs_present)
     views = job_is_complete(
         base_dir,
-        params=_level_views_params(config),
+        params=_level_views_params(config, quiet=quiet),
         owns_dir=False,
         name=LEVEL_VIEWS_RECORD,
         require_params=True,
@@ -907,7 +911,7 @@ def preview_resume(
             every split is recomputed, not a count.
     """
     try:
-        settings = _build_settings(config)
+        settings = _build_settings(config, quiet=True)
     except Exception as exc:  # noqa: BLE001 - besteffort: plan must not raise
         return ResumePreview("growth_radius_analysis", note=f"config error: {exc}")
     if test or force_recompute(config):
@@ -942,6 +946,10 @@ def preview_resume(
         )
     except ValueError as exc:
         return ResumePreview("growth_radius_analysis", note=str(exc))
+    # What run() would refuse is not counted as work it would skip.
+    refusal = _cell_props_refusal(config, positions, channel_pair(config), split_order)
+    if refusal:
+        return ResumePreview("growth_radius_analysis", note=refusal)
 
     skip = redo = unknown = 0
     reasons: list[str] = []
@@ -973,6 +981,7 @@ def preview_resume(
                 config=config,
                 level_map=level_map,
                 force=force_recompute(config),
+                quiet=True,
             )
         except (OSError, ValueError) as exc:
             # An unreadable correlations table: run() cannot reuse it either.
@@ -2668,8 +2677,14 @@ def _plot_partner_growth_hexbin(
     if key is None:
         level_token = "ungrouped"
     else:
-        # No axis bound → the bare level: level_label's default prefix is "Cm".
-        named = level_label(level, prefix=axis.name if axis is not None else "")
+        # A level as its own axis names it (`level_text`), a numeric one under
+        # the axis's label: the factor's column name ("Antibiotic_uM 12") is not
+        # a title. Cm: "Cm 12"; a text level: itself; no bound axis:
+        # the bare level, never a guessed "Cm".
+        named = level_text(level, axis) if axis is not None else level_label(
+            level, prefix="")
+        if axis is not None and not isinstance(key, str) and axis_slug(axis) != "cm":
+            named = f"{axis_label(axis)}: {named}"
         title += "\n" + named  # newline: a strain pairing does not fit on one line
         level_part = (
             factor_token(level) if isinstance(key, str)
@@ -2697,7 +2712,9 @@ def _plot_partner_growth_hexbin(
         ax, xlabel="Partner fraction", ylabel="Growth rate (h⁻¹)",
         y_from_zero=True, title=title,
     )
-    ax.legend(loc="upper right", fontsize=9)
+    # Opaque and on top: through the default translucent frame a hexagon behind
+    # it read as an unlabelled legend handle.
+    ax.legend(loc="upper right", fontsize=9, framealpha=1.0).set_zorder(5)
     fig.tight_layout()
     out_path = density_dir / (
         f"partner_growth_density_{channel}_{level_token}"
@@ -3870,6 +3887,48 @@ def _write_interaction_index(
 # Main entry point
 # ---------------------------------------------------------------------------
 
+#: ``details["reason"]`` of the run on a declared monoculture, which has no
+#: partner and so nothing for this stage to measure.
+MONOCULTURE_SKIP_REASON = "monoculture"
+
+
+def _declared_monoculture(
+    settings: Any, config: Mapping[str, Any], *, quiet: bool = False
+) -> list[str] | None:
+    """The one strain channel of a declared monoculture, or None.
+
+    The one test the run's skip and the verifier ask ([INV-11]): a monoculture
+    has no partner, so this stage does not apply and writes nothing; an empty
+    or unset selection declares nothing and is None.
+    """
+    channels = experiment_fluor_channels(
+        settings.source_directory, dict(config), quiet=quiet
+    )
+    return sorted(channels) if 0 < len(channels) < 2 else None
+
+
+def _monoculture_skip(
+    channels_present: Iterable[str], progress_callback: ProgressCallback | None
+) -> StageResult:
+    """The rc=0 skip of a declared monoculture, said in its details.
+
+    The skip is marked (``skipped``, its reason and the declared channels) so a
+    reader of the stage report tells it apart from a run whose details were lost:
+    a report with none read as holding only a verification, and status asked for
+    a re-run that changed nothing.
+    """
+    channels = sorted(channels_present)
+    msg = (
+        "Skipped: partner-proximity analysis needs two fluorescence "
+        f"channels, this experiment declares {channels or 'none'}"
+    )
+    _emit(progress_callback, msg)
+    return StageResult(
+        "growth_radius_analysis", 0, msg,
+        {"skipped": True, "reason": MONOCULTURE_SKIP_REASON, "channels": channels},
+    )
+
+
 def _run_single(
     config: Mapping[str, Any],
     *,
@@ -3904,6 +3963,20 @@ def _run_single(
     # structures on the same two names in the same order.
     pair = channel_pair(config)
 
+    # A declared monoculture is decided HERE, from the declaration and before
+    # the tracking tree or any position is opened. The same skip used to sit
+    # after the split loop, so a Phase-only experiment first raised "Missing
+    # <channel> directory" for every position and "No valid positions" for every
+    # split — ten warnings and a stage that looked broken, for an outcome that
+    # was correct; and below the tracking-root test it failed a
+    # monoculture with no Tracking/ folder that its verifier passed as a skip
+    # ([INV-11]). Skip ONLY when the experiment positively declares
+    # one strain channel: an empty/unset selection tells us nothing and keeps
+    # the rc=1 paths below.
+    monoculture = _declared_monoculture(settings, config)
+    if monoculture is not None:
+        return _monoculture_skip(monoculture, progress_callback)
+
     tracking_root = _resolve_tracking_root(settings.source_directory)
     if tracking_root is None:
         return StageResult(
@@ -3915,22 +3988,6 @@ def _run_single(
     positions = _discover_positions(tracking_root, settings.positions or None, config=config)
     if not positions:
         return StageResult("growth_radius_analysis", 1, "No positions available", {})
-
-    # A declared monoculture is decided HERE, before any position is opened. The
-    # same skip used to sit after the split loop, so a Phase-only experiment
-    # first raised "Missing <channel> directory" for every position and "No
-    # valid positions" for every split — ten warnings and a stage that looked
-    # broken, for an outcome that was correct. Skip ONLY when the
-    # experiment positively declares one strain channel: an empty/unset
-    # selection tells us nothing and keeps the rc=1 path below.
-    channels_present = experiment_fluor_channels(settings.source_directory, dict(config))
-    if 0 < len(channels_present) < 2:
-        msg = (
-            "Skipped: partner-proximity analysis needs two fluorescence "
-            f"channels, this experiment declares {sorted(channels_present)}"
-        )
-        _emit(progress_callback, msg)
-        return StageResult("growth_radius_analysis", 0, msg)
 
     # The grid plus every manual condition radius, through the one door the
     # resume fingerprint reads — see `_measurement_radii` for why that matters.
@@ -4322,6 +4379,27 @@ def _run_single(
             range_path = apply_suffix_to_path(
                 base_dir / f"{settings.output_prefix}_interaction_range.csv", run_suffix
             )
+            # A range table under another `output_prefix` (or an older unsuffixed
+            # spelling) is a superseded one that interaction_model's glob could
+            # still read first: remove it on both paths, after the resume
+            # decision. This run's own table is written or dropped below
+            # (user, 2026-12-10).
+            _clear_stale_outputs(
+                base_dir, _RANGE_TABLE_GLOBS, keep=lambda path, own=range_path: path == own
+            )
+            # The sweep's raw and correlations tables under another prefix go the
+            # same way (the warehouse globs them under any prefix), in this
+            # split's spelling or in none; this prefix's own, in any spelling,
+            # are never touched (user, 2026-12-11).
+            # Both own tables are on disk here on either path.
+            if raw_path.is_file() and corr_path.is_file():
+                _clear_stale_outputs(
+                    base_dir, _SWEEP_TABLE_GLOBS,
+                    keep=partial(
+                        _not_an_old_prefix_sweep_table,
+                        prefix=settings.output_prefix, run_suffix=run_suffix,
+                    ),
+                )
             if not range_df.empty:
                 save_csv_atomic(range_path, sort_for_output(range_df), index=False)
                 logger.info("Saved interaction-range summary to %s", range_path)
@@ -4491,14 +4569,9 @@ def _run_single(
         # Skip ONLY when the experiment positively declares a monoculture. An
         # empty/unset channel selection tells us nothing, so it must keep the
         # rc=1 failure rather than be read as "single-channel".
-        channels_present = experiment_fluor_channels(settings.source_directory, dict(config))
-        if 0 < len(channels_present) < 2:
-            msg = (
-                "Skipped: partner-proximity analysis needs two fluorescence "
-                f"channels, this experiment declares {sorted(channels_present) or 'none'}"
-            )
-            _emit(progress_callback, msg)
-            return StageResult("growth_radius_analysis", 0, msg)
+        monoculture = _declared_monoculture(settings, config)
+        if monoculture is not None:
+            return _monoculture_skip(monoculture, progress_callback)
         return StageResult(
             "growth_radius_analysis", 1,
             "Interaction-distance analysis produced no output for any "
@@ -4626,10 +4699,13 @@ PARTNER_EFFECT_FIT_MODEL = "chamber_fixed_effects_cr1_track"
 LEVEL_VIEWS_RECORD = "_level_views_job.json"
 
 
-def _level_views_params(config: Mapping[str, Any]) -> dict[str, Any]:
+def _level_views_params(
+    config: Mapping[str, Any], *, quiet: bool = False
+) -> dict[str, Any]:
     """What ``LEVEL_VIEWS_RECORD`` fingerprints — run, plan and verifier: the
-    sparse threshold AND the declared exclusions."""
-    return replicate_gate_record(replicate_gate(config))
+    sparse threshold AND the declared exclusions. ``quiet`` is the
+    verifier's and the preview's: the run prints the gate's notes."""
+    return replicate_gate_record(replicate_gate(config, quiet=quiet))
 
 
 def _level_applies_splits(
@@ -4645,7 +4721,7 @@ def _level_applies_splits(
 
 
 def _partner_effect_params(
-    config: Mapping[str, Any], *, axis: GroupAxis | None
+    config: Mapping[str, Any], *, axis: GroupAxis | None, quiet: bool = False
 ) -> dict[str, Any]:
     """What the partner_effect record fingerprints — writer and verifier ([INV-11]).
 
@@ -4671,10 +4747,11 @@ def _partner_effect_params(
     way `axis_slug` keeps Cm's filenames, so a Cm-grouped record written before
     the key still matches and one under any other factor reads stale once. A
     switch between two factors, Cm included, reads stale. The pooled axis
-    keeps ``axis_pooled`` alone.
+    keeps ``axis_pooled`` alone. ``quiet`` is the verifier's: the run printed the
+    gate's notes.
     """
     params: dict[str, Any] = {
-        **replicate_gate_record(replicate_gate(config)),
+        **replicate_gate_record(replicate_gate(config, quiet=quiet)),
         "fit_model": PARTNER_EFFECT_FIT_MODEL,
     }
     if axis is not None:
@@ -4796,6 +4873,9 @@ def _write_partner_effect(
                                 config, source_dir, "growth_radius_analysis"
                             )
                         )[0],
+                        declared_splits=[
+                            name for name, _s, _e in _resolve_split_ranges(config)
+                        ],
                     )
                 written.extend(Path(f) for f in figs)
                 key_plots.extend(figs)
@@ -4857,6 +4937,85 @@ DENSITY_ADJUSTED_DIR_NAME = "density_adjusted"
 #: What `density_adjusted/` holds: this run's table + figures, and the
 #: pre-scope `partner_effect.csv` a legacy run left at the analysis root.
 _DENSITY_ADJUSTED_GLOBS = ("partner_effect*.csv", "partner_effect_*.png")
+
+#: The A1 interaction-range table under ANY `output_prefix`, cleared from each
+#: split's radius directory before this run's own is written:
+#: interaction_model finds the table by this glob, so one left under an old
+#: prefix could be read in place of the current one. Nothing else this stage or
+#: another writes into that directory ends in `_interaction_range[_…].csv` (the
+#: retired xi figure is a PNG, the condition bundles are in `distance/`). Not
+#: named `_OUTPUT_GLOBS`: that name declares the stage's whole output family to
+#: the output-tree audit and the wiki rules, which this one table is not.
+_RANGE_TABLE_GLOBS: tuple[str, ...] = ("*_interaction_range.csv",)
+
+#: The sweep's raw and correlations tables under ANY `output_prefix`, cleared
+#: from each split's radius directory once this run's own two are on disk. The
+#: warehouse ingests `*_correlations*.csv` under the radius tree, so a table an
+#: old prefix left would be read beside the current one.
+#: The clear widens these to `*_raw*.csv` / `*_correlations*.csv`, which can
+#: reach this prefix's other tables (a split named `raw`) or a user's file, so
+#: `_not_an_old_prefix_sweep_table` narrows it to the exact shape. Not named
+#: `_OUTPUT_GLOBS`, for the reason `_RANGE_TABLE_GLOBS` gives.
+_SWEEP_TABLE_GLOBS: tuple[str, ...] = ("*_raw.csv", "*_correlations.csv")
+_SWEEP_TABLE_STEMS: tuple[str, ...] = ("raw", "correlations")
+
+
+def _names_a_sweep_table(body: str) -> bool:
+    """True when ``body`` (a file name less its suffix and ``.csv``) is
+    ``<other>_<stem>`` for a stem of `_SWEEP_TABLE_STEMS`, ``<other>`` not empty."""
+    return any(
+        body.endswith(f"_{stem}") and len(body) > len(stem) + 1
+        for stem in _SWEEP_TABLE_STEMS
+    )
+
+
+def _reads_as_a_sweep_table(path: Path) -> bool:
+    """True when ``path``'s header carries a sweep table's columns.
+
+    Both tables, raw and correlations, in every version the readers accept carry
+    ``channel`` and a radius (``circle_radius`` or ``circle_radius_microns``). A
+    file that cannot be read, or holds no header, is not one.
+
+    Args:
+        path: A CSV in a split's radius folder.
+    """
+    try:
+        columns = set(pd.read_csv(path, nrows=0).columns)
+    except (OSError, ValueError):
+        return False
+    return "channel" in columns and bool(
+        {"circle_radius", "circle_radius_microns"} & columns
+    )
+
+
+def _not_an_old_prefix_sweep_table(path: Path, *, prefix: str, run_suffix: str) -> bool:
+    """True (keep) unless ``path`` is a sweep table written under another prefix.
+
+    A stale table is named ``<other>_<stem><run_suffix>.csv`` exactly, for a stem
+    of `_SWEEP_TABLE_STEMS` and the split's own suffix, or ``<other>_<stem>.csv``,
+    the spelling without the run suffix, whose header is a sweep table's too
+    (`_reads_as_a_sweep_table`: a user's ``notes_raw.csv`` has that shape). A
+    name in this split's own spelling is judged by the first rule alone, so in a
+    split named ``raw`` this run's other tables, which all end in ``_raw.csv``,
+    are kept. Anything else the widened glob reaches is kept, and so is every
+    name that starts with this prefix's own ``<prefix>_raw`` /
+    ``<prefix>_correlations``: an older spelling of the current tables is the
+    current prefix's, which the readers still accept, never removed here.
+
+    Args:
+        path: A file the clear's widened glob matched in the split's radius folder.
+        prefix: The run's `growth_radius_analysis.output_prefix`.
+        run_suffix: The split's file suffix, scope and split token included.
+    """
+    name = path.name
+    if name.startswith(tuple(f"{prefix}_{stem}" for stem in _SWEEP_TABLE_STEMS)):
+        return True
+    own_spelling = f"{run_suffix}.csv"
+    if run_suffix and name.endswith(own_spelling):
+        return not _names_a_sweep_table(name[: -len(own_spelling)])
+    if not name.endswith(".csv") or not _names_a_sweep_table(name[: -len(".csv")]):
+        return True
+    return not _reads_as_a_sweep_table(path)
 
 
 def _level_applies_for(split_token: str, declared_splits: set[str]) -> int | None:
@@ -5092,7 +5251,7 @@ def _density_adjusted_rows(
                 "n_rows": int(growth.size),
                 **fit,
                 "vif_unreliable": int(
-                    np.isfinite(fit["vif"]) and fit["vif"] >= _VIF_UNRELIABLE_THRESHOLD
+                    np.isfinite(fit["vif"]) and fit["vif"] >= _VIF_UNRELIABLE
                 ) if np.isfinite(fit["vif"]) else 1,
             })
 
@@ -5132,8 +5291,10 @@ def _plot_density_adjusted(
     rows: list[dict], out_dir: Path, axis_label: str, *, suffix: str = "",
     distance: str = "",
     channel_labels: Mapping[str, str] | None = None,
+    declared_splits: Sequence[str] = (),
 ) -> list[str]:
-    """β_partner with 95% CI, per channel, one panel per split.
+    """β_partner with 95% CI, per channel, one panel per split, the panels in
+    the order ``declared_splits`` (``splits.split_ranges``) gives them.
 
     A bar/point plot rather than a line: the axis may be CATEGORICAL (a medium
     name, a strain pairing), so joining levels with a line would assert an order
@@ -5143,7 +5304,7 @@ def _plot_density_adjusted(
 
     written: list[str] = []
     channels = sorted({r["channel"] for r in rows})
-    splits = list(dict.fromkeys(r["split"] for r in rows))
+    splits = in_declared_order((r["split"] for r in rows), declared_splits)
     for channel in channels:
         chan_rows = [r for r in rows if r["channel"] == channel]
         if not chan_rows:
@@ -5251,15 +5412,36 @@ def run(
 # Verification
 # ---------------------------------------------------------------------------
 
+def _base_dir_glob(radius_dir: Path, pattern: str) -> list[Path]:
+    """``pattern``'s matches in every base directory under ``radius_dir``.
+
+    A base directory is ``radius_dir`` itself (unsplit) or one split folder
+    below it, and every file the verifier reads sits directly in one. ``*/``
+    enters a split folder that is a link, where ``**`` never does, so a linked
+    split read as missing. Paths stay as found, never resolved,
+    so a split is named, and scoped, by its folder.
+    """
+    return [*radius_dir.glob(pattern), *radius_dir.glob(f"*/{pattern}")]
+
+
 def verify_growth_radius_analysis_outputs(
     config: Mapping[str, Any],
     *,
     test: bool = False,
 ) -> dict[str, Any]:
     try:
-        settings = _build_settings(config)
+        settings = _build_settings(config, quiet=True)
     except Exception as exc:  # noqa: BLE001 - besteffort
         return {"ok": False, "error": str(exc), "found": [], "missing": []}
+
+    # A declared monoculture is the run's rc=0 skip, which writes nothing: there
+    # is nothing to verify, never a failure ([INV-11]).
+    monoculture = _declared_monoculture(settings, config, quiet=True)
+    if monoculture is not None:
+        return {
+            "ok": True, "skipped": True, "reason": MONOCULTURE_SKIP_REASON,
+            "channels": monoculture, "found": [], "missing": [],
+        }
 
     # Mirror run()'s output root, including the test-mode redirect ([INV-11]) —
     # a verifier left on the production tree would pass a test run against the
@@ -5307,13 +5489,14 @@ def verify_growth_radius_analysis_outputs(
             and p.parent not in left_out
         )
 
+    radius_dir = analysis_dir / RADIUS_ANALYSIS_DIR
     patterns = [
-        f"{RADIUS_ANALYSIS_DIR}/**/{prefix}_correlations*.csv",
-        f"{RADIUS_ANALYSIS_DIR}/**/{prefix}*_correlation_radius.png",
+        f"{prefix}_correlations*.csv",
+        f"{prefix}*_correlation_radius.png",
     ]
     found = []
     for pattern in patterns:
-        found.extend(_in_scope(analysis_dir.glob(pattern)))
+        found.extend(_in_scope(_base_dir_glob(radius_dir, pattern)))
 
     if not found:
         return {"ok": False, "found": [], "missing": [str(analysis_dir / RADIUS_ANALYSIS_DIR)]}
@@ -5325,9 +5508,7 @@ def verify_growth_radius_analysis_outputs(
     # directory holds a correlations table; each must carry every configured one.
     base_dirs = sorted({
         p.parent
-        for p in _in_scope(
-            analysis_dir.glob(f"{RADIUS_ANALYSIS_DIR}/**/{prefix}_correlations*.csv")
-        )
+        for p in _in_scope(_base_dir_glob(radius_dir, f"{prefix}_correlations*.csv"))
     })
     expected_conditions = [
         _manual_condition_name(r_um)
@@ -5363,7 +5544,7 @@ def verify_growth_radius_analysis_outputs(
         for base in base_dirs
         if (reason := manifest_contradicts_disk(
             base, owns_dir=False, name=LEVEL_VIEWS_RECORD,
-            params=_level_views_params(config),
+            params=_level_views_params(config, quiet=True),
             require_params=True, require_manifest=True,
         ))
     ]
@@ -5412,9 +5593,7 @@ def verify_growth_radius_analysis_outputs(
     if expected_positions:
         import pandas as pd
         csv_positions: set[int] = set()
-        for raw_csv in _in_scope(
-            analysis_dir.glob(f"{RADIUS_ANALYSIS_DIR}/**/{prefix}_raw*.csv")
-        ):
+        for raw_csv in _in_scope(_base_dir_glob(radius_dir, f"{prefix}_raw*.csv")):
             # ONE COLUMN, IN BOUNDED CHUNKS. This read is only ever asking which
             # position numbers appear, and `pd.read_csv(raw_csv)` materialised the
             # whole multi-gigabyte table to answer it. The analysis itself moved
@@ -5472,7 +5651,7 @@ def verify_growth_radius_analysis_outputs(
         axis = None
     reason = manifest_contradicts_disk(
         adjusted_dir, owns_dir=False, name=PARTNER_EFFECT_RECORD,
-        params=_partner_effect_params(config, axis=axis),
+        params=_partner_effect_params(config, axis=axis, quiet=True),
     )
     if reason:
         return {

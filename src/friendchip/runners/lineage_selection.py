@@ -105,10 +105,22 @@ number, ``population_growth_rate``, is a median over track rows (that chamber
 S_KL / Δ⟨s⟩ / ⟨s⟩ are means over colonies, 1/n per chamber — the pooling that
 moved the time and depth per-level views.
 
+**Division links are judged before any estimate.** A lineage statistic needs
+every link from founder to leaf to be real, so each colony's linked
+divisions (a mother with a daughter in the window) take their verdict from
+``validate_divisions`` against the mask stack, and each (channel, level) is
+judged by single_cell_analysis's rule (``division_refusal``) over the colonies
+the replicate gate keeps. A ``refused`` level keeps its row with every scalar NaN
+and no landscape, its colonies counted in ``n_positions_excluded_divisions``, and
+is named in the message, ``details["division_refused"]`` and the figures' foot
+caption; ``details["division_unvalidated"]`` names the levels with no mask stack.
+
 Reads (position-parallel, both channels)
   <source_dir>/Tracking/PosNN/<ch>/[split/]lineage/track_output_strack_updated.csv
       (trackID, trackID_mother, first_frame, last_frame, frame, x, y,
-       growth_rate_sliding_window, intensity_mean)
+       growth_rate_sliding_window, intensity_mean, and labelID, the bounding
+       box, area and trackID_d1/d2 for the division check)
+  the segmentations_strack.h5 mask stack beside it (the division check)
   the grouping levels from the sample sheet (``group_map_or_pooled``; never
   ``cm_concentrations.csv``), the whole chamber's ``growth_data.csv`` for the
   sparse gate, ``Tiff/_frame_times.json`` for Λ
@@ -139,6 +151,7 @@ from __future__ import annotations
 
 import logging
 import math
+import textwrap
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -162,6 +175,7 @@ from friendchip.io.splits import (
     apply_suffix_to_path,
     split_file_suffix,
     split_label_or_none,
+    split_log_phrase,
     split_output_dir,
     stale_split_note,
 )
@@ -169,6 +183,8 @@ from friendchip.runners._helpers import (
     ANALYSIS_DIR_NAME,
     ANY_CHANNEL,
     CHANNEL_SPLIT_EXCLUDES,
+    DIVISION_COUNT_COLUMNS,
+    DIVISION_LINEAGE_COLUMNS,
     PLOT_DPI,
     REPORTER_BACKGROUNDS,
     GroupAxis,
@@ -201,11 +217,15 @@ from friendchip.runners._helpers import (
     config_switch,
     coupled_pairs_of,
     coverage_message,
+    declared_interval_min,
     display_position_list,
     display_position_number,
+    division_refusal,
+    division_validation_counts,
     expression_column,
     expression_columns,
     expression_value_column,
+    frame_interval_min,
     group_map_or_pooled,
     growth_channels,
     is_numeric_map,
@@ -213,11 +233,13 @@ from friendchip.runners._helpers import (
     level_colours,
     level_coverage,
     level_text,
+    lineage_files,
     log_declared_exclusions,
     log_reporter_exclusions,
     manifest_contradicts_disk,
     name_axis_columns,
     note_sparse,
+    pooled_keep_fraction,
     position_numbers,
     position_selection_record,
     read_job_manifest,
@@ -241,6 +263,7 @@ from friendchip.runners._helpers import (
     split_input_files,
     split_lineage,
     stale_cut_refusal,
+    validate_divisions,
     wrap_footnote,
     write_job_manifest,
 )
@@ -267,9 +290,12 @@ PROVENANCE_SCOPE = "inputs+params"
 #: NaN, not the smoothing floor; the ``*_ci95`` half-widths are
 #: Student-t × SEM, not 1.96 × SEM; a colony coupled out by its
 #: partner is counted in ``n_positions_excluded_coupled``, not in
-#: ``n_positions_excluded_sparse``. Bump it with the next change
+#: ``n_positions_excluded_sparse``. v3: a (channel, level) whose
+#: forest links fail division validation by single_cell_analysis's rule has its
+#: scalars blank and no landscape, its colonies counted in
+#: ``n_positions_excluded_divisions``. Bump it with the next change
 #: to what an existing column means.
-_OUTPUT_DEFINITION = "empty-bin-nan.student-t-ci95.coupled-apart-v2"
+_OUTPUT_DEFINITION = "empty-bin-nan.student-t-ci95.coupled-apart.division-refusal-v3"
 
 
 
@@ -283,6 +309,16 @@ _COL_X = "x"
 _COL_Y = "y"
 _COL_GROWTH = "growth_rate_sliding_window"
 _COL_INTENSITY = "intensity_mean"
+_COL_AREA = "area"
+
+#: The summary columns that carry a (channel, level)'s division verdict: the
+#: pooled counts the refusal judged, its reference and its status with the
+#: reason. Present only when the caller judged the divisions.
+_DIVISION_SUMMARY_COLUMNS: tuple[str, ...] = (
+    "n_divisions", "n_divisions_checked", "n_divisions_validated",
+    "division_keep_fraction", "reference_level", "reference_keep_fraction",
+    "division_metrics_status", "division_status_reason",
+)
 
 # The phenotypes the selection contrast is computed on. Keyed by the per-track
 # column produced in the worker; the label drives axes/filenames. Growth is always
@@ -315,7 +351,7 @@ def _phenotypes(
     Growth always. Under ``acquisition.fluorescence_is_expression`` the tracked
     channel's brightness is Phase, not a measurement, so ``intensity`` is NEVER a
     phenotype there, whatever ``intensity_phenotype`` says; each reporter
-    contributes its cell minus each of `REPORTER_BACKGROUNDS` (gap, outside, local),
+    contributes its cell minus each of `REPORTER_BACKGROUNDS` (gap, outside, local, band),
     side by side, because none is established as right. Without the
     mode: growth, plus ``intensity`` when ``intensity_phenotype`` is on, as always.
     """
@@ -363,9 +399,6 @@ _DEFAULTS: dict[str, Any] = {
     "intensity_phenotype": False,
 }
 
-# Default per-position time-between-frames when growth_analysis is unset too.
-_DEFAULT_TIME_BETWEEN_MIN = DEFAULT_TIME_BETWEEN_IMAGES_MIN
-
 # Runner-internal (step-1-only) numerical guards.
 # A single stray boundary-touching cell shouldn't truncate the window early.
 _BOUNDARY_TOUCH_FRACTION_EPS = 0.01
@@ -392,12 +425,23 @@ _PROB_EPS = 1e-9
 _FOUNDER_SENTINELS = frozenset({0, -1})
 
 # Conservative per-position RAM budget for the lineage read (probe→size→cap):
-# each worker loads one position's two CSVs (a handful of columns).
-_LINEAGE_SELECTION_RAM_PER_JOB_BYTES = 768 * 2**20
+# each worker loads one position's two CSVs (a handful of columns) and, for the
+# division validation, streams each channel's label stack in blocks
+# of `_helpers.divisions._DIV_READ_BLOCK` planes, never the whole stack: the
+# budget single_cell_analysis gives the same read.
+_LINEAGE_SELECTION_RAM_PER_JOB_BYTES = 1024 * 2**20
 
 # --test reads only this many tracked positions, the first of the selection;
 # run() and verify read this one name ([INV-11]).
 _TEST_MAX_POSITIONS = 2
+# --test skips a channel x level group with fewer in-window tracks than this, in
+# place of `lineage_selection.min_tracks_per_group`: the few positions it reads
+# rarely hold the full run's count.
+_TEST_MIN_TRACKS_PER_GROUP = 4
+# --test keeps a (channel, level, phenotype) row resting on this many contributing
+# colonies, in place of `_MIN_POSITIONS`: it reads too few positions for two per
+# level.
+_TEST_MIN_POSITIONS = 1
 
 
 # ---------------------------------------------------------------------------
@@ -706,6 +750,9 @@ def _analyse_channel_csv(
             _COL_X, _COL_Y, _COL_GROWTH, _COL_INTENSITY,
             # Provenance for the jump-gate split policy — see restore_track_identity.
             "source_trackID", "segment_index",
+            # Division validation: each row's mask label, bounding box
+            # and area, and the daughters each dividing track names.
+            *DIVISION_LINEAGE_COLUMNS, _COL_AREA,
             # The reporters' columns, only under fluorescence_is_expression;
             # an off run reads exactly the columns it always did.
             *(c for name in reporters for c in reporter_columns(name)),
@@ -714,6 +761,9 @@ def _analyse_channel_csv(
     )
     if df is None:
         return pd.DataFrame()
+    # Validated on the table AS READ, every segment, as single_cell_analysis does:
+    # a daughter's persistence counts every one of its segments.
+    division_verdicts = validate_divisions(df, lineage_files(csv.parent))
     # Each reporter's cell minus each background, per cell-frame, under the
     # phenotype's name; blanked on post-jump rows below like growth.
     expression_cols: list[str] = []
@@ -793,7 +843,42 @@ def _analyse_channel_csv(
     forest["population_growth_rate"] = _population_growth_rate(
         df, t_star=t_star, dt_h=dt_h, frame_minutes=frame_minutes
     )
+    # The colony's division counts, stamped on every row like `window_mode`:
+    # what the per-(channel, level) refusal pools.
+    for col, value in _forest_division_counts(forest, division_verdicts).items():
+        forest[col] = value
     return forest
+
+
+def _forest_division_counts(
+    forest: pd.DataFrame, verdicts: Mapping[int, Mapping[str, Any]] | None
+) -> dict[str, float]:
+    """Validation counts over the divisions this forest LINKS.
+
+    A division counts once per mother that has a daughter in the windowed forest
+    (``generation`` > 0 names a track whose mother is in it), so a division after
+    T*, whose daughters the window drops, is not counted: the refusal judges the
+    links the selection statistics rest on. Each takes its mother's verdict from
+    `validate_divisions`; ``None`` (no mask stack, or a table without the label
+    columns) makes every one ``unvalidated``, and a mother missing from the
+    verdicts is ``unverifiable``, as in single_cell_analysis. Returns
+    ``n_divisions`` (the linked divisions) and the ``DIVISION_COUNT_COLUMNS``.
+    """
+    linked: list[int] = []
+    if "mother" in forest.columns and "generation" in forest.columns:
+        mothers = pd.to_numeric(
+            forest.loc[forest["generation"] > 0, "mother"], errors="coerce"
+        ).dropna()
+        linked = sorted({int(m) for m in mothers})
+    rows = [
+        {"division_check": "unvalidated"} if verdicts is None
+        else dict(verdicts.get(m, {"division_check": "unverifiable"}))
+        for m in linked
+    ]
+    counts = division_validation_counts(
+        pd.DataFrame(rows) if rows else pd.DataFrame({"division_check": []})
+    )
+    return {"n_divisions": float(len(linked)), **counts}
 
 
 def _lineage_selection_job(
@@ -1042,6 +1127,44 @@ def _na_reason(group: pd.DataFrame, excluded: set[Any]) -> str:
     return _NA_REASON_BY_MODE["unchecked"]
 
 
+def _division_status(
+    forest: pd.DataFrame, sparse_pairs: frozenset[tuple[int, str]] = frozenset()
+) -> pd.DataFrame:
+    """One split's division verdict per (channel, level), by single_cell's rule.
+
+    Pools each colony's linked-division counts (`_forest_division_counts`) over
+    the colonies the replicate gate keeps (sparse, coupled and declared out, as
+    in single_cell_analysis's pooled division table; the geometry gate does not
+    apply, the keep fraction being a property of the tracking, not of the
+    window) and judges every level of a channel together through
+    `division_refusal`, so a reference level is judged whatever its own
+    selection estimate does. Empty when the forest carries no counts.
+    """
+    cols = ["n_divisions", *DIVISION_COUNT_COLUMNS]
+    if forest.empty or not set(cols) <= set(forest.columns):
+        return pd.DataFrame()
+    df = forest.dropna(subset=["level"])
+    per_colony = (
+        df.groupby(["channel", "level", "position"], sort=False)[cols].first().reset_index()
+    )
+    kept = [
+        (int(pos), str(ch)) not in sparse_pairs
+        for pos, ch in zip(per_colony["position"], per_colony["channel"], strict=True)
+    ]
+    per_colony = per_colony[kept]
+    if per_colony.empty:
+        return pd.DataFrame()
+    pooled = (
+        per_colony.groupby(["channel", "level"])[cols]
+        .sum(min_count=1)
+        .reset_index()
+        .sort_values(["channel", "level"])
+        .reset_index(drop=True)
+    )
+    pooled["division_keep_fraction"] = pooled_keep_fraction(pooled)
+    return division_refusal(pooled)
+
+
 def _analyse_groups(
     forest: pd.DataFrame,
     channels: tuple[str, ...],
@@ -1054,6 +1177,7 @@ def _analyse_groups(
     phenotypes: Sequence[tuple[str, str]] | None = None,
     reporter_excluded: Mapping[int, str] | None = None,
     axis: GroupAxis | None = None,
+    division_status: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Per (channel, Cm, phenotype): per-colony selection scalars → mean ± t·SEM,
     plus the pooled (per-position-normalised) fitness landscape.
@@ -1085,6 +1209,14 @@ def _analyse_groups(
     ``axis`` names a level in the log lines (`level_text`: ``Cm 12`` only on the
     Cm axis); it changes no number.
 
+    ``division_status`` (`_division_status`) carries each (channel,
+    level)'s division verdict onto its rows (``_DIVISION_SUMMARY_COLUMNS``). A
+    ``refused`` level, where validation removed far more of the forest's
+    recorded divisions than at the reference, keeps its row with every scalar
+    NaN and no landscape, as a non-applicable one does: its colonies are counted
+    in ``n_positions_excluded_divisions``, so the counts still reconcile. Without
+    it (a caller that never judged the divisions) the rows are unchanged.
+
     Returns (summary, landscape).
     """
     # ``phenotypes`` (from ``_phenotypes(config)``) wins; without it the legacy
@@ -1096,6 +1228,11 @@ def _analyse_groups(
     ]
     summary_rows: list[dict[str, Any]] = []
     landscape_rows: list[dict[str, Any]] = []
+    judged = division_status is not None
+    verdict_by_group: dict[tuple[str, Any], dict[str, Any]] = (
+        {(str(r["channel"]), r["level"]): r for r in division_status.to_dict("records")}
+        if division_status is not None and not division_status.empty else {}
+    )
     df = forest.dropna(subset=["level"])
     cms = sorted(df["level"].dropna().unique())
     for ch in channels:
@@ -1171,6 +1308,8 @@ def _analyse_groups(
                     else "no usable colony, reporting N/A",
                 )
             group_est = est
+            verdict = verdict_by_group.get((str(ch), cm), {})
+            refused = verdict.get("division_metrics_status") == "refused"
             for pheno_col, _label in active_phenotypes:
                 # A reporter-only exclusion takes a usable colony out of
                 # the expression phenotypes and nothing else; counted apart, after
@@ -1223,8 +1362,9 @@ def _analyse_groups(
                     pooled_positions += 1
                 # The minimum-position guard counts the colonies that actually
                 # contributed, not the ones that were asked for. It cannot gate the
-                # N/A record away: that row exists to state the refusal.
-                if group_applicable and len(per_pos) < min_positions:
+                # N/A record away, nor a division refusal's: those rows exist to
+                # state the refusal.
+                if group_applicable and not refused and len(per_pos) < min_positions:
                     logger.info(
                         "lineage_selection: %s %s %s skipped "
                         "(%d positions with usable weights < %d)",
@@ -1254,7 +1394,24 @@ def _analyse_groups(
                 # the status record that outlives its subject ([INV-21]).
                 applicable = group_applicable
                 na_reason = "" if applicable else _na_reason(group, excluded_positions)
-                if applicable:
+                # The colonies with usable weights, before the division refusal,
+                # so the counts reconcile whichever way a refused level goes.
+                n_weighted = len(per_pos) if applicable else 0
+                if applicable and refused:
+                    # Refused like a non-applicable group: a lineage
+                    # statistic needs every link to be real, and here validation
+                    # rejects far more of the recorded divisions than at the
+                    # reference, so S_KL / Δ⟨s⟩ would rest on artefact links.
+                    kl_mean = kl_ci = diff_mean = diff_ci = math.nan
+                    retro_mean = chrono_mean = math.nan
+                    n_contributing = 0
+                    logger.info(
+                        "lineage_selection: %s %s %s — division links refused (%s); "
+                        "scalars set NaN.",
+                        ch, level_text(cm, axis), pheno_col,
+                        verdict.get("division_status_reason"),
+                    )
+                elif applicable:
                     kl_mean, kl_ci = _mean_ci95(
                         [p["selection_strength_kl"] for p in per_pos]
                     )
@@ -1289,12 +1446,18 @@ def _analyse_groups(
                         - len(excluded_positions)
                         - len(gated_positions)
                         - len(reporter_positions)
-                        - n_contributing
+                        - n_weighted
                     ),
                     "n_positions_excluded_sparse": len(sparse_positions),
                     "n_positions_excluded_coupled": len(coupled_positions),
                     "n_positions_excluded_declared": len(declared_positions),
                     "n_positions_excluded_reporter": len(reporter_positions),
+                    # The ninth count, only where the divisions were judged:
+                    # colonies of a level refused for its division links.
+                    **(
+                        {"n_positions_excluded_divisions": n_weighted if refused else 0}
+                        if judged else {}
+                    ),
                     "n_tracks": int(len(est)),
                     "n_leaves": n_leaves,
                     "n_founders": int(_median("n_founders")) if "n_founders" in est.columns else 0,
@@ -1317,8 +1480,16 @@ def _analyse_groups(
                         {"bleed_through_correction": "none"}
                         if _is_expression(pheno_col) else {}
                     ),
+                    **(
+                        {col: verdict.get(col, math.nan if col in (
+                            "n_divisions", "n_divisions_checked",
+                            "n_divisions_validated", "division_keep_fraction",
+                            "reference_keep_fraction") else None)
+                         for col in _DIVISION_SUMMARY_COLUMNS}
+                        if judged else {}
+                    ),
                 })
-                if applicable and pooled_positions > 0:
+                if applicable and not refused and pooled_positions > 0:
                     pr = pooled_retro / pooled_positions
                     pc = pooled_chrono / pooled_positions
                     centres = 0.5 * (edges[:-1] + edges[1:])
@@ -1363,10 +1534,11 @@ def _plot_scalar_vs_cm(
 ) -> list[str]:
     """One panel per phenotype: a scalar (± 95% CI) vs Cm, both channels.
 
-    When every group is non-applicable (FOV-filling geometry → all scalars NaN) a
-    placeholder figure carrying that explanation is written instead of nothing, so
-    the verifiable-core output path stays stable ([INV-11]) and the absence is an
-    explicit statement rather than a missing file.
+    When every group is non-applicable (FOV-filling geometry → all scalars NaN),
+    or refused for its division links, a placeholder figure carrying
+    that explanation is written instead of nothing, so the verifiable-core output
+    path stays stable ([INV-11]) and the absence is an explicit statement rather
+    than a missing file.
 
     ``fname`` arrives undecorated and is suffixed here, once — both the
     placeholder and the real figure write it, and decorating at each write is how
@@ -1378,40 +1550,65 @@ def _plot_scalar_vs_cm(
     df = summary.dropna(subset=[value_col])
     phenos = [p for p, _ in phenotypes if p in set(df["phenotype"])]
     if df.empty or not phenos:
-        geometry_na = (
-            not summary.empty
-            and "applicable" in summary.columns
-            and not summary["applicable"].any()
+        applicable = (
+            summary["applicable"].astype(bool) if "applicable" in summary.columns
+            else pd.Series(True, index=summary.index)
         )
+        refused = (
+            summary["division_metrics_status"].eq("refused")
+            if "division_metrics_status" in summary.columns
+            else pd.Series(False, index=summary.index)
+        )
+        geometry_na = not summary.empty and not (applicable & ~refused).any()
         if not geometry_na:
             return []
         unchecked_only = (
             "na_reason" in summary.columns
-            and set(summary["na_reason"].dropna().astype(str))
+            and set(summary.loc[~applicable, "na_reason"].dropna().astype(str))
             == {_NA_REASON_BY_MODE["unchecked"]}
         )
-        why = (
-            "Boundary not tested: no crop rectangle (or boundary_margin_um <= 0), so "
-            "nothing shows the\ncolony had an interior period, and NKW selection "
-            "(S_KL / Δ⟨s⟩) is not reported."
-            if unchecked_only else
-            "FOV-filling (family-machine) chamber: continuous edge turnover means a "
-            "lineage's absence at the\nwindow end cannot be separated from emigration, "
-            "so NKW selection (S_KL / Δ⟨s⟩) is not\nidentifiable here."
+        whys: list[str] = []
+        if (~applicable).any():
+            whys.append(
+                "Boundary not tested: no crop rectangle (or boundary_margin_um <= 0), so "
+                "nothing shows the\ncolony had an interior period, and NKW selection "
+                "(S_KL / Δ⟨s⟩) is not reported."
+                if unchecked_only else
+                "FOV-filling (family-machine) chamber: continuous edge turnover means a "
+                "lineage's absence at the\nwindow end cannot be separated from emigration, "
+                "so NKW selection (S_KL / Δ⟨s⟩) is not\nidentifiable here."
+            )
+        if (applicable & refused).any():
+            whys.append(
+                "Division links refused: validation rejects far more of the recorded "
+                "divisions than at the\nreference level, so the lineage trees rest on "
+                "tracker artefacts (division_status_reason)."
+            )
+        why = "\n\n".join(whys)
+        columns = ", ".join(
+            name for name, present in (
+                ("applicable=False, na_reason", bool((~applicable).any())),
+                ("division_metrics_status, division_status_reason",
+                 bool((applicable & refused).any())),
+            ) if present
         )
         fig, ax = plt.subplots(figsize=(7, 5))
         ax.axis("off")
         ax.text(
             0.5, 0.5,
             "Not applicable for this experiment\n\n" + why + " See "
-            "lineage_selection_summary.csv (applicable=False, na_reason).",
+            f"lineage_selection_summary.csv ({columns}).",
             ha="center", va="center", fontsize=10, wrap=True,
         )
         ax.set_title(_fit_title(ax, title), fontsize=13)
         fig.tight_layout()
         _save_figure_atomic(
             fig, out / fname, dpi=PLOT_DPI,
-            uninformative="not applicable: FOV-filling geometry (applicable=False)",
+            uninformative=(
+                "not applicable: FOV-filling geometry (applicable=False)"
+                if not (applicable & refused).any() else
+                f"not applicable: no group drawn ({columns})"
+            ),
         )
         plt.close(fig)
         return [fname]
@@ -1541,10 +1738,14 @@ def _plot_distributions(
 # ---------------------------------------------------------------------------
 
 
-def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
+def _measurement_params(
+    config: Mapping[str, Any], *, quiet: bool = False
+) -> dict[str, Any]:
     """Every config setting the selection analysis reads, resolved — what
     ``run()`` uses and what each split's ``_job.json`` records, so ``verify_*``
-    checks the values that ran."""
+    checks the values that ran. ``quiet`` is the verifier's:
+    the run printed the gate's notes on the declared exclusions, so the check does
+    not repeat them."""
     ls_cfg = _section(config, "lineage_selection")
     _nb = ls_cfg.get("n_phenotype_bins")
     _mt = ls_cfg.get("min_tracks_per_group")
@@ -1568,7 +1769,7 @@ def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "time_between_images_h": _resolve_dt_h(config),
         "pixel_size_um": float(_resolve_pixel_size_um(config)),
-        **replicate_gate_record(replicate_gate(config)),
+        **replicate_gate_record(replicate_gate(config, quiet=quiet)),
         # Not a setting: the outputs' definition, so a record from before it
         # changed reads stale (see `_OUTPUT_DEFINITION`).
         "output_definition": _OUTPUT_DEFINITION,
@@ -1592,17 +1793,12 @@ def _measurement_params(config: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _resolve_dt_h(config: Mapping[str, Any]) -> float:
-    """Minutes-between-frames → hours, preferring lineage_selection then growth_analysis."""
-    ls_cfg = _section(config, "lineage_selection")
-    val = ls_cfg.get("time_between_images_min")
-    if val is None:
-        val = _section(config, "growth_analysis").get("time_between_images_min")
-    if val is None:
-        val = _DEFAULT_TIME_BETWEEN_MIN
-    try:
-        return max(float(val), 1e-6) / 60.0
-    except (TypeError, ValueError):
-        return _DEFAULT_TIME_BETWEEN_MIN / 60.0
+    """Minutes-between-frames → hours, preferring lineage_selection then growth_analysis.
+
+    A value of either that is not a number above zero is refused, naming its key:
+    text was read as the default, and zero as a microsecond-long frame."""
+    own = declared_interval_min(config, "lineage_selection")
+    return (frame_interval_min(config) if own is None else own) / 60.0
 
 
 def _crop_dims(config: Mapping[str, Any], pos_entries: list[tuple[int, Path]]) -> dict[str, tuple[int, int]]:
@@ -1644,6 +1840,77 @@ def _cell_props_refusal(
         lin.updated_csv  # the refusal reads lineage's own table beside it first
         for lin in handles
     ) or stale_cut_refusal(config, handles)
+
+
+def _report_division_status(
+    status: pd.DataFrame,
+    split: str,
+    axis: GroupAxis | None,
+    verdicts: dict[str, list[dict[str, Any]]],
+    refused: dict[str, list[str]],
+    unvalidated: dict[str, list[str]],
+) -> None:
+    """Record one split's division verdicts for the details, and log the refusals.
+
+    Fills ``verdicts[split]`` with every (channel, level)'s status and reason,
+    and ``refused`` / ``unvalidated`` with the levels named as
+    ``<channel> <level>``. A split without counts records nothing.
+    """
+    if status.empty:
+        return
+    rows: list[dict[str, Any]] = []
+    for r in status.to_dict("records"):
+        name = f"{r['channel']} {level_text(r['level'], axis)}"
+        keep = r["division_keep_fraction"]
+        rows.append({
+            "channel": str(r["channel"]),
+            "level": level_text(r["level"], axis),
+            "n_divisions_checked": int(r["n_divisions_checked"])
+            if pd.notna(r["n_divisions_checked"]) else None,
+            "division_keep_fraction": float(keep) if pd.notna(keep) else None,
+            "division_metrics_status": r["division_metrics_status"],
+            "division_status_reason": r["division_status_reason"],
+        })
+        if r["division_metrics_status"] == "refused":
+            refused.setdefault(split, []).append(name)
+            logger.warning(
+                "Lineage selection: %s refused, %s",
+                _in_split(split, name), r["division_status_reason"],
+            )
+        elif r["division_metrics_status"] == "unvalidated":
+            unvalidated.setdefault(split, []).append(name)
+    verdicts[split] = rows
+
+
+def _in_split(split: str, name: str) -> str:
+    """``name`` as the stage message says it: after its split, or alone for an
+    unsplit run, whose verdicts the details key under ``"root"``."""
+    return name if split == "root" else f"{split} {name}"
+
+
+def _division_refusal_note(summary: pd.DataFrame, axis: GroupAxis | None) -> str | None:
+    """The foot caption of a split's figures naming the levels refused.
+
+    Only a level the refusal kept off the figures: one already not applicable
+    for its geometry is missing from them for that reason, and is named by the
+    summary and the details, not here.
+    """
+    if "division_metrics_status" not in summary.columns or summary.empty:
+        return None
+    shown = summary[summary["applicable"].astype(bool)
+                    & summary["division_metrics_status"].eq("refused")]
+    names = list(dict.fromkeys(
+        f"{ch} {level_text(lvl, axis)}"
+        for ch, lvl in zip(shown["channel"], shown["level"], strict=True)
+    ))
+    if not names:
+        return None
+    return "\n".join(textwrap.wrap(
+        "Not drawn, division links refused (validation rejects far more recorded "
+        "divisions than at the reference): " + ", ".join(names)
+        + "; see division_status_reason in the summary.",
+        width=110,
+    ))
 
 
 def _split_order(
@@ -1704,7 +1971,8 @@ def run(
     # One resolution for the run and its record.
     try:
         settings = _measurement_params(config)
-    except ValueError as exc:  # a DeclaredExclusionError, or a switch refused
+        dt_h = _resolve_dt_h(config)
+    except ValueError as exc:  # a DeclaredExclusionError, or a setting refused
         return StageResult("lineage_selection", 1, str(exc))
     n_bins = int(settings["n_phenotype_bins"])
     min_tracks = int(settings["min_tracks_per_group"])
@@ -1714,7 +1982,6 @@ def run(
     # Empty unless acquisition.fluorescence_is_expression is on.
     reporters = tuple(settings.get("reporter_channels", ()))
     phenotypes = _phenotypes(config, intensity_phenotype=intensity_phenotype)
-    dt_h = _resolve_dt_h(config)
     # Λ's window on the recorded acquisition times where the export has them;
     # a position absent from the record falls back to dt_h.
     frame_minutes = load_frame_minutes(
@@ -1778,8 +2045,8 @@ def run(
         )
 
     crop_dims = _crop_dims(config, pos_entries)
-    min_tracks_eff = 4 if test else min_tracks
-    min_positions = 1 if test else _MIN_POSITIONS
+    min_tracks_eff = _TEST_MIN_TRACKS_PER_GROUP if test else min_tracks
+    min_positions = _TEST_MIN_POSITIONS if test else _MIN_POSITIONS
     color_map = channel_color_map(expt_config)
     _emit(
         progress_callback,
@@ -1832,6 +2099,12 @@ def run(
     #: {split: position x channel left out ONLY because its prototroph /
     #: auxotroph partner is below the gate}.
     coupled_excluded: dict[str, list[str]] = {}
+    #: {split: [each (channel, level)'s division verdict]} and the levels whose
+    #: selection was refused for its division links, or whose divisions could
+    #: not be validated: always present, empty when none.
+    division_verdicts: dict[str, list[dict[str, Any]]] = {}
+    division_refused: dict[str, list[str]] = {}
+    division_unvalidated: dict[str, list[str]] = {}
 
     all_written: list[str] = []
     key_plots: list[str] = []
@@ -1870,21 +2143,32 @@ def run(
         # and a test-mode growth_data.csv covers growth_analysis's own test
         # positions, not necessarily these.
         sparse = sparse_channel_pairs(analysis_dir, split_token, gate)
+        # The log names the split as every stage's log does ("the unsplit run",
+        # never split 'root'); the details keep the "root" key.
+        gate_where = f"Lineage selection, {split_log_phrase(split_label)}"
         report_coupled(
-            logger, "Lineage selection split", split_label or "root", sparse.verdict,
+            logger, gate_where, split_label or "root", sparse.verdict,
             coupled_excluded, sparse_notes,
         )
         if sparse.verdict.dropped:
             logger.warning(
-                "Lineage selection split '%s': left %d sparse position/channel(s) "
+                "%s: left %d sparse position/channel(s) "
                 "out of every per-level statistic (%s): %s",
-                split_label or "root", len(sparse.verdict.dropped),
+                gate_where, len(sparse.verdict.dropped),
                 sparse.verdict.reason, ", ".join(sparse.verdict.dropped),
             )
             sparse_excluded[split_label or "root"] = list(sparse.verdict.dropped)
         note_sparse(
-            logger, f"Lineage selection split '{split_label or 'root'}'",
-            split_label or "root", sparse.verdict, sparse_notes,
+            logger, gate_where, split_label or "root", sparse.verdict, sparse_notes,
+        )
+
+        # The division verdict per (channel, level), by single_cell_analysis's
+        # rule over the links these forests use, before any estimate.
+        div_status = _division_status(forest, sparse.pairs)
+        split_key = split_label or "root"
+        _report_division_status(
+            div_status, split_key, axis,
+            division_verdicts, division_refused, division_unvalidated,
         )
 
         _emit(progress_callback, "Computing per-colony selection statistics")
@@ -1894,6 +2178,7 @@ def run(
             intensity_phenotype=intensity_phenotype,
             sparse_pairs=sparse.pairs, phenotypes=phenotypes,
             reporter_excluded=reporter_out, axis=axis,
+            division_status=div_status,
         )
         if summary.empty:
             continue
@@ -1922,22 +2207,29 @@ def run(
             # [INV-23] says a walk of the tree should never have to guess at.
             n_na = int((~summary["applicable"].astype(bool)).sum()) if (
                 "applicable" in summary.columns) else 0
+            reasons = {
+                str(r) for r in summary.get("na_reason", pd.Series(dtype=str))
+                .dropna().unique() if str(r)
+            }
+            if "division_metrics_status" in summary.columns:
+                n_refused = int((summary["applicable"].astype(bool)
+                                 & summary["division_metrics_status"].eq("refused")).sum())
+                if n_refused:
+                    reasons.add(f"{n_refused} refused for their division links")
             logger.info(
                 "No fitness landscape for %s — %d of %d group(s) are not applicable "
                 "(%s); skipping the landscape CSV and the landscape/distribution "
                 "plots.",
                 split_token, n_na, len(summary),
-                ", ".join(sorted({
-                    str(r) for r in summary.get("na_reason", pd.Series(dtype=str))
-                    .dropna().unique()
-                })) or "no usable group",
+                ", ".join(sorted(reasons)) or "no usable group",
             )
 
         # Every figure here is per level: each names the declared exclusions, and
         # (each holding an expression panel in reporter mode) the reporter-only
         # ones.
         with active_exclusions(gate, left_out_items(sparse, gate)), \
-                active_reporter_exclusions(reporter_out, gate.labels):
+                active_reporter_exclusions(reporter_out, gate.labels), \
+                active_footnote(_division_refusal_note(summary, axis)):
             # Dose-response plots need a DOSE. With a categorical axis the x has no
             # order and no zero; the per-level CSVs above stand either way.
             if not is_numeric_map(cm_map):
@@ -1981,8 +2273,11 @@ def run(
             stage="lineage_selection",
             job=split_token,
             outputs=[out_dir / f for f in written],
-            # The tables this split read, by the verifier's door.
-            inputs=split_input_files(pos_entries[:max_positions], channels, split_token),
+            # The tables this split read, by the verifier's door,
+            # and the mask stacks the division validation read.
+            inputs=split_input_files(
+                pos_entries[:max_positions], channels, split_token, masks=True
+            ),
             params=settings,
             extra={"provenance": PROVENANCE_SCOPE},
         )
@@ -2012,7 +2307,8 @@ def run(
         return StageResult(
             "lineage_selection", 1,
             "No (channel, level, phenotype) group had enough colonies/tracks to "
-            "estimate selection. Need ≥2 positions per dose with surviving lineages."
+            f"estimate selection. Need ≥{min_positions} positions per level with "
+            "surviving lineages."
             + selection.note() + stale_note,
             {"stale_split_folders": stale_folders, **selection_details},
         )
@@ -2044,6 +2340,23 @@ def run(
         msg += " Left out of the per-level statistics (partner below the gate): " + ", ".join(
             name for names in coupled_excluded.values() for name in names
         ) + "."
+    if division_refused:
+        msg += (
+            " Selection refused where division validation rejects far more of the "
+            "forest's recorded divisions than at the reference "
+            "(details.division_refused): " + "; ".join(
+                _in_split(split, name) for split, names in division_refused.items()
+                for name in names
+            ) + "."
+        )
+    if division_unvalidated:
+        msg += (
+            " Divisions not validated, no mask stack beside the lineage table "
+            "(details.division_unvalidated): " + "; ".join(
+                _in_split(split, name) for split, names in division_unvalidated.items()
+                for name in names
+            ) + "."
+        )
     msg += stale_note
     _emit(progress_callback, msg)
     return StageResult(
@@ -2063,6 +2376,13 @@ def run(
             # report from before the coupled gate is recognisable by its absence.
             "coupled_excluded": coupled_excluded,
             "sparse_gate_notes": sparse_notes,
+            # Each (split, channel, level)'s division verdict by single_cell's
+            # rule, and the levels refused or left unvalidated:
+            # always present, so a report from before the refusal is
+            # recognisable by its absence.
+            "division_status": division_verdicts,
+            "division_refused": division_refused,
+            "division_unvalidated": division_unvalidated,
             # The user's declared exclusions, with their reasons.
             "declared_excluded": declared_excluded,
             # Reporter readouts declared out of the expression phenotypes only;
@@ -2114,6 +2434,10 @@ def verify_lineage_selection_outputs(
     src_str = source_directory(config)
     if not src_str:
         return {"ok": False, "error": "source_directory not set"}
+    try:
+        _resolve_dt_h(config)
+    except ValueError as exc:  # run() refuses it too
+        return {"ok": False, "error": str(exc), "found": [], "missing": []}
     source_dir = Path(src_str)
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
     if test:
@@ -2191,9 +2515,9 @@ def verify_lineage_selection_outputs(
         # one without a parameter fingerprint, is an output from before the
         # record existed and reads stale until the stage re-runs (user, 2026-10-18).
         try:
-            params = _measurement_params(config)
+            params = _measurement_params(config, quiet=True)
         except ValueError as exc:  # run() refused it too
-            stale.append(f"{split_label or 'root'}: {exc}")
+            stale.append(f"{split_log_phrase(split_label, capital=True)}: {exc}")
             continue
         # The tables the split read, against the record of a run that
         # fingerprinted them; one from before is read as it was written, and
@@ -2206,14 +2530,16 @@ def verify_lineage_selection_outputs(
         reason = manifest_contradicts_disk(
             out_dir, owns_dir=False, params=params,
             inputs=(
-                split_input_files(read_entries, growth_channels(config), split_token)
+                split_input_files(
+                    read_entries, growth_channels(config), split_token, masks=True
+                )
                 if tables_recorded else None
             ),
             check_inputs=tables_recorded,
             require_params=True, require_manifest=True,
         )
         if reason:
-            stale.append(f"{split_label or 'root'}: {reason}")
+            stale.append(f"{split_log_phrase(split_label, capital=True)}: {reason}")
     return {
         "ok": bool(found) and not missing and not stale,
         "found": found,

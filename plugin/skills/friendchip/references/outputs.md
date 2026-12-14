@@ -45,6 +45,10 @@ filename also ends `_<scope>[_<split>]`.
   ln 2. Convert before comparing.
 - `growth_rate_biomass_weighted_*`: a cross-check beside the reported rate, never a replacement.
 - `growth_rate_cell_number_all_windows`: d ln N/dt without division calls, whole chamber only.
+- `shared_disturbance_window_share`: the share of the row's windows that hold a frame where at least
+  half of the positions jumped at once; `growth_rate_without_shared_disturbance` and
+  `growth_rate_all_windows_without_shared_disturbance` are the two rates without those windows, a
+  check beside the headline. 0 does not rule out a jolt in that chamber alone; NaN: not assessed.
 - `cells_per_frame_median`: a position × channel below `growth_analysis.min_cells_per_frame`
   (default 20) is too sparse to be a replicate and is left out of every per-level statistic.
 - `declared_excluded` / `declared_exclusion_reason`: a position the user excluded

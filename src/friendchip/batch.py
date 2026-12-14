@@ -9,12 +9,15 @@ launched seven exports at once on the share; then a ``+`` in a path broke its
 regex liveness check and it did it again. This module replaces that loop with
 the two facts FriendChip already records:
 
-* **Done** is the stage's whole-run report as :func:`stage_status` classifies
-  it (``friendchip status``'s classification, without the ``--positions``
-  shards ``status`` folds in), read *after* the command returns;
+* **Done** is the stage's row as :func:`stage_status` folds it (``friendchip
+  status``'s row: the whole-stage report with the ``--positions`` shards
+  written after it), read *after* the command returns;
   ``ok``/``partial`` proceed (``partial`` is done here, though ``status`` exits
-  1 on it), anything else is a failure. Never the process exit code alone,
-  and never the file's mtime.
+  1 on it), anything else is a failure. A row of shards alone is done only
+  when it reads ``ok`` over a known selection: with no whole-stage report its
+  ``partial`` is a run over some positions, and with no selection it counts
+  only the positions it saw. A whole-stage ``ok`` stands beside a newer shard
+  that a run on another host left unfinished, with a warning naming the host. Never the process exit code alone, and never the file's mtime.
 * **Already running** is a live process holding ``--config <this config>``,
   matched **literally** (paths carry ``+`` and spaces). The batch waits for
   it rather than starting a second one.
@@ -428,8 +431,9 @@ def run_batch(
                 break
             continue
         for env, stage in plan:
-            row = stage_status(config, stage)
-            if row["status"] == STATUS_OK and not force:
+            row = _stage_row(config, stage)
+            if row["status"] == STATUS_OK and row["coverage_known"] and not force:
+                _warn_unfinished_elsewhere(log, exp, stage, row)
                 log(f"SKIP  {exp.label} {stage} — already ok ({row['updated_at'][:19]})")
                 outcomes.append(BatchOutcome(exp.label, stage, "skipped", row["status"], row["message"]))
                 continue
@@ -445,9 +449,10 @@ def run_batch(
                 waited = True
                 while is_live(cfg_path) is not None:
                     sleep(poll_s)
-                row = stage_status(config, stage)
+                row = _stage_row(config, stage)
                 log(f"ENDED {exp.label} {stage} — {row['status']}: {row['message'][:120]}")
-                if row["status"] in (STATUS_OK, STATUS_PARTIAL):
+                if _reads_done(row):
+                    _warn_unfinished_elsewhere(log, exp, stage, row)
                     outcomes.append(BatchOutcome(exp.label, stage, "waited-then-ok", row["status"], row["message"]))
                     continue
             attempts = 0
@@ -468,9 +473,9 @@ def run_batch(
                 # because the reports can live on the share.
                 before = _report_identity(row)
                 rc = runner(argv, exp.source_dir)
-                row = stage_status(config, stage)
+                row = _stage_row(config, stage)
                 fresh = _report_identity(row) != before
-                if fresh and row["status"] in (STATUS_OK, STATUS_PARTIAL):
+                if fresh and _reads_done(row):
                     if rc != 0:
                         # Not fatal — the report is this attempt's and says the
                         # work landed — but the disagreement is worth the line.
@@ -487,7 +492,8 @@ def run_batch(
                 if attempts > retries:
                     break
             minutes = (time.monotonic() - t0) / 60.0
-            if fresh and row["status"] in (STATUS_OK, STATUS_PARTIAL):
+            if fresh and _reads_done(row):
+                _warn_unfinished_elsewhere(log, exp, stage, row)
                 mark = "DONE " if row["status"] == STATUS_OK else "PART "
                 log(f"{mark} {exp.label} {stage} in {minutes:.0f} min — {row['message'][:160]}")
                 outcomes.append(BatchOutcome(
@@ -733,6 +739,52 @@ def refresh_studies(
     return ok
 
 
+def _stage_row(config: Mapping[str, Any], stage: str) -> dict[str, Any]:
+    """The :func:`stage_status` row batch acts on.
+
+    It is the whole-stage report's own row where that reads ``ok`` and all that
+    stands against it is a newer shard a run on another host left unfinished:
+    ``friendchip status`` reads ``unknown`` there, and whether that run still
+    goes cannot be told from this host, so the ``ok`` is trusted and the stage is
+    not started again here (user decision 2026-12-11). The row's
+    ``unfinished_elsewhere`` names the hosts, for the warning. Taking the whole
+    report's row, not only its status, keeps `_report_identity` on the report an
+    attempt of this batch writes, never on the other host's.
+    """
+    row = stage_status(config, stage)
+    if not row["unfinished_elsewhere"]:
+        return row
+    keep = ("unfinished_elsewhere", "whole_report", "coverage_known")
+    return {**row["whole_row"], **{key: row[key] for key in keep}}
+
+
+def _warn_unfinished_elsewhere(
+    log: Callable[[str], None], exp: Experiment, stage: str, row: Mapping[str, Any]
+) -> None:
+    """Name the other hosts a trusted whole-stage ``ok`` was trusted past."""
+    hosts = row["unfinished_elsewhere"]
+    if hosts:
+        log(f"NOTE  {exp.label} {stage} — a newer run over part of the stage on "
+            f"{', '.join(hosts)} never wrote a result; trusting the whole-stage ok "
+            f"({row['updated_at'][:19]}). Check there whether it still runs or was "
+            "killed")
+
+
+def _reads_done(row: Mapping[str, Any]) -> bool:
+    """Does this :func:`_stage_row` row say the stage is done?
+
+    ``ok`` over every position (a whole-stage report on record, or a known
+    selection), or ``partial`` with a whole-stage report on record. A row of
+    ``--positions`` shards alone that reads ``partial`` is a run over some
+    positions, and one with no selection reads ``ok`` over the positions it saw:
+    neither is the stage done, and both are what reading the whole-stage report
+    alone called ``not run``.
+    """
+    if row["status"] == STATUS_OK:
+        return bool(row.get("coverage_known"))
+    return row["status"] == STATUS_PARTIAL and bool(row.get("whole_report"))
+
+
 def _report_identity(row: Mapping[str, Any]) -> tuple[Any, ...]:
     """A stage report's identity, for "is this the record MY attempt wrote?".
 
@@ -767,9 +819,11 @@ def array_task_refusal() -> str | None:
     """Why a batch cannot start in this process, or None when it can.
 
     Inside a SLURM array task every stage the batch launches inherits the task id
-    and writes its report as that task's shard, while the batch reads only the
-    whole-run report: each stage would read as a failure although it succeeded.
-    The test is the one the report writer applies (``current_run_scope``).
+    and writes its report as that task's shard, never as the whole-stage report:
+    the batch takes a row of shards alone as done only when it reads ``ok`` over
+    a known selection, so a stage that succeeded can read as a
+    failure. The test is the one the report writer applies
+    (``current_run_scope``).
     """
     task_id = (current_run_scope() or {}).get("array_task_id")
     if task_id is None:
@@ -777,8 +831,8 @@ def array_task_refusal() -> str | None:
     return (
         f"`friendchip batch` does not run inside a SLURM array task "
         f"(SLURM_ARRAY_TASK_ID={task_id}): each stage it launched would write its "
-        "report as this task's shard, which the batch never reads, so every stage "
-        "would be logged as FAIL although it succeeded. Run the batch from a "
+        "report as this task's shard, not as the whole-stage report, so a stage "
+        "could be logged as FAIL although it succeeded. Run the batch from a "
         "non-array job (or a login shell), or run `friendchip <stage>` directly "
         "in the array task."
     )

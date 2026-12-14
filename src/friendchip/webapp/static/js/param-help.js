@@ -104,6 +104,9 @@ export const PARAM_HELP = {
   "crop-chamber": { icon: "ic-crop", title: "Chambers",
     body: "<strong>Add chamber</strong> cuts the image into chambers, each with its own crop and stabilisation rectangles, analysed as a position of its own. Chamber <i>k</i> of PosNN is the position PosNN-<i>kk</i> (Pos02&rsquo;s second chamber is Pos02-02), its folders and files named so, beside its image&rsquo;s in a sorted listing; the image itself is no longer analysed. The first press keeps the rectangles already drawn as chamber 1 and adds chamber 2 with the same stabilisation rectangle and a crop to draw; each later press adds the next chamber, up to 99. <strong>Remove chamber</strong> removes one; the other chambers keep their numbers, and with one chamber left the image is one position again, with that chamber&rsquo;s rectangles. Crops of one image&rsquo;s chambers may not overlap. Written as <code>source</code> in each chamber&rsquo;s <code>crop_stabilisation.positions</code> entry.",
     why: "When one field of view shows two chambers, one crop mixes them: depth, neighbour density and backgrounds would run across the wall between them." },
+  "crop-rotation": { icon: "ic-crop", title: "Rotation",
+    body: "Turns the image by this many degrees (positive = counter-clockwise, at most 10 either way) about its centre, before the crop. The page shows the turned image, and the crop and stabilisation rectangles are drawn on it; every stage that crops (denoising, segmentation, lineage&rsquo;s intensities, optical flow, movies, data quality) turns each frame the same way first, in the same step as the stabilisation shift. The corners the turn leaves empty are black; a rectangle reaching into them is refused. One angle per exported image, shared by its chambers; <strong>Apply to all images</strong> sets every image at once. Written to <code>crop_stabilisation.image_rotation_deg</code>. 0 changes nothing. Turning interpolates between pixels, as the stabilisation shift already does, so it smooths intensities slightly; changing the angle later makes every stage from denoising and segmentation on run again.",
+    why: "A chip placed slightly off-axis shows its chambers tilted, and a rectangle cannot follow a tilted chamber: it either cuts the chamber or takes in the wall and the next chamber; depth from the opening is only right along a straight chamber." },
   "stab-rect": { icon: "ic-stabilise", title: "Stabilisation rectangle",
     body: "A static feature (e.g. a chip wall) used to align frames and cancel drift. Must not overlap the crop.",
     why: "The stage drifts slightly during a long timelapse; aligning every frame on a feature that does not move keeps each cell in place so it can be tracked." },
@@ -152,8 +155,20 @@ export const PARAM_HELP = {
   "seg-tile": { icon: "ic-source", title: "Tile frames",
     body: "On (default): each frame is cut into tiles normalised separately. Off: the whole frame at once — helps against single-frame patch dropouts.",
     why: "Omnipose adjusts brightness tile by tile; on some images that loses patches of cells, which working on the whole frame at once avoids." },
+  "seg-min-size": { icon: "ic-grid", title: "Smallest object",
+    body: "Omnipose drops any object with fewer pixels than this. An area in pixels, not scaled by the pixel size. Default <strong>30</strong>; <strong>0</strong> keeps every object. Changing it re-segments.",
+    why: "Specks and slivers at cell junctions are not cells; on images at another magnification, the size that tells them from a cell is another one." },
+  "seg-flow-threshold": { icon: "ic-overlap", title: "Flow threshold",
+    body: "Omnipose drops a mask whose shape disagrees with the flow field it was drawn from by more than this. Default <strong>0</strong> = the check is off. On 12 crowded frames 0.4 gave no better masks for tracking and took 80% longer. Changing it re-segments.",
+    why: "It can remove badly formed masks on images where Omnipose draws some; it is off because it did not help on crowded chambers." },
+  "seg-model-phase": { icon: "ic-source", title: "Phase model",
+    body: "The network that outlines cells in Phase. Blank = <code>bact_phase_omni</code>. Type another built-in (<code>bact_fluor_omni</code>, <code>worm_omni</code>, <code>worm_bact_omni</code>, <code>worm_high_res_omni</code>, <code>cyto2_omni</code>) or the path of a model file you trained with Omnipose; a relative path starts at the experiment folder. A name or path that does not exist is refused. Changing it, or retraining the file, re-segments.",
+    why: "The built-in model was trained on other people's images; one trained on yours may outline your cells better." },
+  "seg-model-fluorescence": { icon: "ic-source", title: "Fluorescence model",
+    body: "As the Phase model, for the fluorescence images Omnipose segments. Blank = <code>bact_fluor_omni</code>. It is used only for the channels ticked under <strong>Applies to</strong>, which starts as Phase alone, so tick the fluorescence channel too; the threshold, tiling and the other settings here then apply to it as well.",
+    why: "Under the Validated identity rule the fluorescence masks are the evidence for which strain a cell is, so a better model there can improve those calls." },
   "seg-omni-channels": { icon: "ic-palette", title: "Omnipose knob channels",
-    body: "Channels the threshold, tiling and pre-smooth apply to; others keep the defaults. Default <strong>Phase</strong> only — on mCherry, -4 / untiled can mask a whole empty frame. Changing it re-segments.",
+    body: "Channels the Omnipose settings here apply to, the models included; others keep the defaults. Default <strong>Phase</strong> only — on mCherry, -4 / untiled can mask a whole empty frame. Changing it re-segments.",
     why: "The tuned Omnipose settings help on Phase but can hurt on a fluorescence channel, so you choose where they apply." },
   "seg-derive-gfp": { icon: "ic-gfp-derive", title: "Derive GFP masks from Phase",
     body: "Phase is segmented (every cell), and the identity rule assigns each cell GFP or mCherry, or leaves an object it cannot call in neither. GFP's own Omnipose masks are never tracked (Omnipose on fluorescence fragments cells at the interface); under the Validated rule they are kept in <code>&lt;GFP&gt;_omnipose/</code> as evidence only. Default on; off = segment GFP directly (pre-2026).",
@@ -354,7 +369,8 @@ export const PARAM_HELP = {
       + "<strong>Paint</strong> (<code>paint</code>): <em>image</em> draws the frame's pixels; <em>cells</em> fills each "
       + "tracked cell with its reporter mean minus a background, read from the lineage table (nothing re-measured), "
       + "with the background (<code>paint_background</code>) <em>gap</em> (between the cells), <em>outside</em> "
-      + "(beyond the crop rectangle) or <em>local</em> (the cell-free pixels around each cell) named on every frame. Cells needs <code>fluorescence_is_expression</code>, a "
+      + "(beyond the crop rectangle), <em>local</em> (the cell-free pixels around each cell) or <em>band</em> (the "
+      + "cell-free pixels at the cell's depth, across the chamber) named on every frame. Cells needs <code>fluorescence_is_expression</code>, a "
       + "lineage run, a crop/stab or LIF source, and a range, here in counts <em>above the background</em> (the preview "
       + "then lists the cells' readings); a cell with no reading is drawn grey. Where it cannot paint cells the "
       + "channel is drawn as its image and the frame and the preview say why.",

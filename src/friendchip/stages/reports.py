@@ -7,7 +7,7 @@ import os
 import re
 import socket
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -486,6 +486,14 @@ def write_stage_result(
     )
 
 
+#: The ``details`` key a verification writes beside its own when the run it
+#: keeps from succeeded and recorded no details at all, so the
+#: record is never read as one whose run's details a failed verify dropped (for
+#: the declaration stages such a run is a skip from before skips said so). A
+#: later verify carries it; a re-run writes its own details.
+RUN_RECORDED_NO_DETAILS = "run_recorded_no_details"
+
+
 def write_verification_result(
     config: Mapping[str, Any], result: StageResult
 ) -> Path | None:
@@ -503,12 +511,17 @@ def write_verification_result(
       detail the run wrote (``declared_excluded``, ``coupled_excluded``,
       ``skipped``, ...), with the new ``verification`` in place of the old.
       Keys are carried as present or absent, so an empty record stays empty and
-      a missing one stays missing;
+      a missing one stays missing. A run that recorded no details at all (a
+      skip from before skips said so) is marked ``RUN_RECORDED_NO_DETAILS``
+      beside the verification, so the record is not read as one whose run's
+      details were lost;
     - after a run that FAILED (a non-zero return code; a failed verification
       reads the same): ``ran_at``, ``outputs_changed_at`` and ``process``. The
       outputs on disk are no newer than that record. Its details are not
       carried: nothing vouches for the declaration all the outputs were made
-      under;
+      under. The one exception is a failed verification of a SKIP (``skipped``
+      in its details): the run applied no declaration and wrote no output, so
+      its details are carried and the record still says it was a skip;
     - after a run that never FINISHED (``return_code: null``: killed, or a start
       record left by a restart): ``ran_at`` and ``process`` of that start
       record. ``outputs_changed_at`` is the one value NOT kept: a start record
@@ -560,7 +573,14 @@ def write_verification_result(
     elif previous["return_code"] == 0:
         carried = previous.get("details")
         details = dict(carried) if isinstance(carried, Mapping) else {}
+        if not details:
+            # Left as it is, the record would hold the verification alone,
+            # which is what a run whose details a failed verify dropped looks
+            # like (`declaration_status`'s ``details_lost``).
+            details[RUN_RECORDED_NO_DETAILS] = True
         details.update(result.details)
+    elif _is_verified_skip(previous.get("details")):
+        details = {**previous["details"], **result.details}
     return write_stage_checkpoint(
         config,
         result.stage,
@@ -572,6 +592,19 @@ def write_verification_result(
         outputs_changed_at=changed_at or None,
         process=process,
     )
+
+
+def _is_verified_skip(details: Any) -> bool:
+    """Whether a failed record's *details* are a verification's over a skipped run.
+
+    A run that skips returns 0 and records ``skipped`` as True or as its reason,
+    so only a verification can have failed over one. A list under that key is no
+    skip: it names the jobs a run passed over beside those it ran (optical_flow).
+    """
+    if not isinstance(details, Mapping) or "verification" not in details:
+        return False
+    skipped = details.get("skipped")
+    return skipped is True or (isinstance(skipped, str) and bool(skipped))
 
 
 def _previous_whole_report(
@@ -622,45 +655,64 @@ def _read_report(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _agreed_producer(config: Mapping[str, Any], stage: str) -> dict[str, Any]:
-    """The ``process`` block every report on record for *stage* agrees on, else {}.
+def _reports_on_record(
+    config: Mapping[str, Any], stage: str
+) -> list[dict[str, Any]] | None:
+    """The reports ``status`` folds into *stage*'s row, or None when one of them
+    cannot be read.
 
-    For a verify with no whole-stage report to keep from. The reports
-    on record are the ones ``status`` folds into the stage's row: the whole-stage
-    report when there is one, with every shard written after it (all shards
-    when there is none), less the ``--positions`` shards a complete task-keyed
-    array replaced (``_shards_on_record``). When every one of them carries a
-    block and all agree on ``_PRODUCER_KEYS``, the result is the keys whose value is the same in every
-    block, so no one shard's ``pid`` or ``dirty`` flag is asserted for the rest.
-    Anything else is {}: no report or shard at all, an unreadable one (its writer
-    is unknown), one without a block, or two that disagree.
+    The whole-stage report when there is one, with every shard written after it
+    (all shards when there is none), less the ``--positions`` shards a complete
+    task-keyed array replaced (``_shards_on_record``). The whole-stage report is
+    left out when those shards speak for every requested position, as
+    `_aggregate_row` leaves it out: no output it describes is left.
+    Shared by the verify's producer (`_agreed_producer`), the warehouse's
+    (`producing_checkout`) and the declaration check (`declaration_status`), so
+    none reads only the whole-stage report.
     """
     root = report_directory(config)
     if root is None:
-        return {}
-    records: list[dict[str, Any]] = []
+        return []
+    whole_record: dict[str, Any] | None = None
     cutoff: str | None = None
     whole = existing_stage_report_path(config, stage)
     if whole is not None and whole.is_file():
-        data = _read_report(whole)
-        if data is None:
-            return {}
-        records.append(data)
-        cutoff = str(data.get("updated_at") or "")
+        whole_record = _read_report(whole)
+        if whole_record is None:
+            return None
+        cutoff = str(whole_record.get("updated_at") or "")
     shards: list[Mapping[str, Any]] = []
     for path in sorted(root.glob(f"{stage}.scope-*.json")):
         data = _read_report(path)
         if data is None:
-            return {}
+            return None
         # The same supersession rule as `_aggregate_row`: a shard older than the
         # whole report describes outputs the whole run made again.
         if cutoff is None or str(data.get("updated_at") or "") > cutoff:
             shards.append(data)
     # ...and one older than a complete task-keyed array.
-    records.extend(
-        dict(d)
-        for d in _shards_on_record(stage, shards, _requested_positions(config))
-    )
+    requested = _requested_positions(config)
+    kept = [dict(d) for d in _shards_on_record(stage, shards, requested)]
+    covered = {pos for data in kept for pos in _shard_positions(data, requested)}
+    if whole_record is None or (requested and set(requested) <= covered):
+        return kept
+    return [whole_record, *kept]
+
+
+def _agreed_producer(config: Mapping[str, Any], stage: str) -> dict[str, Any]:
+    """The ``process`` block every report on record for *stage* agrees on, else {}.
+
+    For a verify with no whole-stage report to keep from. The reports
+    on record are the ones ``status`` folds into the stage's row
+    (`_reports_on_record`). When every one of them carries a
+    block and all agree on ``_PRODUCER_KEYS``, the result is the keys whose value is the same in every
+    block, so no one shard's ``pid`` or ``dirty`` flag is asserted for the rest.
+    Anything else is {}: no report or shard at all, an unreadable one (its writer
+    is unknown), one without a block, or two that disagree.
+    """
+    records = _reports_on_record(config, stage)
+    if records is None:
+        return {}
     blocks: list[Mapping[str, Any]] = []
     for record in records:
         block = record.get("process")
@@ -727,33 +779,24 @@ _WORSE = {
 }
 
 
-def read_stage_reports(config: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Every stage report for this experiment, newest field set intact.
+def _collect_reports(
+    config: Mapping[str, Any], stage: str | None = None
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Every readable report as ``(whole-stage reports, shards)`` keyed by stage.
 
-    Stages are returned in pipeline order, with stages that have no report at all
-    included as ``not run`` — absence is a fact a reader needs, and a table that
-    silently omitted them would be the same "report only the survivors" mistake
-    the runner rules warn about.
-
-    A stage the config switches off (the optical-flow stages unless enabled) has
-    no row, neither its ``not run`` nor the report of a run that did nothing.
-
-    Args:
-        config: The experiment config; its ``source_directory`` is read, to
-            find ``.friendchip/reports/`` (and the legacy
-            ``.friendchip/checkpoints/``), and the optical-flow switches.
-            Nothing is written.
+    The one reading of the report directories, shared by `read_stage_reports`
+    and `stage_status` so the two fold the same reports. With
+    *stage* only that stage's files are read. An unreadable report is warned
+    about and left out.
     """
-    from friendchip.config.store import PIPELINE_STAGE_ORDER
-
-    ordered = [stage for _env, stage in PIPELINE_STAGE_ORDER]
     whole: dict[str, dict[str, Any]] = {}
     shards: dict[str, list[dict[str, Any]]] = {}
+    patterns = ("*.json",) if stage is None else (f"{stage}.json", f"{stage}.scope-*.json")
 
     def _scan(directory: Path | None, *, legacy: bool) -> None:
         if directory is None or not directory.is_dir():
             return
-        for path in sorted(directory.glob("*.json")):
+        for path in sorted({p for pattern in patterns for p in directory.glob(pattern)}):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
@@ -778,12 +821,36 @@ def read_stage_reports(config: Mapping[str, Any]) -> list[dict[str, Any]]:
     _scan(report_directory(config), legacy=False)
     # `existing_stage_report_path` has always fallen back to the pre-R4
     # `.friendchip/checkpoints/` location, and `stage_status` therefore saw a
-    # legacy-only experiment correctly — but this BULK reader, which `friendchip
+    # legacy-only experiment correctly — but the BULK reader, which `friendchip
     # status` and `reanalyse`'s post-flight use, scanned only the new directory.
     # So an experiment processed before the rename read as never run, and a mixed
     # tree silently lost its legacy-only stages. Nothing is migrated:
     # a report is regenerated by the next run anyway.
     _scan(legacy_report_directory(config), legacy=True)
+    return whole, shards
+
+
+def read_stage_reports(config: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every stage report for this experiment, newest field set intact.
+
+    Stages are returned in pipeline order, with stages that have no report at all
+    included as ``not run`` — absence is a fact a reader needs, and a table that
+    silently omitted them would be the same "report only the survivors" mistake
+    the runner rules warn about.
+
+    A stage the config switches off (the optical-flow stages unless enabled) has
+    no row, neither its ``not run`` nor the report of a run that did nothing.
+
+    Args:
+        config: The experiment config; its ``source_directory`` is read, to
+            find ``.friendchip/reports/`` (and the legacy
+            ``.friendchip/checkpoints/``), and the optical-flow switches.
+            Nothing is written.
+    """
+    from friendchip.config.store import PIPELINE_STAGE_ORDER
+
+    ordered = [stage for _env, stage in PIPELINE_STAGE_ORDER]
+    whole, shards = _collect_reports(config)
 
     # Lazy: the registry imports this module.
     from friendchip.stages.registry import SWITCHED_STAGES, stage_switched_off
@@ -982,6 +1049,29 @@ def _shards_on_record(
     return kept
 
 
+def _shard_positions(data: Mapping[str, Any], requested: Sequence[str]) -> list[str]:
+    """The positions one shard speaks for: those its ``--positions`` scope names,
+    else, for an array task, every requested position; with no selection, a
+    ``task N`` (or ``?``) key of its own."""
+    scope = data.get("scope")
+    positions: list[str] = []
+    if isinstance(scope, Mapping):
+        positions = [str(p) for p in scope.get("positions") or ()]
+    if positions:
+        return positions
+    task = scope.get("array_task_id") if isinstance(scope, Mapping) else None
+    if task is not None and requested:
+        # An array task that names no positions was not narrowed (only
+        # `--positions` declares a scope), so it ran the stage over the whole
+        # selection and speaks for every requested position. Read as "task N" it
+        # matched none of them, and a run whose every task succeeded was partial
+        # with all of them silent.
+        return list(requested)
+    # No selection to stand for: it still reported SOMETHING; key it by task so
+    # two such shards do not collapse into one.
+    return [f"task {task}"] if task is not None else ["?"]
+
+
 def _aggregate_row(
     config: Mapping[str, Any],
     stage: str,
@@ -1016,27 +1106,11 @@ def _aggregate_row(
     if not shards:
         return _status_row(stage, whole)
 
-    per_shard = [_status_row(stage, data) for data in shards]
+    shard_rows = [_status_row(stage, data) for data in shards]
+    per_shard = list(shard_rows)
     covered: dict[str, str] = {}
-    for data, row in zip(shards, per_shard, strict=True):
-        scope = data.get("scope")
-        positions = []
-        if isinstance(scope, Mapping):
-            positions = [str(p) for p in scope.get("positions") or ()]
-        if not positions:
-            task = scope.get("array_task_id") if isinstance(scope, Mapping) else None
-            if task is not None and requested:
-                # An array task that names no positions was not narrowed (only
-                # `--positions` declares a scope), so it ran the stage over the
-                # whole selection and speaks for every requested position. Read
-                # as "task N" it matched none of them, and a run whose every task
-                # succeeded was partial with all of them silent.
-                positions = list(requested)
-            else:
-                # No selection to stand for: it still reported SOMETHING; key it
-                # by task so two such shards do not collapse into one.
-                positions = [f"task {task}"] if task is not None else ["?"]
-        for pos in positions:
+    for data, row in zip(shards, shard_rows, strict=True):
+        for pos in _shard_positions(data, requested):
             # Worst outcome wins per position: a position re-run after a failure
             # is the caller's business, and the pessimistic reading is the safe
             # one for a check whose job is to surface a silent kill.
@@ -1064,6 +1138,9 @@ def _aggregate_row(
     # A task-keyed array names no positions, so a sibling that never reported
     # leaves none silent; its recorded size names the task instead.
     silent_tasks, unnamed_tasks, unnamed_of = _silent_array_tasks(shards)
+    unfinished_elsewhere = (
+        _unfinished_elsewhere(whole_row, shard_rows) if whole_row is not None else []
+    )
 
     worst = max(per_shard, key=lambda r: _WORSE[r["status"]])
     status = worst["status"]
@@ -1110,7 +1187,37 @@ def _aggregate_row(
         "tasks_silent": silent_tasks,
         "tasks_silent_unnamed": unnamed_tasks,
         "disabled": all(r.get("disabled") for r in per_shard),
+        "unfinished_elsewhere": unfinished_elsewhere,
     }
+
+
+def _unfinished_elsewhere(
+    whole_row: Mapping[str, Any], shard_rows: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """The other hosts whose unfinished shards are all that keeps a stage with a
+    whole-stage ``ok`` from reading ``ok``, else [].
+
+    *shard_rows* are the shards the fold keeps beside the whole-stage report:
+    the ones whose own ``updated_at`` is later than its. Each must read ``ok``,
+    or be a shard with no result (``return_code: null``) written by a process on
+    a named host that is not this one; whether that run still goes or was killed
+    cannot be told from here. A shard of this host, a failed or partial one, or
+    a whole-stage report that is not ``ok`` (or did nothing, the stage being
+    switched off) gives []. An array's tasks that never reported do not change
+    the answer: beside an unfinished task of theirs they may still be queued
+    there, and starting the stage here would run over them.
+    """
+    if whole_row["status"] != STATUS_OK or whole_row["disabled"]:
+        return []
+    here = socket.gethostname()
+    hosts: set[str] = set()
+    for row in shard_rows:
+        if row["status"] == STATUS_OK:
+            continue
+        if row["status"] != STATUS_UNKNOWN or row["host"] in ("", here):
+            return []
+        hosts.add(row["host"])
+    return sorted(hosts)
 
 
 def _stage_liveness(data: Mapping[str, Any]) -> str:
@@ -1155,7 +1262,8 @@ def _status_row(stage: str, data: dict[str, Any] | None) -> dict[str, Any]:
                 "manifest": "", "pixi_env": "", "friendchip_version": "",
                 "positions_ok": [], "positions_not_ok": [],
                 "positions_silent": [], "tasks_silent": [],
-                "tasks_silent_unnamed": 0, "disabled": False}
+                "tasks_silent_unnamed": 0, "disabled": False,
+                "unfinished_elsewhere": []}
     rc = data.get("return_code")
     checkpoint = str(data.get("checkpoint") or "")
     if rc is None:
@@ -1204,6 +1312,7 @@ def _status_row(stage: str, data: dict[str, Any] | None) -> dict[str, Any]:
         # A stage the config switched off: its "ok" says nothing about
         # outputs, so the stale and suspect checks pass over it.
         "disabled": rc == 0 and is_disabled(data.get("details")),
+        "unfinished_elsewhere": [],
     }
 
 
@@ -1216,39 +1325,51 @@ def _proc_text(proc: Any, key: str) -> str:
 
 
 def stage_status(config: Mapping[str, Any], stage: str) -> dict[str, Any]:
-    """One stage's status row — the same classification `friendchip status` prints.
+    """One stage's status row — the same row `friendchip status` prints.
 
-    Reads the whole-stage report (new location, else legacy) and answers with
-    ``status`` in {ok, partial, failed, never finished, running, unknown, not run}
-    plus the record's ``return_code`` / ``message`` / ``updated_at``. This is the
-    ONE door for "did this stage finish?" — a caller that reads ``return_code``
-    itself misses the start record (``null`` while running) and the ``partial``
-    checkpoint (rc 0 by decision), which is how a batch driver came to launch
-    seven exports at once on 2026-08-30.
+    Folds the whole-stage report (new location, else legacy) and every
+    ``--positions`` shard exactly as `read_stage_reports` does, and
+    answers with ``status`` in {ok, partial, failed, never finished, running,
+    unknown, not run} plus the row's ``return_code`` / ``message`` /
+    ``updated_at``. This is the ONE door for "did this stage finish?" — a caller
+    that reads ``return_code`` itself misses the start record (``null`` while
+    running) and the ``partial`` checkpoint (rc 0 by decision), which is how a
+    batch driver came to launch seven exports at once on 2026-08-30; and one
+    that reads the whole-stage report alone misses a ``--positions`` re-run that
+    failed after it.
+
+    Three keys say what the row speaks for, beside the status row's own:
+    ``whole_report`` (a whole-stage report is on record, so every position the
+    stage ran over is accounted for) and ``coverage_known`` (that, or the
+    config's ``positions.selected`` names the positions; with neither, a row of
+    shards alone counts only the positions it saw, and its ``ok`` is no
+    whole-stage ``ok``), and ``whole_row`` (the whole-stage report's own row,
+    unfolded; None with no such report). The row's ``unfinished_elsewhere`` names
+    the other hosts whose unfinished shards are all that keeps a whole-stage
+    ``ok`` from being the answer.
 
     Args:
-        config: The experiment config; its ``source_directory`` is read, and for
-            a run the config switched off, the switch now: switched on since, it
-            reads ``not run``. An unset directory or an unreadable report gives
-            ``not run``.
+        config: The experiment config; its ``source_directory`` is read,
+            ``positions.selected`` as the positions the shards are counted
+            against, and for a run the config switched off, the switch now:
+            switched on since, it reads ``not run``. An unset directory or no
+            readable report gives ``not run``.
         stage: The stage name, as the report file is named (``segmentation``).
     """
-    path = existing_stage_report_path(config, stage)
-    data: dict[str, Any] | None = None
-    if path is not None and path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            data = loaded if isinstance(loaded, dict) else None
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("Unreadable stage report %s: %s", path, exc)
-    row = _status_row(stage, data)
+    whole, shards = _collect_reports(config, stage)
+    record = whole.get(stage)
+    row = _aggregate_row(config, stage, record, shards.get(stage, []))
     if row["disabled"]:
         # A run that did nothing is done only while the stage stays off: once
         # switched on, `batch` must run it, not skip it on that "ok".
         from friendchip.stages.registry import stage_switched_off
 
         if not stage_switched_off(config, stage):
-            return _status_row(stage, None)
+            row = _status_row(stage, None)
+            record = None
+    row["whole_report"] = record is not None
+    row["whole_row"] = _status_row(stage, record) if record is not None else None
+    row["coverage_known"] = record is not None or bool(_requested_positions(config))
     return row
 
 
@@ -1258,8 +1379,9 @@ def stage_status(config: Mapping[str, Any], stage: str) -> dict[str, Any]:
 # growth_analysis and export edges are held to each runner's source, both ways,
 # by `TheConsumerMapFollowsWhatTheRunnersReadTests`; the rest follow each
 # runner's documented inputs. The map is static: an edge stands whatever a
-# setting says, and a read made only under a setting that is off by default is
-# left out.
+# setting says. A read made only under a setting that is off by default
+# is in `CONDITIONAL_CONSUMES` instead, an edge only where the config turns it
+# on.
 STAGE_CONSUMES: dict[str, tuple[str, ...]] = {
     # The direct reads of Tiff/, Denoised_images/ and Segmentation_masks/ are
     # listed too. bio2tiff and denoising are not in the pipeline order;
@@ -1316,12 +1438,157 @@ STAGE_CONSUMES: dict[str, tuple[str, ...]] = {
     # A side tool outside the registry that writes a whole-stage report all the
     # same, so it is a row: the Tiff/ frames and crop/stab sidecars,
     # or the denoised set under `tiff_source: crop_stab_denoised`. Its
-    # `paint: cell` mode also reads lineage's label stack and the cleaned table;
-    # left out, as that mode is off by default. growth_aggregate and
-    # growth_database read Tiff/_frame_times.json too, but write no
-    # per-experiment report: their staleness is `friendchip study status`'s.
+    # `paint: cell` mode also reads lineage's label stack and the cleaned table:
+    # `CONDITIONAL_CONSUMES`. growth_aggregate and growth_database read
+    # Tiff/_frame_times.json too, but write no per-experiment report: their
+    # staleness is `friendchip study status`'s.
     "movies": ("bio2tiff", "denoising"),
 }
+
+
+#: The enumerated setting that turns the movies' cell paint on: a channel of
+#: ``movies.channels`` whose ``paint`` is ``cell``.
+MOVIES_CELL_PAINT_SETTING = "movies.channels.*.paint"
+
+
+def _a_movie_paints_cells(config: Mapping[str, Any]) -> bool:
+    """Whether a channel the movie draws paints its cells (``paint: cell``), the
+    mode that reads lineage's label stack and the cleaned table growth_analysis
+    writes.
+
+    The channels drawn are the renderer's (``movies._resolve_active_channels``,
+    held to this by a parity test): each of ``channels.selected`` not switched
+    off (a fluorescence channel with no ``movies.channels`` entry is on, Phase
+    off); with none of them drawn, a selected Phase with no entry, which paints
+    no cells; else every ``movies.channels`` entry not switched off.
+
+    What the movie on disk was drawn with comes first: each movies report on
+    record (`_reports_on_record`) names the channels it painted per cell,
+    after the renderer's refusals (``details["cell_painted_channels"]``), so a
+    paint switched since the render, or a ``cell`` paint the renderer refused
+    and drew as the image, is read as drawn. One that names a channel paints
+    cells; the config as it stands decides only when a report predates the
+    key (or holds a verification alone), or none is on record. A report is
+    read, never a decision made from it ([INV-21]).
+
+    Never raises: a paint the renderer would warn about reads as ``image`` here,
+    and an ``enabled`` that is no bool as on, said once.
+    """
+    recorded = _movie_cell_paint_record(config)
+    if recorded is not None:
+        return recorded
+    return _config_paints_cells(config)
+
+
+#: The movies report's ``details`` key naming the channels the render painted
+#: per cell (always present on a run that wrote a movie, possibly empty).
+CELL_PAINTED_CHANNELS = "cell_painted_channels"
+
+
+def _movie_cell_paint_record(config: Mapping[str, Any]) -> bool | None:
+    """Whether the movies on record painted cells, or None when a record does not
+    say: no report on record, an unreadable one, or one written before the
+    renderer recorded `CELL_PAINTED_CHANNELS`."""
+    records = _reports_on_record(config, "movies")
+    if not records:
+        return None
+    predates = False
+    for record in records:
+        details = record.get("details")
+        painted = (
+            details.get(CELL_PAINTED_CHANNELS)
+            if isinstance(details, Mapping) else None
+        )
+        if not isinstance(painted, list):
+            predates = True
+        elif painted:
+            return True
+    return None if predates else False
+
+
+def _config_paints_cells(config: Mapping[str, Any]) -> bool:
+    """Whether the config as it stands has a drawn channel paint its cells: the
+    fallback of `_a_movie_paints_cells` for a movie whose report does not say."""
+    from friendchip.image.channels import is_phase_channel
+    from friendchip.io.names import name_list
+    from friendchip.runners._helpers.scope import config_choice, config_switch
+
+    movies = config.get("movies")
+    channels = movies.get("channels") if isinstance(movies, Mapping) else None
+    if not isinstance(channels, Mapping):
+        return False
+
+    def drawn(name: str, default: bool) -> bool:
+        # A value that is no bool is the renderer's to refuse, never status's,
+        # so it reads as on.
+        return config_switch(
+            config, "movies.channels.*.enabled", name=name,
+            default=default, invalid=True,
+        )
+
+    section = config.get("channels")
+    selected = name_list(section.get("selected") if isinstance(section, Mapping) else None)
+    names = [
+        ch for ch in selected
+        # An entry with no `enabled` is drawn (the renderer's default for a
+        # present entry); no entry at all is the Movies tab's: Phase off.
+        if drawn(ch, ch in channels or not is_phase_channel(ch))
+    ]
+    if not names:
+        if any(ch not in channels and is_phase_channel(ch) for ch in selected):
+            return False
+        names = [str(ch) for ch in channels if drawn(str(ch), True)]
+    return any(
+        config_choice(config, MOVIES_CELL_PAINT_SETTING, name=ch, warn=False)
+        == "cell"
+        for ch in names
+    )
+
+
+#: Edges a setting turns on, beside the static `STAGE_CONSUMES`:
+#: ``{stage: {upstream: setting}}``, the read happening only where the setting
+#: (a key of `_READ_CONDITIONS`) says so for this config. Status
+#: reads them with the experiment's config (`consumer_map`); without one, only
+#: the static map stands. Every stage here is outside the registry, so
+#: `friendchip describe --json` (each registry stage's ``reads``) is the static
+#: map whole.
+CONDITIONAL_CONSUMES: dict[str, dict[str, str]] = {
+    "movies": {
+        "lineage": MOVIES_CELL_PAINT_SETTING,
+        "growth_analysis": MOVIES_CELL_PAINT_SETTING,
+    },
+}
+
+#: The test of each setting `CONDITIONAL_CONSUMES` names, on the config.
+_READ_CONDITIONS = {MOVIES_CELL_PAINT_SETTING: _a_movie_paints_cells}
+
+
+def consumer_map(
+    config: Mapping[str, Any] | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """``{stage: (upstream, ...)}``: the stages each stage reads, for this config.
+
+    The static `STAGE_CONSUMES`, plus each edge of `CONDITIONAL_CONSUMES` whose
+    setting turns the read on in ``config``. REPORTING ONLY ([INV-21]): status
+    reads it to say which records outlived their inputs, and nothing decides work
+    from it.
+
+    Args:
+        config: The experiment config the conditional edges are judged on;
+            `None` gives the static map alone.
+    """
+    edges = {stage: tuple(reads) for stage, reads in STAGE_CONSUMES.items()}
+    if config is None:
+        return edges
+    for stage, reads in CONDITIONAL_CONSUMES.items():
+        extra = tuple(
+            upstream for upstream, setting in reads.items()
+            if _READ_CONDITIONS[setting](config)
+            and upstream not in edges.get(stage, ())
+        )
+        if extra:
+            edges[stage] = edges.get(stage, ()) + extra
+    return edges
 
 
 #: The stages that honour `growth_analysis.excluded_positions` and name it in
@@ -1353,13 +1620,29 @@ COUPLED_GATE_STAGES = (
 )
 
 
+def _ran_under_another(
+    judged: Sequence[Mapping[str, Any]], key: str, current: Mapping[str, str]
+) -> dict[str, str] | None:
+    """The first ``details[key]`` among *judged* that names another set of
+    ``{position: reason}`` than *current* (absent reads as none), else None.
+    A value that is no mapping is not judged."""
+    for details in judged:
+        under = details.get(key) or {}
+        if isinstance(under, Mapping) and dict(under) != dict(current):
+            return {str(k): str(v) for k, v in under.items()}
+    return None
+
+
 def declaration_status(
     config: Mapping[str, Any], rows: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """The experiment's declared exclusions, and which successful
-    stage last ran under a DIFFERENT declaration — its report names another set
-    (or none), so its level statistics still include a chamber the user has
-    since excluded, or leave out one they have restored.
+    stage last ran under a DIFFERENT declaration — a report on record names
+    another set (or none), so its level statistics still include a chamber the
+    user has since excluded, or leave out one they have restored. The reports on
+    record are those its status row folds (`_reports_on_record`): the
+    whole-stage report and every ``--positions`` shard written after it, each
+    judged; the first that differs is the one named.
 
     ``{"declared": {"Pos02": reason}, "error": "", "stale": [(stage, ran_under)],
     "coupled_stale": [stage], "reporter_declared": {"Pos10": reason},
@@ -1371,10 +1654,12 @@ def declaration_status(
     their report lacks ``details["coupled_excluded"]``, so their level
     statistics still hold a chamber whose partner is below the gate. A report is
     read, never a decision made from it ([INV-21]); a stage that skipped
-    (``details.skipped``) applied nothing and is not judged. ``details_lost``
+    (``details.skipped``, or a report with empty details: a skip from before
+    skips said so, ``RUN_RECORDED_NO_DETAILS`` once a verify has passed it)
+    applied nothing and is not judged. ``details_lost``
     names the stages whose report holds nothing but a verification: a
     verification that failed after the run, then one that passed, leaves the
-    run's details behind (`write_verification_report`), so which gates the run
+    run's details behind (`write_verification_result`), so which gates the run
     applied cannot be read; such a stage is not judged as stale for any gate,
     which would name a cause status cannot know.
 
@@ -1422,40 +1707,45 @@ def declaration_status(
     reporter_stale: list[tuple[str, dict[str, str]]] = []
     details_lost: list[str] = []
     for row in rows:
-        if row["stage"] not in DECLARATION_STAGES or row["status"] != STATUS_OK:
+        stage = row["stage"]
+        if stage not in DECLARATION_STAGES or row["status"] != STATUS_OK:
             continue
-        path = existing_stage_report_path(config, row["stage"])
-        try:
-            data = json.loads(path.read_text(encoding="utf-8")) if path else {}
-        except (OSError, json.JSONDecodeError):
-            continue
-        details = data.get("details") if isinstance(data, Mapping) else None
-        if not isinstance(details, Mapping) or details.get("skipped"):
-            continue
-        if not set(details) - {"verification"}:
-            details_lost.append(row["stage"])
+        # Every report on record, never the whole-stage one alone: a stage run
+        # over `--positions` only has none, and a shard written after it ran part
+        # of the stage again under the declaration of its own day.
+        # One that cannot be read leaves the stage unjudged.
+        judged: list[Mapping[str, Any]] = []
+        for data in _reports_on_record(config, stage) or []:
+            details = data.get("details")
+            # A record with no details at all is a skip written before skips said
+            # so in their details (every run that applies its gates records
+            # them), so it is not judged, as a skip is not;
+            # nor is one a verify has since passed.
+            if (
+                not isinstance(details, Mapping)
+                or not details
+                or details.get("skipped")
+                or details.get(RUN_RECORDED_NO_DETAILS)
+            ):
+                continue
+            judged.append(details)
+        # Only a verification: the run's details were lost after it ran.
+        if any(set(details) == {"verification"} for details in judged):
+            details_lost.append(stage)
             continue
         if (
             armed
-            and row["stage"] in COUPLED_GATE_STAGES
-            and "coupled_excluded" not in details
+            and stage in COUPLED_GATE_STAGES
+            and any("coupled_excluded" not in details for details in judged)
         ):
-            coupled_stale.append(row["stage"])
-        reporter_under = details.get("reporter_excluded") or {}
-        if (
-            row["stage"] in REPORTER_DECLARATION_STAGES
-            and isinstance(reporter_under, Mapping)
-            and (reporter_under or reporter_declared)
-            and dict(reporter_under) != reporter_declared
-        ):
-            reporter_stale.append(
-                (row["stage"], {str(k): str(v) for k, v in reporter_under.items()})
-            )
-        ran_under = details.get("declared_excluded") or {}
-        if not isinstance(ran_under, Mapping):
-            continue
-        if dict(ran_under) != declared:
-            stale.append((row["stage"], {str(k): str(v) for k, v in ran_under.items()}))
+            coupled_stale.append(stage)
+        if stage in REPORTER_DECLARATION_STAGES:
+            under = _ran_under_another(judged, "reporter_excluded", reporter_declared)
+            if under is not None:
+                reporter_stale.append((stage, under))
+        under = _ran_under_another(judged, "declared_excluded", declared)
+        if under is not None:
+            stale.append((stage, under))
     return {
         "declared": declared, "error": error, "stale": stale,
         "coupled_stale": coupled_stale, "reporter_declared": reporter_declared,
@@ -1713,17 +2003,27 @@ def data_quality_status(
     trustworthy = verdict.get("trustworthy")
     trustworthy = None if trustworthy is None else bool(trustworthy)
     gaps = bool(splits_without or jobs_without or complete is False)
-    # Where the medium switched and how each declared window sits on the steady
-    # intervals: advisory lines, said whatever the verdict.
-    from friendchip.runners._helpers.timeline import switch_summary, window_summaries
+    # Advisory lines, said whatever the verdict: where the medium switched, what
+    # the followed cells' growth did there, how each declared window
+    # sits on the steady intervals and how many growth
+    # windows hold a shared disturbance.
+    from friendchip.runners._helpers.timeline import (
+        disturbed_window_summaries,
+        switch_cohort_summaries,
+        switch_summary,
+        window_summaries,
+    )
 
     timeline: list[str] = []
     switch = verdict.get("medium_switch")
     if isinstance(switch, Mapping) and switch.get("evaluated"):
-        timeline.append(switch_summary(switch))
+        timeline += [switch_summary(switch), *switch_cohort_summaries(switch)]
     steady = verdict.get("steady_state")
     if isinstance(steady, Mapping) and steady.get("evaluated"):
         timeline += window_summaries(steady)
+    disturbed = verdict.get("shared_disturbance_windows")
+    if isinstance(disturbed, Mapping):
+        timeline += disturbed_window_summaries(disturbed)
     return {
         "timeline": timeline,
         "trustworthy": trustworthy,
@@ -1735,10 +2035,12 @@ def data_quality_status(
     }
 
 
-def suspect_downstream(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+def suspect_downstream(
+    rows: list[dict[str, Any]], config: Mapping[str, Any] | None = None
+) -> list[tuple[str, str]]:
     """Stages reporting success whose INPUT stage did not complete.
 
-    Returns ``(stage, blocking_stage)`` pairs from ``STAGE_CONSUMES`` — a real
+    Returns ``(stage, blocking_stage)`` pairs from `consumer_map` — a real
     consumer map, not pipeline order. This is the check that was missing on
     2026-08-06, when growth_radius_movies would have run on a radius stage the
     OOM killer had stopped, and nothing said so.
@@ -1746,10 +2048,12 @@ def suspect_downstream(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
     Args:
         rows: The status rows of :func:`read_stage_reports` (``stage``,
             ``status``, ``updated_at``, …); not mutated.
+        config: The experiment config, which turns on the conditional edges
+            (`CONDITIONAL_CONSUMES`); `None` judges the static map alone.
     """
     by_stage = {r["stage"]: r for r in rows}
     out: list[tuple[str, str]] = []
-    for stage, inputs in STAGE_CONSUMES.items():
+    for stage, inputs in consumer_map(config).items():
         row = by_stage.get(stage)
         if row is None or row["status"] not in (STATUS_OK, STATUS_PARTIAL):
             continue
@@ -1764,7 +2068,9 @@ def suspect_downstream(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
 
 # Measured on a co-culture experiment, 2026-09-10; the IC50 quoted is
 # (starveddrug, GFP, positive_only).
-def stale_downstream(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+def stale_downstream(
+    rows: list[dict[str, Any]], config: Mapping[str, Any] | None = None
+) -> list[tuple[str, str]]:
     """Stages reporting success whose INPUT stage has since finished AGAIN.
 
     The sibling of :func:`suspect_downstream`, over the same checked consumer
@@ -1799,10 +2105,12 @@ def stale_downstream(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
             ``status``, ``updated_at``, …); not mutated. The upstream's
             ``outputs_changed_at`` is preferred over its ``updated_at``, so a
             fully resumed re-run is not counted.
+        config: The experiment config, which turns on the conditional edges
+            (`CONDITIONAL_CONSUMES`); `None` judges the static map alone.
     """
     by_stage = {r["stage"]: r for r in rows}
     out: list[tuple[str, str]] = []
-    for stage, inputs in STAGE_CONSUMES.items():
+    for stage, inputs in consumer_map(config).items():
         row = by_stage.get(stage)
         if row is None or row["status"] not in (STATUS_OK, STATUS_PARTIAL):
             continue
@@ -1865,14 +2173,20 @@ def report_hosts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def producing_checkout(
-    exp_dir: Path, stage: str
+    exp_dir: Path, stage: str, config: Mapping[str, Any] | None = None
 ) -> tuple[str | None, str | None, bool | None]:
     """``(version, commit, dirty)`` of the code that ran ``stage`` in ``exp_dir``.
 
-    Read from that stage's report, because a config's ``friendchip_version`` is
+    Read from that stage's reports, because a config's ``friendchip_version`` is
     stamped by whichever tool last SAVED the config and read 0.19.0 on
-    experiments analysed far past that tag. Each is None when the
-    report or the field is absent (older experiments): the caller falls back.
+    experiments analysed far past that tag. The reports read are
+    those on record (`_reports_on_record`): the whole-stage report and every
+    ``--positions`` shard written after it, or the shards alone,
+    less a whole-stage report every selected position has since been re-run
+    past. Each value is the one every report on record agrees on,
+    and None when one of them lacks it or names another (the outputs are more
+    than one checkout's), when a report cannot be read, or with no report at
+    all (older experiments): the caller falls back.
 
     REPORTING ONLY: this fills a provenance column. It is not a fingerprint
     input ([INV-21]), so a commit never changes `params_sha256`, `experiment_id`
@@ -1884,28 +2198,36 @@ def producing_checkout(
             ``source_directory``.
         stage: The stage whose report's ``process`` block is read
             (``growth_analysis``).
+        config: The experiment's config, read only for ``positions.selected``,
+            the positions the shards are counted against. None, or no
+            selection, keeps the whole-stage report on record beside the shards
+            written after it: the conservative reading.
     """
-    try:
-        # Located from the directory being ingested, not the config's recorded
-        # source_directory, which is stale on a moved experiment.
-        path = existing_stage_report_path(
-            {"paths": {"source_directory": str(exp_dir)}}, stage
-        )
-        data = json.loads(path.read_text(encoding="utf-8")) if path else None
-    except (OSError, ValueError):
+    # Located from the directory being ingested, not the config's recorded
+    # source_directory, which is stale on a moved experiment; only the position
+    # selection is taken from the config.
+    located: dict[str, Any] = {"paths": {"source_directory": str(exp_dir)}}
+    positions = config.get("positions") if config is not None else None
+    if isinstance(positions, Mapping):
+        located["positions"] = positions
+    records = _reports_on_record(located, stage)
+    if not records:
         return None, None, None
-    proc = data.get("process") if isinstance(data, dict) else None
-    if not isinstance(proc, dict):
-        return None, None, None
-    version, commit, dirty = (
-        proc.get("friendchip_version"),
-        proc.get("commit"),
-        proc.get("dirty"),
-    )
+
+    def agreed(key: str, valid: Callable[[Any], bool]) -> Any:
+        values = []
+        for record in records:
+            proc = record.get("process")
+            value = proc.get(key) if isinstance(proc, Mapping) else None
+            if not valid(value):
+                return None
+            values.append(value)
+        return values[0] if all(v == values[0] for v in values) else None
+
     return (
-        version if isinstance(version, str) and version else None,
-        commit if isinstance(commit, str) and commit else None,
-        dirty if isinstance(dirty, bool) else None,
+        agreed("friendchip_version", lambda v: isinstance(v, str) and bool(v)),
+        agreed("commit", lambda v: isinstance(v, str) and bool(v)),
+        agreed("dirty", lambda v: isinstance(v, bool)),
     )
 
 

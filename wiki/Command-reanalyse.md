@@ -13,7 +13,54 @@ pixi run -e bioio friendchip reanalyse --config <exp>/friendchip_config.json --k
 
 Runs in the **`bioio`** environment.
 
-## Before the first stage
+## When to use it
+
+
+- After fixing or completing `Metadata.txt` / dose labels.
+- After changing any analysis parameter in the config (radius, thresholds, metric).
+- After updating FriendChip to a version with analysis fixes — regenerate everything cleanly.
+- As a single "produce all the analysis outputs" command on a freshly-tracked experiment.
+
+It runs only the per-experiment analyses **downstream of lineage**: changed segmentation or
+tracking needs those stages first, and the cross-experiment commands are separate (see *What it
+does not run* below).
+
+## Do this
+
+1. Run it with `--config <exp>/friendchip_config.json` in the `bioio` environment (the command
+   above). Add `--keep-going` (`-k`) to get every output a run can give even if one stage fails,
+   and `--skip-movies` to refresh the tables and figures without rendering movies (much faster).
+2. If it stops with `Refusing to run: …grouping axis is unresolved` or `…dose is unresolved`,
+   bind `analysis.factors.group_by` / `analysis.factors.dose` in the config (or Pipeline
+   Settings), or set them to `"none"`, and run it again (see *Before the first stage* below).
+3. Read the end of its output (below), then run [[Command status]].
+
+## How to judge
+
+- **`All growth analysis stages completed.`** and no post-flight lines: every stage succeeded, and
+  nothing reads an upstream that changed since. Exit code 0.
+- **Post-flight lines** (a stage that never finished, finished only partly, failed, or
+  `<stage> last ran before <upstream>, which it reads — stale`): the outputs are not all of one
+  generation. Run [[Command status]] for the full picture before trusting them, and re-run what it
+  names. The post-flight never changes the exit code.
+- **`Failed stages: …`** (with `-k`, exit code 1): read each named stage's error, fix it, and re-run
+  just that stage.
+- **A non-zero exit with one stage's error and no post-flight**: it stopped at that stage (no
+  `-k`); later stages did not run.
+
+> Use `-k` when you want the maximal set of outputs from a run that might have one flaky stage — then
+> read the end-of-run failure summary and re-run just the failed stage individually.
+
+## Next step
+
+Check the run with [[Command status]], then on a newly processed experiment look at the
+data-quality montage ([[Command montage-review]]) before reading results
+([[Guide Process a New Experiment]]).
+
+## Reference
+
+### Before the first stage
+
 
 `reanalyse` checks that it can tell what this experiment's grouped analyses compare, and which
 factor is the dose. When `analysis.factors.group_by` cannot be resolved (`"auto"` finds more than
@@ -31,7 +78,8 @@ leaves the grouping as it is. When both roles are unresolved, the message names 
 [Experiment Factors → The chain refuses rather than
 pooling](Experiment-Factors#the-chain-refuses-rather-than-pooling).
 
-## What it runs, in order
+### What it runs, in order
+
 
 1. `proximity` — each cell-frame's partner and own-strain fraction at the
    `distances_microns` distances, from masks and tracks alone (so it needs no growth rate).
@@ -64,18 +112,20 @@ pooling](Experiment-Factors#the-chain-refuses-rather-than-pooling).
     `friendchip batch pipeline` and the SLURM `final` case. The cross-experiment
     `friendchip growth-model` CLI is a separate entry point — see [[Command growth-model]].
 
-## Flags
+### Flags
+
 
 | Flag | Type | What it does |
 |---|---|---|
 | `--config <path>` | path | Config for the experiment. |
-| `--test` | flag | Reduced run of every stage (one or two positions, `Verifications/` output), each reading the real tree; `growth_model` fits the full run's growth table, not the one this run's own growth step wrote. See [CLI Common Flags → What `--test` reads](CLI-Common-Flags#what---test-reads). |
+| `--test` | flag | Reduced run of every stage (one position in most stages, each stage's own reduction, `Verifications/` output), each reading the real tree; `growth_model` fits the full run's growth table, not the one this run's own growth step wrote. See [CLI Common Flags → What `--test` reads](CLI-Common-Flags#what---test-reads). |
 | `--force` | flag | Recompute from scratch, ignoring any output a stage would otherwise reuse: every resumable stage re-runs each job whatever its resume record says, and logs it as forced. Use after changing how those files are produced. See [CLI Common Flags → `--force`](CLI-Common-Flags#--force). |
 | `--skip-movies` | flag | Skip MP4 rendering in `growth_movies` and `growth_radius_movies`. Both render movies only, so both have nothing to do; every figure is still drawn by the stage that computes it (the summary figures by `growth_analysis`). They dominate reanalyse's wall-clock (on a 20-position experiment the movie stage alone was 37 min of a ~45 min run, since the fan-out is per frame and each position gets two MP4s), so this is the flag for "refresh the tables and figures". Runtime-only: it patches a copy, so the experiment's `growth_movies.skip_movies` stays as it is — nothing to remember to undo. |
 | `--progress {auto,on,off}` | choice | Live per-job progress dashboard. Also settable with `FRIENDCHIP_PROGRESS`. `auto` draws only on a real terminal. |
 | `--keep-going`, `-k` | flag | Continue running the remaining stages even if one fails (failures are collected and reported at the end). Without it, the run aborts on the first failure. |
 
-## Exit status
+### Exit status
+
 
 | Outcome | What it prints | Exit code |
 |---|---|---|
@@ -87,7 +137,8 @@ pooling](Experiment-Factors#the-chain-refuses-rather-than-pooling).
 A stage that skips because it does not apply (for example `growth_model` on an axis with no
 numeric dose) returns 0 and counts as a success.
 
-## The post-flight
+### The post-flight
+
 
 After the last stage, `reanalyse` reads this experiment's own stage reports back
 (`.friendchip/reports/`, the same ones [[Command status]] reads) and prints any stage that never
@@ -114,7 +165,8 @@ whole time and nothing asked.
 
 If it says anything, run [[Command status]] for the full picture before trusting the outputs.
 
-## What it does *not* run
+### What it does *not* run
+
 
 - **Pipeline stages** (bio2tiff → lineage) — `reanalyse` is strictly *downstream* of lineage. If you
   changed segmentation/tracking, re-run those first.
@@ -122,13 +174,3 @@ If it says anything, run [[Command status]] for the full picture before trusting
   dated experiments aggregated into `unified_growth_data.csv`, so they are correctly excluded from a
   single-experiment reanalyse. Run them separately (see [[Command growth-significance-multi]] and
   [[Command aggregate]]).
-
-## When to use it
-
-- After fixing or completing `Metadata.txt` / dose labels.
-- After changing any analysis parameter in the config (radius, thresholds, metric).
-- After updating FriendChip to a version with analysis fixes — regenerate everything cleanly.
-- As a single "produce all the analysis outputs" command on a freshly-tracked experiment.
-
-> Use `-k` when you want the maximal set of outputs from a run that might have one flaky stage — then
-> read the end-of-run failure summary and re-run just the failed stage individually.

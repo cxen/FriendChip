@@ -10,6 +10,10 @@
 #   bash install.sh --with-notebooks   # also install marimo as a global uv tool
 #   bash install.sh --launcher-only    # only rewrite ~/.local/bin/friendchip for this checkout
 #
+# On a terminal it asks whether to update pixi, and uv and marimo when this installer
+# installed them (recommended: Enter means yes). With no terminal it asks nothing and
+# updates none of them.
+#
 # Environment overrides:
 #   FRIENDCHIP_INSTALL_DIR   installation directory (default: ~/.local/share/friendchip)
 #   FRIENDCHIP_WITH_NOTEBOOKS=1   same as --with-notebooks (for piped `curl | bash`)
@@ -40,7 +44,7 @@ for arg in "$@"; do
     case "$arg" in
         --with-notebooks|-n) WITH_NOTEBOOKS=1 ;;
         --launcher-only) LAUNCHER_ONLY=1 ;;
-        -h|--help) sed -n '2,15p' "$0" | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
+        -h|--help) sed -n '2,19p' "$0" | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
         *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -57,6 +61,45 @@ step() { echo -e "${GREEN}${BOLD}==>${NC}${BOLD} $*${NC}"; }
 info() { echo -e "    $*"; }
 warn() { echo -e "${YELLOW}warning:${NC} $*"; }
 die()  { echo -e "${RED}error:${NC} $*" >&2; exit 1; }
+
+# ── questions ──────────────────────────────────────────────────────────────────
+# Whether to do a recommended update ($1, the question; $2, the command it runs).
+# Enter means yes. The answer comes from the TERMINAL, never stdin: under
+# `curl ... | bash` stdin is the script itself. With no terminal at all
+# (`bash install.sh </dev/null`, CI, cron) it asks nothing and answers no: an
+# unattended run never updates a tool on the machine.
+# Call it only as an `if` condition, where `set -e` does not apply.
+want_update() {
+    local _ans=""
+    if ! { : </dev/tty; } 2>/dev/null; then
+        info "no terminal to ask on: not asking \"$1\" (run: $2)"
+        return 1
+    fi
+    read -rp "    $1 (recommended) [Y/n] " _ans </dev/tty || return 1
+    # A case pattern, not the lower-casing expansion: that is bash 4, and macOS
+    # ships bash 3.2, where it is a "bad substitution" error.
+    case "$_ans" in
+        ''|[yY]|[yY][eE][sS]) return 0 ;;
+    esac
+    return 1
+}
+
+# ── what this installer installed ──────────────────────────────────────────────
+# The tools this installer installed (uv, marimo), one name per line, so a later
+# run and `friendchip self-update` offer to update those and never a copy the user
+# installed themselves. Python's copy of the path rule is `user_config_dir` in
+# src/friendchip/io/user_dirs.py; the maintainers' test suite holds the two to one
+# answer (an empty XDG_CONFIG_HOME counts as unset in both).
+TOOLS_RECORD="${XDG_CONFIG_HOME:-$HOME/.config}/friendchip/installed_tools.txt"
+
+record_tool() {
+    mkdir -p "$(dirname "$TOOLS_RECORD")"
+    grep -qx "$1" "$TOOLS_RECORD" 2>/dev/null || printf '%s\n' "$1" >> "$TOOLS_RECORD"
+}
+
+installed_by_us() {
+    grep -qx "$1" "$TOOLS_RECORD" 2>/dev/null
+}
 
 # ── wrapper script ─────────────────────────────────────────────────────────────
 # The launcher is written here and nowhere else: a full install writes it at the end,
@@ -105,29 +148,36 @@ command -v curl &>/dev/null || die "curl is required but not found — install c
 # ── pixi ───────────────────────────────────────────────────────────────────────
 if command -v pixi &>/dev/null; then
     step "pixi already installed  ($(pixi --version))"
-    # The answer comes from the TERMINAL, never stdin: under `curl ... | bash` stdin
-    # is the script itself, and with no terminal at all (`bash install.sh </dev/null`,
-    # CI) `read` hit EOF and `set -e` aborted the whole install at an optional
-    # question whose default is No. No terminal means take the default.
-    _ans=""
-    if { : </dev/tty; } 2>/dev/null; then
-        read -rp "    Update pixi? [y/N] " _ans </dev/tty || _ans=""
-    else
-        info "no terminal to ask on — leaving pixi as it is (run: pixi self-update)"
+    if want_update "Update pixi?" "pixi self-update"; then
+        step "Updating pixi..."
+        pixi self-update || warn "pixi self-update failed; carrying on with this pixi"
     fi
-    # A case pattern, not the lower-casing expansion: that is bash 4, and macOS
-    # ships bash 3.2, where it is a "bad substitution" error.
-    case "$_ans" in
-        [yY]|[yY][eE][sS])
-            step "Updating pixi..."
-            pixi self-update
-            ;;
-    esac
 else
     step "Installing pixi..."
     curl -fsSL https://pixi.sh/install.sh | bash
     export PATH="${PIXI_HOME:-$HOME/.pixi}/bin:$PATH"
     command -v pixi &>/dev/null || die "pixi installation failed — open a new terminal and re-run"
+fi
+
+# ── updates to what this installer installed ───────────────────────────────────
+# Asked on every run, notebooks flag or not, beside the pixi question (before the
+# long environment install), and only for a tool the record names that is still
+# there. `uv tool upgrade` keeps the tool's requirement set and Python
+# as installed (its receipt), so the --with libraries stay.
+UV_BIN=$(command -v uv 2>/dev/null || true)
+[[ -n "$UV_BIN" || ! -x "$HOME/.local/bin/uv" ]] || UV_BIN="$HOME/.local/bin/uv"
+if [[ -n "$UV_BIN" ]] && installed_by_us uv; then
+    if want_update "Update uv?" "uv self update"; then
+        step "Updating uv..."
+        "$UV_BIN" self update || warn "uv self update failed; uv is as it was"
+    fi
+fi
+if [[ -n "$UV_BIN" ]] && installed_by_us marimo \
+        && "$UV_BIN" tool list 2>/dev/null | grep -q '^marimo '; then
+    if want_update "Update marimo?" "uv tool upgrade marimo"; then
+        step "Updating marimo..."
+        "$UV_BIN" tool upgrade marimo || warn "uv tool upgrade marimo failed; marimo is as it was"
+    fi
 fi
 
 # ── the latest release ─────────────────────────────────────────────────────────
@@ -230,6 +280,7 @@ if [[ "$WITH_NOTEBOOKS" == "1" ]]; then
         curl -LsSf https://astral.sh/uv/install.sh | sh
         export PATH="$HOME/.local/bin:$PATH"
         command -v uv &>/dev/null || die "uv installation failed — open a new terminal and re-run"
+        record_tool uv
     else
         info "uv already installed  ($(uv --version))"
     fi
@@ -238,7 +289,9 @@ if [[ "$WITH_NOTEBOOKS" == "1" ]]; then
     # with exactly what it is given (it does not merge), and `uv tool upgrade` has no --with,
     # so there is no "add one package" command — re-running with only our list would silently
     # drop everything else the user had. Point at --sandbox, which needs no tool changes.
-    if uv tool list 2>/dev/null | grep -q '^marimo '; then
+    if uv tool list 2>/dev/null | grep -q '^marimo ' && installed_by_us marimo; then
+        info "marimo already installed by FriendChip"
+    elif uv tool list 2>/dev/null | grep -q '^marimo '; then
         warn "marimo is already installed as a uv tool — leaving it untouched."
         info "Launch notebooks with ${CYAN}--sandbox${NC}; it provisions them from the template's"
         info "own PEP 723 header and ignores the tool environment, so nothing needs adding:"
@@ -256,6 +309,7 @@ if [[ "$WITH_NOTEBOOKS" == "1" ]]; then
         _with_args=()
         for _pkg in "${MARIMO_PKGS[@]}"; do _with_args+=(--with "$_pkg"); done
         uv tool install "$MARIMO_SPEC" --python 3.14 "${_with_args[@]}"
+        record_tool marimo
         info "Launch a notebook with: ${CYAN}marimo edit <exp>/explore.py${NC}"
     fi
 fi

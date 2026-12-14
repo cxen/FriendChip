@@ -12,14 +12,92 @@ Read-only.
 Related: [[Command validate plan verify]] answers the *before* question ("will this run?");
 `status` answers the *after* one.
 
-## Why it exists
+## When to use it
+
+- **After any run**, before you open a single output: a stage the OOM killer stopped writes no log
+  line, and its report is the only evidence left. `status` reads every stage's report and says
+  which ones finished, which never did, and which finished only partly.
+- **Before reading a table that a stage wrote some time ago**: it names a stage whose input stage
+  ran again since, so its output describes the previous generation.
+- **In a script or an agent**: `--json` gives the same verdicts as data, and the exit code is 0 only
+  when every stage with a report is `ok` or still running.
+- **On a newly processed experiment**: it says whether the `data_quality` montage has been looked
+  at, and the experiment is not done until it has.
+
+## Do this
+
+1. Ask for the verdicts:
+
+```bash
+pixi run -e bioio friendchip status --config <experiment>/friendchip_config.json
+```
+
+2. To see the pipeline stages that have not run yet as well, add `--all`:
+
+```bash
+pixi run -e bioio friendchip status --all --config <experiment>/friendchip_config.json
+```
+
+3. From a script, read the JSON instead of the table:
+
+```bash
+pixi run -e bioio friendchip status --json --config <experiment>/friendchip_config.json
+```
+
+4. Act on each `!` line (*How to judge*, below), then run `status` again.
+
+## How to judge
+
+Each row is one stage: a mark, the stage, its status, when its report was written and the start of
+its message (a sketch; the messages are each stage's own). An unmarked row is `ok`, a row marked
+`·` is running, and every other status is marked `!` (a `not run` row under `--all` too):
+
+```text
+  segmentation      ok             2025-01-05 10:12:03  <its message>
+  tracking          ok             2025-01-05 13:02:41  <its message>
+· lineage           running        2025-01-05 13:05:17  Stage started.
+! growth_model      never finished 2025-01-04 18:40:11  Stage started.
+```
+
+| Status | What it means | What to do |
+|---|---|---|
+| `ok` | finished and verified | use its output |
+| `running` | no result yet, and the process that wrote the report is still alive | wait; it is not a problem |
+| `partial` | exited 0, but its own verification found outputs missing | read `verification.missing` in its report before using its numbers |
+| `failed` | exited with an error | read the stage's log, fix the cause, re-run the stage |
+| `never finished` | no result, and the process that wrote the report is gone: killed (often out of memory) or crashed | re-run the stage |
+| `unknown` | no result, and the report was written on another machine, so liveness cannot be checked here | check on the machine that ran it (a SLURM job's own state); [[Command batch]] goes on past it when the stage's whole run reads `ok` |
+| `not run` | no report at all; shown only with `--all` | run it when you need it |
+
+Under the table come warnings, each a `!` line with its fix and none of them changing the exit
+code: a stage built on a stage that did not complete, a stage whose input ran again since it last
+ran, reports written on more than one machine, a declared position exclusion a stage has not caught
+up with, a generated SLURM script older than this FriendChip, tracking folders to re-track or clean
+up, and `data_quality`'s verdict and montage review. Each is explained, with its exact wording,
+under *Reference*. A `·` line under the table is information, not a warning.
+
+The exit code is 0 only when every stage with a report is `ok` or `running`. `partial`, `failed`,
+`never finished` and `unknown` each make it 1, and so does an experiment where nothing has run.
+
+## Next step
+
+- Every stage `ok` and the experiment newly processed: look at the montage and record the look,
+  [[Command montage-review]].
+- The whole check, from the first stage to the montage, as one walk: [[Guide Is My Experiment Done]].
+- A stage to re-run: its command is on [[Pipeline Stage Commands]] or [[Analysis Stage Commands]];
+  for every analysis at once, [[Command reanalyse]].
+- Before the next run, what it would redo: [[Command validate plan verify]].
+
+## Reference
+
+### Why it exists
 
 A stage killed by the OOM killer writes **no log line** — the log simply stops mid-sentence — and
 the runner script moves on. The only surviving evidence is its report, frozen at
 `return_code: null` / `"Stage started."`. A stage can sit like that for an hour while later stages
 run against output it never produced. The information is there; `status` is what asks for it.
 
-## What it reports
+### What it reports
 
 | Status | Meaning |
 |---|---|
@@ -43,7 +121,7 @@ Add `--all` to see the pipeline stages listed as `not run`.
 The table cuts each row's message at 70 characters, so a folded per-position message (below) can
 lose its position list; `--json` holds it whole.
 
-### Telling a running stage from a killed one
+#### Telling a running stage from a killed one
 
 `return_code: null` is true of a stage the OOM killer stopped **and** of one that has simply not
 finished yet. A record that cannot tell them apart makes `status` assert the fatal reading on every
@@ -64,7 +142,7 @@ that record can honestly say.
 This is still a **reporting** artifact: [INV-21] forbids any runner reading it to decide work, and
 the process record changes nothing about that.
 
-### An array stage is many processes, and the row is folded from all of them
+#### An array stage is many processes, and the row is folded from all of them
 
 `.friendchip/reports/<stage>.json` is one file per stage, written by every process that runs it.
 On a workstation that is one process, and the record is honest. Under a **SLURM array** it would
@@ -147,7 +225,7 @@ would be exactly the kind of status record this command exists to distrust.
 A stage run as a single process (and any experiment from an older version) has only the unsharded
 file, and its row is that file.
 
-### Reports from another machine are not a verdict on this one
+#### Reports from another machine are not a verdict on this one
 
 `.friendchip/` travels with a staged copy of an experiment. On one cluster copy, three stages had
 run there and **eleven more reports sat beside them from a workstation run five days earlier**,
@@ -237,11 +315,24 @@ What the edges stand for:
 
 `bio2tiff` and `denoising` are outside the pipeline order, so they have a row only once they have
 a report; a stage whose report is absent (an experiment that never denoised, a tree copied without
-its export's report) flags nothing. `movies`' `paint: cell` reads are not modelled.
-`growth_aggregate` and `growth_database` are not in the map: they write no per-experiment report,
-and `friendchip study status` judges them.
+its export's report) flags nothing. `growth_aggregate` and `growth_database` are not in the map:
+they write no per-experiment report, and `friendchip study status` judges them.
 
-### A stage can be `ok` and still describe a world that has been replaced
+Some reads happen only under a setting, so their edges stand only where the setting turned the
+read on. `status` judges them on what the movie on disk was drawn with: its report names the
+channels it painted per cell (`details.cell_painted_channels`, after any paint the movie refused
+and drew as the image), and the config as it stands decides only for a report written before
+movies recorded that:
+
+| Stage | Also reads | Only when |
+|---|---|---|
+| `movies` | `lineage`, `growth_analysis` | a channel the movie draws paints its cells (`movies.channels.*.paint` is `cell`): each of `channels.selected` not switched off, or, when none of them is drawn, each `movies.channels` entry not switched off |
+
+A movie that paints cells fills them from lineage's label stack and the cleaned table
+`growth_analysis` writes, so a later run of either makes it stale. An image movie draws only the
+frames and is never flagged against them.
+
+#### A stage can be `ok` and still describe a world that has been replaced
 
 `status` also names a stage whose **input stage ran again afterwards**. Each stage's
 `[INV-21]` manifest answers "did THIS stage finish?"; nothing answered "is this stage's output
@@ -280,7 +371,11 @@ ended:
 | succeeded | when the stage ran (`ran_at`, which the stage's own staleness is judged on), when its outputs last changed (`outputs_changed_at`), which machine and checkout ran it (`host`, `manifest`, `pixi_env`, `friendchip_version`, the commit), and the run's details, including the declaration and coupled-gate records | nothing: `status` answers as it did before the verify |
 | failed (a failed verify reads the same) | `ran_at`, `outputs_changed_at`, the machine and checkout | the details: the stage is listed as having run under another declaration or before the coupled gate wherever those apply |
 | never finished (a killed run, or a checkpoint a restart reset) | `ran_at` (when that run started), the machine and checkout | the details, and `outputs_changed_at`, which is the time of the verify: every stage that reads the verified one is named as built on a previous generation |
-| no whole-stage report: none, an unreadable one, a run over `--positions` only (or one after the whole run) | the machine and checkout, only when every report on record (each `--positions` run's, and a whole-stage report older than them) names the same machine, checkout and commit | the times and the details: the record is dated now. When the reports name more than one machine, checkout or commit, or one cannot be read or names none, the record names no machine or checkout at all, never the one that ran the verify |
+| no whole-stage report: none, an unreadable one, a run over `--positions` only (or one after the whole run) | the machine and checkout, only when every report on record (each `--positions` run's, and a whole-stage report older than them) names the same machine, checkout and commit; a whole-stage report every selected position has been re-run past is not on record | the times and the details: the record is dated now. When the reports name more than one machine, checkout or commit, or one cannot be read or names none, the record names no machine or checkout at all, never the one that ran the verify |
+
+A verify the config refuses (`Verification not done — the config is refused: <why>`, exit 1) judged
+no output and writes no report, so `status` answers as it did before; see
+[[Command validate plan verify]] → *`verify`*.
 
 The outputs on disk are no newer than the run's report, so the verified stage keeps its own
 warning about any input that changed between the run and the verify, and `status` names the
@@ -300,7 +395,7 @@ A report whose last writer was a verify by an older FriendChip version already n
 verifying machine and checkout, and reads no differently from one that names the run: it keeps
 doing so, through later verifies too, until the stage runs again.
 
-### A position you excluded, and the stages that have not caught up
+#### A position you excluded, and the stages that have not caught up
 
 An experiment that declares `growth_analysis.excluded_positions` gets one line per position with
 its reason, and a warning for each analysis stage whose report names a DIFFERENT declaration (or
@@ -309,7 +404,10 @@ none) — after you declare an exclusion, which stages' level statistics still i
     · Pos02 is declared excluded — left out of every level statistic, its per-position outputs kept: aberrant technical replicate
     ! growth_model ran under another declaration (no exclusion) — its level statistics do not reflect the current one. Re-run it.
 
-Read from each report's `details.declared_excluded`; a stage that skipped is not judged. A
+Read from `details.declared_excluded` of every report on record for the stage (its whole-stage
+report and each `--positions` report written after it, the whole-stage report left out once every
+selected position has been re-run since, as the stage's row leaves it out); a stage that skipped
+is not judged. A
 declaration every stage would refuse (a blank reason, an unselected position) is named too. None of
 it changes the exit code.
 
@@ -332,8 +430,14 @@ A report can lose its run's details: a verification that fails after the run, fo
 that passes, leaves a report holding only that verification. Which exclusions and gates the run
 applied can then no longer be read, so `status` names those stages in their own warning, never as
 having run before a gate, and asks you to re-run them. `--json` lists them as `details_lost`.
+A stage that does not apply (the partner-proximity analysis on a declared monoculture) records
+its skip in `details.skipped`; it applied no gate, so none of these warnings names it, and the
+record keeps the skip whatever later verifications find. A report
+with no details at all (such a skip from before skips said so) reads the same, and so does such a
+report after a passing verification: the verification records `details.run_recorded_no_details`
+beside its own, so the report is never taken for one whose run's details were lost.
 
-### A generated SLURM script older than this FriendChip
+#### A generated SLURM script older than this FriendChip
 
 The two scripts `friendchip generate-slurm` writes into the experiment directory
 (`submit_slurm_array.sh`, `slurm_stage.sh`) carry a revision stamp, and nothing upgrades them. When
@@ -345,7 +449,7 @@ one is older than the revision this FriendChip generates, or carries no stamp at
 
 `--json` lists them as `stale_slurm_scripts`. It does not change the exit code.
 
-### The tracking layout
+#### The tracking layout
 
 With splits declared, today's `tracking` tracks each position and channel once over the declared
 split span (the **whole-movie layout**), and `growth_analysis` cuts each split out of it; an
@@ -362,7 +466,7 @@ are superseded, to delete. Without declared splits it says nothing. `--json` lis
 `tracking_layout` (`whole_movie`, `per_split`, each a list of `PosNN/<Channel>`). It does not
 change the exit code.
 
-### Per-split tracking folders a re-track replaced
+#### Per-split tracking folders a re-track replaced
 
 Re-tracking an experiment tracked per split writes the whole-movie tree at each channel root and
 keeps the old `Tracking/PosNN/<Channel>/<split>/` folders beside it. Once the channel's lineage is
@@ -379,7 +483,22 @@ replaced*); a folder beside a channel whose whole-movie lineage is not built yet
 `--json` lists them as `superseded_tracking_folders` (`folder`, `bytes`). It does not change the
 exit code.
 
-### A tracking folder written without its `+`
+#### Stale cuts of a split `growth_analysis` leaves out
+
+A split cut out of a whole-movie lineage (`lineage/splits/<split>/`) that has gone stale is refused
+by every stage that reads it until `growth_analysis` cuts it again, which it never does for a split
+`growth_analysis.selected_splits` leaves out. `status` names such cuts and the command that removes
+them:
+
+    ! 1 stale split cut(s) of split(s) growth_analysis.selected_splits leaves out, which every stage that reads them refuses and no stage cuts again: Pos01/GFP/lineage/splits/starved. `friendchip cleanup --config <config>` lists them; add --apply to remove them, so the splits are skipped.
+
+Past five cuts the line names the first five and how many more. It names exactly the cuts
+`friendchip cleanup --config` would remove, from the same finder, over every position on disk
+([[CLI Common Flags]] → *`--config` — stale cuts of a split `growth_analysis` leaves out*).
+`--json` lists them as `left_out_stale_cuts` (`folder`, `bytes`, `reason`). It does not change the
+exit code: the stage that refused the cut says so in its own row.
+
+#### A tracking folder written without its `+`
 
 A per-split tracking from an older FriendChip dropped a `+` from a split's folder name (split
 `+CA` was tracked into `CA/`). Lineage and the analyses name a leftover `CA/` and leave it unread
@@ -394,7 +513,7 @@ another configured split owns, such as a real `CA` split beside `+CA`, is not na
 empty when there are none). It does not change the exit code. See [[Pipeline Stage Commands]] →
 *`tracking`* for the rename.
 
-### An image cut into chambers that still holds its own outputs
+#### An image cut into chambers that still holds its own outputs
 
 Once an image is cut into chambers (Crop/Stab → *Add chamber*, see
 [[Configuration and the Webapp]]) it is no longer analysed: its chambers are. Masks, tracks and per-position analysis files
@@ -410,7 +529,7 @@ never named:
 
 `--json` lists them as `chambered_image_outputs`. It does not change the exit code.
 
-### Distances sharing a radius bundle
+#### Distances sharing a radius bundle
 
 `growth_radius_analysis` names each distance's bundle by its whole micron (`manual_<R>um`), so two
 entries of `growth_radius_analysis.distances_microns` that round to the same micron (8 and 7.5 µm)
@@ -424,7 +543,7 @@ list is fixed:
 `--json` lists them as `distance_name_collisions` (`bundle`, `measured_um`, `unmeasured_um`; empty
 when there are none). It does not change the exit code.
 
-### A reporter position the glow check did not re-check
+#### A reporter position the glow check did not re-check
 
 With `acquisition.fluorescence_is_expression` on, lineage compares each position's
 outside-chamber reporter background with the experiment's floor, and `status` names a position
@@ -441,7 +560,7 @@ names each table left out, until a newer run compares its position:
 `--json` lists them as `reporter_background_not_rechecked` (`position`, `table`, `reason`; empty
 when none). It does not change the exit code.
 
-### Movies waiting for Telegram
+#### Movies waiting for Telegram
 
 When the experiment's notification outbox holds movies not yet sent (a `movies` run queues them;
 [[Command notify]] → *`notify send`*), `status` lists each queued album and how to send it:
@@ -451,7 +570,7 @@ When the experiment's notification outbox holds movies not yet sent (a `movies` 
 `--json` carries the same as `notify_outbox_pending`. It does not change the exit code: the stage
 succeeded, only the upload is waiting.
 
-### A newer FriendChip release
+#### A newer FriendChip release
 
 When a newer FriendChip release than yours is known, `status` ends with one line naming it, with
 links to the full changelog at that release and to [[Getting Started]] → *Updating*:
@@ -464,7 +583,7 @@ is printed under `--json`, when you are up to date, or when the check is off
 (`FRIENDCHIP_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1`, or inside a SLURM allocation). It does not
 change the exit code.
 
-### Does data_quality's verdict need a look?
+#### Does data_quality's verdict need a look?
 
 Once `data_quality` has run to success, `status` reads its verdict (`data_quality_verdict.json`,
 the file the study readers read) and says when it is REVIEW NEEDED, naming the QC jobs and splits
@@ -476,24 +595,27 @@ A verdict written by an older FriendChip version can read TRUSTWORTHY beside a j
 no result, which it did not yet count against itself; `status` names that too and asks for a
 `data_quality` re-run. Nothing is said for a TRUSTWORTHY verdict that saw every job. It does not
 change the exit code: the stage ran, and the verdict asks for a look. See
-[Data quality](Analysis-Data-Quality), *The verdict*.
+[[Analysis Data Quality]], *The verdict*.
 
-### Where did the medium switch, and is each window steady?
+#### Where did the medium switch, and is each window steady?
 
-Once `data_quality` has run, `status` also prints its advisory medium-switch and steady-state lines
-(see [Data quality](Analysis-Data-Quality), *Medium switches and steady state*), whatever the
-verdict:
+Once `data_quality` has run, `status` also prints its advisory lines on the medium switch, on what the
+cells followed across each declared switch did there, and on the steady state (see
+[[Analysis Data Quality]], *Medium switches and steady state*), whatever the verdict:
 
     · medium switch: candidates at frame 30 (disturbance + growth change); declared 30: agrees
+    · switch at frame 30: growth (h⁻¹) 1 h before to 1 h after, of all cells and of the cells followed across it: GFP 0.60 to 0.21, followed 0.60 to 0.45 (310 of 420 cells)
     · steady state: treated window 200-600: steady throughout
+    · shared disturbances (a frame where cell size or background jumped at once in at least 50% of the positions; a jolt in a single chamber is not marked): held by growth windows in late
+    · shared disturbance in late, frame 20: 80 of 480 growth windows hold one (Pos01 20 of 120, Pos02 20 of 120, Pos03 20 of 120, Pos04 20 of 120)
 
 They never change the exit code. In `--json` they are the list `data_quality_verdict.timeline`.
 The webapp does not show them ([[Configuration and the Webapp]], *What the webapp does not show*).
 
-### Has anyone looked at the montage?
+#### Has anyone looked at the montage?
 
 `data_quality`'s verdict certifies the tables against the segmentation, not against the cells (see
-[Data quality](Analysis-Data-Quality), *How to interpret*, item 4). So once `data_quality` has run to
+[[Analysis Data Quality]], *How to interpret*, item 4). So once `data_quality` has run to
 success, `status` says whether its montage strips have been looked at and the look recorded:
 
     ! data_quality's montage has not been reviewed (24 strip(s)) — the experiment is not done until someone looks [INV-26].
@@ -523,7 +645,7 @@ friendchip montage-review --config $CFG --record --reviewer "<who looked>"
 Every flag, the sheet's columns, what `--record` refuses and the review states are on
 [[Command montage-review]].
 
-## Exit code
+### Exit code
 
 `0` only when every stage with a report is `ok` or `running`; `partial`, `unknown`,
 `never finished` and `failed` each make it `1`. A `not run` stage does not count, except that an
@@ -539,7 +661,7 @@ Two cases to know before chaining it in a script (`status && next`):
 - **A stage running on another machine reads `unknown`**, which exits 1: from a cluster login
   node, a healthy stage still running on a compute node cannot be told from a killed one.
 
-## `--json`: the same verdicts, as data
+### `--json`: the same verdicts, as data
 
 ```bash
 pixi run -e bioio friendchip status --json --config <experiment>/friendchip_config.json
@@ -576,21 +698,24 @@ raised while the verdicts are read goes to stderr (as with `montage-review --jso
 | `tracking_folders_without_sign` | `{where, folder, rename_to}` per split folder written without its `+`; empty when none |
 | `tracking_layout` | `{whole_movie, per_split}`: the `PosNN/<Channel>` tracked over the whole movie and those still tracked per split; both empty when no split is declared |
 | `superseded_tracking_folders` | `{folder, bytes}` per per-split tracking folder (`PosNN/<Channel>/<split>`, under `Tracking/`) beside a channel whose whole-movie tracking and lineage are built: what `friendchip cleanup --config` removes with `--apply`; empty when none; advisory, never the exit code |
+| `left_out_stale_cuts` | `{folder, bytes, reason}` per stale split cut (`PosNN/<Channel>/lineage/splits/<split>`, under `Tracking/`) of a split `growth_analysis.selected_splits` leaves out, `reason` the stages' refusal of it: what `friendchip cleanup --config` removes with `--apply`; empty when none; advisory, never the exit code |
 | `chambered_image_outputs` | `{image, chambers, outputs}` per image cut into chambers that still holds outputs under its own name: `chambers` by name (`PosNN-kk`), `outputs` the folders (relative paths) and the `PosNN_*` analysis files counted per folder; empty when none; advisory, never the exit code |
 | `distance_name_collisions` | `{bundle, measured_um, unmeasured_um}` per radius bundle name that the configured `growth_radius_analysis.distances_microns` share (the first listed is measured, the others get no bundle); read from the config, not a report; empty when none |
 | `reporter_background_raised` | `{position, reporter, outside_background, floor, excess, typical_signal, declared}` per position named with an outside-chamber reporter background over the experiment's floor by more than the typical cell signal (`details.reporter_background_raised` of the newest lineage report, whole-stage or `--positions`, whose check for that reporter compared it); `declared` when `acquisition.reporter_excluded_positions` already leaves its reporter readout out; empty when none; advisory, never the exit code |
 | `reporter_background_not_rechecked` | `{position, table, reason}` per earlier lineage table (`PosNN/<channel>/<split>`) a `--positions` lineage run left out of its reporter background check because its record names other settings (`details.reporter_background_check[*].earlier_tables_left_out`), until a newer lineage report compares its position, each once; empty when none; advisory, never the exit code |
-| `data_quality_verdict` | `{trustworthy, complete, splits_without_result, jobs_without_result, predates_gate, verdict, timeline}` once `data_quality` has succeeded and its verdict is readable, else `null`; `verdict` is the verdict file's path, `timeline` the medium-switch and steady-state lines the table prints (empty when neither block was evaluated); `jobs_without_result` is `{split: {"PosNN/Channel": reason}}` (`root` on an unsplit experiment), `complete` is `null` on a verdict with no `coverage` block, and `predates_gate` is `true` for a verdict that reads trustworthy beside such a gap (re-run `data_quality`) |
+| `data_quality_verdict` | `{trustworthy, complete, splits_without_result, jobs_without_result, predates_gate, verdict, timeline}` once `data_quality` has succeeded and its verdict is readable, else `null`; `verdict` is the verdict file's path, `timeline` the medium-switch, followed-cells, steady-state and shared-disturbance lines the table prints (empty for a verdict with none of those blocks); `jobs_without_result` is `{split: {"PosNN/Channel": reason}}` (`root` on an unsplit experiment), `complete` is `null` on a verdict with no `coverage` block, and `predates_gate` is `true` for a verdict that reads trustworthy beside such a gap (re-run `data_quality`) |
 
 A config that cannot be read gives `{"schema", "error", "exit_code": 1}`.
 
-## What it does NOT do
+### What it does NOT do
 
 It never decides work. [INV-21] keeps `.friendchip/reports/` one-way — a record that can outlive
 its outputs must not drive a resume decision, and a test asserts no runner imports the reader.
 Resume decisions read manifests written *beside* the outputs they describe.
 
-## Adding an edge to the consumer map
+## For maintainers
+
+### Adding an edge to the consumer map
 
 Keep it small and only add an edge you have checked — the authority is the consuming
 runner's code: add an edge only where it reads the other stage's output. A missing edge costs a warning you would not have had; a wrong one

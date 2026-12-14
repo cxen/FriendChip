@@ -7,10 +7,107 @@
 Where [[Analysis Growth Analysis]] gives one growth number per cell/condition, this analysis shows how
 growth rate **evolves over the course of the timelapse** — a time series rather than a single value.
 
-> **Naming.** Outputs are `<descriptor>_<metric-token>_<scope>[_<split>].ext` — the
-> metric qualifier (`positive_only` / `all_windows` / `cell_number`) follows the descriptor, then
-> the scope, then the split (absent on an unsplit experiment). Files written by an older
-> FriendChip version may use the metric-first spelling; readers accept both.
+## What you do with it
+
+Ask *how does each strain's growth rate change through the timelapse, and inside each split?* Run
+the stage after `growth_analysis`, whose scope record and table it reads:
+
+```bash
+pixi run -e bioio friendchip growth_time_analysis --config <exp>/friendchip_config.json
+```
+
+Then open the pooled curves of the whole chamber, one split at a time, under
+`Growth_rates_analysis/whole_chamber/time_analysis/<split>/`:
+`pooled_all_windows_whole_chamber_<split>.png` (the signed rate) beside
+`pooled_positive_only_whole_chamber_<split>.png`, and the per-level curves when the experiment is
+grouped by a factor.
+
+## Reading the figures
+
+Every figure has the frame number on its x axis and the growth rate (h⁻¹) on its y axis; a pooled
+figure draws one line per channel. Each split is its own folder and its own figures; never read two
+splits as one curve.
+
+| Figure | What it shows | How to read it |
+|---|---|---|
+| `pooled_<metric>_<scope>[_<split>].png` | Every channel's trajectory, the mean of the per-position means on each frame | The band is **± 1 SD across positions**, and its legend gives the number of positions; it mixes every level of the grouping factor |
+| `pooled_<axis>_<level>_<metric>_<scope>[_<split>].png` | The same, for the positions of one level | Compare levels frame by frame for a dose effect; a level with one position has no band, and a sparse, coupled or declared-excluded chamber is not in it (*What it computes* below) |
+| `PosNN_<channel>_<metric>_<scope>[_<split>].png` | One position's trajectory | The band is **± 1 SD of that frame's windows**, the spread of single cells, not of positions |
+| `…_cell_number_whole_chamber[_<split>].png` | The rate the number of cells grows at, frame by frame (whole chamber only) | The whole channel's biomass rate is drawn **dashed** in the same colour: solid above dashed, the cells divide faster than they grow; solid below dashed, they elongate |
+
+`<metric>` is `positive_only` (growing cells' rate) or `all_windows` (the net rate, shrinking
+windows included, which shows a population dipping below zero). Neither band is a confidence
+interval: positions in one experiment are technical replicates sharing a medium supply.
+
+An orange band across the plot, *Shared disturbance* in the legend, marks a frame where at least
+half of the positions jumped at once in cell size or background ([[Analysis Growth Analysis]] →
+*Windows that hold a shared disturbance*). The note under the figure names the frames. No band means
+that no such frame was recorded for the split, not that each chamber was still.
+
+## How to interpret
+
+- **Acclimation / lag phase** — a rising trajectory early in the timelapse indicates cells ramping up
+  after loading into the chip.
+- **Drug onset** — if a treatment kicks in partway, you'll see the growth rate of the sensitive strain
+  bend downward at that time, while a resistant strain stays flat.
+- **Interface vs whole chamber** — compares cells near the partner with the whole population *over
+  time*, the temporal companion to the spatial [[Analysis Radius Correlation]]. A gap between the
+  two curves that opens or closes during a split shows when being near the partner goes with a
+  different growth rate. Read it beside the same gap in a split whose medium already supplies
+  everything both strains need.
+- **A bend at a shaded frame** — a point is the mean of windows centred on it, so the points within
+  about half a window of the band can hold the jump in cell size itself. A spike or dip there can be
+  the jump and not growth, or growth that stopped at once in every chamber: the band does not say
+  which. Look at the frames, and compare `growth_rate_all_windows` with
+  `growth_rate_all_windows_without_shared_disturbance` in `growth_data.csv` for its weight in the
+  split's mean.
+- **Steady state** — a flat middle section means growth has stabilised; that's the regime the
+  single-value summaries best represent.
+
+> Use this when a single mean growth rate hides important dynamics — e.g. you suspect the effect is
+> transient, or that it appears only once the partner population is established.
+
+### Reading a split that follows a medium switch
+
+Each split after the first begins with cells adapting to a new medium, so its **mean can average
+two physiological states**. Whether that matters is measurable, not assumable, and it can differ
+from split to split within one experiment. Read the trajectory's shape first:
+
+| shape of the split's trajectory | is the split mean a growth rate? |
+|---|---|
+| flat from the first frame (always the first split, `baseline`, which no switch precedes) | **yes**: there is no transient to average in |
+| a fall, then re-adaptation, then a settled rate (for example after a nutrient is withdrawn, `starved`) | **no**: see below |
+| flat from the first frame after a switch | **yes**, once the trajectory shows it flat |
+
+A split whose rate falls after the switch, recovers to a second peak and only then settles has a
+mean that averages all three phases, i.e. a number no cell ever grew at, and a channel need not
+re-adapt at all. **Report that split as a trajectory** (this stage's `pooled_*_<split>.png` shows
+the whole shape) or, if you need one value, take the post-transient steady state and state the
+cut. Do not compare it to a flat split's mean.
+
+Two things stop this being guesswork:
+
+- **It is not the window-count ramp.** A growth window needs `min_image_number` frames of track
+  history, so the contributing-window count always ramps up at a split start. A trajectory that
+  keeps moving after that count has plateaued is a real transient, not the ramp.
+  `scripts/measure_split_settling.py` reports `ramp_end_h` and an `outlives_ramp` flag so the
+  check is mechanical, not visual.
+- **Re-measure per experiment.** Run
+  `python scripts/measure_split_settling.py <experiment> --out <dir>` (read-only, ~10 s, writes
+  nothing into the experiment). How long a transient lasts belongs to that experiment and that
+  split, not to a constant.
+
+There is deliberately **no config knob** to drop the first N frames of a split. The right N
+differs between splits of one experiment (none for a flat split, hours for one that re-adapts,
+possibly longer than a short split lasts), so one fixed value would be wrong for most splits, which
+is worse than none. And a re-adaptation with a second peak is not a relaxation towards a steady
+rate, so no fixed N describes it.
+
+## Next step
+
+For one number per split, read [[Analysis Growth Analysis]] and test the levels with
+[[Analysis Growth Significance]]; for where in the chamber the rate changes, read
+[[Analysis Chamber Depth]] (*Depth over time*).
 
 ## Background
 
@@ -80,14 +177,16 @@ Cell-number rate    h = max(1, ⌊w/2⌋);  S_f = frames f − h … f + h, ever
   replicates sharing a medium supply.
 - **The start of every split ramps.** A window needs `min_image_number` rows of a track, so the number of windows
   per frame rises over the first frames of a split whatever the cells do (*Reading a split that
-  follows a medium switch* below).
+  follows a medium switch* above).
 - **The number of positions and windows behind a frame varies.** Near a split's end, or after a
   strain washes out, a curve can rest on few cells: check `count` in the frame table.
 - **The all-positions curve mixes levels.** Read the per-level curves for a dose effect.
 - **An interface curve follows a partner-rich subset**, not a distance effect
   ([[Analysis Growth Analysis]] → *Scopes: whole chamber and the interface*).
 
-## Scopes: whole chamber and interface
+## Reference
+
+### Scopes: whole chamber and interface
 
 The curves are written once per scope `growth_analysis` wrote
 (its `growth_scopes.json`): `whole_chamber/time_analysis/` over every cell, and
@@ -97,8 +196,10 @@ carries its scope token (`pooled_positive_only_interface_5um_starved.png`). The 
 a closed population, so only the whole chamber has it.
 
 A monoculture, or a run without the `proximity` table, gets the whole chamber only, and the log says why.
+A position `growth_scopes.json` does not know (selected after the last `growth_analysis`) is left out
+of `interface_<R>um` and named in the stage message; run `growth_analysis` again to bring it in.
 
-## What it computes
+### What it computes
 
 For each strain and each **scope** (see below), it bins the per-window
 growth rates by frame/time and produces a growth-rate-vs-time trajectory, averaged across positions.
@@ -160,22 +261,7 @@ A pair with either strain below the threshold in a declared dose split is not dr
 
 A position you **declared excluded** (`growth_analysis.excluded_positions`, with its reason) leaves the same per-level curves, both strains; its own curves, the tables and the all-positions curve keep it. Named with its reason in `details.declared_excluded` and on each per-level figure's foot caption ([[Analysis Growth Analysis]] → *A position you exclude*).
 
-## Monoculture experiments
-
-A single-strain (monoculture) experiment is supported: the stage analyses the experiment's own
-strain channels, whichever are present (`Phase` on a label-free experiment;
-[[Analysis Growth Analysis]] → *Which channels a growth analysis reads*), and only a position with
-*none* of them is skipped. An interface needs both strains, so a
-monoculture has the whole chamber only.
-
-> A monoculture analysed by an older FriendChip version may have no growth-over-time output at
-> all (that version reported only "No valid results"); re-run this stage to get it.
-
-If a channel folder exists but its track table holds **no tracked cells** (a lost or dead partner,
-as opposed to an omitted channel), that position has no interface curves and a warning names it;
-its whole-chamber curves are written as usual.
-
-## Configurable behaviour
+### Configurable behaviour
 
 | Config key | Effect |
 |---|---|
@@ -194,60 +280,27 @@ after it:
 The interface scopes read `growth_radius_analysis.distances_microns` and
 `growth_radius_analysis.interface_threshold` through the same resolvers `growth_analysis` uses.
 
-## How to interpret
+### Monoculture experiments
 
-- **Acclimation / lag phase** — a rising trajectory early in the timelapse indicates cells ramping up
-  after loading into the chip.
-- **Drug onset** — if a treatment kicks in partway, you'll see the growth rate of the sensitive strain
-  bend downward at that time, while a resistant strain stays flat.
-- **Interface vs whole chamber** — compares cells near the partner with the whole population *over
-  time*, the temporal companion to the spatial [[Analysis Radius Correlation]]. A gap between the
-  two curves that opens or closes during a split shows when being near the partner goes with a
-  different growth rate. Read it beside the same gap in a split whose medium already supplies
-  everything both strains need.
-- **Steady state** — a flat middle section means growth has stabilised; that's the regime the
-  single-value summaries best represent.
+A single-strain (monoculture) experiment is supported: the stage analyses the experiment's own
+strain channels, whichever are present (`Phase` on a label-free experiment;
+[[Analysis Growth Analysis]] → *Which channels a growth analysis reads*), and only a position with
+*none* of them is skipped. An interface needs both strains, so a
+monoculture has the whole chamber only.
 
-> Use this when a single mean growth rate hides important dynamics — e.g. you suspect the effect is
-> transient, or that it appears only once the partner population is established.
+> A monoculture analysed by an older FriendChip version may have no growth-over-time output at
+> all (that version reported only "No valid results"); re-run this stage to get it.
 
-### Reading a split that follows a medium switch
+If a channel folder exists but its track table holds **no tracked cells** (a lost or dead partner,
+as opposed to an omitted channel), that position has no interface curves and a warning names it;
+its whole-chamber curves are written as usual.
 
-Each split after the first begins with cells adapting to a new medium, so its **mean can average
-two physiological states**. Whether that matters is measurable, not assumable, and it can differ
-from split to split within one experiment. Read the trajectory's shape first:
+### Where the output lives
 
-| shape of the split's trajectory | is the split mean a growth rate? |
-|---|---|
-| flat from the first frame (always the first split, `baseline`, which no switch precedes) | **yes**: there is no transient to average in |
-| a fall, then re-adaptation, then a settled rate (for example after a nutrient is withdrawn, `starved`) | **no**: see below |
-| flat from the first frame after a switch | **yes**, once the trajectory shows it flat |
-
-A split whose rate falls after the switch, recovers to a second peak and only then settles has a
-mean that averages all three phases, i.e. a number no cell ever grew at, and a channel need not
-re-adapt at all. **Report that split as a trajectory** (this stage's `pooled_*_<split>.png` shows
-the whole shape) or, if you need one value, take the post-transient steady state and state the
-cut. Do not compare it to a flat split's mean.
-
-Two things stop this being guesswork:
-
-- **It is not the window-count ramp.** A growth window needs `min_image_number` frames of track
-  history, so the contributing-window count always ramps up at a split start. A trajectory that
-  keeps moving after that count has plateaued is a real transient, not the ramp.
-  `scripts/measure_split_settling.py` reports `ramp_end_h` and an `outlives_ramp` flag so the
-  check is mechanical, not visual.
-- **Re-measure per experiment.** Run
-  `python scripts/measure_split_settling.py <experiment> --out <dir>` (read-only, ~10 s, writes
-  nothing into the experiment). How long a transient lasts belongs to that experiment and that
-  split, not to a constant.
-
-There is deliberately **no config knob** to drop the first N frames of a split. The right N
-differs between splits of one experiment (none for a flat split, hours for one that re-adapts,
-possibly longer than a short split lasts), so one fixed value would be wrong for most splits, which
-is worse than none. And a re-adaptation with a second peak is not a relaxation towards a steady
-rate, so no fixed N describes it.
-
-## Where the output lives
+> **Naming.** Outputs are `<descriptor>_<metric-token>_<scope>[_<split>].ext` — the
+> metric qualifier (`positive_only` / `all_windows` / `cell_number`) follows the descriptor, then
+> the scope, then the split (absent on an unsplit experiment). Files written by an older
+> FriendChip version may use the metric-first spelling; readers accept both.
 
 `Growth_rates_analysis/<scope>/time_analysis/` on an unsplit experiment,
 `Growth_rates_analysis/<scope>/time_analysis/<split>/` when the experiment has splits (a test run
@@ -281,16 +334,42 @@ The frame table's columns:
 | `split_descriptor` | The split token; absent on an unsplit experiment |
 | `biomass_rate`, `mean_cell_area_um2` | Cell number only: the whole channel's biomass-weighted rate (the dashed line) and the mean cell area in µm² |
 
-## What `verify` actually proves
+### Which splits a re-run redoes
+
+A split whose outputs are current is kept as it stands, and only the others are measured and drawn
+again. The log says which, and why (`Skipping growth rate over time, split 'starved' — complete`,
+`Running growth rate over time, split 'starveddrug' — inputs changed`), the stage's message counts
+them (`1 of 2 split(s) unchanged since the last run, outputs kept`), and `details.splits_reused`
+names them. The rest of the report covers a kept split too: the positions with data and those the
+gates left out are named as in the run that drew it.
+
+Each split's directory holds a record, `_job.json`, of what its files were made from. The split is
+redone when any of this differs, in any scope, or when a file the record lists is gone:
+
+| What | When it changes |
+|---|---|
+| The split's own tables | a position's `_updated.csv` was rewritten with other contents, or its tracking output appeared or went; for an interface scope also its proximity table and lineage's own table |
+| The positions | another `positions.selected`, or a position with new tracking output |
+| The levels | a position moved to another level, or the curves are grouped by another column of the sample sheet |
+| What the gates left out | `growth_analysis.min_cells_per_frame`, `growth_analysis.excluded_positions` or its reasons, `analysis.factors.dose_splits`, or a chamber of **this** split that crossed the cell count |
+| The scopes | a new interface distance, its `interface_threshold`, or the strain it keeps over the whole chamber |
+| The clock | the recorded frame times, or `growth_analysis.time_between_images_min` |
+| The other settings | `min_frames`, `growth_analysis.min_image_number`, the pixel size, the channels |
+| The figures' look | a strain's colour or name, a chamber's shown name |
+
+A change to another split's rows in the sample-wide tables does not redo this one. A split is also
+redone when a scope has no curves in it (there is no record to trust), when a position failed in it
+last time, and once after an upgrade from a FriendChip version that recorded less. `--test` and
+`--force` redo every split. Use `--force` after changing the code that writes these files.
+
+### What `verify` actually proves
 
 `verify` checks **each selected split's own directory**, not a glob over everything under
 `time_analysis/`. For a split that produced a combined table it requires that table (carrying the
 `position` and `frame` columns the scope check reads) **and** the pooled curve, and it compares
-that split's record (`_job.json`) against the lineage tables it read (for an interface scope,
-also each channel's proximity table, which decides the cells at the interface) and the settings it
-ran under — the frame window, `min_frames`, the scope and (for an interface) its threshold, the
-channels and the metrics. An interface record written before the proximity tables joined it
-carries no `proximity_fingerprinted` key and is held to its lineage tables. It checks every scope `growth_analysis` wrote. A run-level `_growth_time_run.json` names which requested splits
+that split's record (`_job.json`) with the same question a re-run asks (*Which splits a re-run
+redoes*, above), so it calls stale exactly the splits whose record no longer matches, those recorded by
+an older FriendChip version included, until the stage has run once. It checks every scope `growth_analysis` wrote. A run-level `_growth_time_run.json` names which requested splits
 produced output, so a **deleted** split directory is told apart from one that legitimately had no
 data.
 

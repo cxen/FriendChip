@@ -49,6 +49,7 @@ from friendchip.io.splits import (
     analysis_split_run_order,
     normalize_selected_splits,
     split_label_or_none,
+    split_log_phrase,
     stale_split_note,
     tracked_layout,
 )
@@ -524,8 +525,8 @@ def run(
         done[(job.position, job.split_token)] = res
         _emit(
             progress_callback,
-            f"{display_position_number(config, job.position)} "
-            f"{split_label_or_none(job.split_token) or 'root'}: "
+            f"{display_position_number(config, job.position)}, "
+            f"{split_log_phrase(job.split_token)}: "
             + ", ".join(f"{ch} {n} rows" for ch, n in res["rows"].items()),
         )
 

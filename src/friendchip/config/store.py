@@ -973,6 +973,13 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             # and removed only by the Crop/Stab page's Add / Remove chamber
             # (/api/crop/chamber, help "crop-chamber"); no default or settings patch.
             "positions": {},
+            # Per exported IMAGE ("PosNN" -> degrees, at most 10 either way): the
+            # turn every stage applies to its frames before the crop, the rects
+            # being drawn on the turned frame. Keyed by image, so a
+            # chamber turns with its image. Written by /api/crop/rotation (the
+            # Crop / Stab page's Rotation control, help "crop-rotation"), not by a
+            # settings patch; read only through `_helpers._rotation_from_config`.
+            "image_rotation_deg": {},
         },
         "movies": {
             "fps": 30,
@@ -984,7 +991,7 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             #                   "natural": bool, "display_min": float | None,
             #                   "display_max": float | None, "smooth_px": float,
             #                   "paint": "image" | "cell",
-            #                   "paint_background": "gap" | "outside" | "local",
+            #                   "paint_background": "gap" | "outside" | "local" | "band",
             #                   "range_unit": "counts" | "percentile"}}
             # `colour` is any CSS form the shared parser reads (`_helpers/colour.py`)
             # — 3/4/6/8-digit hex, rgb()/rgba(), hsl()/hsla(), hwb(), a colour name —
@@ -1001,7 +1008,7 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             # fluorescence channel across every frame and position, and `smooth_px`
             # (default 0) blurs it first; phase ignores both. `paint`
             # ("image" default; "cell" fills each tracked cell with its reporter mean
-            # minus the `paint_background`, "gap" default, "outside" or "local", from the
+            # minus the `paint_background`, "gap" default, "outside", "local" or "band", from the
             # lineage table, through the display range in counts above that
             # background; expression mode only, refused with a reason otherwise)
             # and `paint_background` are enumerated in `CONFIG_CHOICES` under
@@ -1088,9 +1095,21 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
                 # on the 2026-09-03 experiment's Pos16 (f449 169.9k vs neighbours 170.1k) where -4 /
                 # untiled still leaves -2.5%. 1.0 is too far there (merges +21%, labels
                 # -4%). Per experiment, like the pair; changing it re-segments.
+                # model_phase / model_fluorescence: the network each
+                # kind of image runs with, "" = Omnipose's bacterial one for it
+                # (bact_phase_omni, bact_fluor_omni); a built-in's name or the path
+                # of a trained model file, a relative one from this file's folder.
+                # min_size (px, an area) and flow_threshold are Omnipose's own, at
+                # the values every run used before they were keys; 0 turns either
+                # off. All four follow `channels` too. flow_threshold 0.4 was measured
+                # on 12 frames: no gain, 80% slower.
                 "mask_threshold": -2.0,
                 "tile": True,
                 "presmooth_sigma": 0.0,
+                "min_size": 30,
+                "flow_threshold": 0.0,
+                "model_phase": "",
+                "model_fluorescence": "",
                 "channels": ["Phase"],
             },
             "gfp_derivation": {

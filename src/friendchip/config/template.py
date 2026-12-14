@@ -320,6 +320,17 @@ def initialise_experiment(
         "movies.timelapse_labels (condition timeline)",
         "crop_stabilisation.positions (Crop/Stab tab — draw or Import)",
     ]
+    if report.reference_file is None:
+        # No raw file answered for these: empty, or a stated value nobody
+        # checked against this acquisition.
+        growth = config["growth_analysis"]
+        report.left_to_set[:0] = [
+            "positions.selected and channels.selected (no raw file to list them from)",
+            f"growth_analysis.pixel_size_um ({growth.get('pixel_size_um')} from the "
+            f"{report.interval_source}, not read from a file)",
+            f"growth_analysis.time_between_images_min ({report.interval_min} from the "
+            f"{report.interval_source}, not read from a file)",
+        ]
     if report.unnamed_channels:
         report.left_to_set.append(
             "acquisition.channel_names — name "

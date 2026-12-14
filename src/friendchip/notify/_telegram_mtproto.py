@@ -50,6 +50,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from friendchip.io.user_dirs import user_config_dir
+
 from ._common import _env_name, _notif_section, _resolve_source_dir
 
 log = logging.getLogger(__name__)
@@ -75,14 +77,6 @@ SESSION_LOCK_WAIT_S = 600.0
 KEEPALIVE_EVERY_S = 30.0
 
 _PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
-
-
-def user_config_dir() -> Path:
-    """FriendChip's per-user directory: ``$XDG_CONFIG_HOME/friendchip``, else
-    ``~/.config/friendchip``. Holds what belongs to a person, not an experiment."""
-    base = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    root = Path(base) if base else Path.home() / ".config"
-    return root / "friendchip"
 
 
 def session_path(token: str) -> Path:

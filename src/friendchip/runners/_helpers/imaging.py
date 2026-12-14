@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import itertools
+import json
 import math
 import os
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple, overload
 
@@ -18,12 +20,16 @@ from friendchip.io.discovery import is_real_data_file
 from friendchip.io.names import name_list
 
 from .io import save_json_atomic
+from .resume import fingerprint_params, job_manifest_path, read_job_manifest
 from .scope import (
+    _crop_roi_from_config,
     _first_listed_frame,
     _frame_number_from_name,
     _list_tiff_files,
     _resolve_channels,
     _resolve_choice,
+    _rotation_from_config,
+    _rotation_record,
     _section,
     _stab_rect_from_config,
     _warned_choices,
@@ -99,14 +105,68 @@ def _to_gray(img: np.ndarray) -> np.ndarray:
     """
     return img if img.ndim == 2 else img[..., :3].mean(axis=2).astype(img.dtype)
 
+def rotate_frame(
+    image: np.ndarray, rotation_deg: float, *, fill: str = "reflect"
+) -> np.ndarray:
+    """*image* turned by *rotation_deg* about its centre, on a canvas of its size.
+
+    `friendchip.image.rotation.rotation_matrix`, bilinear, as
+    `_apply_shift_and_crop` turns a frame. At 0 the image is returned as it is.
+    ``fill`` is what the empty corners get: ``"reflect"`` (the stages' border,
+    as a shift's) or ``"zero"`` (the Crop / Stab page's picture, so a user sees
+    where no pixel was imaged). A rect the bounds test accepts never reaches them.
+
+    Args:
+        image: The frame, as read.
+        rotation_deg: The image's turn in degrees (`_rotation_from_config`).
+        fill: ``"reflect"`` or ``"zero"``.
+    """
+    if not rotation_deg:
+        return image
+    import cv2
+
+    from friendchip.image.rotation import rotation_matrix
+
+    h, w = image.shape[:2]
+    border = cv2.BORDER_CONSTANT if fill == "zero" else cv2.BORDER_REFLECT
+    return cv2.warpAffine(
+        image, rotation_matrix(rotation_deg, image.shape).astype(np.float32), (w, h),
+        flags=cv2.INTER_LINEAR, borderMode=border, borderValue=0,
+    )
+
+
 def _apply_shift_and_crop(
     image: np.ndarray,
     tx: float,
     ty: float,
     roi: tuple[int, int, int, int] | None,
+    *,
+    rotation_deg: float,
 ) -> np.ndarray:
-    """Translate *image* by (tx, ty) then crop to *roi* (x, y, w, h)."""
+    """Turn *image* by *rotation_deg*, translate by (tx, ty), crop to *roi* (x, y, w, h).
+
+    ``rotation_deg`` is required, never defaulted: every caller resolves it
+    (`_rotation_from_config`), so a site that forgot it fails loudly instead of
+    reading an unturned frame through a turned crop. At 0 the path
+    is the one that existed before rotation, byte for byte. Otherwise the turn
+    and the shift are ONE warp (one interpolation), written straight into the
+    crop's window; the border reflects, as a shift's always has.
+    """
     import cv2
+    if rotation_deg:
+        from friendchip.image.rotation import rotation_matrix
+
+        matrix = rotation_matrix(rotation_deg, image.shape)
+        matrix[:, 2] += (tx, ty)
+        if roi is not None:
+            x, y, w, h = roi
+            matrix[:, 2] -= (x, y)
+        else:
+            h, w = image.shape[:2]
+        return cv2.warpAffine(
+            image, matrix.astype(np.float32), (int(w), int(h)),
+            flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT,
+        )
     if tx != 0.0 or ty != 0.0:
         h, w = image.shape[:2]
         matrix = np.array([[1, 0, tx], [0, 1, ty]], dtype=np.float32)
@@ -326,7 +386,15 @@ def _stab_shifts_from_config(
 
     # Phase's own record entry decides, never the config.
     restore = restore_export_contrast(config, tiff_root, pos_name, phase_dir.name)
-    ref_arr = _read_stab_frame(frame_paths[0], restore_contrast=restore)
+    # The stabilisation rect is drawn on the TURNED frame, so ECC registers turned
+    # frames; at 0 `rotate_frame` hands the frame back untouched.
+    rotation = _rotation_from_config(config, pos_name)
+
+    def read(path: Path) -> np.ndarray | None:
+        frame = _read_stab_frame(path, restore_contrast=restore)
+        return None if frame is None else rotate_frame(frame, rotation)
+
+    ref_arr = read(frame_paths[0])
     if ref_arr is None:
         logger.error(
             "Stabilisation configured for %s but its reference frame %s is "
@@ -350,7 +418,7 @@ def _stab_shifts_from_config(
     shifts: list[tuple[float, float]] = [(0.0, 0.0)]
     failed: list[Path] = []
     for path in frame_paths[1:]:
-        frame = _read_stab_frame(path, restore_contrast=restore)
+        frame = read(path)
         if frame is None:
             shifts.append((0.0, 0.0))
             failed.append(path)
@@ -385,6 +453,7 @@ _STAB_MISS_ABSENT = "no cached shifts (sidecar absent)"
 _STAB_MISS_UNREADABLE = "sidecar unreadable"
 _STAB_MISS_MALFORMED = "sidecar malformed"
 _STAB_MISS_RECT = "stabilization_rect changed since the sidecar was written"
+_STAB_MISS_ROTATION = "the image's rotation changed since the sidecar was written"
 _STAB_MISS_INPUTS = "Phase TIFFs changed since the sidecar was written"
 _STAB_MISS_UNLISTABLE = "Phase TIFFs could not be listed"
 _STAB_MISS_LEGACY = (
@@ -601,6 +670,74 @@ def _find_sample_image_cached(
 
 
 
+def raw_tiffs_refusal(
+    config: Mapping[str, Any], pos_name: str, tiff_root: Path, channels: Iterable[str]
+) -> str | None:
+    """Why ``pos_name``'s raw TIFFs cannot be read as one image per frame, or ``None``.
+
+    Two files of a channel whose names end in one frame number are one frame to
+    every stage: drift correction switched itself off for the position, or a
+    strain got no masks, at rc=0. A file holding a stack was read
+    as one image, which gave empty masks at rc=0. An export never
+    writes either; TIFFs made elsewhere can. Asked beside
+    `crop_stab_geometry_refusal` by every stage that reads the raw frames; the
+    caller fails THAT position with the message. ``Phase`` is always asked: the
+    drift correction of every channel is measured on it. Only a channel's first
+    file is opened; a stack further on is an unreadable frame (`_load_image`).
+
+    Args:
+        config: The experiment config; it names a chamber's source image.
+        pos_name: The position or chamber to ask about.
+        tiff_root: The raw ``Tiff/`` root.
+        channels: The channels the stage reads; one with no folder is skipped.
+    """
+    pos_dir = tiff_root / source_position(config, pos_name)
+    if not pos_dir.is_dir():
+        return None
+    dirs = {pos_dir / str(ch) for ch in channels}
+    phase_dir = _find_phase_channel_dir(pos_dir)
+    if phase_dir is not None:
+        dirs.add(phase_dir)
+    for ch_dir in sorted(dirs):
+        files = _list_tiff_files(ch_dir) if ch_dir.is_dir() else []
+        named: dict[int, Path] = {}
+        for path in files:
+            frame = _frame_number_from_name(path)
+            if frame < 0:
+                continue
+            if frame in named:
+                return (
+                    f"{pos_name}: {ch_dir.name} has two files for frame {frame} "
+                    f"({named[frame].name}, {path.name}); the frame number is the "
+                    "last number in the file name, so rename the files to end in it"
+                )
+            named[frame] = path
+        n_images = _images_in_tiff(files[0]) if files else 1
+        if n_images > 1:
+            return (
+                f"{pos_name}: {ch_dir.name}/{files[0].name} holds {n_images} images; "
+                "save one image per file, its name ending in the frame number"
+            )
+    return None
+
+
+def _images_in_tiff(path: Path) -> int:
+    """How many 2-D images ``path`` holds, from its header; 1 when unreadable
+    (`_load_image` answers for such a frame). Colour samples are one image."""
+    try:
+        import tifffile
+
+        with tifffile.TiffFile(str(path)) as handle:
+            series = handle.series[0]
+            return math.prod(
+                n for axis, n in zip(series.axes, series.shape, strict=True)
+                if axis not in "YXS"
+            )
+    except Exception:  # noqa: BLE001 - probe
+        logger.debug("could not read the header of %s", path, exc_info=True)
+        return 1
+
+
 def _position_frame_shape(tiff_root: Path, pos_name: str) -> tuple[int, int] | None:
     """``(height, width)`` of one position's Phase frame, or ``None``.
 
@@ -669,6 +806,18 @@ def _read_stab_shifts_cached(
         return StabCacheRead(None, _STAB_MISS_MALFORMED)
     if cached.get("rect") != rect:
         return StabCacheRead(None, _STAB_MISS_RECT)
+    # Written only when turned, so a sidecar from before rotation reads as 0. An
+    # unreadable angle is not a cache question: the stage refuses it.
+    try:
+        rotation = _rotation_from_config(config, pos_name)
+    except ValueError:
+        return StabCacheRead(None, _STAB_MISS_ROTATION)
+    try:
+        cached_rotation = float(cached.get("rotation_deg") or 0.0)
+    except (TypeError, ValueError):
+        return StabCacheRead(None, _STAB_MISS_MALFORMED)
+    if cached_rotation != rotation:
+        return StabCacheRead(None, _STAB_MISS_ROTATION)
     cached_shifts: list[tuple[float, float]] = []
     for entry in cached["shifts"]:
         if not isinstance(entry, list | tuple) or len(entry) != 2:
@@ -743,6 +892,7 @@ def _load_stab_shifts(
                 cached.shifts,
                 phase_inputs=cached.listing.fingerprint if cached.listing else None,
                 restores_contrast=_stab_restores_contrast(config, tiff_root, pos_name),
+                rotation_deg=_rotation_from_config(config, pos_name),
             )
         return cached.shifts
     if cached.reason != _STAB_MISS_ABSENT:
@@ -769,6 +919,7 @@ def _load_stab_shifts(
             sidecar_path, rect, shifts,
             phase_inputs=listing.fingerprint if listing else None,
             restores_contrast=_stab_restores_contrast(config, tiff_root, pos_name),
+            rotation_deg=_rotation_from_config(config, pos_name),
         )
 
     return shifts
@@ -781,11 +932,15 @@ def _write_stab_sidecar(
     *,
     phase_inputs: str | None = None,
     restores_contrast: bool = False,
+    rotation_deg: float = 0.0,
 ) -> None:
     """Write the sidecar self-describing: the rect, the frame numbers the shifts
-    belong to, the identity of the Phase TIFFs they were computed from, and
-    (only then) that a raw export's contrast was restored on read."""
+    belong to, the identity of the Phase TIFFs they were computed from, (only
+    then) that a raw export's contrast was restored on read, and
+    (only when turned) the image's rotation."""
     payload: dict[str, Any] = {"rect": rect, "shifts": [list(s) for s in shifts]}
+    if rotation_deg:
+        payload["rotation_deg"] = float(rotation_deg)
     frames = getattr(shifts, "frames", None)
     if frames is not None:
         payload["frames"] = list(frames)
@@ -808,7 +963,8 @@ def _load_image(path: Path, *, mode: str = "keep") -> np.ndarray | None:
     segmentation). ``mode="gray"`` collapses a 3-channel RGB image to 2D by
     averaging the colour axis (used by optical flow); 2-D inputs such as masks
     pass through unchanged. tifffile yields true RGB order for colour TIFFs, so
-    no BGR↔RGB swap is needed. Returns None on an unreadable or empty file.
+    no BGR↔RGB swap is needed. Returns None on an unreadable or empty file, and on
+    one holding a stack of images, which is no frame.
     """
     try:
         import tifffile
@@ -816,6 +972,11 @@ def _load_image(path: Path, *, mode: str = "keep") -> np.ndarray | None:
         if img is None or getattr(img, "size", 0) == 0:
             return None
         img = np.asarray(img)
+        if img.ndim > 2 and img.shape[-1] not in (3, 4):
+            img = img.squeeze()  # an axis of length 1 is no stack
+        if img.ndim > 3 or (img.ndim == 3 and img.shape[-1] not in (3, 4)):
+            logger.warning("%s holds a stack of shape %s, not one image.", path, img.shape)
+            return None
         if mode == "gray":
             img = _to_gray(img)
         return img
@@ -960,6 +1121,14 @@ def resolve_wavelet_mode(params: Mapping[str, Any]) -> str:
 #: An inclusive floor admits the floor itself ("at least 1"); an exclusive one
 #: does not ("above 0").
 _DENOISING_PARAM_FLOORS: dict[tuple[str, str], tuple[float, bool, str]] = {
+    # 0 is usable: the filter then leaves the frame alone and the contrast steps
+    # after it still run.
+    ("wavelet", "strength"): (
+        0.0, True,
+        "wavelet strength must be at least 0; the filter squares it, so a negative "
+        "one denoises as its positive value does, in a folder named for the "
+        "negative one.",
+    ),
     ("tv_chambolle", "weight"): (
         0.0, False,
         "TV-Chambolle weight must be above 0; at 0 or below the denoising stage "
@@ -1249,6 +1418,260 @@ def find_denoised_root(
     if strict:
         raise DenoisedSourceMissing(message + " — a different method's frames are never read.")
     logger.warning("%s; reading the raw TIFFs.", message)
+    return None
+
+
+# The scope marker a denoising record carries so a later run can tell WHICH
+# parameter set its hash covered. Records written before 2026-09-19 hashed the
+# denoising method alone; they carry no marker and are read as legacy (see
+# `_denoise_record_params`). Here, beside the geometry it scopes, so the
+# stages reading a denoised set ask `denoised_geometry_refusal` from the helpers,
+# never from the denoising runner.
+PARAMS_SCOPE = "denoise+geometry"
+
+
+def _geometry_params(
+    config: Mapping[str, Any] | None, pos_name: str
+) -> dict[str, Any]:
+    """The crop/stabilisation identity the outputs were produced under.
+
+    Denoising APPLIES the crop ROI and the stabilisation shifts to every frame it
+    writes, so the geometry is as much a content-affecting parameter as the
+    wavelet level — but the record used to carry the method alone.
+    Halving `cropping_rect` and not re-running left every path, count and
+    fingerprint check passing over images in the old coordinate system, and
+    `segmentation` consumes a denoised channel as ALREADY transformed
+    (`apply_transform=False`), so the next stage cannot repair it.
+
+    Both values are read from the config, never computed: the verifier must not
+    call `_load_stab_shifts`, which is the compute-capable door and would run an
+    ECC recompute from a read-only check. The stabilisation RECT is what a user
+    edits, and the shifts are derived from it, so it is the identity that answers
+    "was this produced under the current geometry?" without forcing the
+    per-frame input fingerprint on as a side effect.
+    """
+    if config is None:
+        return {"crop": None, "stab_rect": None}
+    roi = _crop_roi_from_config(config, pos_name)
+    return {
+        "crop": list(roi) if roi is not None else None,
+        "stab_rect": _stab_rect_from_config(config, pos_name),
+        **_rotation_record(config, pos_name),
+    }
+
+
+def denoised_geometry_refusal(
+    config: Mapping[str, Any], pos_name: str, ch_dir: Path
+) -> str | None:
+    """Why a denoised channel set was cut under other geometry than now, or None.
+
+    Denoising applies the crop, the stabilisation and the image's turn to every
+    frame it writes and records them (`_geometry_params`), and a reader such as
+    `segmentation.use_denoised` takes the frames as already cut, so rectangles
+    edited since gave masks in the old coordinates until denoising was rerun. The comparison is against the record the set's own run wrote,
+    so a reader asks it without moving its own resume record. Silent on no
+    record, a record from before the geometry joined the contract (no
+    `PARAMS_SCOPE` marker) or one carrying no geometry.
+
+    Args:
+        config: The experiment config.
+        pos_name: The position or chamber the set belongs to.
+        ch_dir: The channel's denoised directory, which holds the record.
+    """
+    record = read_job_manifest(ch_dir)
+    if not record or record.get("params_scope") != PARAMS_SCOPE:
+        return None
+    recorded = record.get("geometry")
+    if not isinstance(recorded, dict):
+        return None
+    # As the record holds it: JSON, so a tuple reads as a list.
+    current = json.loads(json.dumps(_geometry_params(config, pos_name)))
+    if recorded == current:
+        return None
+    moved = "; ".join(
+        f"{key} {recorded.get(key)} then, {current.get(key)} now"
+        for key in sorted(recorded.keys() | current.keys())
+        if recorded.get(key) != current.get(key)
+    )
+    return (
+        f"{pos_name}/{ch_dir.name}: the denoised frames in {ch_dir} were cut under "
+        f"other crop/stabilisation geometry than the config holds now ({moved}); "
+        "run denoising again"
+    )
+
+
+def _denoise_record_params(
+    *,
+    method: str,
+    params: dict[str, Any],
+    denoise: bool,
+    geometry: dict[str, Any],
+    legacy: bool = False,
+    restores_contrast: bool = False,
+) -> dict[str, Any]:
+    """The parameter set a record's hash covers — one door for writer and reader.
+
+    ``legacy=True`` reproduces the pre-`PARAMS_SCOPE` set, which is what an
+    existing record hashed. Migration policy: a record with no scope marker is
+    compared against that narrower set, so every experiment denoised before the
+    geometry joined the contract keeps verifying as it did, and only records
+    written from now on are held to the wider one. There is no re-denoise and no
+    silent flip of the optional input-fingerprint check.
+
+    ``restores_contrast`` (a raw export stretched on read) is recorded
+    only when true, so a stretched experiment's record does not move and frames
+    denoised from a raw export by code from before the door read as stale.
+    """
+    base: dict[str, Any] = {"method": method, "params": params, "denoise": denoise}
+    if legacy:
+        return base
+    wider = {**base, "geometry": geometry, "params_scope": PARAMS_SCOPE}
+    return {**wider, "restores_contrast": True} if restores_contrast else wider
+
+
+def _denoise_record_hashes(
+    record: Mapping[str, Any], method: str, params: list[dict[str, Any]]
+) -> set[str]:
+    """Every hash a record of ``method`` run with any of ``params`` could carry.
+
+    The denoise flag (a mirrored channel hashes ``False``) and whether the run
+    stretched a raw export are not in the record, so both are tried; the
+    contract (legacy or wider) and the geometry are the record's own.
+    """
+    legacy = record.get("params_scope") != PARAMS_SCOPE
+    geometry = record.get("geometry")
+    return {
+        fingerprint_params(
+            _denoise_record_params(
+                method=method, params=spelling, denoise=denoise,
+                geometry=geometry if isinstance(geometry, dict) else {},
+                legacy=legacy, restores_contrast=restores,
+            )
+        )
+        for spelling in params
+        for denoise in (True, False)
+        for restores in (False, True)
+    }
+
+
+def _switch_spellings(
+    method: str, params: dict[str, Any], switch: str, value: object
+) -> list[dict[str, Any]]:
+    """``params`` with ``switch`` set to ``value``, as a config could have held it.
+
+    The record hashed ``denoising.params`` as the config spelt it then, and a
+    key at its default, or one the method does not use, names the same folder
+    whether it was written out or not: so every spelling that leaves out some
+    of those keys is tried. Keys away from their default are in the folder's
+    name and so are kept.
+    """
+    defaults = DENOISING_METHODS.get(method, {}).get("params", {})
+    full = {**defaults, **params, switch: value}
+    optional = [
+        k for k in full
+        if k != switch and (k not in defaults or full[k] == defaults[k])
+    ]
+    return [
+        {k: v for k, v in full.items() if k not in left_out}
+        for n in range(len(optional) + 1)
+        for left_out in itertools.combinations(optional, n)
+    ]
+
+
+def _quoted_false_folders(
+    source_dir: Path, method: str, params: dict[str, Any]
+) -> list[tuple[str, Path]]:
+    """``[(switch, folder)]`` on disk that a switch quoted as ``"false"`` named.
+
+    A switch given as the string ``"false"`` ran as ON (``bool("false")`` is true)
+    before the stage refused it, in the folder a genuine ``false``
+    names, since `method_directory_name` spells both alike. The folder is looked
+    for whichever way the switch is set now: with it off it is this run's own
+    folder, with it on a sibling.
+    """
+    defaults = DENOISING_METHODS.get(method, {}).get("params", {})
+    found = []
+    for key, default in defaults.items():
+        if not isinstance(default, bool):
+            continue
+        quoted = {**params, key: "false"}
+        folder = source_dir / DENOISED_DIR_NAME / method_directory_name(method, quoted)
+        if folder.is_dir() and not folder.is_symlink():
+            found.append((key, folder))
+    return found
+
+
+def _denoised_set_verdicts(
+    folder: Path, method: str, params: dict[str, Any], switch: str
+) -> Iterator[tuple[str, Path, dict[str, Any] | None, str]]:
+    """``(rel, channel dir, record, verdict)`` for each channel set in ``folder``.
+
+    The verdict is ``"genuine"`` (its record hashed ``switch`` as ``false``),
+    ``"quoted"`` (as the string ``"false"``) or ``"undetermined"`` (no denoising
+    record, or one matching neither). Every directory holding a frame or a
+    record is a set, `Verifications/` included; a symlinked directory is not
+    walked into. Read only: the one proof the removal and segmentation's
+    refusal share.
+    """
+    quoted = _switch_spellings(method, params, switch, "false")
+    meant = _switch_spellings(method, params, switch, False)
+    channel_dirs = sorted(
+        d for d in (Path(root) for root, _dirs, _files in os.walk(folder))
+        if job_manifest_path(d).is_file() or _list_tiff_files(d)
+    )
+    for ch_dir in channel_dirs:
+        rel = ch_dir.relative_to(folder).as_posix()
+        record = read_job_manifest(ch_dir)
+        if record is None or record.get("stage") != "denoising":
+            yield rel, ch_dir, record, "undetermined"
+            continue
+        recorded = record.get("params_sha256")
+        if recorded in _denoise_record_hashes(record, method, meant):
+            yield rel, ch_dir, record, "genuine"
+        elif recorded in _denoise_record_hashes(record, method, quoted):
+            yield rel, ch_dir, record, "quoted"
+        else:
+            yield rel, ch_dir, record, "undetermined"
+
+
+def quoted_false_sets_read(
+    config: Mapping[str, Any], denoised_root: Path
+) -> tuple[str, list[str]] | None:
+    """``(switch, channel sets)`` a quoted ``"false"`` wrote where a reader looks.
+
+    ``denoised_root`` is the folder `find_denoised_root` gave a reader of the
+    configured denoising. When it is also the folder a switch given as the
+    string ``"false"`` names, the channel sets whose records prove that string
+    (fast mode ran ON there) are returned, those under `Verifications/` left
+    out, as no reader of the real tree reads them; ``None`` when there are none.
+    Read only: the next real denoising run removes them.
+
+    Args:
+        config: The experiment config; `paths.source_directory` and the
+            `denoising` section are read.
+        denoised_root: The denoised folder the reader would read.
+    """
+    from friendchip.config.adapters import source_directory
+    from friendchip.io.splits import VERIFICATIONS_DIR_NAME
+
+    src_str = source_directory(config)
+    if not src_str:
+        return None
+    # The method and parameters the denoising stage reads, without its channel
+    # read, whose warnings are denoising's to give.
+    method = resolve_denoising_method(_section(config, "denoising").get("method"))
+    params = denoising_params(config, method)
+    for switch, folder in _quoted_false_folders(Path(src_str), method, params):
+        if folder != Path(denoised_root):
+            continue
+        proved = [
+            rel for rel, _dir, _record, verdict
+            in _denoised_set_verdicts(folder, method, params, switch)
+            if verdict == "quoted"
+            and rel.split("/", 1)[0] != VERIFICATIONS_DIR_NAME
+        ]
+        if proved:
+            return switch, proved
     return None
 
 

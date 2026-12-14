@@ -43,14 +43,16 @@ instead; run it again once a release is out.
 - **Updating:** run `friendchip self-update` for the latest release (see *Updating* below).
   Re-running the same command moves the existing clone the same way: to the latest release when
   it is behind one, and nothing when it is at or past it; then it re-resolves the environments.
-  When Pixi is already installed it asks whether to update Pixi too (default no; with no
-  terminal to ask on, it leaves Pixi as it is).
+  When Pixi is already installed it asks whether to update Pixi too, and uv and marimo when it
+  installed them itself (each recommended: Enter means yes; with no terminal to ask on it asks
+  nothing and updates none of them).
 - **Another location:** set `FRIENDCHIP_INSTALL_DIR=<dir>` for the installer
   (`curl … | FRIENDCHIP_INSTALL_DIR=<dir> bash`); the `friendchip` command remembers it.
 - **Notebooks:** marimo is not installed by default. Add `--with-notebooks`
   (`curl … | bash -s -- --with-notebooks`, or `FRIENDCHIP_WITH_NOTEBOOKS=1`) and the installer
-  also sets up uv and marimo as a global tool. If you already keep your own marimo,
-  the installer leaves it alone. See [[Command explore]].
+  also sets up uv and marimo as a global tool, and remembers that it did, so a later run and
+  `friendchip self-update` offer to update them. If you already keep your own uv or marimo, the
+  installer leaves it alone and never offers to update it. See [[Command explore]].
 
 ### For development — manual Pixi setup
 
@@ -199,8 +201,9 @@ run tries again.
 
 ## Test mode
 
-Almost every command accepts `--test`: it processes one or two positions (and in some stages a
-reduced frame range) of the real tree and writes outputs to a `Verifications/` subdirectory without
+Almost every command accepts `--test`: it processes one position in most stages, the
+highest-numbered (and in some stages a reduced frame range; each stage's own reduction is in the
+page linked below), of the real tree and writes outputs to a `Verifications/` subdirectory without
 touching the real output tree. Use it to confirm a stage's settings before committing hours of
 compute. A test previews one stage on the full output of the stage before it, so test and run one
 stage at a time. See [[CLI Common Flags]] → *What `--test` reads*.
@@ -214,7 +217,7 @@ my_experiment/
 ├── friendchip_config.json       # the config (always here)
 ├── run_pipeline.sh              # generated stage commands
 ├── .friendchip/                 # stage reports and run state
-├── Logs/                        # one log file per stage run
+├── Logs/                        # one log file per stage run, and per refused verify
 ├── Tiff/                        # bio2tiff export (crop/stab applied on the fly)
 ├── Denoised_images/             # denoising
 ├── Segmentation_masks/          # segmentation + accessory_masks

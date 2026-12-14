@@ -7,15 +7,17 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, jsonify
 from flask.typing import ResponseReturnValue
 
 from friendchip.config.roi_import import coerce_rect, rect_outside_frame
+from friendchip.image.rotation import ROTATION_KEY, fit_columns, rotation_refusal
 from friendchip.runners._helpers import (
     CHAMBER_NUMBER_BASE,
     MAX_CHAMBERS_PER_IMAGE,
     _parse_position_index,
     _rects_overlap,
+    _rotation_from_config,
     chamber_name,
     chamber_source,
     chambered_images,
@@ -24,8 +26,7 @@ from friendchip.runners._helpers import (
     source_position,
 )
 from friendchip.webapp import server as srv
-from friendchip.webapp.blueprints._base import current_state
-from friendchip.webapp.settings_patches import _image_entry_to_chambers
+from friendchip.webapp.blueprints._base import current_state, json_object
 
 bp = Blueprint("crop", __name__)
 
@@ -56,7 +57,11 @@ def api_crop_image(pos_name: str) -> ResponseReturnValue:
     if image is None:
         return "No sample image", 404
     try:
-        resp = Response(srv._normalize_for_png(image), mimetype="image/png")
+        # The image's turn: the page draws on the frame the stages read.
+        rotation = srv._shown_rotation(
+            current_state().config, source_position(current_state().config, pos_name)
+        )
+        resp = Response(srv._normalize_for_png(image, rotation), mimetype="image/png")
         # The client URL carries a ?t= token that changes whenever the positions
         # list is reloaded (the only point the source TIFF can change in-app), so
         # the browser can safely cache the preview and reuse it across position
@@ -75,7 +80,9 @@ def api_crop_detect() -> ResponseReturnValue:
     ``(x, y)``; the server returns the bright-blob bbox around it. Crop ROIs are
     placed client-side (a chamber-sized box), so this endpoint is stab-only.
     """
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return refused, 400
     name = payload.get("name")
     x = payload.get("x")
     y = payload.get("y")
@@ -101,6 +108,7 @@ def api_crop_detect() -> ResponseReturnValue:
             restore_contrast=restore_export_contrast(
                 current_state().config, tiff_root, name, image.parent.name
             ),
+            rotation_deg=srv._shown_rotation(current_state().config, name),
         )
     except Exception as exc:  # noqa: BLE001 - http500
         return str(exc), 500
@@ -239,6 +247,18 @@ def _seed_from(
         stab, crop = roi_template.propose_rects(
             centre, flipped, offsets, width=width, height=height
         )
+        # On a turned image the strip is pulled in off the empty
+        # corners, and a crop reaching one is not proposed.
+        rotation = srv._shown_rotation(config, name)
+        if rotation:
+            fitted = fit_columns(stab, rotation, shape)
+            if fitted is None or rect_outside_frame(crop, shape, rotation):
+                skipped.append({
+                    "name": name,
+                    "reason": "proposed rectangles reach the corners the turn leaves empty",
+                })
+                continue
+            stab = fitted
         # [INV-06]: never hand back a pair the save endpoint would refuse.
         if _rects_overlap(crop, stab):
             skipped.append({"name": name, "reason": "proposed rectangles overlap"})
@@ -274,7 +294,9 @@ def _seed_from(
 @bp.route("/api/crop/save", methods=["POST"])
 def api_crop_save() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return refused, 400
     name = payload.get("name")
     crop = payload.get("crop")
     stabilization = payload.get("stabilization")
@@ -311,12 +333,21 @@ def _save_rects(
         if tiff_root is not None
         else None
     )
+    try:
+        rotation = _rotation_from_config(state.config, name)
+    except ValueError as exc:
+        return f"{exc}: set the rotation again before saving rectangles", 400
     if shape is not None:
         for label, rect in (("Crop", crop_rect), ("Stabilisation", stab_rect)):
-            if rect_outside_frame(rect, shape):
+            if rect_outside_frame(rect, shape, rotation):
+                turned = (
+                    f" turned by {rotation:g} degrees: it reaches a corner the turn "
+                    "leaves empty" if rotation else ""
+                )
                 return (
                     f"{label} rectangle {rect} falls outside the {shape[1]}x{shape[0]} "
-                    f"(width x height) frame of {display_position(state.config, name)}",
+                    f"(width x height) frame of {display_position(state.config, name)}"
+                    f"{turned}",
                     400,
                 )
     entry = {"cropping_rect": crop_rect, "stabilization_rect": stab_rect}
@@ -352,6 +383,150 @@ def _save_rects(
         "message": f"Saved rectangles for {shown} to {saved_path}{note}",
         "config": state.config,
     }), 200
+
+
+@bp.route("/api/crop/rotation", methods=["POST"])
+def api_crop_rotation() -> ResponseReturnValue:
+    """Turn an exported image (or, with ``all``, every one) by an angle.
+
+    Payload ``{"image": "PosNN", "rotation_deg": float, "all": bool}``. Written to
+    ``crop_stabilisation.image_rotation_deg`` under the IMAGE: its chambers turn
+    with it. The rectangles already saved are kept (a small turn moves a chamber
+    little) and the answer names any that now reach a corner the turn leaves
+    empty, in ``outside``, so the page can say to redraw them; the stages refuse
+    those at use ([INV-06]).
+    """
+    state = current_state()
+    payload, refused = json_object()
+    if refused:
+        return refused, 400
+    angle = payload.get("rotation_deg")
+    refusal = rotation_refusal(angle)
+    if refusal is not None or not isinstance(angle, (int, float)):
+        return f"Not saved: {refusal}", 400
+    every = payload.get("all") is True
+    image = payload.get("image")
+    with state.config_lock:
+        tiff_root = srv._tiff_root(state.config)
+        if every:
+            images = sorted(
+                d.name for d in (tiff_root.iterdir() if tiff_root and tiff_root.is_dir() else [])
+                if d.is_dir() and d.name.startswith("Pos")
+            )
+            if not images:
+                return "No exported images to turn", 400
+        else:
+            if not isinstance(image, str) or not image:
+                return "Expected image", 400
+            if ".." in image or "/" in image or "\\" in image:
+                return "Forbidden", 403
+            if not _is_exported_image(tiff_root, image):
+                return f"{image} is not an exported image", 400
+            images = [image]
+        value = float(angle)
+        trimmed = _strips_fitted_to_turn(state.config, tiff_root, images, value)
+        section: dict[str, Any] = {ROTATION_KEY: dict.fromkeys(images, value)}
+        if trimmed:
+            section["positions"] = {
+                name: {"stabilization_rect": rect} for name, rect in trimmed.items()
+            }
+        patch = {"crop_stabilisation": section}
+        saved_path, error = srv.save_config_patch(state, patch)
+        if error:
+            return error, 400
+        outside = _rects_outside_after_turn(state.config, tiff_root, images)
+    which = "every image" if every else images[0]
+    note = (
+        "; stabilisation rectangles pulled in off the empty corners: "
+        + ", ".join(display_position(state.config, n) for n in trimmed)
+        if trimmed else ""
+    ) + (
+        f"; now reaching a corner the turn leaves empty, redraw: {', '.join(outside)}"
+        if outside else ""
+    )
+    return jsonify({
+        "message": f"Turned {which} by {value:g} degrees in {saved_path}{note}",
+        "outside": outside,
+        "config": state.config,
+    }), 200
+
+
+def _strips_fitted_to_turn(
+    config: Mapping[str, Any], tiff_root: Path | None, images: list[str], angle: float
+) -> dict[str, list[int]]:
+    """The saved full-width stabilisation strips of ``images``, re-fitted to ``angle``.
+
+    A stabilisation rect drawn by the click (or Seed) is a strip as wide as the
+    image reaches: the frame's full width unturned, `fit_columns` of it turned. Its
+    band is what the registration reads; its length is the frame's, not the
+    user's. So a turn re-fits such a strip FROM THE FULL WIDTH at the new angle,
+    and turning back restores it exactly: a slider passing through several angles
+    leaves no trace. Any other stabilisation rect, and every crop, is
+    the user's and is never changed; one the turn pushes into a corner is named
+    in ``outside``.
+
+    Args:
+        config: The config before the turn is saved.
+        tiff_root: The experiment's TIFF root, or `None`.
+        images: The exported images being turned.
+        angle: The new turn in degrees.
+    """
+    if tiff_root is None:
+        return {}
+    chambers = chambered_images(config)
+    entries = _crop_entries(config)
+    out: dict[str, list[int]] = {}
+    for image in images:
+        shape = srv._position_frame_shape(tiff_root, image)
+        if shape is None:
+            continue
+        before = srv._shown_rotation(config, image)
+        for name in chambers.get(image, [image]):
+            entry = entries.get(name)
+            rect = coerce_rect(entry.get("stabilization_rect")) if isinstance(
+                entry, Mapping
+            ) else None
+            if rect is None:
+                continue
+            full = [0, rect[1], shape[1], rect[3]]
+            if rect != (fit_columns(full, before, shape) if before else full):
+                continue  # not the strip the page draws: the user's to redraw
+            fitted = fit_columns(full, angle, shape) if angle else full
+            if fitted is not None and fitted != rect:
+                out[name] = fitted
+    return out
+
+
+def _rects_outside_after_turn(
+    config: Mapping[str, Any], tiff_root: Path | None, images: list[str]
+) -> list[str]:
+    """The positions of ``images`` whose saved rects leave their turned frame.
+
+    Args:
+        config: The config as saved.
+        tiff_root: The experiment's TIFF root, or `None`.
+        images: The exported images just turned.
+    """
+    if tiff_root is None:
+        return []
+    chambers = chambered_images(config)
+    entries = _crop_entries(config)
+    out: list[str] = []
+    for image in images:
+        shape = srv._position_frame_shape(tiff_root, image)
+        if shape is None:
+            continue
+        rotation = srv._shown_rotation(config, image)
+        for name in chambers.get(image, [image]):
+            entry = entries.get(name)
+            if not isinstance(entry, Mapping):
+                continue
+            for key in ("cropping_rect", "stabilization_rect"):
+                rect = coerce_rect(entry.get(key))
+                if rect is not None and rect_outside_frame(rect, shape, rotation):
+                    out.append(display_position(config, name))
+                    break
+    return out
 
 
 def _crop_entries(config: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -426,13 +601,16 @@ def api_crop_chamber_add() -> ResponseReturnValue:
     still to draw; the image's own entry goes, since an image with chambers is not
     itself analysed. A later press adds chamber max(k) + 1 with the same
     stabilisation rectangle. Chambers are never renumbered: their numbers name
-    their output folders. An image named in a declared exclusion hands its
-    entry to the new chambers in the same save (`_exclusions_after_add`), and a new chamber is selected as its image was
+    their output folders. An image named in a declared exclusion keeps its
+    line, which excludes every selected chamber of it, the new ones included
+    (user 2026-12-07); a new chamber is selected as its image was
     (`_selections_after_add`). On the first press a Movies grid
     slot naming the image goes to chamber 1 (`_movies_grid_after_first_add`).
     """
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     image = payload.get("image")
     if not isinstance(image, str) or not image:
         return jsonify({"error": "Expected image"}), 400
@@ -490,8 +668,9 @@ def api_crop_chamber_add() -> ResponseReturnValue:
             added[names[1]] = {"source": image}
             if own.get("stabilization_rect") is not None:
                 added[names[1]]["stabilization_rect"] = deepcopy(own["stabilization_rect"])
-        carried_notes = _exclusions_after_add(base, image, names, first=not existing)
-        carried_notes += _selections_after_add(base, image, existing, names)
+        # A declared exclusion naming the image covers its new chambers as it
+        # stands: nothing is copied.
+        carried_notes = _selections_after_add(base, image, existing, names)
         if not existing:
             carried_notes += _movies_grid_after_first_add(base, image, names[0])
         saved_path, error = srv.save_config_patch(
@@ -539,7 +718,9 @@ def api_crop_chamber_remove() -> ResponseReturnValue:
     (`_movies_after_remove`).
     """
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     name = payload.get("name")
     if not isinstance(name, str) or not name:
         return jsonify({"error": "Expected name"}), 400
@@ -587,8 +768,13 @@ def api_crop_chamber_remove() -> ResponseReturnValue:
                     "selection is shown there as every position)",
                 }), 400
             selection["selected"] = kept_names
+        left = [source, *remaining] if merged_from is None else [source]
         selection_notes += _exclusions_after_remove(
-            base, name, label, merged_from, merged_label, source
+            base, name, label, merged_from, merged_label, source,
+            image_unselected=(
+                _selects_any(config.get("positions"), [source, *remaining, name])
+                and not _selects_any(base.get("positions"), left)
+            ),
         )
         selection_notes += _movies_after_remove(
             base, name, label, merged_from, merged_label, source
@@ -750,6 +936,23 @@ _EXCLUSION_LISTS = (
 )
 
 
+def _selects_any(section: object, names: list[str]) -> bool:
+    """Whether the ``positions`` section *section* selects any of *names*.
+
+    By number (`_parse_position_index`), so any spelling of a name counts. An
+    empty ``selected``, or none at all, selects every position.
+
+    Args:
+        section: The config's ``positions`` section, as stored.
+        names: The position names asked about.
+    """
+    selected = section.get("selected") if isinstance(section, Mapping) else None
+    if not isinstance(selected, list) or not selected:
+        return True
+    chosen = {n for n in map(_parse_position_index, selected) if n is not None}
+    return any(_parse_position_index(n) in chosen for n in names)
+
+
 def _exclusions_after_remove(
     base: dict[str, Any],
     name: str,
@@ -757,6 +960,8 @@ def _exclusions_after_remove(
     merged_from: str | None,
     merged_label: str,
     source: str,
+    *,
+    image_unselected: bool = False,
 ) -> list[str]:
     """Carry the declared exclusions in ``base`` through removing chamber ``name``.
 
@@ -765,9 +970,16 @@ def _exclusions_after_remove(
     both lists, was refused for it. The entry of the chamber folded
     back into ``source`` (``merged_from``, ``name`` itself for a lone chamber) is
     named ``source`` in its place, the same rectangles under the image's name,
-    unless ``source`` has an entry of its own, which is kept. Every other entry
-    and the order stand, as in `_selection_after_remove`. Edits ``base`` in
-    place; returns the notes.
+    unless the selection left does not list ``source``: that line would be
+    refused by the image's name, as it was by the chamber's, so it goes, its
+    reason said (user 2026-12-10). A line naming ``source`` beside
+    it goes, its reason said: a chamber's own line wins over its image's, so the image keeps the reason its remaining chamber was
+    excluded for; without a folded
+    chamber's line the image's line stays as typed, unless ``name`` was the
+    last selected chamber it covered: an image's line with none of its
+    chambers selected is refused by the image's name, by every stage and the
+    next save, so it goes too, its reason said (user 2026-12-09). Every other entry and the order stand, as in
+    `_selection_after_remove`. Edits ``base`` in place; returns the notes.
 
     Args:
         base: The config the save writes, edited in place.
@@ -777,8 +989,17 @@ def _exclusions_after_remove(
             ``None`` when the image keeps two chambers or more.
         merged_label: How ``merged_from`` is shown.
         source: The image the chambers are cut from.
+        image_unselected: Whether this removal leaves no selected position
+            where ``source``'s line covered one before.
     """
     notes: list[str] = []
+    # The folded chamber's line, named for an image the selection does not
+    # list, is refused by every stage and the next save, as it was by the
+    # chamber's name before: it goes, its reason said. An empty selection
+    # selects every position (user 2026-12-10).
+    source_unselected = merged_from is not None and not _selects_any(
+        base.get("positions"), [source]
+    )
     for section_key, key in _EXCLUSION_LISTS:
         section = base.get(section_key)
         if not isinstance(section, dict):
@@ -788,18 +1009,44 @@ def _exclusions_after_remove(
             continue
         where = f"{section_key}.{key}"
         names = [e.get("position") for e in entries if isinstance(e, Mapping)]
+        # The folded chamber's own line wins over its image's, as in the stages
+        # and the save: the image's line, beside it, covered no
+        # chamber left, so it goes, its reason said.
+        folded = merged_from is not None and merged_from in names
         out: list[Any] = []
         for entry in entries:
             position = entry.get("position") if isinstance(entry, Mapping) else None
             if merged_from is not None and position == merged_from:
-                if source in names:
+                image_reasons = [
+                    e.get("reason") or "" for e in entries
+                    if isinstance(e, Mapping) and e.get("position") == source
+                ]
+                image_note = (
+                    f"; its line for {source} goes "
+                    f"(reason: {'; '.join(image_reasons)})"
+                    if image_reasons else ""
+                )
+                if source_unselected:
                     notes.append(
-                        f"{where} no longer names {merged_label}: {source} has an "
-                        "entry of its own."
+                        f"{where} no longer names {merged_label} "
+                        f"(reason: {entry.get('reason') or ''}): {source}, one "
+                        f"position again, is not selected{image_note}."
                     )
                     continue
                 entry = {**entry, "position": source}
-                notes.append(f"{where} names {source} for {merged_label}.")
+                notes.append(
+                    f"{where} names {source} for {merged_label} "
+                    f"(reason: {entry.get('reason') or ''}){image_note}."
+                )
+            elif folded and position == source:
+                continue
+            elif image_unselected and position == source:
+                notes.append(
+                    f"{where} no longer names {source} "
+                    f"(reason: {entry.get('reason') or ''}): {label} was the last "
+                    "selected chamber it covered."
+                )
+                continue
             elif position == name:
                 reason = entry.get("reason") or ""
                 notes.append(f"{where} no longer names {label} (reason: {reason}).")
@@ -879,52 +1126,6 @@ def _movies_after_remove(
     return notes
 
 
-def _exclusions_after_add(
-    base: dict[str, Any], image: str, added: list[str], *, first: bool
-) -> list[str]:
-    """Hand ``image``'s declared exclusions in ``base`` to its new chambers.
-
-    An image cut into chambers is not itself a position, its chambers are, so an
-    entry naming it was refused by every later Pipeline Settings save, which
-    sends both lists. Each new chamber takes a copy of the image's
-    entry, with its reason (`_image_entry_to_chambers`, the one copy rule a
-    Pipeline Settings save also applies), and the message names them, the mirror
-    of `_exclusions_after_remove`. On the first Add chamber the copies take the
-    image's place; on a later one the image keeps an entry only a config from
-    before this rule holds, and the copy goes after it. A chamber with an entry
-    of its own keeps it. Every other entry and the order stand. Edits ``base``
-    in place; returns the notes.
-
-    Args:
-        base: The config the save writes, edited in place.
-        image: The image the chambers are cut from.
-        added: The chambers this Add chamber makes, in order.
-        first: Whether this is the image's first Add chamber (the image had no
-            chambers before it).
-    """
-    notes: list[str] = []
-    for section_key, key in _EXCLUSION_LISTS:
-        section = base.get(section_key)
-        if not isinstance(section, dict):
-            continue
-        entries = section.get(key)
-        if not isinstance(entries, list):
-            continue
-        where = f"{section_key}.{key}"
-        reasons = [
-            e.get("reason") or "" for e in entries
-            if isinstance(e, Mapping) and e.get("position") == image
-        ]
-        section[key], copies = _image_entry_to_chambers(
-            entries, image, added, keep_image=not first
-        )
-        if copies:
-            notes.append(
-                f"{where} names {', '.join(copies)} for {image} (reason: {reasons[0]})."
-            )
-    return notes
-
-
 @bp.route("/api/crop/import", methods=["POST"])
 def api_crop_import() -> ResponseReturnValue:
     """Propose rects read from a file another tool wrote (see `config.roi_import`).
@@ -943,7 +1144,9 @@ def api_crop_import() -> ResponseReturnValue:
     """
     from friendchip.config.roi_import import read_roi_file
 
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     raw_path = payload.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
         return jsonify({"error": "Expected path"}), 400
@@ -974,6 +1177,18 @@ def api_crop_import() -> ResponseReturnValue:
         if name not in on_disk:
             skipped.append({"name": name, "reason": "position not exported"})
             continue
+        # The file's rects are in ITS turned frame: under another turn
+        # they would land on other pixels, so they are not proposed.
+        theirs, ours = imported.rotation_of(name), srv._shown_rotation(state.config, name)
+        if theirs != ours:
+            skipped.append({
+                "name": name,
+                "reason": (
+                    f"the file turns this image by {theirs:g} degrees and this "
+                    f"experiment by {ours:g}: set the rotation to {theirs:g} first"
+                ),
+            })
+            continue
         # [INV-06]: never hand back a pair the save endpoint would refuse.
         if _rects_overlap(crop, stab):
             skipped.append({"name": name, "reason": "rectangles overlap"})
@@ -985,8 +1200,10 @@ def api_crop_import() -> ResponseReturnValue:
             if tiff_root is not None
             else None
         )
+        rotation = srv._shown_rotation(state.config, name)
         if shape is not None and (
-            rect_outside_frame(crop, shape) or rect_outside_frame(stab, shape)
+            rect_outside_frame(crop, shape, rotation)
+            or rect_outside_frame(stab, shape, rotation)
         ):
             skipped.append({
                 "name": name,

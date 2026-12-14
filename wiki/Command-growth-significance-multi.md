@@ -13,7 +13,52 @@ The two factors are **level and replicate**, the model is additive
 There is no strain term and no interaction term; comparing the strains means reading the two
 cell types' tables side by side. See [[Analysis Two-Way ANOVA]].
 
-## Groups are cell types, not channels
+## When to use it
+
+- You have **several dated experiments** of the same study (replicates) and want a proper
+  replicate-aware test rather than treating every position as independent.
+- You need the two-way structure: main effect of the grouping level, with acquisition as a **block**
+  so day-to-day differences do not inflate the error. (Not a dose × strain interaction — see above.)
+
+## Do this
+
+1. Pool the replicates into `unified_growth_data.csv` with [[Command aggregate]] (*Prerequisite*
+   below).
+2. Run it on the study directory:
+
+   ```bash
+   pixi run -e bioio friendchip growth-significance-multi \
+       --base-dir /studies/StrainA+StrainB --expt-config ProtAux
+   ```
+
+   Runs in **`bioio`**. → interpretation: [[Analysis Two-Way ANOVA]].
+3. Read the console before the tables: it names every acquisition, chamber and split the run left
+   out, and why (*How to judge*).
+4. Open `<scope>/growth_significance_multi/[<split>/]` beside the aggregate, one tree per scope and
+   one folder per split (*Output files* below).
+
+## How to judge
+
+- **Exit 0** is a run: a scope or split it could not analyse is skipped with its reason, and when
+  none could be, the console says *Growth significance (multi) analysed nothing, no output written:
+  …* with each scope's and split's reason. **Exit 1** is a data error (acquisitions that
+  share no split, mixed grouping factors, partly missing levels), which stops the run where it is found,
+  or a refused table or `--output-dir` (*Flags* below).
+- **Read what was left out before the numbers.** The run names the acquisitions data_quality
+  distrusts (`dq_untrustworthy_excluded`), sparse chambers with their acquisition, pairs that left
+  together (`coupled_excluded`), declared exclusions (`declared_excluded`), and every scope or
+  split not analysed (`[<scope>] split '<split>' not analysed: …`).
+- **A split held by fewer acquisitions rests on fewer replicates.** *Split schemes differ; each
+  split analysed with the acquisitions that have it: …* gives each such split's count.
+
+## Next step
+
+- Read the tables and figures: [[Analysis Two-Way ANOVA]] → *How to interpret*.
+- Fit the dose-response across the same acquisitions: [[Command growth-model]] with `--base-dir`.
+
+## Reference
+
+### Groups are cell types, not channels
 
 Every statistic pools by the **cell type** each row holds (`Prototroph`, `Auxotroph`,
 `Auxotroph 1` / `Auxotroph 2` by strain name), read from the identity `friendchip aggregate`
@@ -28,14 +73,7 @@ An aggregate from an older FriendChip version, without the identity columns, gro
 in the log: rebuild it with `friendchip aggregate`. On a study
 where every member carries the same pairing, the numbers equal the per-channel grouping's.
 
-```bash
-pixi run -e bioio friendchip growth-significance-multi \
-    --base-dir /studies/StrainA+StrainB --expt-config ProtAux
-```
-
-Runs in **`bioio`**. → interpretation: [[Analysis Two-Way ANOVA]].
-
-## What counts as one replicate
+### What counts as one replicate
 
 One **acquisition** — the `date`, plus the `microscope` when the aggregate records one
 (`date_microscope`). Chambers within it are media-coupled *technical* replicates and are
@@ -60,7 +98,7 @@ day would merge into a single entry holding the *union* of their splits, and `ba
 read as held by both. Acquisitions that share **no** split (an unsplit one beside a split one, or
 two with disjoint splits) are refused, naming each acquisition's splits.
 
-### An acquisition data_quality distrusts is left out first
+#### An acquisition data_quality distrusts is left out first
 
 `friendchip aggregate` stamps each member's `data_quality` verdict on its rows (`dq_trustworthy`:
 true, false, or blank when the stage never ran). An acquisition whose verdict is **false** leaves
@@ -71,7 +109,7 @@ once per scope). If every acquisition of a scope is distrusted, that scope is sk
 other scopes are analysed (see *Splits* below). `growth-model` on a
 study applies the same rule.
 
-### A sparse chamber is left out second
+#### A sparse chamber is left out second
 
 Before chambers are collapsed, a row below 20 cells per frame (`cells_per_frame_median`, the
 default of `growth_analysis.min_cells_per_frame`; an aggregate has no single experiment's config)
@@ -83,11 +121,17 @@ in the log and under `sparse_gate_notes`.
 
 **Partner below the gate.** The aggregate rows carry `identity_role` and `dose_split` (stamped per member by `friendchip aggregate` from its current config), so a chamber whose prototroph / auxotroph partner is below the threshold leaves both strains in the member's dose split; named in `coupled_excluded` ([[Analysis Growth Analysis]] → *A pair leaves together*). An aggregate without `dose_split` (from an older FriendChip version) applies no coupling and says so, once per split, in the log and under `sparse_gate_notes`: rebuild it.
 
-**Sensitivity at 40 cells per frame.** `norm_summary_*.csv` keeps one row per level and gains **columns** (not rows: anything that averages a level would count a second set twice). Every row carries `min_cells_gate` (20) and `min_cells_gate_sensitivity` (40); each per-level `ALL` row also carries `mean_min_cells_40`, `n_min_cells_40` and the per-dose ratio test counted at 40, through the same gate so the pairing comes with it: `ratio_test_t_min_cells_40`, `ratio_test_p_min_cells_40`, `ratio_test_p_holm_min_cells_40` (Holm over the cell type's doses tested at 40, computed apart from the 20 column) and `ratio_test_n_min_cells_40`. They are blank on the reference level (level 0 is not tested) and on per-replicate rows; where nothing survives 40 they are blank with `n_min_cells_40` 0. This file has no baseline column (each acquisition's own is 1 by construction), so there is no `baseline_level0_min_cells_40` here. It is a sensitivity of the baseline-relative result: no chamber leaves any estimate, test, figure or other table for the 40, and a normalised figure whose numbers move at 40 carries one line saying so. A threshold of 40 or more, 0, or a table without the count adds none; a categorical axis has no baseline and writes no `norm_` file.
+**Sensitivity at `SENSITIVITY_MIN_CELLS` cells per frame.** `norm_summary_*.csv` keeps one row per level and gains **columns** (not rows: anything that averages a level would count a second set twice). Every row carries `min_cells_gate` (20) and `min_cells_gate_sensitivity` (`SENSITIVITY_MIN_CELLS`); each per-level `ALL` row also carries `mean_min_cells_40`, `n_min_cells_40` and the per-dose ratio test counted through the sensitivity gate, the same door, so the pairing comes with it: `ratio_test_t_min_cells_40`, `ratio_test_p_min_cells_40`, `ratio_test_p_holm_min_cells_40` (Holm over the cell type's doses tested through it, computed apart from the 20 column) and `ratio_test_n_min_cells_40`. They are blank on the reference level (level 0 is not tested) and on per-replicate rows; where nothing survives it they are blank with `n_min_cells_40` 0. This file has no baseline column (each acquisition's own is 1 by construction), so there is no `baseline_level0_min_cells_40` here. It is a sensitivity of the baseline-relative result: no chamber leaves any estimate, test, figure or other table for the sensitivity, and a normalised figure whose numbers move at that count carries one line saying so. A threshold of `SENSITIVITY_MIN_CELLS` or more, 0, or a table without the count adds none; a categorical axis has no baseline and writes no `norm_` file.
+
+The sensitivity count is a module constant, checked against the code:
+
+| Constant | Value |
+|---|---|
+| `friendchip.runners._helpers.factors.SENSITIVITY_MIN_CELLS` | 40 (cells per frame) |
 
 A position a member **declared excluded** leaves every replicate the same way: the aggregate stamps each member's current declaration on its rows (`declared_excluded` + `declared_exclusion_reason`), the stage names it with its acquisition and reason (`declared_excluded`), and every figure carries a foot caption naming it ([[Analysis Growth Analysis]] → *A position you exclude*).
 
-## Flags
+### Flags
 
 You must give **exactly one** of `--base-dir` or `--growth-data`.
 
@@ -104,7 +148,8 @@ You must give **exactly one** of `--base-dir` or `--growth-data`.
 statistic come from each row's cell type, read from the identity `aggregate` stamps (`identity_label`;
 see *Groups are cell types* above); the colour from the members' `identity_colour`. The preset is
 read in one place: it colours a cell type whose rows carry no `identity_colour`, by that type's
-channel. Without the flag the preset is the aggregate's `expt_config` column, which `aggregate`
+channel; a type the identity does not bind (`GFP (role not declared)`) keeps its fluorophore's colour
+under any preset, never the colour the preset gives a role, as `growth-model` draws it. Without the flag the preset is the aggregate's `expt_config` column, which `aggregate`
 writes from each member's own declaration (`growth_significance.expt_config`, then
 `general.experiment_type`, then the sample sheet; a member whose config contradicts its sheet keeps
 the config's value, with a warning in the aggregate's log); an explicit `--expt-config` overrides it. A study
@@ -135,7 +180,7 @@ code 1, writing and removing nothing, as it refuses an `--output-dir` named like
 aggregate into its study directory or another directory outside the experiment's analysis
 directory.
 
-## Dunnett: each dose against level 0
+### Dunnett: each dose against level 0
 
 On a numeric dose axis with a zero, the raw view also writes `raw_dunnett_<CellType>_<token>_<scope>[_<split>].csv`
 per cell type: Dunnett's many-to-one test of every dosed level against level 0 on the same
@@ -145,7 +190,7 @@ quasi-Monte Carlo p-value is fixed, so the table does not change between runs. T
 writes none: its level 0 is exactly 1 in every acquisition, and the per-dose ratio tests below
 already compare each dose with it. A categorical axis gets no table.
 
-## The normalised tests: level 0 is the reference
+### The normalised tests: level 0 is the reference
 
 The `norm_*` files divide each acquisition's values by its own level-0 mean, so after the
 chambers are collapsed every level-0 ratio is exactly 1.0 with no variance. It is the reference,
@@ -170,7 +215,7 @@ Pooling the zero-variance level 0 would put the pooled error below the dosed gro
 and make the omnibus tests too easy to pass. A `norm_*` table from an older FriendChip version
 without `reference_level_excluded` did pool it.
 
-## The cell-number rate (opt-in)
+### The cell-number rate (opt-in)
 
 `--metric growth_rate_cell_number_all_windows` tests the cell-number growth rate (d ln N/dt,
 measured without division calls; [[Analysis Growth Rate Metric]]) with the same raw and normalised
@@ -179,7 +224,7 @@ is tested on the `whole_chamber` scope only; on an interface scope it is skipped
 reason (`metrics_skipped`, and the console), not run on empty rows. No config key. A
 partner-fraction-matched interface rate is not in a stage.
 
-## Output files
+### Output files
 
 Written to `<scope>/growth_significance_multi/[<split>/]`. Names end `_<metric>_<scope>[_<split>]`,
 where `<metric>` is `positive_only` or `all_windows` (see *Splits*), and `<CellType>` is the cell
@@ -203,14 +248,7 @@ each acquisition's own level-0 mean, written only on a numeric dose axis with a 
 The last three start with the metric's column name (`growth_rate` is the positive-only rate,
 `growth_rate_all_windows` the signed one), not its token.
 
-## When to use it
-
-- You have **several dated experiments** of the same study (replicates) and want a proper
-  replicate-aware test rather than treating every position as independent.
-- You need the two-way structure: main effect of the grouping level, with acquisition as a **block**
-  so day-to-day differences do not inflate the error. (Not a dose × strain interaction — see above.)
-
-## The grouping axis
+### The grouping axis
 
 The factor compared across dates is whatever each experiment binds to `analysis.factors.group_by`
 — it does **not** have to be a drug dose. `friendchip aggregate` records the bound
@@ -240,7 +278,7 @@ time) and this command (at read time) stop and name the disagreeing dates. Bind 
 An aggregate from an older FriendChip version carries no `axis_factor`; it is a study on the
 default `Cm` factor by construction and is read as one. See [[Experiment Factors]].
 
-## Splits
+### Splits
 
 Splits are sequential **media switches**, so a cross-date comparison is only meaningful *within*
 one split — `starvedDrug` on date A against `starvedDrug` on date B, never `starvedDrug` against `baseline`. A
@@ -270,7 +308,7 @@ analysed: …`), in the log and in the result (`skipped` + `skipped_reason` per 
 not apply* is: every scope removes those files, the console says *Growth significance (multi)
 analysed nothing, no output written: nothing to compare in any scope or split: …* with each
 scope's and split's reason, and the result carries `skipped` + `skipped_reason` at the top, still
-exit 0. A data error (members whose splits differ, mixed grouping factors, partly missing levels)
+exit 0. A data error (acquisitions that share no split, mixed grouping factors, partly missing levels)
 still stops the run where it is found, exit 1. The other metric's files stay. See [[Analysis Two-Way ANOVA]] → *Re-running*.
 
 The Python entry point `run_significance_multi(df, …)` takes **one split's rows at a time** and
@@ -279,7 +317,7 @@ chamber collapse, so the same table analysed through the two supported entry poi
 flat pooled result one way and per-split results the other. Use
 `run_from_paths()`, which does the dispatch.
 
-## Prerequisite
+### Prerequisite
 
 The replicates must first be pooled into `unified_growth_data.csv` with [[Command aggregate]]. A
 requested metric whose column is absent from that file is skipped with a warning; the run only fails

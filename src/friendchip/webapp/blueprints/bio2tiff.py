@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 from flask.typing import ResponseReturnValue
 
 from friendchip.config.store import apply_config_patch
 from friendchip.webapp import server as srv
-from friendchip.webapp.blueprints._base import current_state
+from friendchip.webapp.blueprints._base import current_state, json_object
 from friendchip.webapp.channel_table import (
     channel_edit_patch,
     channel_rows,
@@ -53,7 +53,9 @@ def api_bio2tiff_discover() -> ResponseReturnValue:
 @bp.route("/api/bio2tiff/selection", methods=["POST"])
 def api_bio2tiff_selection() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     patch, error = srv._bio2tiff_selection_patch(state.config, payload)
     if error or patch is None:
         return jsonify({"error": error}), 400
@@ -80,7 +82,9 @@ def api_bio2tiff_channels() -> ResponseReturnValue:
 @bp.route("/api/bio2tiff/channels", methods=["POST"])
 def api_bio2tiff_channels_edit() -> ResponseReturnValue:
     state = current_state()
-    payload = request.get_json(silent=True) or {}
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
     patch, error = channel_edit_patch(state.config, payload.get("edits"))
     if error or patch is None:
         return jsonify({"error": error}), 400
@@ -97,10 +101,10 @@ def api_bio2tiff_channels_edit() -> ResponseReturnValue:
 @bp.route("/api/bio2tiff/test", methods=["POST"])
 def api_bio2tiff_test() -> ResponseReturnValue:
     # The page's pending edits arrive in the body: a test run saves nothing.
-    page = request.get_json(silent=True)
-    status, result = srv._start_bio2tiff_run(
-        current_state(), test=True, page=page if isinstance(page, Mapping) else None
-    )
+    page, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
+    status, result = srv._start_bio2tiff_run(current_state(), test=True, page=page)
     return jsonify(result), status
 
 

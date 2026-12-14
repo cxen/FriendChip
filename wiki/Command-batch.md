@@ -13,23 +13,78 @@ lines and `#` comments are ignored. Every directory must already hold a `friendc
 (see [[Command configure]] — `--template` makes those in bulk). A typo in the list fails **before**
 the first hour of work, not after it.
 
-## What "done" means
+## When to use it
+
+- A **campaign**: the same design on many dates.
+- Any time you would otherwise write a `for` loop over `friendchip <stage>` — that loop has to
+  reinvent "is it done?" and "is it already running?", and both are easy to get wrong.
+
+## Do this
+
+1. Make sure every experiment has its `friendchip_config.json` ([[Command configure]];
+   `--template` makes them in bulk).
+2. Write the list: one experiment directory per line, optionally `<label><TAB><path>`.
+3. Run it with `--dry-run` first: it reads every config and report and prints what it would run
+   (`WOULD`) and what it would skip as already `ok` (`SKIP`). Add `--manifest <pixi.toml>` to see
+   the exact commands.
+4. Run it for real with `--log <file>`, in its own terminal tab: it runs one experiment at a time
+   and can take all night. Add `--skip-movies` to a `pipeline` batch to get every experiment's
+   tables first, and `--study-sync <studies-root>` to refresh the studies it touched at the end.
+5. If it stops, fix what the `STOP` line names and run the same command again: what already reads
+   `ok` is skipped.
+
+## How to judge
+
+Read the summary table the log ends with: one row per experiment and stage.
+
+- **Every row `ok`, `partial`, `skipped` or `waited-then-ok`, exit code 0**: done. A `partial` row
+  is done for the batch, but [[Command status]] calls it partial: read its row there.
+- **A `failed` row and a `STOP` line**: the batch stopped there (the default). The `FAIL` line
+  names the process exit code and the report; fix the cause and re-run the same command.
+- **A `NOTE` line**: not a failure, but worth reading: a report reading `ok`/`partial` while the
+  process exited non-zero, a part run another machine left unfinished (check it there), or a
+  `notify send` that failed (the movies stay queued).
+- **`STUDY FAIL` / `STUDY SKIP`**: the study refresh did not run or rebuilt nothing; the line says
+  why (see *`--study-sync`* below).
+
+## Next step
+
+Run [[Command status]] on each experiment, then do the data-quality montage review
+([[Command montage-review]]) on every newly processed one before reading its results.
+
+## Reference
+
+### What "done" means
 
 The batch never trusts a process exit code alone. After each stage's command returns it reads the
 stage report and classifies it as [[Command status]] does: `ok` and `partial` proceed, anything
 else is a failure. A report the attempt did not write (the command died before writing one, so the
-previous run's record is still there) is a failure whatever it says. Two differences from `status`:
+previous run's record is still there) is a failure whatever it says. How it reads the report beside `status`:
 
-- **The batch reads only the stage's whole-run report** (`.friendchip/reports/<stage>.json`, the
-  one a run without `--positions` writes), never the per-position shards `status` folds into its
-  row. A later `--positions` run that failed therefore does not stop a stage whose whole-run report
-  reads `ok` from being skipped, and a stage that has only ever run in shards is run again whole.
+- **The batch reads the row `status` folds** (the whole-run report and the `--positions` runs
+  written after it), and skips or accepts it only when it speaks for every position: a later
+  `--positions` run that failed or was killed makes the stage run again; a stage that has only ever
+  run per position is skipped when it reads `ok` over `positions.selected`, and run again whole
+  when no selection is set or it reads `partial`.
+- **A part run left unfinished on another machine does not restart a stage whose whole run reads
+  `ok`.** `status` calls such a stage `unknown`: the newer `--positions` run or array task never
+  wrote a result, and whether it still runs cannot be checked from here. The batch trusts the whole
+  run's `ok`, skips the stage and warns with the other machine's name:
+
+  ```
+  NOTE  20250107 segmentation — a newer run over part of the stage on node7 never wrote a result; trusting the whole-stage ok (2025-01-07T21:44:00). Check there whether it still runs or was killed
+  SKIP  20250107 segmentation — already ok (2025-01-07T21:44:00)
+  ```
+
+  If it was killed, its positions may hold incomplete outputs: run the stage again with
+  `--rerun-ok`, or that run's positions with `--positions`. An unfinished run of **this** machine
+  still makes the stage run again.
 - **`partial` counts as done**: the batch proceeds and can exit 0 on it, while `status` exits 1 on
   the same report.
 
 **Not inside a SLURM array task.** With `SLURM_ARRAY_TASK_ID` set, a stage records itself as that
-task's shard, not as the whole-run report the batch reads, so every stage would read as a failure
-after succeeding. The batch therefore refuses to start there (exit 1, before the list is read),
+task's shard, not as the whole-run report, so a stage could read as a failure after
+succeeding. The batch therefore refuses to start there (exit 1, before the list is read),
 `--dry-run` included. Run it from a non-array job or a login shell; in an array task run
 `friendchip <stage>` directly.
 
@@ -37,14 +92,15 @@ Only a stage whose report already reads `ok` is **skipped**, so an interrupted b
 re-running the same command; a `partial` stage is run again. If a `friendchip` process is already
 running against an experiment's config, the batch **waits** for it rather than starting a second
 one — the match is literal, so paths with `+` or spaces are safe. When that run exits the batch
-reads the report again: `ok` or `partial` counts as done, anything else runs the stage.
+reads the report again: `ok` or `partial` counts as done (a `partial` from `--positions` runs alone does not), anything
+else runs the stage.
 
 Why this exists: in one measured case an ad-hoc shell loop read the report's *start* record
 (`"Stage started."`, `return_code: null`) as completion and launched seven exports at once on a
 network share; fixed, it then failed its own liveness check on a `StrainA+StrainB` directory (a
 regex `+`) and did it again. Both facts are recorded by FriendChip; the batch is what reads them.
 
-## Flags
+### Flags
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -64,7 +120,7 @@ Exit code 0 when no stage failed — every stage ended `ok`/`partial`, was skipp
 or read `ok`/`partial` after waiting on another run — and, with `--study-sync`, every study rebuild
 landed; 1 otherwise. Every run ends with the summary table described below.
 
-## The batch log
+### The batch log
 
 Every line starts with a UTC timestamp and goes to the terminal, and to `--log` when given.
 
@@ -77,7 +133,7 @@ Every line starts with a UTC timestamp and goes to the terminal, and to `--log` 
 | `START`, `RETRY` | An attempt begins, with its full command. |
 | `DONE`, `PART` | The attempt wrote a report reading `ok` / `partial`. |
 | `FAIL` | The attempt ended without a report of its own reading `ok`/`partial`; the process exit code and the report are named. |
-| `NOTE` | Worth reading, not a failure: a report reading `ok`/`partial` while the process exited non-zero, or a `notify send` that failed. |
+| `NOTE` | Worth reading, not a failure: a report reading `ok`/`partial` while the process exited non-zero, a whole run's `ok` trusted beside a newer part run another machine left unfinished (named), or a `notify send` that failed. |
 | `STOP` | The batch stops after a failed stage (the default), or an experiment's config cannot be read (with `--continue-on-error` that experiment is left out and the batch goes on). |
 | `NEXT` | `--continue-on-error`: going on to the next experiment after a failed stage. |
 | `SEND` | A `notify send` pass for queued movies (see below). |
@@ -93,7 +149,7 @@ stage (and, with `--study-sync`, per study output rebuilt or found current, and 
 `partial`, `skipped`, `waited-then-ok`, `failed`, `stopped`, `dry-run`), the minutes it took and
 `×N` when it needed more than one attempt.
 
-## `--study-sync`: refresh the studies the batch touched
+### `--study-sync`: refresh the studies the batch touched
 
 ```bash
 pixi run -e bioio friendchip batch pipeline --list campaign.tsv --study-sync ~/share/Studies
@@ -116,7 +172,7 @@ manifest's entry was rewritten by it. When an instrument root cannot be listed, 
 rebuilt: membership comes from the include globs, so an output built then would silently lose every
 member on that root.
 
-## Movies queued for Telegram
+### Movies queued for Telegram
 
 After an experiment's stages all end `ok`/`partial`, if its notification outbox holds movies (a
 `movies` run queues them; see [[Command notify]] → *`notify send`*), the batch runs one
@@ -125,15 +181,9 @@ fails is a `NOTE`, never a batch failure: the movies stay queued for the next pa
 `notify send --watch` tab holding the same config is not counted as a run, so the batch does not
 wait on it.
 
-## Sequential by design
+### Sequential by design
 
 Experiments never overlap. `bio2tiff` is bound by a network share's per-file latency and the GPU stages
 by host RAM, so a second experiment in flight makes both slower, not faster — and two runs sized to
 the same box have OOM-killed it. Within one experiment the stage still parallelises across
 positions as it always does.
-
-## When to use it
-
-- A **campaign**: the same design on many dates.
-- Any time you would otherwise write a `for` loop over `friendchip <stage>` — that loop has to
-  reinvent "is it done?" and "is it already running?", and both are easy to get wrong.

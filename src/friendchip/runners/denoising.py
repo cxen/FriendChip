@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import itertools
 import logging
-import os
 import time
 from collections.abc import Mapping
 from functools import partial
@@ -18,16 +16,20 @@ from friendchip.io.splits import VERIFICATIONS_DIR_NAME
 from friendchip.runners._helpers import (
     DENOISED_DIR_NAME,
     DENOISED_NOT_QUANTITATIVE,
-    DENOISING_METHODS,
+    PARAMS_SCOPE,
+    ConfigRefusedError,
     ProgressCallback,
     _apply_shift_and_crop,
     _apply_wavelet,  # noqa: F401
     _as_exported,
     _crop_roi_from_config,
     _denoise_image,
+    _denoise_record_params,
+    _denoised_set_verdicts,
     _emit,
     _filter_by_frame_range,
     _frame_number_from_name,  # re-exported for tests
+    _geometry_params,
     _list_tiff_files,
     _load_image,
     _load_stab_shifts,
@@ -35,23 +37,24 @@ from friendchip.runners._helpers import (
     _normalize_for_denoise,  # noqa: F401
     _parse_frame_range,  # noqa: F401 — re-exported for tests
     _position_frame_shape,
+    _quoted_false_folders,
     _resolve_channels,
     _resolve_frame_range_for_position,
     _resolve_positions,
+    _rotation_from_config,
     _section,
     _shift_for_frame,
-    _stab_rect_from_config,
     _test_reduce_positions,
     _tiff_root,
     crop_stab_geometry_refusal,
     denoised_fluorescence_channels,
     denoising_param_refusal,
     denoising_params,
-    fingerprint_params,
     job_manifest_path,
     manifest_contradicts_disk,
     method_directory_name,
     phase_frame_numbers,
+    raw_tiffs_refusal,
     read_job_manifest,
     report_job_progress,
     resolve_denoise_channels,
@@ -60,6 +63,7 @@ from friendchip.runners._helpers import (
     run_jobs_parallel,
     save_tiff_atomic,
     source_position,
+    without_position_prefix,
     write_job_manifest,
 )
 from friendchip.stages.base import StageResult
@@ -79,150 +83,11 @@ _TEST_MAX_FRAMES = 3
 
 #: `method_directory_name` lives in `_helpers.imaging` beside `DENOISED_DIR_NAME`, so the
 #: readers build the name this writer does; re-exported here.
-# ---------------------------------------------------------------------------
-# Frame loading and transformation
-# ---------------------------------------------------------------------------
-
-
-# The scope marker a record carries so a later run can tell WHICH parameter set
-# its hash covered. Records written before 2026-09-19 hashed the denoising method
-# alone; they carry no marker and are read as legacy (see `_manifest_params`).
-PARAMS_SCOPE = "denoise+geometry"
-
-
-def _geometry_params(
-    config: Mapping[str, Any] | None, pos_name: str
-) -> dict[str, Any]:
-    """The crop/stabilisation identity the outputs were produced under.
-
-    Denoising APPLIES the crop ROI and the stabilisation shifts to every frame it
-    writes, so the geometry is as much a content-affecting parameter as the
-    wavelet level — but the record used to carry the method alone.
-    Halving `cropping_rect` and not re-running left every path, count and
-    fingerprint check passing over images in the old coordinate system, and
-    `segmentation` consumes a denoised channel as ALREADY transformed
-    (`apply_transform=False`), so the next stage cannot repair it.
-
-    Both values are read from the config, never computed: the verifier must not
-    call `_load_stab_shifts`, which is the compute-capable door and would run an
-    ECC recompute from a read-only check. The stabilisation RECT is what a user
-    edits, and the shifts are derived from it, so it is the identity that answers
-    "was this produced under the current geometry?" without forcing the
-    per-frame input fingerprint on as a side effect.
-    """
-    if config is None:
-        return {"crop": None, "stab_rect": None}
-    roi = _crop_roi_from_config(config, pos_name)
-    return {
-        "crop": list(roi) if roi is not None else None,
-        "stab_rect": _stab_rect_from_config(config, pos_name),
-    }
-
-
-def _manifest_params(
-    *,
-    method: str,
-    params: dict[str, Any],
-    denoise: bool,
-    geometry: dict[str, Any],
-    legacy: bool = False,
-    restores_contrast: bool = False,
-) -> dict[str, Any]:
-    """The parameter set a record's hash covers — one door for writer and reader.
-
-    ``legacy=True`` reproduces the pre-`PARAMS_SCOPE` set, which is what an
-    existing record hashed. Migration policy: a record with no scope marker is
-    compared against that narrower set, so every experiment denoised before the
-    geometry joined the contract keeps verifying as it did, and only records
-    written from now on are held to the wider one. There is no re-denoise and no
-    silent flip of the optional input-fingerprint check.
-
-    ``restores_contrast`` (a raw export stretched on read) is recorded
-    only when true, so a stretched experiment's record does not move and frames
-    denoised from a raw export by code from before the door read as stale.
-    """
-    base: dict[str, Any] = {"method": method, "params": params, "denoise": denoise}
-    if legacy:
-        return base
-    wider = {**base, "geometry": geometry, "params_scope": PARAMS_SCOPE}
-    return {**wider, "restores_contrast": True} if restores_contrast else wider
 
 
 # ---------------------------------------------------------------------------
 # A folder a quoted "false" wrote
 # ---------------------------------------------------------------------------
-
-
-def _record_hashes(
-    record: Mapping[str, Any], method: str, params: list[dict[str, Any]]
-) -> set[str]:
-    """Every hash a record of ``method`` run with any of ``params`` could carry.
-
-    The denoise flag (a mirrored channel hashes ``False``) and whether the run
-    stretched a raw export are not in the record, so both are tried; the
-    contract (legacy or wider) and the geometry are the record's own.
-    """
-    legacy = record.get("params_scope") != PARAMS_SCOPE
-    geometry = record.get("geometry")
-    return {
-        fingerprint_params(
-            _manifest_params(
-                method=method, params=spelling, denoise=denoise,
-                geometry=geometry if isinstance(geometry, dict) else {},
-                legacy=legacy, restores_contrast=restores,
-            )
-        )
-        for spelling in params
-        for denoise in (True, False)
-        for restores in (False, True)
-    }
-
-
-def _spellings(
-    method: str, params: dict[str, Any], switch: str, value: object
-) -> list[dict[str, Any]]:
-    """``params`` with ``switch`` set to ``value``, as a config could have held it.
-
-    The record hashed ``denoising.params`` as the config spelt it then, and a
-    key at its default, or one the method does not use, names the same folder
-    whether it was written out or not: so every spelling that leaves out some
-    of those keys is tried. Keys away from their default are in the folder's
-    name and so are kept.
-    """
-    defaults = DENOISING_METHODS.get(method, {}).get("params", {})
-    full = {**defaults, **params, switch: value}
-    optional = [
-        k for k in full
-        if k != switch and (k not in defaults or full[k] == defaults[k])
-    ]
-    return [
-        {k: v for k, v in full.items() if k not in left_out}
-        for n in range(len(optional) + 1)
-        for left_out in itertools.combinations(optional, n)
-    ]
-
-
-def _quoted_false_folders(
-    source_dir: Path, method: str, params: dict[str, Any]
-) -> list[tuple[str, Path]]:
-    """``[(switch, folder)]`` on disk that a switch quoted as ``"false"`` named.
-
-    A switch given as the string ``"false"`` ran as ON (``bool("false")`` is true)
-    before the stage refused it, in the folder a genuine ``false``
-    names, since `method_directory_name` spells both alike. The folder is looked
-    for whichever way the switch is set now: with it off it is this run's own
-    folder, with it on a sibling.
-    """
-    defaults = DENOISING_METHODS.get(method, {}).get("params", {})
-    found = []
-    for key, default in defaults.items():
-        if not isinstance(default, bool):
-            continue
-        quoted = {**params, key: "false"}
-        folder = source_dir / DENOISED_DIR_NAME / method_directory_name(method, quoted)
-        if folder.is_dir() and not folder.is_symlink():
-            found.append((key, folder))
-    return found
 
 
 def _remove_listed_outputs(ch_dir: Path, record: Mapping[str, Any]) -> None:
@@ -261,28 +126,16 @@ def _remove_quoted_false_outputs(
     removed before it, for the run to refuse.
     """
     for switch, folder in _quoted_false_folders(source_dir, method, params):
-        quoted = _spellings(method, params, switch, "false")
-        meant = _spellings(method, params, switch, False)
         removed: list[str] = []
         undetermined: list[str] = []
         files_left: list[str] = []
         error: str | None = None
-        # Every directory holding a frame or a record, `Verifications/` included;
-        # a symlinked directory is not walked into.
-        channel_dirs = sorted(
-            d for d in (Path(root) for root, _dirs, _files in os.walk(folder))
-            if job_manifest_path(d).is_file() or _list_tiff_files(d)
-        )
-        for ch_dir in channel_dirs:
-            rel = ch_dir.relative_to(folder).as_posix()
-            record = read_job_manifest(ch_dir)
-            if record is None or record.get("stage") != "denoising":
-                undetermined.append(rel)
-                continue
-            recorded = record.get("params_sha256")
-            if recorded in _record_hashes(record, method, meant):
+        for rel, ch_dir, record, verdict in _denoised_set_verdicts(
+            folder, method, params, switch
+        ):
+            if verdict == "genuine":
                 continue  # a genuine `false` run's: its frames are what it says
-            if recorded not in _record_hashes(record, method, quoted):
+            if verdict == "undetermined" or record is None:
                 undetermined.append(rel)
                 continue
             try:
@@ -339,6 +192,25 @@ def _remove_quoted_false_outputs(
 # ---------------------------------------------------------------------------
 
 
+def _position_geometry_refusal(
+    config: Mapping[str, Any], pos_name: str, tiff_root: Path
+) -> str | None:
+    """Why this stage refuses ``pos_name``'s crop/stab geometry, or None.
+
+    [INV-06] at use, one question for the run and the verifier ([INV-11]): the
+    rects are applied to every frame the stage writes. The frame measured is the
+    raw one they were drawn on.
+    """
+    pos_dir = tiff_root / source_position(config, pos_name)
+    return crop_stab_geometry_refusal(
+        config, pos_name,
+        listed_frames=lambda: phase_frame_numbers(pos_dir),
+        frame_shape=lambda: _position_frame_shape(
+            tiff_root, source_position(config, pos_name)
+        ),
+    ) or raw_tiffs_refusal(config, pos_name, tiff_root, _resolve_channels(config))
+
+
 def _process_position(
     pos_name: str,
     tiff_root: Path,
@@ -360,13 +232,7 @@ def _process_position(
 
     # [INV-06] at use: this stage applies the rects to every frame it writes.
     refusal = (
-        crop_stab_geometry_refusal(
-            config, pos_name,
-            listed_frames=lambda: phase_frame_numbers(pos_dir),
-            frame_shape=lambda: _position_frame_shape(
-                tiff_root, source_position(config, pos_name)
-            ),
-        )
+        _position_geometry_refusal(config, pos_name, tiff_root)
         if config is not None
         else None
     )
@@ -384,6 +250,7 @@ def _process_position(
         return {"pos": pos_name, "ok": False, "error": "no matching channel directories"}
 
     roi = _crop_roi_from_config(config, pos_name) if config is not None else None
+    rotation = _rotation_from_config(config, pos_name)
     shifts = _load_stab_shifts(config, pos_name, tiff_root) if config is not None else None
     geometry = _geometry_params(config, pos_name)
 
@@ -431,8 +298,8 @@ def _process_position(
                 first_fn_for_shifts,
                 warn_context=f"{pos_name}/{channel}/{src_path.name}",
             )
-            if tx != 0.0 or ty != 0.0 or roi is not None:
-                img = _apply_shift_and_crop(img, tx, ty, roi)
+            if tx != 0.0 or ty != 0.0 or roi is not None or rotation:
+                img = _apply_shift_and_crop(img, tx, ty, roi, rotation_deg=rotation)
 
             out_path = out_dir / src_path.name
             if do_denoise:
@@ -498,7 +365,7 @@ def _process_position(
             # corrupt-frame regression test, which is exactly its job.
             outputs=written_paths,
             inputs=files,
-            params=_manifest_params(
+            params=_denoise_record_params(
                 method=method, params=params, denoise=do_denoise, geometry=geometry,
                 restores_contrast=restore,
             ),
@@ -592,6 +459,22 @@ def _resolve_denoise_config(config: Mapping[str, Any]) -> tuple[str, dict[str, A
     # `denoising_params`, the reader segmentation's lookup uses too, so the two
     # name one directory (a resolved wavelet mode included).
     return method, denoising_params(config, method), resolve_denoise_channels(config)
+
+
+def config_refusal(config: Mapping[str, Any]) -> str | None:
+    """Why the stage would refuse this config's parameters, or ``None``.
+
+    Read by `verify_denoising_outputs` and by ``friendchip plan``, so both refuse
+    the value `run()` refuses. ``None`` with no channel to denoise
+    too: the run then skips before it looks at a parameter.
+
+    Args:
+        config: The experiment config; only the ``denoising`` section is read.
+    """
+    method, params, denoise_channels = _resolve_denoise_config(config)
+    if isinstance(denoise_channels, list) and not denoise_channels:
+        return None
+    return denoising_param_refusal(method, params)
 
 
 # ---------------------------------------------------------------------------
@@ -817,8 +700,11 @@ def run(
     for job, exc in exec_failures:
         results.append({"pos": job.pos_name, "ok": False, "error": str(exc)})
 
+    # A refusal names its position itself (the geometry door's "<pos>: ..."):
+    # the line names it once.
     failures = [
-        f"{r['pos']}: {r.get('error', 'unknown error')}"
+        f"{r['pos']}: "
+        + without_position_prefix(str(r.get("error", "unknown error")), str(r["pos"]))
         for r in results
         if not r.get("ok")
     ]
@@ -924,6 +810,10 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
             frames per channel, under
             `Denoised_images/<method>_<params>/Verifications/`) instead of the full
             run's outputs; the scope is `run()`'s own ([INV-11]).
+
+    Raises:
+        ConfigRefusedError: (a ValueError) a parameter `run()` refuses, named
+            (`config_refusal`): the folder it names says nothing of this config.
     """
     src_str = source_directory(config)
     if not src_str:
@@ -934,11 +824,15 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
     _method, _params, denoise_channels = _resolve_denoise_config(config)
     if isinstance(denoise_channels, list) and not denoise_channels:
         return {"ok": True, "skipped": True, "reason": "no_channels", "expected": 0}
+    refusal = config_refusal(config)
+    if refusal is not None:
+        raise ConfigRefusedError(refusal)
 
     tiff_root, out_base, selected_channels, jobs = _resolve_jobs(config, test=test)
 
-    if not out_base.is_dir():
-        return {"ok": False, "error": f"Output directory not found: {out_base}"}
+    # With no output tree nothing is checked beyond what run() refuses, which is
+    # still named: a run that refused every position wrote no tree.
+    output_missing = not out_base.is_dir()
 
     # [INV-11] Scope (positions, frame range, test-mode reduction + 3-frame cap)
     # comes from the same _resolve_jobs run() uses, so a successful run can't be
@@ -952,11 +846,20 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
     # answered ok over an empty scope with no evidence at all.
     missing_positions: list[str] = []
     positions_without_data: list[str] = []
+    # Positions run() refuses before writing a frame ([INV-06] at use), each
+    # with why: what an earlier run left there is not this run's.
+    refused: list[str] = []
 
     for job in jobs:
         pos_dir = tiff_root / source_position(config, job.pos_name)
         if not pos_dir.is_dir():
             missing_positions.append(job.pos_name)
+            continue
+        refusal = _position_geometry_refusal(config, job.pos_name, tiff_root)
+        if refusal is not None:
+            refused.append(refusal)
+            continue
+        if output_missing:
             continue
         frames_in_position = 0
         channel_work, _without = _channel_work(
@@ -974,7 +877,7 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
             legacy = bool(record) and record.get("params_scope") != PARAMS_SCOPE
             reason = manifest_contradicts_disk(
                 out_dir,
-                params=_manifest_params(
+                params=_denoise_record_params(
                     method=_method,
                     params=_params,
                     denoise=(
@@ -1012,12 +915,22 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
         if not frames_in_position:
             positions_without_data.append(job.pos_name)
 
+    if output_missing:
+        error = f"Output directory not found: {out_base}"
+        if refused:
+            error = (
+                f"{len(refused)} position(s) refused at use ([INV-06]), first: "
+                f"{refused[0]}; {error}"
+            )
+        return {"ok": False, "error": error, "refused": refused}
+
     result: dict[str, Any] = {
         "ok": (
             not missing
             and not empty
             and not stale_jobs
             and not missing_positions
+            and not refused
             and expected > 0
         ),
         "expected_files": expected,
@@ -1027,8 +940,15 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
         "stale_jobs": stale_jobs,
         "missing_positions": missing_positions,
         "positions_without_data": positions_without_data,
+        "refused": refused,
     }
-    if missing_positions:
+    if refused:
+        # The verdict's error, so the failure message names the refusal.
+        result["error"] = (
+            f"{len(refused)} position(s) refused at use ([INV-06]), first: "
+            f"{refused[0]}"
+        )
+    elif missing_positions:
         result["error"] = (
             f"{len(missing_positions)} requested position(s) have no TIFF "
             f"directory: {', '.join(missing_positions)}"

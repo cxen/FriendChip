@@ -21,7 +21,9 @@ branch. Installed some other way, update it the way you installed it.
 1. Let any FriendChip run from this install finish, and close its webapp.
 2. Run `friendchip self-update --dry-run`. It fetches the release tags and says which latest
    release it would move to, from which version, and every Pixi command it would run.
-3. Run `friendchip self-update`. It checks out the latest release, then for each environment the
+3. Run `friendchip self-update`. It first asks whether to update pixi, and uv and marimo when the
+   installer installed them (see *The tool questions* below); Enter means yes. Then it checks out
+   the latest release, then for each environment the
    checkout already has it runs `pixi install --locked`, then `verify-env`, then `check-lock` in
    `bioio` (did the release move any package to an older version than the one you had). When the
    installer's `friendchip` command (`~/.local/bin/friendchip`) belongs to this install, it then
@@ -33,7 +35,11 @@ branch. Installed some other way, update it the way you installed it.
 ## How to judge
 
 - **It says "up to date (installed X, latest release Y)":** the checkout is at or past the latest
-  release; nothing was changed or run.
+  release; the checkout and its environments were not changed (a tool you said yes to was still
+  updated).
+- **It says a tool's update failed:** pixi, uv or marimo is as that command left it, and the
+  FriendChip update went on; what the command printed says why. A pixi installed some other way
+  than pixi's own installer cannot update itself: update it the way you installed it.
 - **It was refused:** the message names why, and nothing was changed. Do what it says, then run
   it again (see *What it refuses* below).
 - **A step failed:** the code is already at the new release; the message names the step and
@@ -58,8 +64,8 @@ It fetches the tags from the current branch's remote (else `origin`), and the la
 the highest release tag, `v` and a version; a pre-release is never one.
 
 - **At or past the latest release** (the version in the checkout is the latest release's or
-  newer, as on a `main` with unreleased work): it says "up to date" and changes nothing. It never
-  moves a checkout back.
+  newer, as on a `main` with unreleased work): it says "up to date" and changes nothing in the
+  checkout. It never moves a checkout back.
 - **Behind it:** it checks out the release tag. The checkout is then a detached HEAD at the
   release, which is the installed state; the message names the `git switch <branch>` that returns
   to development.
@@ -86,6 +92,23 @@ Each refusal names its reason and changes nothing; it never stashes, resets or d
   branch, on the current branch or detached HEAD. Checking out the release would leave it
   behind; keep it on a branch of your own and push it, or drop it yourself.
 
+### The tool questions
+
+Once the checkout has passed every refusal, it asks, all before any runs:
+
+| Question | Asked | On yes it runs |
+|---|---|---|
+| Update pixi? (recommended) | always | `pixi self-update` |
+| Update uv? (recommended) | when the installer installed uv | `uv self update` |
+| Update marimo? (recommended) | when the installer installed marimo and it is still a uv tool | `uv tool upgrade marimo` |
+
+Enter, `y` or `yes` is yes; anything else is no. The installer records what it installed in
+`installed_tools.txt` in `$XDG_CONFIG_HOME/friendchip/` (else `~/.config/friendchip/`); a uv or
+marimo you installed yourself, or one installed before the installer kept that record, is never
+asked about. `uv tool upgrade` keeps the libraries marimo was installed with. With no terminal to
+ask on, it asks nothing, updates no tool, and names each command to run yourself. A refused
+update asks nothing; `--dry-run` lists the questions and asks none.
+
 ### What it runs
 
 `pixi install --locked` installs exactly what the release's lock file says and never re-solves,
@@ -98,7 +121,7 @@ changes nothing else.
 
 | Flag | Effect |
 |---|---|
-| `--dry-run` | fetch the release tags, then print the latest release, the move and the Pixi commands; change nothing else |
+| `--dry-run` | fetch the release tags, then print the tool questions, the latest release, the move and the Pixi commands; ask nothing and change nothing else |
 
 ### Exit code
 

@@ -27,6 +27,7 @@ import bisect
 import contextlib
 import gc
 import itertools
+import json
 import logging
 import shutil
 import time
@@ -34,7 +35,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -60,6 +61,7 @@ from friendchip.runners._helpers import (
     TRACKING_DIR_NAME,
     FrameIndex,
     ProgressCallback,
+    ResumeDecision,
     SplitLineage,
     _clear_stale_outputs,
     _discover_positions,
@@ -89,8 +91,8 @@ from friendchip.runners._helpers import (
     make_dashboard,
     paint_labels,
     parse_colour,
-    position_lineages,
     position_styles,
+    read_job_manifest,
     read_stack_growth_rates,
     read_stack_segment_breaks,
     renderer_slots,
@@ -1689,57 +1691,145 @@ def _check_frame_numbers(
 
 MOVIES_MANIFEST_NAME = "_movies_manifest.json"
 
+#: What a frame of these movies SHOWS, recorded with each movie. A movie whose
+#: record still matches is reused as it stands, so bump this with any change to how
+#: a frame is drawn: without it the change reaches an analysed experiment only
+#: under ``--force``.
+_OUTPUT_DEFINITION = "per-split-resume-v1"
 
-def _drop_unvisited_movie_records(
-    movies_dir: Path,
-    pos: str,
-    tokens: list[str | None],
-    previous_items: dict[str, dict[str, Any]],
-    visited_by_dir: dict[str, set[str]],
-) -> list[str]:
-    """Drop the records of an in-scope position's movies this run did not reach.
+#: Why a movie recorded under another definition is rendered again, once.
+OTHER_DEFINITION_REASON = (
+    "its record was written by another version of this stage; rendered again once"
+)
 
-    A position this run had in scope but did not render in a split (its tracking
-    directory gone, no label stack loaded, neither slot filled) keeps no claim on
-    the movie it rendered there before: marking the growth movie and its
-    unfiltered twin visited makes the manifest rewrite drop both records, so
-    verify names the old MP4 stale instead of certifying it. Only a
-    split directory whose record names one of them is touched, so a run writes
-    no new manifest where there is nothing to drop, and a growth movie this run
-    already visited (rendered, reused or refused) is left to that path.
+#: The manifest's ``schema_version``: 2 since each item names its own split's
+#: inputs and what it was drawn with.
+_MANIFEST_SCHEMA = 2
+
+
+class MovieRecord(NamedTuple):
+    """What ONE movie is drawn from, to compare with what it was drawn from before.
+
+    ``params`` holds the resolved values its frames show, never a file that holds
+    every split's rows, and an ``output_definition``.
+    """
+
+    inputs: list[Path]
+    params: dict[str, Any]
+
+
+class MovieRecords:
+    """One movie directory's ``_movies_manifest.json``, true at every moment of a run.
+
+    The one resume decision of both movie stages and the one writer of the record
+    ([INV-21]). A movie's entry leaves the file BEFORE the movie may be replaced
+    (`begin`) and returns once the new one is on disk (`finish`), so a run killed or
+    failed part-way vouches for nothing it did not finish and keeps what it did.
+    The directory holds every position's movie: an entry this run never asks about
+    stays as it was, while its file does (`close`).
 
     Args:
-        movies_dir: The whole-chamber movies directory (the split directories'
-            parent).
-        pos: The position name, as the movie filenames spell it.
-        tokens: The split tokens to sweep (`None` for the unsplit directory).
-        previous_items: Each split directory's loaded record, keyed by its path;
-            filled in here, so the rewrite carries the siblings' entries.
-        visited_by_dir: The names this run had in scope, per split directory;
-            the dropped names are added to it.
-
-    Returns:
-        The dropped movie filenames.
+        movies_dir: The directory holding the movies and their record.
+        stage: The stage name the record carries.
+        schema_version: The record's ``schema_version``.
+        keep: ``False`` for a run that writes no record (``--test``).
     """
-    dropped: list[str] = []
-    for token in dict.fromkeys(tokens):
-        d = split_output_dir(movies_dir, token)
-        if not (d / MOVIES_MANIFEST_NAME).is_file():
-            continue
-        key = str(d)
-        if key not in previous_items:
-            previous_items[key] = load_manifest_items(d / MOVIES_MANIFEST_NAME)
-        growth = _movie_name(pos, "growth_movie", token)
-        if growth in visited_by_dir.get(key, set()):
-            continue
-        names = [
-            n for n in (growth, _movie_name(pos, "unfiltered", token))
-            if n in previous_items[key]
-        ]
-        if names:
-            visited_by_dir.setdefault(key, set()).update(names)
-            dropped.extend(names)
-    return dropped
+
+    def __init__(
+        self, movies_dir: Path, *, stage: str, schema_version: int, keep: bool = True
+    ) -> None:
+        self.movies_dir = movies_dir
+        self._keep = keep
+        self._header = {"schema_version": schema_version, "stage": stage}
+        #: Each movie's entry from its inputs as `item_is_complete` found them, BEFORE
+        #: they were loaded: one replaced while the movie rendered is not vouched for.
+        self._asked: dict[str, dict[str, Any]] = {}
+        #: Everything beside the items: what a stage says of the whole directory.
+        self.extra: dict[str, Any] = dict(
+            read_job_manifest(movies_dir, MOVIES_MANIFEST_NAME) or {}
+        )
+        for key in (*self._header, "movies"):
+            self.extra.pop(key, None)
+        items = self.extra.pop("items", None)
+        self.items: dict[str, Any] = dict(items) if isinstance(items, Mapping) else {}
+
+    def item_is_complete(
+        self, name: str, record: MovieRecord, *, force: bool
+    ) -> ResumeDecision:
+        """May the movie ``name`` be reused? The question run, plan and verify ask."""
+        self._asked[name] = {
+            **item_fingerprint(inputs=record.inputs, params=record.params),
+            "output_definition": record.params["output_definition"],
+        }
+        decision = item_is_complete(
+            self.movies_dir, name, self.items,
+            inputs=record.inputs, params=record.params, force=force,
+        )
+        item = self.items.get(name)
+        if (
+            not decision.complete and not force
+            and isinstance(item, Mapping) and (self.movies_dir / name).is_file()
+            and item.get("output_definition") != record.params["output_definition"]
+        ):
+            return ResumeDecision(False, OTHER_DEFINITION_REASON)
+        return decision
+
+    def contradictions(
+        self, records: Mapping[str, MovieRecord]
+    ) -> dict[str, str]:
+        """``{movie: reason}`` for each recorded movie of ``records`` that a re-run
+        would render again: the verifier's half of `item_is_complete`."""
+        out: dict[str, str] = {}
+        for name, record in records.items():
+            if name not in self.items or not (self.movies_dir / name).is_file():
+                continue
+            decision = self.item_is_complete(name, record, force=False)
+            if not decision.complete:
+                out[name] = decision.reason
+        return out
+
+    def begin(self, *names: str) -> None:
+        """This run sets out to replace ``names``: nothing vouches for them now."""
+        for name in names:
+            self.items.pop(name, None)
+        # Written even with nothing to remove: a movie on disk that no record names
+        # is an older run's, and only a record can say so to the verifier.
+        self._save()
+
+    def finish(self, name: str) -> None:
+        """``name`` was rendered from what `item_is_complete` was asked about, and is on disk."""
+        self.items[name] = self._asked[name]
+        self._save()
+
+    def drop(self, *names: str) -> list[str]:
+        """Remove the entries of ``names`` this run had in scope and did not draw;
+        returns the ones there were. Writes nothing when there are none."""
+        dropped = [name for name in names if name in self.items]
+        if dropped:
+            self.begin(*dropped)
+        return dropped
+
+    def describe(self, extra: Mapping[str, Any]) -> None:
+        """What the stage says of the whole directory, beside the items. Written
+        only when it is not what the record already says."""
+        said = json.loads(json.dumps(dict(extra)))
+        if said != self.extra or not (self.movies_dir / MOVIES_MANIFEST_NAME).is_file():
+            self.extra = said
+            self._save()
+
+    def close(self) -> None:
+        """Drop the entries whose movie is gone, whoever rendered it."""
+        self.drop(*(n for n in self.items if not (self.movies_dir / n).is_file()))
+
+    def _save(self) -> None:
+        if self._keep:
+            save_json_atomic(
+                self.movies_dir / MOVIES_MANIFEST_NAME,
+                {
+                    **self._header, **self.extra,
+                    "movies": sorted(self.items), "items": self.items,
+                },
+            )
 
 
 #: The renderer's two slots. Everything below `run()` — `by_split[token][slot]`,
@@ -1766,21 +1856,24 @@ def _movie_positions(
 
 
 def _resolve_movie_jobs(
-    config: Mapping[str, Any], *, test: bool = False
+    config: Mapping[str, Any],
+    *,
+    test: bool = False,
+    look: _MovieLook | None = None,
 ) -> tuple[Path | None, Path | None, list[tuple[str, str | None]], str]:
     """``(tracking_root, movies_dir, [(position, split_token), …], error)``.
 
     Every movie ``run()`` would consider, enumerated WITHOUT loading a lineage.
     That is possible because a movie's name and its output directory depend only
-    on the position and the split token, and the token set comes from
-    ``channel_lineages`` + ``_split_token_for_midap`` — the same two
-    directory operations ``run()`` uses to build ``by_split``. Shared with
-    :func:`preview_resume` ([INV-11]).
+    on the position and the split token, and both come from `_drawn_lineages`, the
+    enumeration ``run()`` renders from. Shared with :func:`preview_resume`
+    ([INV-11]).
 
-    The one thing this cannot see is an h5 that fails to LOAD: ``run()`` drops
-    such a (position, split) after reading it, and no directory walk can predict
-    that. It is rare and it makes the preview count a movie the run then skips,
-    so the preview says which way it can be wrong rather than implying it cannot.
+    The one thing this cannot see is an h5 that fails to LOAD: ``run()`` renders
+    no movie for such a (position, split) after reading it, and no directory walk
+    can predict that. It is rare and it makes the preview count a movie the run
+    then does not make, so the preview says which way it can be wrong rather than
+    implying it cannot.
     """
     src_str = source_directory(config)
     if not src_str:
@@ -1790,78 +1883,72 @@ def _resolve_movie_jobs(
     if not tracking_root.is_dir():
         return None, None, [], f"Tracking directory not found: {tracking_root}"
 
-    split_ranges = _resolve_split_ranges(config)
     positions = _movie_positions(config, tracking_root, test=test)
 
     movies_dir = analysis_output_dir(
         _output_base(source_dir, test=test), WHOLE_CHAMBER, MOVIES_DIR_NAME
     )
 
-    tokens_by_pos: dict[str, dict[str | None, None]] = {}
-    for pos, _lineage_dir, token in _drawn_lineage_dirs(
-        config, tracking_root, positions
-    ):
-        tokens_by_pos.setdefault(pos, {}).setdefault(token, None)
-    jobs: list[tuple[str, str | None]] = [
-        (pos, token)
-        for pos in positions
-        for token in _ordered_split_tokens(tokens_by_pos.get(pos, {}), split_ranges)
-    ]
-    return tracking_root, movies_dir, jobs, ""
+    drawn = _drawn_lineages(
+        config, tracking_root, positions, look or _movie_look(config, source_dir)
+    )
+    return tracking_root, movies_dir, list(drawn), ""
 
 
-def _drawn_lineage_dirs(
+def _drawn_lineages(
     config: Mapping[str, Any],
     tracking_root: Path,
     positions: Sequence[str],
+    look: _MovieLook,
     *,
+    stale: set[str] | None = None,
     unfinished: bool = False,
-) -> list[tuple[str, Path, str | None]]:
-    """``[(position, lineage dir, split token), …]``: every lineage directory a
-    growth movie of *positions* is drawn from.
+) -> dict[tuple[str, str | None], list[SplitLineage]]:
+    """``{(position, split token): [lineage outputs, one per channel drawn]}``, in
+    the order a run renders them.
 
-    A channel's directories of the declared splits (`_declared_midap_dirs`), for
-    the channels that fill a renderer slot. One enumeration for the jobs
-    (`_resolve_movie_jobs`) and the table check (`_cell_props_refusal`), so the two
-    cannot disagree about which tables a run reads ([INV-11]). ``unfinished``
-    also lists a split cut with no window (unfinished or out of date), for the
-    table check to name.
+    A channel's lineage outputs of the declared splits (`_declared_midap_dirs`,
+    which names the rest in ``stale``), for the channels that fill a renderer slot.
+    One enumeration for the run, its preview and its verifier, the table check
+    (`_cell_props_refusal`) included, so they cannot disagree about which files a
+    movie is drawn from ([INV-11]). ``unfinished`` also lists a split cut with no
+    window (unfinished or out of date), for the table check to name.
     """
-    configured_channels: list[str] = list(
-        _section(config, "growth_movies").get("channels") or _DEFAULTS["channels"]
-    )
     split_ranges = _resolve_split_ranges(config)
-    # [INV-11]: the same slot map `run()` builds, or the preview counts a
-    # movie the run then skips (or the reverse).
-    slot_of = renderer_slots(config)
-    found: list[tuple[str, Path, str | None]] = []
+    declared = [name for name, _lo, _hi in split_ranges or []]
+    found: dict[tuple[str, str | None], list[SplitLineage]] = {}
     for pos in positions:
         pos_tracking = tracking_root / pos
         if not pos_tracking.is_dir():
             continue
-        channel_list = configured_channels or tracking_channel_names(pos_tracking)
-        for channel in channel_list:
-            if channel.lower() not in slot_of:
-                continue
+        by_token: dict[str | None, list[SplitLineage]] = {}
+        for channel in look.channels or tracking_channel_names(pos_tracking):
             lineages = _declared_midap_dirs(
                 channel_lineages(
-                    tracking_root / pos, channel, cuts=True, unfinished=unfinished,
-                    declared=[name for name, _lo, _hi in split_ranges or []],
+                    pos_tracking, channel, cuts=True, unfinished=unfinished,
+                    declared=declared,
                 ),
-                split_ranges, set(),
+                split_ranges, set() if stale is None else stale,
             )
-            found.extend(
-                (pos, lin.lineage_dir, _split_token_for_midap(lin, split_ranges))
-                for lin in lineages
-            )
+            if channel.lower() not in look.slot_of:
+                continue
+            for lin in lineages:
+                token = _split_token_for_midap(lin, split_ranges)
+                by_token.setdefault(token, []).append(lin)
+        for token in _ordered_split_tokens(by_token, split_ranges):
+            found[pos, token] = by_token[token]
     return found
 
 
 def _cell_props_refusal(
-    config: Mapping[str, Any], tracking_root: Path, positions: Sequence[str]
+    config: Mapping[str, Any],
+    tracking_root: Path,
+    positions: Sequence[str],
+    look: _MovieLook | None = None,
 ) -> str | None:
     """The refusal of a lineage table built without its cell properties, over the
-    tables a run draws from; shared by `run` and its verifier.
+    tables a run draws from; shared by `run`, its preview and its
+    verifier.
 
     Such a table has no growth rate: the rate is fitted from each cell's area,
     which `growth_analysis` refuses to do without. A movie drawn beside it used to
@@ -1869,26 +1956,25 @@ def _cell_props_refusal(
     left beside the rebuilt one. The check reads the table lineage wrote. A split
     cut out of date is refused by name too.
     """
-    dirs = [
-        lineage_dir
-        for _pos, lineage_dir, _token in _drawn_lineage_dirs(
-            config, tracking_root, positions, unfinished=True
-        )
-    ]
-    return skipped_cell_props_refusal(dirs) or stale_cut_refusal(
-        config, (lineage_files(d) for d in dirs)
+    drawn = _drawn_lineages(
+        config, tracking_root, positions,
+        look or _movie_look(config, tracking_root.parent), unfinished=True,
     )
+    lineages = [lin for group in drawn.values() for lin in group]
+    return skipped_cell_props_refusal(
+        lin.lineage_dir for lin in lineages
+    ) or stale_cut_refusal(config, lineages)
 
 
 def preview_resume(
     config: Mapping[str, Any], *, test: bool = False
 ) -> ResumePreview:
-    """How many growth movies a re-run would SKIP, and how many re-render.
+    """How many positions x splits a re-run would KEEP, and how many it re-renders.
 
-    Read by ``friendchip plan``. Jobs come from
-    ``_resolve_movie_jobs`` and the verdict from the same ``item_is_complete``
-    call the render loop makes, against the same ``_movie_resume_inputs`` /
-    ``_movie_resume_params``.
+    Read by ``friendchip plan``. The jobs, each movie's record
+    and the verdict on it are the render loop's own (`_drawn_lineages`,
+    `_movie_records`, `MovieRecords.item_is_complete`). A position's split is kept
+    only when each of its movies is, the unfiltered one included.
 
     ``skip_movies`` is reported as a note: with movies switched off this stage
     renders none, and "0 to skip" would read as "nothing already done".
@@ -1900,7 +1986,6 @@ def preview_resume(
             every movie re-renders into
             `Growth_rates_analysis/Verifications/whole_chamber/movies/`, not a count.
     """
-    mv_cfg = _section(config, "growth_movies")
     try:
         skip = _skip_movies(config)
     except ValueError as exc:
@@ -1909,6 +1994,17 @@ def preview_resume(
         return ResumePreview(
             "growth_movies", note="growth_movies.skip_movies is set — no movies render"
         )
+    src_str = source_directory(config)
+    look = _movie_look(config, Path(src_str)) if src_str else None
+    if look is not None and (Path(src_str) / TRACKING_DIR_NAME).is_dir():
+        # What run() would refuse is no count of movies to render, as its verifier
+        # says it and over the same positions.
+        tracking_root = Path(src_str) / TRACKING_DIR_NAME
+        refusal = _cell_props_refusal(
+            config, tracking_root, _movie_positions(config, tracking_root, test=test), look
+        )
+        if refusal:
+            return ResumePreview("growth_movies", note=refusal)
     if test:
         # `run()` never resumes under --test (`no_resume`), so a count read against
         # the Verifications/ manifests would promise skips the run never makes; said
@@ -1919,124 +2015,229 @@ def preview_resume(
             f"{VERIFICATIONS_DIR_NAME}/",
         )
 
-    tracking_root, movies_dir, jobs, error = _resolve_movie_jobs(config, test=test)
+    tracking_root, movies_dir, jobs, error = _resolve_movie_jobs(config, look=look)
     if error:
         return ResumePreview("growth_movies", note=error)
-    if not jobs or tracking_root is None or movies_dir is None:
+    if not jobs or tracking_root is None or movies_dir is None or look is None:
         return ResumePreview("growth_movies", note="no lineage output to render from")
 
-    source_dir = Path(source_directory(config))
-    params = _movie_resume_params(
-        max(1, int(mv_cfg.get("movie_smoothing_window", _DEFAULTS["movie_smoothing_window"]))),
-        config_choice(config, "growth_movies.movie_smoothing_method"),
-        max(1, int(mv_cfg.get("movie_smoothing_min_obs", _DEFAULTS["movie_smoothing_min_obs"]))),
-        _unfiltered_enabled(config),
-        resolve_expt_config(config, source_dir, "growth_movies"),
-        config,
-        channels=list(mv_cfg.get("channels") or _DEFAULTS["channels"]),
-    )
-
-    previous_items: dict[str, dict[str, dict[str, str]]] = {}
-    inputs_cache: dict[str, list[Path]] = {}
+    force = force_recompute(config)
+    records_by_dir: dict[Path, MovieRecords] = {}
     skip = redo = 0
     reasons: list[str] = []
-    for pos, token in jobs:
-        split_movies_dir = split_output_dir(movies_dir, token)
-        movie_name = _movie_name(pos, "growth_movie", token)
-        dir_key = str(split_movies_dir)
-        if dir_key not in previous_items:
-            previous_items[dir_key] = load_manifest_items(
-                split_movies_dir / MOVIES_MANIFEST_NAME
-            )
-        decision = item_is_complete(
-            split_movies_dir, movie_name, previous_items[dir_key],
-            inputs=_movie_resume_inputs(tracking_root, pos, inputs_cache),
-            params=params,
-            force=force_recompute(config),
-        )
-        if decision.complete:
+    positions = list(dict.fromkeys(pos for pos, _token in jobs))
+    for (pos, token), lineages in _drawn_lineages(
+        config, tracking_root, positions, look
+    ).items():
+        records = _records_of(records_by_dir, split_output_dir(movies_dir, token))
+        wanted = _movie_records(look, pos, token, lineages)
+        decisions = {
+            name: records.item_is_complete(name, record, force=force)
+            for name, record in wanted.items()
+        }
+        due = next((d for d in decisions.values() if not d.complete), None)
+        if due is None:
             skip += 1
             continue
         redo += 1
         if len(reasons) < _PREVIEW_REASON_SAMPLE:
             label = f"{pos} ({token})" if token else pos
-            reasons.append(f"{label}: {decision.reason}")
+            reasons.append(f"{label}: {due.reason}")
 
     return ResumePreview(
         "growth_movies", skip=skip, redo=redo, reasons=tuple(reasons)
     )
 
 
-def _movie_resume_inputs(
-    tracking_root: Path, pos: str, cache: dict[str, list[Path]] | None = None
-) -> list[Path]:
-    """What a position's growth movie is derived from — identity only.
+def _drop_movie_records(
+    by_dir: dict[Path, MovieRecords],
+    movies_dir: Path,
+    pos: str,
+    tokens: Iterable[str | None],
+) -> list[str]:
+    """Drop the records of an in-scope position's movies this run did not reach.
 
-    `fingerprint_inputs` stats these; it does not open them. A ~68 s render per
-    position pays for a handful of stats many times over, which is why this stage
-    earns a resume record where an 11 s analysis would not.
+    A position this run had in scope but did not render in a split (its tracking
+    directory gone, no label stack loaded) keeps no claim on the movie it rendered
+    there before, so verify names the old MP4 stale instead of certifying it. A directory whose record names neither movie is not written.
 
-    Two inputs are here because the RENDER reads them even though the happy path
-    does not. ``SplitLineage.updated_or_raw`` falls back to the raw
-    ``track_output_strack.csv`` when no cleaned table exists, and
-    ``load_frame_index`` falls back to ``lineage_manifest.json`` when the h5
-    carries no ``frames`` dataset — so on the experiments that take either
-    fallback, editing the file the movie was actually drawn from moved nothing.
+    Args:
+        by_dir: The run's records (`_records_of`).
+        movies_dir: The whole-chamber movies directory (the split directories'
+            parent).
+        pos: The position name, as the movie filenames spell it.
+        tokens: The split tokens to sweep (`None` for the unsplit directory).
 
-    Every channel's lineage outputs, through the door (`position_lineages`) the
-    render reads them by, never a walk of the position's tree: that walk also
-    found a lineage ``--test`` run's ``Verifications/lineage/`` and re-rendered
-    the position next run. Each group stays in path order and
-    names only files that exist, as the walk did, so a record written before
-    this still matches.
+    Returns:
+        The dropped movie filenames.
     """
-    if cache is not None and pos in cache:
-        return cache[pos]
-    lineages = position_lineages(tracking_root / pos, cuts=True)
+    return [
+        name
+        for token in dict.fromkeys(tokens)
+        for name in _records_of(by_dir, split_output_dir(movies_dir, token)).drop(
+            _movie_name(pos, "growth_movie", token),
+            _movie_name(pos, "unfiltered", token),
+        )
+    ]
+
+
+def _records_of(
+    by_dir: dict[Path, MovieRecords], movies_dir: Path, *, keep: bool = True
+) -> MovieRecords:
+    """``movies_dir``'s record, read once per run."""
+    if movies_dir not in by_dir:
+        by_dir[movies_dir] = MovieRecords(
+            movies_dir, stage="growth_movies", schema_version=_MANIFEST_SCHEMA, keep=keep
+        )
+    return by_dir[movies_dir]
+
+
+def _movie_resume_inputs(
+    lineages: Iterable[SplitLineage], *, rates: bool = True
+) -> list[Path]:
+    """The files one split's movie is drawn from — identity only.
+
+    `fingerprint_inputs` stats these; it does not open them. ``lineages`` are the
+    split's own lineage outputs, one per channel drawn (`_drawn_lineages`), never
+    the position's: with every split's files here, a change to one split rendered
+    the others again.
+
+    ``rates`` adds the table each channel is coloured by
+    (``SplitLineage.updated_or_raw``: the raw one when there is no current fit, so
+    a fit that comes or goes changes the answer). The unfiltered movie draws no
+    rate and reads none.
+
+    ``load_frame_index`` falls back to ``lineage_manifest.json`` when the h5
+    carries no ``frames`` dataset, so that file is an input too. On a
+    split cut out of a whole-movie stack the h5 is the movie's, shared by every
+    split; the window that picks the split's planes is in the params.
+    """
     out: list[Path] = []
-    out += sorted(lin.updated_csv for lin in lineages if lin.updated_csv.is_file())
-    out += sorted(lin.raw_csv for lin in lineages if lin.raw_csv.is_file())
-    for h5 in sorted(lin.tracks_h5 for lin in lineages if lin.tracks_h5.is_file()):
-        out += frame_index_inputs(h5)
-    if cache is not None:
-        cache[pos] = out
+    for lin in lineages:
+        if rates:
+            out.append(lin.updated_or_raw())
+        out += frame_index_inputs(lin.tracks_h5)
     return out
 
 
-def _movie_resume_params(
-    smoothing_window: int,
-    smoothing_method: str,
-    smoothing_min_obs: int,
-    unfiltered: bool,
-    expt_config: str | None,
-    config: Mapping[str, Any] | None = None,
-    *,
-    channels: Sequence[str],
-) -> dict[str, Any]:
-    """Everything that changes a movie's CONTENT without changing its filename.
+@dataclass(frozen=True)
+class _MovieLook:
+    """What the config and the sample sheet say a run's movies look like.
 
-    Smoothing is the one that matters: it recolours every cell and leaves the
-    path untouched, so existence cannot see it — the same class as `denoising`
-    putting its method in the path but not the method's parameters. The
-    brightness scale is the same class (added 2026-09-01): it recolours every
-    cell, so changing it must re-render.
+    Resolved once for the run, its preview and its verifier ([INV-11]).
+    """
 
-    ``channels`` is here (2026-09-19) because the INPUT list is
-    per-position and always covers every channel on disk: narrowing
-    ``growth_movies.channels`` from two channels to one changed what the movie
-    depicts while leaving both the filename and the fingerprint identical, so
-    the old two-channel render resumed. Keyword-only and required, so a new call
-    site cannot quietly reintroduce that.
+    #: ``growth_movies.channels``; empty is every channel tracked.
+    channels: tuple[str, ...]
+    #: Channel (lower case) -> renderer slot, and slot -> channel.
+    slot_of: dict[str, str]
+    slot_channels: dict[str, str]
+    expt_config: str | None
+    #: Each position's own colours (its sheet row), so a plate whose positions swap
+    #: fluorophores draws every position by its cells. Empty when the config
+    #: declares a preset, which colours every position (`resolve_expt_config`).
+    position_styles: dict[int, Any]
+    smoothing_window: int
+    smoothing_method: str
+    smoothing_min_obs: int
+    brightness_scale: dict[str, Any]
+    unfiltered: bool
+
+    def style(self, pos: str) -> Any:
+        """Slot A/B coloured by the cells of the channels in them, at ``pos``."""
+        number = _parse_position_index(pos) or -1
+        return slot_style(
+            self.position_styles.get(number) or self.expt_config, self.slot_channels
+        )
+
+
+def _movie_look(config: Mapping[str, Any], source_dir: Path) -> _MovieLook:
+    mv_cfg = _section(config, "growth_movies")
+    expt_config = resolve_expt_config(config, source_dir, "growth_movies")
+    # Which channel fills which renderer slot — decided once, from the config,
+    # never from the spelling of a directory name.
+    slot_of = renderer_slots(config, expt_config)
+    return _MovieLook(
+        channels=tuple(mv_cfg.get("channels") or _DEFAULTS["channels"]),
+        slot_of=slot_of,
+        slot_channels={
+            slot_of[ch.lower()]: ch
+            for ch in growth_channels(config) if ch.lower() in slot_of
+        },
+        expt_config=expt_config,
+        position_styles={
+            pos: with_figure_colours(style, expt_config)
+            for pos, style in position_styles(source_dir, dict(config)).items()
+        } if getattr(expt_config, "table", None) else {},
+        smoothing_window=max(1, int(
+            mv_cfg.get("movie_smoothing_window", _DEFAULTS["movie_smoothing_window"])
+        )),
+        smoothing_method=config_choice(config, "growth_movies.movie_smoothing_method"),
+        smoothing_min_obs=max(1, int(
+            mv_cfg.get("movie_smoothing_min_obs", _DEFAULTS["movie_smoothing_min_obs"])
+        )),
+        brightness_scale=_brightness_scale_setting(config),
+        unfiltered=_unfiltered_enabled(config),
+    )
+
+
+def shown_slots(
+    style: Any, slots: Mapping[str, SplitLineage]
+) -> dict[str, dict[str, Any]]:
+    """``{slot: the channel drawn in it, its colour, the frames it is cut to}``.
+
+    The resolved half of a movie's record that no input file carries: which
+    channel is drawn over which, the colour its cells take at this position (the
+    sheet's, so a changed cell type renders again), and the window that picks a
+    split's planes out of a whole-movie stack (``None`` on a stack of its own).
+
+    Args:
+        style: The position's `slot_style`.
+        slots: Renderer slot -> the lineage outputs drawn in it.
     """
     return {
-        "movie_smoothing_window": int(smoothing_window),
-        "movie_smoothing_method": str(smoothing_method),
-        "movie_smoothing_min_obs": int(smoothing_min_obs),
-        "unfiltered_movies": bool(unfiltered),
-        "expt_config": str(expt_config or ""),
-        "brightness_scale": _brightness_scale_setting(config),
-        "channels": sorted(str(c) for c in channels),
+        slot: {
+            "channel": str(lin.channel),
+            "colour": [round(c, 6) for c in _slot_base_colour(slot, style)],
+            "window": list(lin.window) if lin.window is not None else None,
+        }
+        for slot, lin in sorted(slots.items())
     }
+
+
+def _movie_records(
+    look: _MovieLook, pos: str, token: str | None, lineages: Sequence[SplitLineage]
+) -> dict[str, MovieRecord]:
+    """``{movie name: what it would be drawn from now}`` for one position's split.
+
+    The growth movie, and the unfiltered one when it is on. The growth movie's
+    smoothing and brightness scale recolour every cell and leave the filename as it
+    is, so they are in its record; the unfiltered movie shows neither, nor a rate.
+    """
+    shown = {
+        "output_definition": _OUTPUT_DEFINITION,
+        "slots": shown_slots(
+            look.style(pos),
+            {look.slot_of[str(lin.channel).lower()]: lin for lin in lineages},
+        ),
+    }
+    out = {
+        _movie_name(pos, "growth_movie", token): MovieRecord(
+            _movie_resume_inputs(lineages),
+            {
+                **shown,
+                "movie_smoothing_window": look.smoothing_window,
+                "movie_smoothing_method": look.smoothing_method,
+                "movie_smoothing_min_obs": look.smoothing_min_obs,
+                "brightness_scale": look.brightness_scale,
+            },
+        )
+    }
+    if look.unfiltered:
+        out[_movie_name(pos, "unfiltered", token)] = MovieRecord(
+            _movie_resume_inputs(lineages, rates=False), shown
+        )
+    return out
 
 
 def _brightness_scale_setting(config: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -2087,10 +2288,6 @@ def run(
         return StageResult("growth_movies", 1, "source_directory not set in config")
     source_dir = Path(src_str)
 
-    mv_cfg = _section(config, "growth_movies")
-    expt_config: str | None = resolve_expt_config(
-        config, source_dir, "growth_movies"
-    )
     try:
         skip = _skip_movies(config)
     except ValueError as exc:
@@ -2104,13 +2301,7 @@ def run(
     window_note = absolute_window_note(config)
     if window_note:
         logger.warning(window_note)
-    unfiltered_movies = _unfiltered_enabled(config)
-    smoothing_window = max(1, int(mv_cfg.get("movie_smoothing_window", _DEFAULTS["movie_smoothing_window"])))
-    smoothing_method = config_choice(config, "growth_movies.movie_smoothing_method")
-    smoothing_min_obs = max(1, int(mv_cfg.get("movie_smoothing_min_obs", _DEFAULTS["movie_smoothing_min_obs"])))
-    configured_channels: list[str] = list(
-        mv_cfg.get("channels") or _DEFAULTS["channels"]
-    )
+    look = _movie_look(config, source_dir)
 
     # Split frame ranges come from the config metadata — they are what maps each
     # split's local frame numbering back onto one global timeline.
@@ -2127,7 +2318,7 @@ def run(
     positions = _movie_positions(config, tracking_root, test=test)
     # A lineage table built without its cell properties has no growth rate to
     # colour a cell by: refused by name, before anything is written.
-    refusal = _cell_props_refusal(config, tracking_root, positions)
+    refusal = _cell_props_refusal(config, tracking_root, positions, look)
     if refusal:
         return StageResult("growth_movies", 1, refusal)
 
@@ -2142,9 +2333,6 @@ def run(
     failures: list[str] = []
     # Failures are per movie (a position has several); n_ok counts positions.
     failed_positions: set[str] = set()
-    # Resume state. `items_by_dir` is rewritten whole per split directory, so a
-    # movie this run reused stays recorded — a record that names only what was
-    # re-rendered would make the next run redo everything, forever.
     # Test mode renders and encodes the first `_TEST_FRAMES` frames of each movie
     # into Verifications/, so its outputs must never answer a real run's
     # question, nor be recorded as if they could.
@@ -2159,20 +2347,9 @@ def run(
             _clear_stale_outputs(
                 split_output_dir(movies_dir, token), _TEST_MOVIE_GLOBS
             )
-    items_by_dir: dict[str, dict[str, dict[str, str]]] = {}
-    previous_items: dict[str, dict[str, Any]] = {}
-    # Which items THIS run had in scope, per split directory — the thing that
-    # tells an unvisited sibling apart from one this run tried and lost.
-    # Every position's movie for a split lands in the SAME
-    # directory, so a `--positions Pos01` run rewrites the manifest that also
-    # spoke for Pos02; without this the rewrite drops Pos02's fingerprint while
-    # leaving its MP4, and the next full run re-encodes a file nothing changed.
-    # Alternating scoped runs invalidated each other's records forever.
-    visited_by_dir: dict[str, set[str]] = {}
+    # One record per movies directory, kept true while the run renders.
+    records_by_dir: dict[Path, MovieRecords] = {}
     resumed: list[str] = []
-    # Asked once per split per position; the answer is per position. Same reason
-    # as the sibling runner's cache — see `_movie_resume_inputs` there.
-    _inputs_cache: dict[str, list[Path]] = {}
     # Per item, never `total - failures`: a position counts as processed
     # only once one of its growth movies was rendered or reused. A split this run
     # passed over without a movie is named, with why, and its old record dropped.
@@ -2210,22 +2387,6 @@ def run(
                         stale.unlink()
                         logger.info("Removed pre-scope movie %s", stale.name)
 
-    # Which channel fills which renderer slot — decided once, from the config,
-    # never from the spelling of a directory name.
-    slot_of = renderer_slots(config, expt_config)
-    slot_names = {ch: slot_of[ch.lower()] for ch in growth_channels(config) if ch.lower() in slot_of}
-    # Each position's own colours (its sheet row; `position_styles`), so a plate
-    # whose positions swap fluorophores draws every position by its cells — when
-    # the style came from the sheet. A preset the config declares is an explicit
-    # override (`resolve_expt_config`) and colours every position.
-    pos_styles = (
-        {
-            pos: with_figure_colours(style, expt_config)
-            for pos, style in position_styles(source_dir, dict(config)).items()
-        }
-        if getattr(expt_config, "table", None) else {}
-    )
-
     # Tracking folders of undeclared splits, named once at the end.
     stale_folders: set[str] = set()
     _dash = make_dashboard(
@@ -2249,63 +2410,29 @@ def run(
                 movie_skips.append(f"{pos}: no tracking directory")
                 skip_reason_by_pos.setdefault(pos, []).append("no tracking directory")
                 if not test:
-                    records_dropped.extend(_drop_unvisited_movie_records(
-                        movies_dir, pos, configured_tokens,
-                        previous_items, visited_by_dir,
+                    records_dropped.extend(_drop_movie_records(
+                        records_by_dir, movies_dir, pos, configured_tokens,
                     ))
                 if _dash is not None:
                     _dash.on_error(pos)
                 continue
-            channel_list = configured_channels or tracking_channel_names(pos_tracking)
-
-            # Pair up GFP and mCherry (or first two channels) PER SPLIT.
-            # by_split[token][role] = that channel's stack WITH its frame numbers —
-            # the pairing below is by absolute frame, never by list position.
-            by_split: dict[str | None, dict[str, ChannelStack]] = {}
-            # Every split a lineage directory was found for, loaded or not, so a
-            # split whose stacks all failed to load is named rather than lost.
-            seen_tokens: dict[str | None, None] = {}
-            found_lineage = False
-
-            for channel in channel_list:
-                midap_dirs = _declared_midap_dirs(
-                    channel_lineages(tracking_root / pos, channel, cuts=True),
-                    split_ranges, stale_folders,
+            # The splits are NOT stitched: a growth rate spanning a medium switch has
+            # no single exponential to measure, so a full-span growth movie would
+            # colour cells by a quantity not defined over its own span.
+            lineages_by_split = {
+                token: lineages
+                for (_pos, token), lineages in _drawn_lineages(
+                    config, tracking_root, [pos], look, stale=stale_folders
+                ).items()
+            }
+            if not lineages_by_split:
+                found_lineage = any(
+                    _declared_midap_dirs(
+                        channel_lineages(pos_tracking, channel, cuts=True),
+                        split_ranges, set(),
+                    )
+                    for channel in look.channels or tracking_channel_names(pos_tracking)
                 )
-                if not midap_dirs:
-                    continue
-                found_lineage = True
-                role = slot_of.get(channel.lower())
-                if role is None:
-                    continue
-                for lin in midap_dirs:
-                    token = _split_token_for_midap(lin, split_ranges)
-                    seen_tokens.setdefault(token, None)
-                    # ONE dir at a time. The splits are NOT stitched: a growth rate
-                    # spanning a medium switch has no single exponential to measure,
-                    # so a full-span growth movie colours cells by a quantity that is
-                    # not defined over its own span (the split refactor plan).
-                    _t_load = time.monotonic()
-                    loaded = _load_stitched_lineage([lin], split_ranges)
-                    labels, sw, _frame_map = loaded
-                    frames, _omitted = _stitched_identity(loaded)
-                    logger.info(
-                        "[timing] %s/%s (%s): load=%.1fs (h5 %s)",
-                        pos, channel, token or "root", time.monotonic() - _t_load,
-                        f"{labels.shape}" if labels is not None else "none",
-                    )
-                    if labels is None:
-                        continue
-
-                    # Whole stack here: under --test the movie is cut to its first
-                    # frames only AFTER the channels are paired, or the two cuts
-                    # could land on different acquisitions.
-                    by_split.setdefault(token, {})[role] = ChannelStack(
-                        labels, sw, frames, _stitched_split_starts(loaded),
-                        _stitched_segment_breaks(loaded),
-                    )
-
-            if not seen_tokens:
                 why = (
                     "no lineage channel fills a renderer slot" if found_lineage
                     else "no lineage output"
@@ -2313,23 +2440,86 @@ def run(
                 logger.warning("%s: %s — no movie", pos, why)
                 movie_skips.append(f"{pos}: {why}")
                 skip_reason_by_pos.setdefault(pos, []).append(why)
-            for token in _ordered_split_tokens(seen_tokens, split_ranges):
-                if token not in by_split:
-                    note = f"{pos} ({token})" if token else pos
-                    logger.warning("%s: no label stack loaded — no movie", note)
-                    movie_skips.append(f"{note}: no label stack loaded")
+
+            # The splits whose record this run settled: reused, rendered or refused.
+            settled: set[str | None] = set()
+            for token, lineages in lineages_by_split.items():
+                split_note = f"{pos} ({token})" if token else pos
+                # `<analysis>/<split>/<name>_<split>.ext` — the one split layout
+                # (io/splits.py). An unsplit experiment gets neither, so its tree
+                # is unchanged.
+                split_movies_dir = split_output_dir(movies_dir, token)
+                records = _records_of(records_by_dir, split_movies_dir, keep=not test)
+                # Decided before anything is loaded, and per movie: one record per
+                # output is what lets a half-finished run resume the half it finished.
+                wanted = _movie_records(look, pos, token, lineages)
+                movie_name = _movie_name(pos, "growth_movie", token)
+                unfiltered_name = _movie_name(pos, "unfiltered", token)
+                due: set[str] = set()
+                for name, record in wanted.items():
+                    note = (
+                        split_note if name == movie_name
+                        else f"{split_note} (unfiltered)"
+                    )
+                    decision = records.item_is_complete(name, record, force=no_resume)
+                    log_resume_decision(note, decision)
+                    if not decision.complete:
+                        due.add(name)
+                        continue
+                    movies_written.append(str(split_movies_dir / name))
+                    resumed.append(note)
+                    if name == movie_name:
+                        positions_with_movie.add(pos)
+                if not due:
+                    settled.add(token)
+                    continue
+
+                # role -> that channel's stack WITH its frame numbers: the pairing
+                # below is by absolute frame, never by list position.
+                roles: dict[str, ChannelStack] = {}
+                # Channels with a lineage output whose stack does not load.
+                unloaded: list[str] = []
+                for lin in lineages:
+                    _t_load = time.monotonic()
+                    loaded = _load_stitched_lineage([lin], split_ranges)
+                    labels, sw, _frame_map = loaded
+                    frames, _omitted = _stitched_identity(loaded)
+                    logger.info(
+                        "[timing] %s/%s (%s): load=%.1fs (h5 %s)",
+                        pos, lin.channel, token or "root", time.monotonic() - _t_load,
+                        f"{labels.shape}" if labels is not None else "none",
+                    )
+                    if labels is None:
+                        unloaded.append(
+                            f"{lin.channel}'s label stack could not be loaded "
+                            f"({lin.tracks_h5.relative_to(tracking_root)})"
+                        )
+                        continue
+                    # Whole stack here: under --test the movie is cut to its first
+                    # frames only AFTER the channels are paired, or the two cuts
+                    # could land on different acquisitions.
+                    roles[look.slot_of[str(lin.channel).lower()]] = ChannelStack(
+                        labels, sw, frames, _stitched_split_starts(loaded),
+                        _stitched_segment_breaks(loaded),
+                    )
+                if not roles:
+                    logger.warning("%s: no label stack loaded — no movie", split_note)
+                    movie_skips.append(f"{split_note}: no label stack loaded")
                     skip_reason_by_pos.setdefault(pos, []).append(
                         f"{token}: no label stack loaded" if token
                         else "no label stack loaded"
                     )
-
-            for token in _ordered_split_tokens(by_split, split_ranges):
-                roles = by_split[token]
-                split_note = f"{pos} ({token})" if token else pos
+                    continue
 
                 # One timeline for both channels before anything pairs them by
                 # index — see `_align_channel_stacks` for the policy.
-                alignment = _align_channel_stacks(roles)
+                # A channel that has a lineage output and lost its stack is refused
+                # too: the other strain alone is not this split's movie, and only a
+                # channel with no output at all is a monoculture.
+                alignment = (
+                    ChannelAlignment({}, {}, {}, "; ".join(unloaded)) if unloaded
+                    else _align_channel_stacks(roles)
+                )
                 gfp_st = alignment.stacks.get(_SLOT_A)
                 mch_st = alignment.stacks.get(_SLOT_B)
                 if alignment.refused is not None:
@@ -2341,25 +2531,14 @@ def run(
                     )
                     logger.error(msg)
                     failures.append(msg)
-                    # In scope and lost, like a failed render: mark
-                    # the movie and its unfiltered twin visited, so the manifest
-                    # rewrite below drops the record of the movies this run set out
-                    # to replace and verify cannot certify the superseded MP4s.
-                    # The twin is dropped even with unfiltered movies off: its old
-                    # record describes inputs this split no longer has. Its
-                    # siblings' records are loaded first so the rewrite keeps them.
-                    # No directory means no record to drop.
-                    refused_dir = split_output_dir(movies_dir, token)
-                    if refused_dir.is_dir():
-                        refused_key = str(refused_dir)
-                        if refused_key not in previous_items:
-                            previous_items[refused_key] = load_manifest_items(
-                                refused_dir / MOVIES_MANIFEST_NAME
-                            )
-                        visited_by_dir.setdefault(refused_key, set()).update((
-                            _movie_name(pos, "growth_movie", token),
-                            _movie_name(pos, "unfiltered", token),
-                        ))
+                    # In scope and lost, like a failed render: nothing
+                    # vouches for the movies this run set out to replace, so verify
+                    # cannot certify the superseded MP4s. The unfiltered twin goes
+                    # even with unfiltered movies off: its old record describes
+                    # inputs this split no longer has. No directory means no record.
+                    settled.add(token)
+                    if split_movies_dir.is_dir():
+                        records.begin(movie_name, unfiltered_name)
                 else:
                     _log_alignment(split_note, alignment)
                     if test:
@@ -2391,156 +2570,73 @@ def run(
 
                 if gfp_st is not None and mch_st is not None:
                     gfp_labels, mch_labels = gfp_st.labels, mch_st.labels
-                    # Slot A/B coloured by the cells of the channels in them.
-                    slot_colours = slot_style(
-                        pos_styles.get(_parse_position_index(pos) or -1) or expt_config,
-                        {slot: ch for ch, slot in slot_names.items()},
-                    )
-                    # Apply temporal smoothing to sliding-window rates before colour coding
-                    gfp_sw_render = smooth_channel_rates(
-                        gfp_st, smoothing_window, smoothing_method, smoothing_min_obs
-                    )
-                    mch_sw_render = smooth_channel_rates(
-                        mch_st, smoothing_window, smoothing_method, smoothing_min_obs
-                    )
-
-                    # `<analysis>/<split>/<name>_<split>.ext` — the one split layout
-                    # (io/splits.py). An unsplit experiment gets neither, so its tree
-                    # is unchanged.
-                    split_movies_dir = split_output_dir(movies_dir, token)
+                    slot_colours = look.style(pos)
+                    settled.add(token)
                     split_movies_dir.mkdir(parents=True, exist_ok=True)
-                    movie_name = _movie_name(pos, "growth_movie", token)
-                    movie_path = str(split_movies_dir / movie_name)
-
-                    # Resume. Sits here rather than before the lineage load on
-                    # purpose: measured on the 2026-08-04 experiment, a position's four h5
-                    # loads total 1.0 s against 68.3 s of rendering, so hoisting
-                    # the check above the load would complicate the loop to
-                    # recover 1.5%. The sibling growth_radius_movies DOES hoist
-                    # it, because there one load serves 4-8 renders.
-                    dir_key = str(split_movies_dir)
-                    if dir_key not in previous_items:
-                        previous_items[dir_key] = load_manifest_items(
-                            split_movies_dir / MOVIES_MANIFEST_NAME
-                        )
-                    resume_inputs = _movie_resume_inputs(
-                        tracking_root, pos, _inputs_cache
-                    )
-                    resume_params = _movie_resume_params(
-                        smoothing_window, smoothing_method, smoothing_min_obs,
-                        unfiltered_movies, expt_config, config,
-                        channels=configured_channels,
-                    )
-                    visited_by_dir.setdefault(dir_key, set()).add(movie_name)
-                    decision = item_is_complete(
-                        split_movies_dir, movie_name, previous_items[dir_key],
-                        inputs=resume_inputs, params=resume_params,
-                        force=no_resume,
-                    )
-                    log_resume_decision(split_note, decision)
-                    if decision.complete:
-                        movies_written.append(movie_path)
-                        positions_with_movie.add(pos)
-                        items_by_dir.setdefault(dir_key, {})[movie_name] = (
-                            item_fingerprint(inputs=resume_inputs, params=resume_params)
-                        )
-                        resumed.append(split_note)
-                    else:
+                    for name in (n for n in wanted if n in due):
+                        is_growth = name == movie_name
+                        movie_path = str(split_movies_dir / name)
                         _emit(
                             progress_callback,
-                            f"{split_note}: rendering growth-rate movie",
+                            f"{split_note}: rendering "
+                            f"{'growth-rate' if is_growth else 'unfiltered'} movie",
                         )
+                        # A render that raises leaves no entry and is redone next run.
+                        records.begin(name)
                         try:
                             # Bind this position's counter so the movie's per-frame
                             # on_result grows THIS row's k/N bar (main thread, so the
                             # thread-local binding reaches it).
                             with job_progress(_dash_paths.get(pos)):
-                                render_growth_movie(
-                                    gfp_labels,
-                                    mch_labels,
-                                    movie_path,
-                                    slot_colours,
-                                    rates_a=gfp_sw_render,
-                                    rates_b=mch_sw_render,
-                                    config=config,
-                                    frames_a=gfp_st.frames,
-                                    frames_b=mch_st.frames,
-                                )
-                            if test:
-                                # From disk: a renderer refusing mismatched stacks
-                                # returns without raising, and a count of calls would
-                                # outrun the movies (the earlier ones were cleared).
-                                if Path(movie_path).is_file():
-                                    test_rendered.append(movie_path)
-                                    positions_with_movie.add(pos)
-                            else:
-                                movies_written.append(movie_path)
-                                positions_with_movie.add(pos)
-                                # Success path only: a render that raised leaves no
-                                # record and is redone next run.
-                                items_by_dir.setdefault(dir_key, {})[movie_name] = (
-                                    item_fingerprint(
-                                        inputs=resume_inputs, params=resume_params
+                                if is_growth:
+                                    # Rates are smoothed over time before they colour.
+                                    rates_a, rates_b = (
+                                        smooth_channel_rates(
+                                            stack, look.smoothing_window,
+                                            look.smoothing_method,
+                                            look.smoothing_min_obs,
+                                        )
+                                        for stack in (gfp_st, mch_st)
                                     )
-                                )
-                            logger.info("Finished movie for %s", split_note)
+                                    render_growth_movie(
+                                        gfp_labels, mch_labels, movie_path,
+                                        slot_colours,
+                                        rates_a=rates_a,
+                                        rates_b=rates_b,
+                                        config=config,
+                                        frames_a=gfp_st.frames,
+                                        frames_b=mch_st.frames,
+                                    )
+                                else:
+                                    # Fixed colours, all cells, no growth rate.
+                                    render_unfiltered_movie(
+                                        gfp_labels, mch_labels, movie_path,
+                                        slot_colours,
+                                        config=config,
+                                        frames_a=gfp_st.frames,
+                                        frames_b=mch_st.frames,
+                                    )
                         except Exception as exc:
-                            msg = f"{split_note}: movie failed: {exc}"
+                            msg = (
+                                f"{split_note}: {'' if is_growth else 'unfiltered '}"
+                                f"movie failed: {exc}"
+                            )
                             logger.error(msg, exc_info=True)
                             failures.append(msg)
-
-                    # Unfiltered movie (fixed colours, all cells, no growth-rate coding)
-                    if unfiltered_movies:
-                        unfiltered_name = _movie_name(pos, "unfiltered", token)
-                        unfiltered_path = str(split_movies_dir / unfiltered_name)
-                        # Its own entry, keyed on its own filename: it is a
-                        # separate render, and one record per output is what lets
-                        # a half-finished run resume the half it finished.
-                        visited_by_dir.setdefault(dir_key, set()).add(unfiltered_name)
-                        unf_decision = item_is_complete(
-                            split_movies_dir, unfiltered_name,
-                            previous_items[dir_key],
-                            inputs=resume_inputs, params=resume_params,
-                            force=no_resume,
-                        )
-                        if unf_decision.complete:
-                            movies_written.append(unfiltered_path)
-                            items_by_dir.setdefault(dir_key, {})[unfiltered_name] = (
-                                item_fingerprint(
-                                    inputs=resume_inputs, params=resume_params
-                                )
-                            )
-                            resumed.append(f"{split_note} (unfiltered)")
+                            continue
+                        if test:
+                            # From disk: a renderer refusing mismatched stacks
+                            # returns without raising, and a count of calls would
+                            # outrun the movies (the earlier ones were cleared).
+                            if not Path(movie_path).is_file():
+                                continue
+                            test_rendered.append(movie_path)
                         else:
-                          _emit(
-                            progress_callback,
-                            f"{split_note}: rendering unfiltered movie",
-                          )
-                          try:
-                              with job_progress(_dash_paths.get(pos)):
-                                  render_unfiltered_movie(
-                                      gfp_labels, mch_labels, unfiltered_path, slot_colours,
-                                      config=config,
-                                      frames_a=gfp_st.frames,
-                                      frames_b=mch_st.frames,
-                                  )
-                              if test:
-                                  # From disk: a renderer refusing mismatched stacks
-                                  # returns without raising, and a count of calls would
-                                  # outrun the movies (the earlier ones were cleared).
-                                  if Path(unfiltered_path).is_file():
-                                      test_rendered.append(unfiltered_path)
-                              else:
-                                  movies_written.append(unfiltered_path)
-                                  items_by_dir.setdefault(dir_key, {})[
-                                      unfiltered_name
-                                  ] = item_fingerprint(
-                                      inputs=resume_inputs, params=resume_params
-                                  )
-                          except Exception as exc:
-                              msg = f"{split_note}: unfiltered movie failed: {exc}"
-                              logger.error(msg, exc_info=True)
-                              failures.append(msg)
+                            movies_written.append(movie_path)
+                            records.finish(name)
+                        if is_growth:
+                            positions_with_movie.add(pos)
+                        logger.info("Finished movie for %s", split_note)
 
                 elif alignment.refused is None:
                     logger.warning(
@@ -2552,12 +2648,14 @@ def run(
                         else "no label stack in either slot"
                     )
             # Every split this position did not render in drops its old record (a
-            # skip is lost); rendered, reused and refused ones are visited.
+            # skip is lost); rendered, reused and refused ones are settled.
             if not test:
-                records_dropped.extend(_drop_unvisited_movie_records(
-                    movies_dir, pos,
-                    [*configured_tokens, *seen_tokens, *by_split],
-                    previous_items, visited_by_dir,
+                records_dropped.extend(_drop_movie_records(
+                    records_by_dir, movies_dir, pos,
+                    [
+                        t for t in (*configured_tokens, *lineages_by_split)
+                        if t not in settled
+                    ],
                 ))
             if len(failures) > _failures_before:
                 failed_positions.add(pos)
@@ -2569,48 +2667,8 @@ def run(
 
             gc.collect()
 
-    # A render manifest per split directory, written BESIDE the movies it
-    # describes ([INV-21]) — the record resume reads next run. Rewritten whole
-    # from `items_by_dir`, which holds the reused entries as well as the fresh
-    # ones, so a movie this run skipped keeps its fingerprint; recording only
-    # what was re-rendered would make every subsequent run redo everything.
-    # Never in test mode: those are `_TEST_FRAMES`-frame renders under
-    # Verifications/, and a record there would only ever be read by another test
-    # run, which never resumes.
-    #
-    # A split directory holds EVERY position's movie, so this rewrite also
-    # speaks for positions outside `--positions`. Three cases,
-    # and they are three different facts:
-    #   in scope + recorded here  -> this run's fingerprint (reused or fresh)
-    #   in scope + absent here    -> tried and lost; the entry is DROPPED, so a
-    #                                failed render cannot be vouched for by the
-    #                                record of the one it was replacing
-    #   out of scope              -> carried over from the previous manifest,
-    #                                but only while its file is still on disk
-    # Carrying the third case is the fix: dropping it left Pos02's MP4 with no
-    # fingerprint, so the next full run re-encoded a file nothing had changed,
-    # and alternating scoped runs invalidated each other's records forever.
-    if not test:
-        for dir_key in sorted(set(items_by_dir) | set(visited_by_dir)):
-            items = dict(items_by_dir.get(dir_key, {}))
-            visited = visited_by_dir.get(dir_key, set())
-            for name, record in previous_items.get(dir_key, {}).items():
-                if name in visited or name in items:
-                    continue
-                if not isinstance(record, Mapping):
-                    continue
-                if not (Path(dir_key) / name).is_file():
-                    continue
-                items[name] = dict(record)
-            save_json_atomic(
-                Path(dir_key) / MOVIES_MANIFEST_NAME,
-                {
-                    "schema_version": 1,
-                    "stage": "growth_movies",
-                    "movies": sorted(items),
-                    "items": items,
-                },
-            )
+    for records in records_by_dir.values():
+        records.close()
 
     verification = verify_growth_movies_outputs(config, test=test)
     n_ok = len(positions_with_movie - failed_positions)
@@ -2718,9 +2776,11 @@ def verify_growth_movies_outputs(
     # ones left with a movie job: a tree with no readable cut leaves none of
     # those.
     tracking_root = source_dir / TRACKING_DIR_NAME
+    look = _movie_look(config, source_dir)
     if tracking_root.is_dir():
         refusal = _cell_props_refusal(
-            config, tracking_root, _movie_positions(config, tracking_root, test=test)
+            config, tracking_root,
+            _movie_positions(config, tracking_root, test=test), look,
         )
         if refusal:
             return {"ok": False, "error": refusal, "found": [], "missing": []}
@@ -2745,7 +2805,7 @@ def verify_growth_movies_outputs(
     # after the 2026 corpus rerun, and a flat leftover satisfying a split
     # run's verifier is exactly the verify-tied-to-this-run hazard.)
     declared = [name for name, _lo, _hi in _resolve_split_ranges(config)]
-    _root, _dir, jobs, _error = _resolve_movie_jobs(config, test=test)
+    _root, _dir, jobs, _error = _resolve_movie_jobs(config, test=test, look=look)
     # A split growth_analysis.selected_splits leaves uncut on a whole-movie
     # tree has no job: run() renders none and names it, so it owes no movie
     # here, while a split with a job is owed one whatever the selection.
@@ -2788,9 +2848,27 @@ def verify_growth_movies_outputs(
         required=_unfiltered_enabled(config),
     )
 
+    # A recorded movie drawn from other tables, colours or settings than today's is
+    # not this experiment's movie: the run's own question, asked of what it recorded
+    # ([INV-11], [INV-21]). A test run records nothing.
+    stale_records: list[str] = []
+    if jobs and not test:
+        records_by_dir: dict[Path, MovieRecords] = {}
+        for (pos, token), lineages in _drawn_lineages(
+            config, tracking_root, list(dict.fromkeys(p for p, _t in jobs)), look
+        ).items():
+            records = _records_of(records_by_dir, split_output_dir(movies_dir, token))
+            stale_records += [
+                f"{name}: {reason}"
+                for name, reason in records.contradictions(
+                    _movie_records(look, pos, token, lineages)
+                ).items()
+            ]
+
     return {
-        "ok": not missing,
+        "ok": not missing and not stale_records,
         "found": found,
         "missing": missing,
         "stale": stale,
+        "stale_records": stale_records,
     }

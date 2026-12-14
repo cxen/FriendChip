@@ -62,6 +62,12 @@ LINEAGE_CSV_NAME = "track_output_strack_updated.csv"
 #: The per-channel table the lineage stage writes, before growth_analysis adds its
 #: rates (`LINEAGE_CSV_NAME` is that table plus the rates).
 RAW_LINEAGE_CSV_NAME = "track_output_strack.csv"
+#: growth_analysis's record of a window fit, beside the fitted table it wrote
+#: (`LINEAGE_CSV_NAME`): its input fingerprint is the lineage table's, and
+#: `FIT_TABLE_FINGERPRINT_KEY` the fitted table's own. growth_analysis spells the
+#: same two names; a test holds them equal.
+FIT_RECORD_NAME = "_growth_fit_job.json"
+FIT_TABLE_FINGERPRINT_KEY = "table_fingerprint"
 #: The mask stack the lineage table's ``labelID`` indexes (lineage writes it
 #: beside `TRACK_STACK_H5_NAME`).
 MASK_STACK_H5_NAME = "segmentations_strack.h5"
@@ -84,9 +90,16 @@ SPLIT_CUT_RULE = "P2"
 #: The cut record's key holding the fingerprint of the movie table it was cut
 #: from (`movie_csv`): a cut is current only while that table is unchanged.
 SPLIT_CUT_SOURCE_KEY = "source_fingerprint"
-#: The advice every stale-cut message ends with: growth_analysis is the cut's
-#: one writer.
+#: The advice a stage's stale-cut refusal ends with: growth_analysis is the cut's
+#: one writer. A message said without the config ends in `RECUT_ADVICE_NO_CONFIG`.
 RECUT_ADVICE = "re-run growth_analysis"
+#: What is said in place of `RECUT_ADVICE` of a fitted table left at the root of
+#: a channel tracked over the whole movie: with splits declared no stage
+#: replaces it, so there is nothing to re-run.
+LEFTOVER_FIT_NOTE = (
+    "a leftover, harmless, and left on disk: with splits declared, "
+    "growth_analysis writes each split's rates under lineage/splits/ and none here"
+)
 #: Why a declared split of a whole-movie channel has nothing to read while the
 #: movie's table is there: growth_analysis, the cut's one writer, has not cut it.
 #: The one wording, at the door and in the stage refusal.
@@ -97,6 +110,69 @@ NOT_CUT_YET = "not cut yet: run growth_analysis"
 #: skipped (user, 2026-12-01). The one wording, in every reader's
 #: warning; a STALE cut of such a split is still refused.
 LEFT_UNCUT = "not cut, growth_analysis.selected_splits leaves it out: skipped"
+#: The advice for a split declared outside the frames a whole-movie tree was
+#: tracked over: no cut can supply frames the movie lacks, so growth_analysis
+#: refuses to cut it, and only a re-tracked movie holds them.
+RETRACK_ADVICE = "re-run tracking and lineage"
+#: What a stale cut of a split ``growth_analysis.selected_splits`` leaves out is
+#: told in place of `RECUT_ADVICE` or `RETRACK_ADVICE`: growth_analysis never
+#: cuts a split its selection leaves out, so re-running it, or tracking and
+#: lineage, leaves the cut stale. ``friendchip cleanup --config`` removes it
+#: (`left_out_stale_cuts`), leaving the split uncut, which a reader skips
+#: (`LEFT_UNCUT`); selecting it cuts it again. No message tells
+#: the user to delete a folder by hand (user, 2026-12-11).
+LEFT_OUT_CUT = (
+    "growth_analysis.selected_splits leaves it out, so no stage cuts it again"
+)
+
+#: `RECUT_ADVICE` of a fitted table of an earlier lineage run, on a tree tracked per
+#: split, whose split ``growth_analysis.selected_splits`` leaves out: re-running
+#: growth_analysis as it is configured leaves it as it is.
+LEFT_OUT_FIT_ADVICE = (
+    "growth_analysis.selected_splits leaves it out, so growth_analysis does not fit "
+    "it again: select it there and re-run growth_analysis"
+)
+
+#: The command `left_out_cut_advice` names: it lists such a cut, and removes it
+#: with ``--apply`` (`left_out_stale_cuts`). ``<config>`` stands for
+#: the experiment's config, as the re-analyse hint spells it; the backticks keep
+#: it from reading as an HTML tag where a reason is rendered as Markdown (the
+#: explore notebook's callouts).
+LEFT_OUT_CUT_CLEANUP = "`friendchip cleanup --config <config>`"
+
+#: `RECUT_ADVICE` for a message said at this door, which has no config to ask
+#: whether ``growth_analysis.selected_splits`` leaves the split out: it names both
+#: ways out, so it is true of either split.
+RECUT_ADVICE_NO_CONFIG = (
+    f"{RECUT_ADVICE}, or, if growth_analysis.selected_splits leaves the split out, "
+    f"{LEFT_OUT_CUT_CLEANUP} lists the cut and with --apply removes it"
+)
+
+
+def left_out_cut_advice(*, retrack: bool) -> str:
+    """The advice a stale cut of a split growth_analysis leaves out ends with.
+
+    `LEFT_OUT_CUT`, then the two ways out: ``friendchip cleanup --config``
+    lists the cut and with ``--apply`` removes it, so a reader skips the split,
+    or select it and re-run the stages that make a current cut (tracking and
+    lineage first when the split lies outside the tracked span). Never an
+    instruction to delete a folder by hand (user, 2026-12-11).
+
+    Args:
+        retrack: The split's window lies outside the span the movie was
+            tracked over (`window_outside_span`).
+    """
+    stages = "tracking, lineage and growth_analysis" if retrack else "growth_analysis"
+    return (
+        f"{LEFT_OUT_CUT}: {LEFT_OUT_CUT_CLEANUP} lists it and with --apply "
+        "removes it, so the split is skipped, or select it in "
+        f"growth_analysis.selected_splits and re-run {stages}"
+    )
+
+
+#: The fitted tables `SplitLineage.updated_or_raw` has already said it ignores,
+#: with the reason: a viewer asks on every request, and one line tells it.
+_warned_stale_fits: set[tuple[str, str]] = set()
 
 
 @dataclass(frozen=True)
@@ -176,10 +252,79 @@ class SplitLineage:
         """
         return (self.stacks_dir or self.lineage_dir) / PROXIMITY_CSV_NAME
 
+    def _at_whole_movie_root(self) -> bool:
+        """Whether the channel is tracked over the whole movie, asked of the folder
+        too: a handle wrapped from a directory carries no layout."""
+        return (
+            self.layout.whole_movie
+            or tracked_layout(self.lineage_dir.parent).whole_movie
+        )
+
+    def stale_fit_reason(self) -> str | None:
+        """Why the fitted table is not a fit of the lineage table beside it, or None.
+
+        Only growth_analysis rewrites the fitted table, so after a re-track and
+        lineage it is the earlier tracking's: its ids name other cells of the
+        label stack. growth_analysis's own record of the fit decides, by the
+        fingerprints it compares before it reuses a fit (name, size and
+        modification time, so nothing is read but the record):
+
+        - the lineage table is the recorded one: current;
+        - it is not, and the fitted table is: lineage rebuilt it after the fit;
+        - neither is: the tree was copied without its timestamps and the record
+          says nothing of it, so the fit is kept;
+        - no record: the fit may be older than the record is, as on every tree
+          fitted before it existed, so it is kept.
+
+        A root tracked over the whole movie is stricter: that layout is younger
+        than the record, and growth_analysis writes each split's cut there, not
+        the root, so a fit the record does not vouch for is a leftover of the
+        unsplit run. A cut is judged by its own record (`stale`), and a fit with
+        no lineage table beside it has nothing to be compared with.
+        """
+        if self.is_cut or not (self.updated_csv.is_file() and self.raw_csv.is_file()):
+            return None
+        # resume imports scope, which imports us
+        from .resume import inputs_fingerprint_matches, read_job_manifest
+
+        whole_movie = self._at_whole_movie_root()
+        record = read_job_manifest(self.lineage_dir, FIT_RECORD_NAME)
+        if record is None:
+            return (
+                f"no readable {FIT_RECORD_NAME} beside it, on a channel tracked "
+                "over the whole movie since"
+            ) if whole_movie else None
+        fitted_from = str(record.get("inputs_fingerprint") or "")
+        if inputs_fingerprint_matches(fitted_from, [self.raw_csv]):
+            return None
+        fitted = str(record.get(FIT_TABLE_FINGERPRINT_KEY) or "")
+        if not whole_movie and not inputs_fingerprint_matches(
+            fitted, [self.updated_csv]
+        ):
+            return None
+        return f"{self.raw_csv.name} is not the table it was fitted from"
+
     def updated_or_raw(self) -> Path:
-        """The table with rates when it exists, else the one lineage wrote."""
+        """The table with rates when it is current, else the one lineage wrote.
+
+        A fitted table lineage has since rebuilt the source of
+        (`stale_fit_reason`) is ignored, said once per table, never deleted.
+        """
         updated = self.updated_csv
-        return updated if updated.exists() else self.raw_csv
+        if not updated.exists():
+            return self.raw_csv
+        reason = self.stale_fit_reason()
+        if reason is None:
+            return updated
+        if (str(updated), reason) not in _warned_stale_fits:
+            _warned_stale_fits.add((str(updated), reason))
+            _logger.warning(
+                "%s: not read, %s; reading %s, which has no growth rates (%s)",
+                updated, reason, self.raw_csv.name,
+                LEFTOVER_FIT_NOTE if self._at_whole_movie_root()
+                else f"{RECUT_ADVICE} for current ones",
+            )
+        return self.raw_csv
 
 
 def lineage_files(where: SplitLineage | Path | str) -> SplitLineage:
@@ -271,18 +416,45 @@ def split_cut_record(
     }
 
 
+def window_outside_span(
+    window: tuple[int, int], span: tuple[int, int] | None
+) -> bool:
+    """Whether a split's window lies outside a whole-movie tree's tracked span.
+
+    An empty window (first after last), an unrecorded span, or a window
+    reaching past either end of the span: the movie lacks frames the split asks
+    for, so a cut of it would silently lack them. The rule
+    growth_analysis refuses a cut by.
+
+    Args:
+        window: The split's declared ``(first, last)`` frames.
+        span: The ``(first, last)`` frames the movie was tracked over.
+    """
+    first, last = window
+    return first > last or span is None or first < span[0] or last > span[1]
+
+
 def stale_cut_reason(
-    files: SplitLineage, declared: tuple[int, int] | None
+    files: SplitLineage,
+    declared: tuple[int, int] | None,
+    *,
+    left_out: bool | None = False,
 ) -> str | None:
     """Why a cut split's tables may not be read, or ``None``.
 
     ``None`` for a handle that is no cut. A cut folder not on disk is
-    `NOT_CUT_YET` while the movie's table is there (growth_analysis has not
-    cut it), and ``None`` while it is not (lineage has not built the movie, a
-    question for lineage's own refusals). Otherwise the door's reason
-    (`SplitLineage.stale`), or, for a complete cut, a window other than
-    ``declared``: the split was moved in the config since it was cut. Every
-    such reason ends in `RECUT_ADVICE`.
+    ``None`` while the movie's table is not (lineage has not built the movie, a
+    question for lineage's own refusals). A ``declared`` window outside the
+    span the movie was tracked over (`window_outside_span`), cut or not, ends in
+    `RETRACK_ADVICE`: growth_analysis refuses to cut it, so naming that stage
+    would be a dead end. Otherwise a cut folder not on disk is
+    `NOT_CUT_YET` (growth_analysis has not cut it), and a cut folder the door's
+    reason (`SplitLineage.stale`) or, for a complete cut, a window other than
+    ``declared``: the split was moved in the config since it was cut. Each of
+    those ends in `RECUT_ADVICE`. A stale cut on disk of a split
+    ``growth_analysis.selected_splits`` leaves out (``left_out``) ends instead
+    in `left_out_cut_advice`: neither stage would refresh it. With
+    ``left_out`` unknown (``None``) it ends in `RECUT_ADVICE_NO_CONFIG`.
 
     Args:
         files: A handle, resolved with ``unfinished=True`` so a stale cut is
@@ -290,11 +462,28 @@ def stale_cut_reason(
         declared: The window the config declares for this split at this
             position now (the runners' declared-window resolver); ``None``
             skips that comparison.
+        left_out: ``growth_analysis.selected_splits`` leaves this split out
+            (the runners' `split_left_uncut`); ``None`` when the caller has no
+            config to ask.
     """
     if not files.is_cut:
         return None
-    if not files.lineage_dir.is_dir():
-        return NOT_CUT_YET if files.movie_csv.is_file() else None
+    if not files.lineage_dir.is_dir() and not files.movie_csv.is_file():
+        return None
+    cut_on_disk = files.lineage_dir.is_dir()
+    if declared is not None and window_outside_span(declared, files.layout.span):
+        span = files.layout.span
+        tracked = f"{span[0]}-{span[1]}" if span else "an unrecorded span"
+        advice = (
+            left_out_cut_advice(retrack=True) if left_out and cut_on_disk
+            else RETRACK_ADVICE
+        )
+        return (
+            f"frames {declared[0]}-{declared[1]} lie outside the frames the movie "
+            f"was tracked over ({tracked}); {advice}"
+        )
+    if not cut_on_disk:
+        return NOT_CUT_YET
     if files.window is None:
         reason = files.stale or "no complete cut"
     elif declared is not None and tuple(declared) != files.window:
@@ -304,7 +493,11 @@ def stale_cut_reason(
         )
     else:
         return None
-    return f"{reason}; {RECUT_ADVICE}"
+    if left_out is None:
+        advice = RECUT_ADVICE_NO_CONFIG
+    else:
+        advice = left_out_cut_advice(retrack=False) if left_out else RECUT_ADVICE
+    return f"{reason}; {advice}"
 
 
 def cut_split_rows(table: Any, window: tuple[int, int]) -> Any:
@@ -367,7 +560,8 @@ def window_planes(files: SplitLineage, frames: Sequence[int]) -> list[int]:
     if files.window is None:
         raise ValueError(
             f"{files.lineage_dir}: this split's cut has no window "
-            f"({files.stale or 'no ' + SPLIT_CUT_RECORD_NAME}); {RECUT_ADVICE}"
+            f"({files.stale or 'no ' + SPLIT_CUT_RECORD_NAME}); "
+            f"{RECUT_ADVICE_NO_CONFIG}"
         )
     a, b = files.window
     return [i for i, f in enumerate(frames) if a <= int(f) <= b]
@@ -427,7 +621,7 @@ def split_lineage(
     if layout.whole_movie and str(split_token).strip() != ROOT_SPLIT_TOKEN:
         cut = _cut_handle(ch_dir / LINEAGE_DIR_NAME, channel, str(split_token), layout)
         if cut.window is None and not unfinished:
-            if (reason := stale_cut_reason(cut, None)) is not None:
+            if (reason := stale_cut_reason(cut, None, left_out=None)) is not None:
                 # A split never cut is named by the reader's driver first, refused
                 # or skipped with the reason that fits (`stale_cut_refusal`). Said
                 # again here at warning level, it told a reader skipping a split
@@ -589,7 +783,7 @@ def channel_lineages(
                 if h.window is None:
                     _logger.warning(
                         "%s: not read, %s; %s", h.lineage_dir,
-                        h.stale or "no complete cut", RECUT_ADVICE,
+                        h.stale or "no complete cut", RECUT_ADVICE_NO_CONFIG,
                     )
         return [h for h in handles if unfinished or h.window is not None]
     if layout.whole_movie:

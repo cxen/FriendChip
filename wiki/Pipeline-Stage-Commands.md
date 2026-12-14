@@ -24,9 +24,58 @@ The analysis stages (growth_*, single_cell, etc.) are on [[Analysis Stage Comman
 | `optical_flow` | `bioio` | `Tiff/` + `Segmentation_masks/` | `Optical_flow_analysis/` |
 | `growth_of` | `bioio` | `Optical_flow_analysis/` | `Optical_flow_GR/` |
 
----
+## When to use it
 
-## `bio2tiff`
+- **To process a new experiment** from the raw timelapse to tracked lineages, one stage at a time,
+  checking each before the next.
+- **To re-run one stage**: after changing its settings, or for the positions where it failed
+  (`--positions`, on the stages that write a folder per position).
+- **To know what a stage reads and writes, and which environment it runs in**: the table above.
+
+The analysis stages that read the lineage tables are on [[Analysis Stage Commands]];
+[[Guide Process a New Experiment]] walks the whole sequence, settings included, and
+[[Guide Start from TIFF Files]] the one that starts without a raw file.
+
+Every stage that reads `Tiff/` takes one image per file, the frame number being the last number in
+its name. A position where two files of a channel give the same frame number, or a file holds several
+images, is refused by name, and the others run.
+
+## Do this
+
+1. Export the TIFFs with `bio2tiff`, then draw each position's crop and stabilisation rectangles
+   on the webapp's Crop/Stab page; the stages after it apply them as they read:
+
+```bash
+pixi run -e bioio friendchip bio2tiff  --config <exp>/friendchip_config.json
+pixi run -e bioio friendchip configure --config <exp>/friendchip_config.json
+```
+
+2. Run the rest in the order of the table, each in its environment. Preview each one with
+   `--test` first (it writes under `Verifications/` only), then run it in full:
+
+```bash
+pixi run -e omnipose  friendchip segmentation --config <exp>/friendchip_config.json --test
+pixi run -e omnipose  friendchip segmentation --config <exp>/friendchip_config.json
+pixi run -e tracking  friendchip tracking     --config <exp>/friendchip_config.json
+pixi run -e tracking  friendchip lineage      --config <exp>/friendchip_config.json
+```
+
+3. `denoising` is optional: run it before `segmentation` only when `segmentation.use_denoised` is
+   on. `optical_flow` and `growth_of` are an optional, flow-based growth measurement, off until
+   `optical_flow.enabled` is set; `accessory_masks` matters only before `optical_flow` in its
+   `unpaired` mode (their sections, under *Reference*).
+4. After each stage, check it finished: `friendchip status` ([[Command status]]).
+
+## Next step
+
+- Lineage tables built: run the analyses, [[Analysis Stage Commands]] (or all at once,
+  [[Command reanalyse]]).
+- Each stage finished: [[Command status]]. What a re-run would redo: [[Command validate plan verify]].
+- The flags every stage takes: [[CLI Common Flags]].
+
+## Reference
+
+### `bio2tiff`
 
 ```bash
 pixi run -e bioio friendchip bio2tiff --config <exp>/friendchip_config.json
@@ -138,8 +187,8 @@ plane read is checked before it is written (Phase is exempt): a plane with one v
   writes Phase at every frame and the fluorescence channel only at the frames it really acquired:
   `Tiff/Pos01/Phase/` holds frames 1-7, `Tiff/Pos01/GFP/` frames 1, 3, 5, 7. Frame numbers are never
   renumbered. The log and the stage report (`not_acquired_planes`) say it per position and channel
-  (`…:Pos01/GFP: acquired every 2nd frame (4 of 7 frames); frames 2, 4, 6 repeat the previous plane
-  …`), or that the repeats are irregular. The skipped frames are recorded in
+  (`…:Pos01/GFP: acquired every 2nd frame (4 of 7 frames); frames 2, 4, 6 hold no image of
+  their own …`), or that the repeats are irregular. The skipped frames are recorded in
   `Tiff/_bio2tiff_export.json` (`not_acquired` on the channel's entry), so a re-run neither reads
   them again nor counts them as missing, and `friendchip verify bio2tiff` expects only the acquired
   frames. A range that starts on a skipped loop is caught too: the frame before the range is read
@@ -167,7 +216,7 @@ export wrote for a skipped loop).
 **When to use:** the very first stage of every experiment. Re-run if you change the exported
 position set or frame range. Can also be run from the webapp's Bio2TIFF tab.
 
-### When fluorescence measures expression
+#### When fluorescence measures expression
 
 By default a fluorescence channel labels a strain, and each cell is assigned to one channel. That
 is wrong for one strain whose every cell carries the reporters (say a promoter fused to GFP and
@@ -183,8 +232,8 @@ Tick **Fluorescence is expression** beside *Contrast adjustment*
 - `segmentation`, `tracking` and `lineage` work on Phase only, whatever the `segmentation.derive_*`
   keys and `<stage>.channels` say, and every growth analysis reads Phase, like a label-free
   experiment. Proximity, interface scopes and the interaction model have no partner to read.
-- `lineage` adds four columns per reporter to `track_output_strack.csv`, carried into
-  `track_output_strack_updated.csv`: `intensity_mean_<channel>` (the cell's mean raw counts) and three
+- `lineage` adds five columns per reporter to `track_output_strack.csv`, carried into
+  `track_output_strack_updated.csv`: `intensity_mean_<channel>` (the cell's mean raw counts) and four
   backgrounds, nothing subtracted. A frame the microscope left all-zero reads NaN,
   never 0. There is no bleed-through correction.
   - `background_gap_<channel>`: the median over in-crop pixels no segmented cell covers. Neighbours'
@@ -207,11 +256,22 @@ Tick **Fluorescence is expression** beside *Contrast adjustment*
     cluster. Read such a share against the gap background too. A cell whose box holds fewer than
     `REPORTER_LOCAL_MIN_FREE_PIXELS` cell-free pixels on average (a packed neighbourhood) reads NaN.
     A crop that holds two chambers still mixes them where a box crosses the wall between them.
+  - `background_band_<channel>`: per cell, the median of the cell-free pixels inside the chamber's
+    footprint (as for the local background) in a band `REPORTER_BAND_UM` high, centred on the
+    cell's centroid row, across the whole chamber. The chamber's depth runs along the rows, so like
+    the local background it follows a field that varies along the chamber; unlike it, it is taken
+    over the whole width of the chamber and is a median, so one bright cluster's spill is a small
+    share of it and a bright cell among bright cells is not read low. The other side of that: a dim
+    cell beside a bright one keeps its neighbour's spill in its own reading (the band does not
+    take it out, the local background does), so a dim neighbour of a bright cell reads above its
+    true level. It does not follow a field that varies ACROSS the chamber at one depth. A band with too few cell-free pixels (as for the gap
+    background) reads NaN.
 
-  Read the three together, and keep a condition where the reporter should be off as your control.
+  Read the four together, and keep a condition where the reporter should be off as your control.
 
-  A lineage table measured before the local background is measured again on the next `lineage` run
-  (its record names the backgrounds and the box), and until then every reporter analysis refuses it.
+  A lineage table measured before the local or the band background is measured again on the next
+  `lineage` run (its record names the backgrounds, the box and the band), and until then every
+  reporter analysis refuses it.
 - `lineage` refuses to run on TIFFs exported with contrast scaling, naming the channel, so changing
   the option means re-running from `bio2tiff`.
 
@@ -220,16 +280,17 @@ Tick **Fluorescence is expression** beside *Contrast adjustment*
 | `friendchip.runners.lineage.REPORTER_LOCAL_BOX_UM` | 6.6 (µm, the side of the local background's square; an odd pixel count at the experiment's pixel size) |
 | `friendchip.runners.lineage.REPORTER_LOCAL_FOOTPRINT_SHARE` | 0.5 (share of the frames since a cell first covered a pixel that makes it part of the chamber) |
 | `friendchip.runners.lineage.REPORTER_LOCAL_MIN_FREE_PIXELS` | 10 (cell-free pixels a cell's box must hold on average, or it reads NaN) |
+| `friendchip.runners.lineage.REPORTER_BAND_UM` | 4.0 (µm, the height of the band background's band of chamber depth; an odd pixel count at the experiment's pixel size) |
 
 `single_cell_analysis` and `lineage_selection` read the reporters, not `intensity_mean` (which is
 Phase brightness here), whatever `single_cell_analysis.intensity_analysis` and
-`lineage_selection.intensity_phenotype` say: each reporter's cell minus the gap, the outside and the
-local background, side by side everywhere, because none is established as right. There is no
-bleed-through correction, and a lineage table written without all three backgrounds is refused
+`lineage_selection.intensity_phenotype` say: each reporter's cell minus the gap, the outside, the
+local and the band background, side by side everywhere, because none is established as right. There is no
+bleed-through correction, and a lineage table written without all four backgrounds is refused
 (rc=1, run `lineage` again). See [[Analysis Single-Cell Physiology]] view 7b and
 [[Analysis Lineage Selection]].
 
-#### A position whose reporter readout is wrong but whose growth is fine
+##### A position whose reporter readout is wrong but whose growth is fine
 
 A defect can reach the fluorescence and not Phase: a glow over one field in the reporter channels,
 say, raises every background and varies across the crop by more than the cells' signal, while the
@@ -283,7 +344,7 @@ raised position is named, theirs as well as its own, so the stage report `friend
 still names a position an earlier run named. A `--test` run is judged the same way: its one
 position, built under `Verifications/`, is compared with the other positions' real tables, which it
 reads and never writes. It compares like for like: it builds only the first split, its first
-`TEST_RUN_FRAMES` frames, so each other position enters the floor and the typical cell signal only
+`lineage.TEST_RUN_FRAMES` frames, so each other position enters the floor and the typical cell signal only
 through its first split's tables, each over its own first `TEST_RUN_FRAMES` frames (counted from the
 split's first frame, whatever its number), never over the whole movie, and its later splits' tables are not
 read. A full run and a narrowed one read every split whole. An earlier table whose record says it was built under other settings (another crop or
@@ -316,7 +377,7 @@ below the others sets it; with more it does not.
 
 ---
 
-## `denoising`
+### `denoising`
 
 ```bash
 pixi run -e bioio friendchip denoising --config <exp>/friendchip_config.json
@@ -333,7 +394,11 @@ otherwise every downstream stage reads the raw `Tiff/` and the denoised images a
 With it on, segmentation reads the set the **current** `denoising.method` + `params` name, and
 refuses (rc=1, naming what it found) when that set is missing but another denoising is there —
 it never reads a different method's frames. No `Denoised_images/` at all falls back to the raw
-`Tiff/`, with a warning; the start line names the denoised set it read.
+`Tiff/`, with a warning; the start line names the denoised set it read. A position whose denoised
+frames were cut under other rectangles (or another turn) than the config holds now is refused by
+name, saying what moved: run denoising again. The other positions run, and `plan` and `verify`
+say the same; a set denoised by a version from before its record carried the geometry is read as
+before.
 
 Each frame written is already **cropped and stabilised** (smaller than its `Tiff/` frame). The
 stage processes the position's exported frame range and **deletes** any other TIFF in a channel
@@ -360,11 +425,12 @@ an object to override them. A key the method does not use is ignored, and a key 
 default. A value the stage cannot use is refused by both the webapp's save and the stage: a
 NaN or infinite number, a value that does not read as a number, and the floors in the table. The
 stage refuses it before reading a frame (rc=1, nothing written), naming `denoising.params.<name>`
-and the value, so a hand-edited config is held to what the webapp saves.
+and the value, so a hand-edited config is held to what the webapp saves. `plan` and `verify` refuse
+it too: `plan` gives the refusal as the stage's `count_note`, and `verify` judges no output.
 
 | Method | Parameters (default) |
 |---|---|
-| `wavelet` | `strength` (5; a whole number), `wavelet_mode` (`hard`; `hard` or `soft`, in any case; another value warns and runs `hard`, in the webapp's save and the stage alike) |
+| `wavelet` | `strength` (5; a whole number, at least 0: the filter squares it, so a negative one would denoise as its positive value does; at 0 the filter changes nothing and the contrast steps after it still run), `wavelet_mode` (`hard`; `hard` or `soft`, in any case; another value warns and runs `hard`, in the webapp's save and the stage alike) |
 | `tv_chambolle` | `weight` (0.1; must be above 0, or every frame fails), `eps` (2e-4) |
 | `bilateral` | `sigma_color` (0.05), `sigma_spatial` (3.0; must be above 0, or every frame gets NaN pixels) |
 | `nl_means` | `h` (0.1), `patch_size` (5; at least 1), `patch_distance` (6; at least 1: at 0 the frames come out unchanged, below 0 as NaN), `fast_mode` (`true`; `true` or `false`, unquoted: a quoted `"false"`, a `0` or a `null` is refused by the stage and the webapp's save alike) |
@@ -417,7 +483,7 @@ and `friendchip verify denoising` (and the run's own `details.verification`) rep
 stale when the crop or stabilisation rectangle has moved since
 the images were written — checking only the denoising method and its parameters would let images
 left in the old coordinate system (the crop re-drawn, the stage not re-run) pass every check. `segmentation` consumes a denoised channel as ALREADY transformed, so nothing downstream can
-repair that. A record from an older FriendChip version carries no `params_scope` marker; it is read against the
+repair that; it refuses such a position instead, read against this record. A record from an older FriendChip version carries no `params_scope` marker; it is read against the
 narrower contract it was written under, so already-denoised experiments do not report as stale.
 
 **An empty scope is reported, not certified.** A requested position with no TIFF directory, and one
@@ -425,7 +491,12 @@ whose channels hold no frame, are named in the run message and by `friendchip ve
 (`missing_positions` / `positions_without_data`) instead of being skipped silently; a run that
 finds no frame at all in scope fails with the scope it asked for rather than reporting "complete, 0 frames".
 
-## `segmentation`
+**Rectangles the stage refuses.** A position whose crop and stabilisation rectangles overlap or
+leave the frame, or whose image is turned with no crop rectangle, fails by name before a frame is
+written; the other positions run. `friendchip verify denoising` lists it under `refused`, with why,
+and fails, rather than checking what an earlier run left there.
+
+### `segmentation`
 
 ```bash
 pixi run -e omnipose friendchip segmentation --config <exp>/friendchip_config.json
@@ -630,6 +701,11 @@ inside each channel's mask directory and checked against what is on disk, so del
 the directory — forces a re-run, and changing the source TIFFs, the segmentation settings or the
 crop/stabilisation rects re-segments the channels they affect. The run log names every skip and
 every re-run with its reason. To force a full re-run, use `--force` (or delete `Segmentation_masks/`).
+A position whose crop and stabilisation rectangles overlap or leave the frame, or whose image is
+turned with no crop rectangle, is refused by name before any of its channels is segmented (where a
+channel has the rectangles applied on the way in; a denoised channel is already cut); `plan` counts
+it as a re-run that is refused, and `friendchip verify segmentation` lists it under `refused`, with
+why, and fails.
 A source frame that cannot be read is skipped, named in the run message, and leaves its channel
 without a resume record, so the next run retries it.
 
@@ -678,8 +754,45 @@ Set it per experiment. It is scoped by `omnipose.channels` like the pair, and it
 resume record only when non-zero, so an experiment tuned to `-4` / untiled without it
 keeps its manifests. Changing it re-segments.
 
+**`segmentation.omnipose.model_phase` and `.model_fluorescence` (default blank)** choose the network
+Omnipose runs on each kind of image. Blank is its bacterial model for that kind, `bact_phase_omni` or
+`bact_fluor_omni`. Otherwise give either:
+
+- **a built-in's name:** `bact_phase_omni`, `bact_fluor_omni`, `worm_omni`, `worm_bact_omni`,
+  `worm_high_res_omni` or `cyto2_omni`. These are Omnipose's two-channel 2D networks with a boundary
+  output, the kind this stage is written for. Omnipose downloads a built-in the first time it is
+  used, so a computer with no internet access needs it in `~/.cellpose/models/` beforehand;
+- **the path of a model file** saved by Omnipose's own training. `~` works, and a relative path
+  starts at the folder holding `friendchip_config.json`, so a model kept inside the experiment
+  moves with it. (*Work locally* copies the raw files and the config but no model: use an absolute
+  path, or copy the file over yourself.) It must be a 2D network; its numbers of input channels and
+  output classes are read from the file.
+
+Only the two default networks have been checked with this pipeline.
+
+**`segmentation.omnipose.min_size` (default `30`)** is the smallest object kept, an area in pixels
+that is not scaled by the pixel size; `0` keeps every object.
+**`segmentation.omnipose.flow_threshold` (default `0` = off)** makes Omnipose drop a mask whose shape
+disagrees with the flow field it was drawn from by more than the value. Measured on 12 frames of one
+position, about 1,175 cells each: `0.4` left 12.9 merged pairs per frame against 13.4 and 5.5
+one-frame blips against 4.4, for 80% more time.
+
+These four are refused, with the setting named and before any frame is read, rather than run at
+another value: a model that is neither of the names above nor a file that can be read, a number in
+quotes, a number below 0, and a `min_size` with a fraction. `plan` and `friendchip verify
+segmentation` refuse the same, and so does the webapp's save, with one exception: a stored model the
+save leaves as it was is kept even when the computer running the webapp cannot read it, since the
+path may be right where the stage runs. A line under the model boxes then names it.
+
+The four enter the resume record only when they differ from the defaults, so adding them to a config
+re-segments nothing. A changed one re-segments the channels it applies to. A model file is recorded by its content: retraining it in
+place re-segments, moving or renaming it does not. A frame too sparse for the configured settings is
+still retried with its own clustering and tiling, but with the same model and the same two numbers.
+
 **`segmentation.omnipose.channels` (default `["Phase"]`)** names the
-channels the pair applies to; every other channel Omnipose segments runs at the defaults. The
+channels all the settings above apply to; every other channel Omnipose segments runs at the
+defaults. A `model_fluorescence` therefore does nothing until its channel is listed here, and the
+run warns when a model is set that no listed channel uses (`details.unused_models`). The
 sweep above evaluated the Phase model only. Applied to the fluorescence model that produces
 `mCherry_omnipose` (the mask evidence of the identity rule), `-4` / untiled emitted **one label
 covering the whole field** on an empty mCherry frame, and the mask-majority rule then called
@@ -692,7 +805,7 @@ again when the derivation reads a mCherry mask back — so masks written by an o
 covered by a re-derivation alone, without re-running Omnipose. Blank = the default scope, never
 "nowhere".
 
-## `accessory_masks`
+### `accessory_masks`
 
 ```bash
 pixi run -e omnipose friendchip accessory_masks --config <exp>/friendchip_config.json
@@ -756,7 +869,7 @@ for, instead of reporting "complete: 0 binary + 0 shadow".
 **Re-run it after re-segmenting.** Nothing does so automatically, and the binaries left behind are
 otherwise indistinguishable from current ones.
 
-## `tracking`
+### `tracking`
 
 ```bash
 pixi run -e tracking friendchip tracking --config <exp>/friendchip_config.json
@@ -930,7 +1043,7 @@ yourself: add Phase when you want a combined all-cells track set for the Trackin
 inspection. A name the experiment does not select is dropped with a warning; when none is left,
 the default applies, with a warning too.
 
-## `lineage`
+### `lineage`
 
 ```bash
 pixi run -e tracking friendchip lineage --config <exp>/friendchip_config.json
@@ -996,11 +1109,17 @@ there, whatever `CA` now means.
 | `frame` | the absolute frame number, from the mask file names; the 0-based stack position when they cannot all be mapped (logged, and no `lineage_manifest.json`) |
 | `labelID` | the cell's label in that frame's segmentation mask |
 | `trackID`, `lineageID` | the cell's track, and its tree (the `trackID` of the tree's first track); a track ends where the cell divides or is lost |
-| `split` | 1 on the frame where the cell divides, else 0 |
+| `split` | 1 on the frame where the cell divides, else 0; not the name of a split (below) |
 | `trackID_d1`, `trackID_d2`, `trackID_mother` | the daughters' tracks (on every row of a track that ends in a division) and the track it came from; empty when none |
 | `first_frame`, `last_frame` | the track's first and last frame |
 | `area`, `edges_min_row`, `edges_min_col`, `edges_max_row`, `edges_max_col`, `y`, `x`, `minor_axis_length`, `major_axis_length` | size, bounding box, centroid and axes, in pixels of the cropped frame |
 | `intensity_mean`, `intensity_min`, `intensity_max` | of the channel's own frames, divided by the brightest pixel of the whole job (one position, channel and split): 0–1, and **not comparable between jobs**. On a raw export (`acquisition.contrast_adjustment` off) that is the camera's counts on one scale per job; on a stretched export each frame was stretched on its own first, so frames of one job are not on one scale either. A Phase channel's value is brightness, not a measurement, either way |
+
+**The `split` column is the division flag, not the split's name**: which split a table belongs to is
+said by its folder. On a whole-movie tree the same `trackID` (and the fitted table's
+`source_trackID`) appears in every split's cut, because the cut keeps the ids lineage wrote, so
+joining two splits' lineage tables and grouping by either column runs one track across a medium
+switch: add a column naming the split first and group by it too.
 
 `assignment_confidence` follows on the two derived channels, and with fluorescence as expression
 the reporter columns, which are raw counts (above). `lineage.skip_cell_props` leaves out the size,
@@ -1052,6 +1171,20 @@ segmentation. When the two sizes differ, the position's job fails with both size
 was redrawn after segmentation"); segment and track the position again, or restore its crop. The
 other positions run.
 
+**Rectangles the stages refuse.** Lineage applies the crop, the stabilisation shift and the
+image's turn to every raw frame it measures, so it refuses, by name, a position whose rectangles
+overlap or leave the frame, or whose image is turned with no crop rectangle (the turn fills the
+empty corners with a mirror of the picture): the job fails before its resume check, so a table an
+earlier run built that way is not reported as done, and `verify` lists the position under
+`refused`. When the position's own geometry is refused (its own turn, crop and stabilisation
+rectangle; a refusal for a sibling chamber's crop or for the frame's size does not count) and
+lineage's own record (`_job.json`) shows it built that job's `lineage/` folder, the folder is
+removed (its tables and stacks, and the rates table, proximity table and split cuts later stages
+derived from them there), whatever geometry it was built under, since the record cannot say which:
+the message names the files, so no later stage reads a table of a position lineage refuses, and a
+file the removal could not take is named as still there. A folder with no record of lineage's is
+kept. The tracking tables, masks and TIFFs are untouched. The other positions run.
+
 **Skipping the cell properties.** `lineage.skip_cell_props` (Pipeline Settings → Tracking &
 Lineage → *Skip cell properties*; default `false`) builds the lineage tables without the
 per-cell size, shape and intensity columns, which is the slowest part of the stage. Only for
@@ -1093,7 +1226,7 @@ because the tracking links would otherwise land on the wrong cells; a missing ra
 blank frame whose cells get empty (NaN) intensity columns, and the frames are named in the stage
 message and in `_job.json` (`raw_invalid_frames`).
 
-## `optical_flow` *(disabled by default)*
+### `optical_flow` *(disabled by default)*
 
 ```bash
 pixi run -e bioio friendchip optical_flow --config <exp>/friendchip_config.json
@@ -1107,7 +1240,7 @@ clip the stored field. HDF5 output, with a `_job.json` resume record beside it. 
 **When to use:** an alternative, flow-based way to measure local biomass motion/growth, independent
 of the segmentation→track→lineage chain. Most users don't need it.
 
-## `growth_of` *(disabled by default)*
+### `growth_of` *(disabled by default)*
 
 ```bash
 pixi run -e bioio friendchip growth_of --config <exp>/friendchip_config.json

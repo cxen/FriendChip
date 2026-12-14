@@ -136,6 +136,7 @@ from friendchip.io.splits import (
     sanitize_split_label,
     split_file_suffix,
     split_label_or_none,
+    split_log_phrase,
     split_output_dir,
     stale_split_note,
 )
@@ -152,6 +153,7 @@ from friendchip.runners._helpers import (
     MAP_GROWTH,
     MATURATION_NOTE,
     MOUTH_BAND_UM,
+    NOT_REPORTER_VALUES,
     PEAK_NO_DATA,
     PLOT_DPI,
     POOLED_AXIS,
@@ -193,6 +195,7 @@ from friendchip.runners._helpers import (
     channel_color_map,
     channel_colour,
     channel_legend,
+    channel_lineages,
     clock_record,
     condition_timeline,
     coverage_message,
@@ -205,11 +208,13 @@ from friendchip.runners._helpers import (
     experiment_cell_groups,
     expression_columns,
     expression_value_column,
+    frame_interval_min,
     group_depth_time_median,
     group_map_or_pooled,
     growth_channels,
     growth_edge_depth,
     growth_time_clock,
+    interface_scope_gaps,
     interface_thresholds,
     interface_verdicts,
     is_numeric_map,
@@ -346,6 +351,16 @@ _CORRELATION_METHODS = ("pearson", "spearman")
 _DEPTH_RAM_PER_JOB_BYTES = 512 * 2**20
 
 _NAN = float("nan")
+
+#: The details' key for an unsplit run's entries, kept on purpose for the
+#: readers of a report; never shown in words (`_split_words`).
+_UNSPLIT_KEY = "root"
+
+
+def _split_words(key: str | None, *, capital: bool = False) -> str:
+    """A split, or a details key, as the message names it: ``split '<token>'``,
+    or "the unsplit run" for `_UNSPLIT_KEY`, never ``root``."""
+    return split_log_phrase(None if key == _UNSPLIT_KEY else key, capital=capital)
 
 
 # ---------------------------------------------------------------------------
@@ -1580,8 +1595,141 @@ def _segments(
     return [first, *sorted(set(starts))]
 
 
+#: A depth x time map's label for a stretch no lineage table holds.
+GAP_NOT_TRACKED = "not tracked"
+#: ... and for a stretch a whole-movie tracking holds outside every declared
+#: split: tracked, but growth is fitted per split, so it has no value.
+GAP_IN_NO_SPLIT = "in no split"
+
+
+def _whole_movie_spans(
+    positions: Sequence[tuple[int, Path]], channels: Sequence[str]
+) -> dict[tuple[int, str], set[int]]:
+    """``{(position, channel): frames}`` each channel's tracking over the whole
+    movie holds at each position (its recorded span); a position or channel
+    tracked per split has no entry."""
+    spans: dict[tuple[int, str], set[int]] = {}
+    for pos_num, pos_dir in positions:
+        for ch in channels:
+            for lin in channel_lineages(pos_dir, ch):
+                if lin.layout.whole_movie and lin.layout.span:
+                    first, last = lin.layout.span
+                    spans.setdefault((int(pos_num), str(ch)), set()).update(
+                        range(int(first), int(last) + 1)
+                    )
+    return spans
+
+
+def _panel_positions(
+    table: pd.DataFrame,
+    channel: str,
+    built: Sequence[tuple[str, str, Any]],
+    groups: Mapping[int, Any],
+    axis: GroupAxis | None,
+    *,
+    pooled: bool,
+    value: str,
+) -> dict[str, set[int]]:
+    """``{panel title: positions}`` each panel of *value* is drawn from.
+
+    A pooled panel is its one position. A grouped panel (`depth_time_panels`'
+    key, the level's `level_text`) is the positions its median rests on, the
+    ones its title counts (`panel_position_counts`: after the replicate gate
+    and, for a reporter value, the reporter-only exclusions), so a position the
+    gate left out lends the panel nothing. The gate's flag is per
+    row, so per split: a position counted in any split is a member.
+    """
+    rows = table[table["channel"].astype(str) == channel]
+    members: dict[str, set[int]] = {}
+    for pos, part in rows.groupby(rows["position"].astype(int), sort=True):
+        pos = int(pos)
+        if pooled:
+            key = position_name(pos)
+        elif pos in groups and panel_position_counts(
+            part, value, {pos: groups[pos]}, channel=channel, axis=axis
+        ):
+            key = level_text(groups[pos], axis)
+        else:
+            continue
+        members.setdefault(key, set()).add(pos)
+    return {title: members[key] for key, title, _rows in built if key in members}
+
+
+def _panel_tracked_frames(
+    table: pd.DataFrame,
+    channel: str,
+    built: Sequence[tuple[str, str, Any]],
+    groups: Mapping[int, Any],
+    axis: GroupAxis | None,
+    *,
+    pooled: bool,
+    value: str,
+) -> dict[str, set[int]]:
+    """``{panel title: frames}`` the lineage tables of that panel's own positions
+    hold (their rows in the map *table*), for its `GAP_NOT_TRACKED` label: a
+    position tracked over fewer frames than the others reads "not tracked" in
+    its own panel, never blank.
+
+    The positions are `_panel_positions`'. Every row of a member counts, one the
+    gate left out in a split included: its table holds the frame, and the
+    figure's footnote names the exclusion.
+    """
+    rows = table[table["channel"].astype(str) == channel]
+    frames_of = {
+        int(pos): set(part["frame"].astype(int))
+        for pos, part in rows.groupby(rows["position"].astype(int), sort=True)
+    }
+    return {
+        title: set().union(*(frames_of.get(p, set()) for p in members))
+        for title, members in _panel_positions(
+            table, channel, built, groups, axis, pooled=pooled, value=value
+        ).items()
+    }
+
+
+def _panel_spans(
+    table: pd.DataFrame,
+    channel: str,
+    built: Sequence[tuple[str, str, Any]],
+    spans: Mapping[tuple[int, str], set[int]],
+    groups: Mapping[int, Any],
+    axis: GroupAxis | None,
+    *,
+    pooled: bool,
+    value: str,
+) -> dict[str, set[int]]:
+    """``{panel title: frames}`` a tracking over the whole movie holds at that
+    panel's own positions, for its gap labels.
+
+    A pooled panel is one position; a grouped panel takes the union over the
+    positions its median of *value* rests on (`_panel_positions`), so it reads
+    `GAP_IN_NO_SPLIT` where any of them was tracked over the whole movie, never
+    for a position the gate left out of it. *channel* is the
+    figure's, which on a plate mixing orientations is a cell group
+    (`experiment_cell_groups`): its rows' ``fluor_channel`` names the channel
+    the cells were tracked in, which *spans* are keyed by. A panel with no such
+    frames has no entry.
+    """
+    if not spans:
+        return {}
+    rows = table[table["channel"].astype(str) == channel]
+    tracked_in = rows["fluor_channel"] if "fluor_channel" in rows.columns else rows["channel"]
+    by_position: dict[int, set[int]] = {}
+    for pos, ch in zip(rows["position"].astype(int), tracked_in.astype(str), strict=True):
+        by_position.setdefault(int(pos), set()).update(spans.get((int(pos), ch), ()))
+
+    out: dict[str, set[int]] = {}
+    for title, members in _panel_positions(
+        table, channel, built, groups, axis, pooled=pooled, value=value
+    ).items():
+        frames = set().union(*(by_position.get(p, set()) for p in members))
+        if frames:
+            out[title] = frames
+    return out
+
+
 def _untracked_runs(present: np.ndarray, frames: np.ndarray) -> list[tuple[int, int]]:
-    """``[(first, last)]`` frames with no data in any panel, two frames or longer."""
+    """``[(first, last)]`` frames where *present* is false, two frames or longer."""
     runs: list[tuple[int, int]] = []
     start = None
     for i, has in enumerate(present):
@@ -1815,9 +1963,11 @@ def _draw_depth_time_figure(
     note: str | Sequence[str],
     grid: bool,
     out_path: Path,
-    tracked_frames: set[int] | None = None,
+    tracked_frames: Mapping[str, set[int]] | None = None,
     intervals: Mapping[str, list[Mapping[str, Any]]] | None = None,
     centre_zero: bool = False,
+    span_frames: Mapping[str, set[int]] | None = None,
+    declared_frames: set[int] | None = None,
 ) -> bool:
     """One depth x time figure: one column of panels (a grid of positions when
     *grid*), a continuous time axis, the split brackets and switch lines, time
@@ -1825,10 +1975,20 @@ def _draw_depth_time_figure(
 
     Each panel is ``(label, rows)`` with rows ``frame``, ``depth_bin_center_um``
     and ``value``. Returns False (nothing written) when no panel has a value.
-    *tracked_frames* are the frames any lineage table holds: a stretch outside
-    them is labelled "not tracked", which a frame with no value is not (a growth
-    window needs frames on both sides, so a table's first and last frames have
-    none).
+    *tracked_frames* are, by panel label, the frames the lineage tables of that
+    panel's own positions hold (`_panel_tracked_frames`; without it, the frames
+    the panel has a value at): a stretch outside them is labelled
+    `GAP_NOT_TRACKED`, which a frame with no value is not (a growth window needs
+    frames on both sides, so a table's first and last frames have none), and a
+    position tracked over fewer frames than the others reads it in its own panel. *span_frames* are, by panel label, the frames a tracking over the
+    whole movie holds at that panel's positions (their recorded spans,
+    `_panel_spans`): never `GAP_NOT_TRACKED`; a stretch of them that no table
+    holds and no declared split (*declared_frames*) covers, between two splits,
+    is labelled `GAP_IN_NO_SPLIT`. Each panel reads its own spans, so a position
+    tracked per split beside one tracked over the whole movie still reads
+    `GAP_NOT_TRACKED` there. A declared split's tracked frames with
+    no table (not cut, or left out of growth_analysis) are drawn blank with no
+    label.
 
     *note* is the footer: a string is split into lines at each ``"; "``, a
     sequence is one item per line, each wrapped to the figure's width (for a
@@ -1856,10 +2016,7 @@ def _draw_depth_time_figure(
         spans=[(frames >= first) & (frames <= last) for _n, first, last in split_spans],
         centre_zero=centre_zero,
     )
-    present = (
-        np.isin(frames, sorted(tracked_frames)) if tracked_frames is not None
-        else np.isfinite(stacked).any(axis=(0, 1))
-    )
+    declared = np.isin(frames, sorted(declared_frames or ()))
     hour_of = dict(zip(frames.tolist(), hours.tolist(), strict=True))
 
     n = len(panels)
@@ -1911,10 +2068,20 @@ def _draw_depth_time_figure(
         for f in switches:
             if f in hour_of and frames[0] < f <= frames[-1]:
                 ax.axvline(x_edges[int(f - frames[0])], color="white", lw=1.8)
-        for first, last in _untracked_runs(present, frames):
-            mid = (hour_of[first] + hour_of[last]) / 2.0
-            ax.text(mid, float(np.mean(depth_centres)), "not tracked", ha="center",
-                    va="center", fontsize=7, color="#555555", rotation=90)
+        # The gap words are this panel's own: its positions' tracked frames and
+        # spans.
+        present = (
+            np.isin(frames, sorted(tracked_frames.get(label, ())))
+            if tracked_frames is not None else np.isfinite(matrix).any(axis=0)
+        )
+        in_span = np.isin(frames, sorted((span_frames or {}).get(label, ())))
+        in_no_split = in_span & ~present & ~declared
+        for mask, word in ((present | in_span, GAP_NOT_TRACKED),
+                           (~in_no_split, GAP_IN_NO_SPLIT)):
+            for first, last in _untracked_runs(mask, frames):
+                mid = (hour_of[first] + hour_of[last]) / 2.0
+                ax.text(mid, float(np.mean(depth_centres)), word, ha="center",
+                        va="center", fontsize=7, color="#555555", rotation=90)
         _apply_plot_style(ax, title=None)
         ax.set_title(_fit_title(ax, titles[label]), fontsize=8, loc="left",
                      pad=4 + (14 if intervals else 0) + (22 if bracketed else 0))
@@ -2076,7 +2243,7 @@ EDGE_MEASURE = "growth_edge"
 EDGES_BACKGROUND_NOTE = (
     "no bleed-through correction; wide pale line = minus the gap background, "
     "dashed = minus the outside background, dotted = minus the local background, "
-    "none is established as right"
+    "dash-dot = minus the band background, none is established as right"
 )
 
 #: What the edge figures draw, written on each so it reads without the wiki.
@@ -2110,11 +2277,12 @@ def _edge_columns(
 
 
 #: Line styles of a reporter's peak depth, in `REPORTER_BACKGROUNDS` order: minus
-#: the gap, minus the outside, minus the local background.
+#: the gap, minus the outside, minus the local, minus the band background.
 _PEAK_STYLES: tuple[dict[str, Any], ...] = (
     {"lw": 2.4, "ls": "-", "alpha": 0.45},
     {"lw": 1.0, "ls": "--"},
     {"lw": 1.0, "ls": ":"},
+    {"lw": 1.0, "ls": "-."},
 )
 
 
@@ -2410,7 +2578,7 @@ def _write_depth_time_edges(
                     "left_out": bool(in_split["left_out"].any())
                     if "left_out" in in_split.columns else False,
                     REPORTER_FLAG_COLUMN: bool(
-                        value != MAP_GROWTH
+                        value not in NOT_REPORTER_VALUES
                         and base.get("row_kind") == "position"
                         and base.get("position") in reporter_out
                     ),
@@ -2551,8 +2719,13 @@ def _write_depth_time_maps(
     gate: ReplicateGate,
     left_out: tuple[tuple[str, str], ...],
     reporter_excluded: Mapping[int, str] | None = None,
+    span_frames: Mapping[tuple[int, str], set[int]] | None = None,
 ) -> list[str]:
     """Write the whole-movie depth x time table and figures; returns their names.
+
+    *span_frames*: ``{(position, tracked channel): frames}`` a whole-movie
+    tracking holds, for each panel's gap labels beside the declared splits'
+    frames (`_panel_spans`, `_draw_depth_time_figure`).
 
     ``depth_time_map<suffix>.csv`` holds every position's bins (left-out rows
     flagged, never dropped). One figure per (channel, value): the growth rate,
@@ -2639,8 +2812,19 @@ def _write_depth_time_maps(
                 + ("" if pooled else f", by {axis_label(axis)}")
                 + f" (cells tracked in {channel_legend(None, channel)})",
                 note=note, grid=pooled, out_path=out / name,
-                tracked_frames={int(f) for f in table["frame"].unique()},
+                tracked_frames=_panel_tracked_frames(
+                    table, str(channel), built, cm_map, axis, pooled=pooled,
+                    value=value,
+                ),
                 intervals=intervals or None, centre_zero=centre_zero,
+                span_frames=_panel_spans(
+                    table, str(channel), built, span_frames or {}, cm_map, axis,
+                    pooled=pooled, value=value,
+                ),
+                declared_frames={
+                    f for _n, first, last in _resolve_split_ranges(config)
+                    for f in range(first, last + 1)
+                },
             )
             if pooled:
                 drawn = draw()
@@ -2649,7 +2833,8 @@ def _write_depth_time_maps(
                 # replicate gate left out, with the reason, and a
                 # reporter value's figure the reporter-only exclusions.
                 with active_exclusions(gate, left_out), active_reporter_exclusions(
-                    reporter_excluded if value != MAP_GROWTH else None, gate.labels
+                    reporter_excluded if value not in NOT_REPORTER_VALUES else None,
+                    gate.labels,
                 ):
                     drawn = draw()
             if drawn:
@@ -2845,6 +3030,7 @@ def run(
     # selected splits, test reduction applied after selection.
     try:
         scope = _resolve_jobs(config, test=test)
+        frame_interval_min(config)  # refused here, before the clock reads it
     except ValueError as exc:
         return StageResult("growth_depth_analysis", 1, str(exc))
     tracking_root = scope.tracking_root
@@ -2995,6 +3181,9 @@ def run(
         )
         if split_label:
             _emit(progress_callback, f"── depth split '{split_label}' ──")
+        # The log names the split as every stage's log does ("the unsplit run",
+        # never split 'root'); the details keep the "root" key.
+        split_where = f"Depth analysis, {split_log_phrase(split_label)}"
         data = _gather_split_rows(
             positions, cm_map, orientations, scope.channels,
             pixel_size_um, chamber_depth_um, bin_um, config, progress_callback,
@@ -3014,11 +3203,11 @@ def run(
         if split_failed:
             label = display_position_list(config, split_failed)
             logger.error(
-                "Depth split '%s': %d position(s) failed to read — %s. Their rows "
+                "%s: %d position(s) failed to read — %s. Their rows "
                 "are absent from this split's tables.",
-                split_label or "root", len(split_failed), label,
+                split_where, len(split_failed), label,
             )
-            failed_by_split[split_label or "root"] = split_failed
+            failed_by_split[split_label or _UNSPLIT_KEY] = split_failed
         split_skipped = list(data.get("skipped") or [])
         if split_skipped:
             by_scope: dict[tuple[str, str], list[str]] = {}
@@ -3028,12 +3217,12 @@ def run(
                 )
             for (skipped_scope, reason), where in sorted(by_scope.items()):
                 logger.warning(
-                    "Depth split '%s': %s skipped at %s (%s).%s",
-                    split_label or "root", skipped_scope, ", ".join(where), reason,
+                    "%s: %s skipped at %s (%s).%s",
+                    split_where, skipped_scope, ", ".join(where), reason,
                     " Re-run growth_analysis after proximity, then this stage."
                     if PROXIMITY_CSV_NAME in reason else "",
                 )
-            skipped_scopes[split_label or "root"] = split_skipped
+            skipped_scopes[split_label or _UNSPLIT_KEY] = split_skipped
         # The sparse-channel gate for this split's per-level figures, decided
         # once from growth_analysis's whole-chamber count (it serves every
         # scope). The PRODUCTION table in test mode too: the inputs here are the
@@ -3043,20 +3232,19 @@ def run(
             source_dir / ANALYSIS_DIR_NAME, split_token, gate
         )
         report_coupled(
-            logger, "Depth split", split_label or "root", sparse.verdict,
+            logger, split_where, split_label or _UNSPLIT_KEY, sparse.verdict,
             coupled_excluded, sparse_notes,
         )
         if sparse.verdict.dropped:
             logger.warning(
-                "Depth split '%s': left %d sparse position/channel(s) out of the "
+                "%s: left %d sparse position/channel(s) out of the "
                 "per-level figures (%s): %s",
-                split_label or "root", len(sparse.verdict.dropped),
+                split_where, len(sparse.verdict.dropped),
                 sparse.verdict.reason, ", ".join(sparse.verdict.dropped),
             )
-            sparse_excluded[split_label or "root"] = list(sparse.verdict.dropped)
+            sparse_excluded[split_label or _UNSPLIT_KEY] = list(sparse.verdict.dropped)
         note_sparse(
-            logger, f"Depth split '{split_label or 'root'}'", split_label or "root",
-            sparse.verdict, sparse_notes,
+            logger, split_where, split_label or _UNSPLIT_KEY, sparse.verdict, sparse_notes,
         )
         split_maps = data.get("maps")
         if isinstance(split_maps, pd.DataFrame) and not split_maps.empty:
@@ -3107,6 +3295,19 @@ def run(
                     # verdict means this run does not know the split; a test
                     # run writes only its own tree.
                     emptied.append((analysis_scope, split_token))
+                if (written is None and analysis_scope == WHOLE_CHAMBER
+                        and not split_speed.empty):
+                    # A split with no depth table drops its speed, written
+                    # beside that table only; the run says so
+                    # in the stage log.
+                    logger.info(
+                        "%s: %d exit-speed row(s) from %d "
+                        "position(s) not written: the split has no depth table "
+                        "to write them beside.",
+                        split_where, len(split_speed),
+                        split_speed["position"].nunique()
+                        if "position" in split_speed.columns else 0,
+                    )
                 if written is not None and analysis_scope == WHOLE_CHAMBER:
                     written += _write_exit_speed(
                         split_speed,
@@ -3133,9 +3334,9 @@ def run(
             out = split_output_dir(base_outs[analysis_scope], split_token)
             if split_failed:
                 logger.warning(
-                    "Depth split '%s' (%s): no resume record written, because %d "
+                    "%s (%s): no resume record written, because %d "
                     "position(s) failed; these tables are a partial result.",
-                    split_label or "root", analysis_scope, len(split_failed),
+                    split_where, analysis_scope, len(split_failed),
                 )
             else:
                 write_job_manifest(
@@ -3152,7 +3353,8 @@ def run(
                         proximity=is_interface_scope(analysis_scope),
                     ),
                     params=_scope_params(
-                        measurement_params, analysis_scope, threshold, source_dir
+                        measurement_params, analysis_scope, threshold, source_dir,
+                        [p for p, _d in positions],
                     ),
                     extra={
                         "provenance": PROVENANCE_SCOPE,
@@ -3184,6 +3386,8 @@ def run(
     # Only now, with data written for some split: a run that found nothing
     # anywhere (a tracking tree not there) clears nothing.
     cleared_outputs: dict[str, list[str]] = {}
+    # The same folders in the message's words: "<scope>, the unsplit run".
+    cleared_words: dict[str, str] = {}
     splits_emptied: dict[str, list[str]] = {s: [] for s in scopes}
     for analysis_scope, split_token in emptied:
         names = _clear_emptied_split(
@@ -3192,11 +3396,15 @@ def run(
         )
         splits_emptied[analysis_scope].append(split_token)
         if names:
-            label = split_label_or_none(split_token) or "root"
+            label = split_label_or_none(split_token) or _UNSPLIT_KEY
             cleared_outputs[f"{analysis_scope}/{label}"] = names
+            cleared_words[f"{analysis_scope}/{label}"] = (
+                f"{analysis_scope}, {_split_words(label)}"
+            )
             logger.info(
-                "Depth split '%s' (%s): nothing to write; removed its %d earlier "
-                "output(s) and their record.", label, analysis_scope, len(names),
+                "Depth analysis, %s (%s): nothing to write; removed its %d earlier "
+                "output(s) and their record.",
+                split_log_phrase(split_token), analysis_scope, len(names),
             )
 
     maps_written: list[str] = []
@@ -3218,6 +3426,10 @@ def run(
                 split_spans=split_spans, gate=gate,
                 left_out=tuple(sorted(map_left_out)),
                 reporter_excluded=reporter_out,
+                # The frames each (position, channel) tracked over the whole movie
+                # holds, so a gap between two splits reads as in no split
+                # on that position's panel only.
+                span_frames=_whole_movie_spans(positions, scope.channels),
             )
         all_written += [f"{WHOLE_CHAMBER}/{f}" for f in maps_written]
         key_plots += [str(base_out / f) for f in maps_written if f.endswith(".png")]
@@ -3268,7 +3480,8 @@ def run(
     if failed_by_split:
         n_failed = sum(len(v) for v in failed_by_split.values())
         detail = "; ".join(
-            f"{split}: " + display_position_list(config, positions_failed)
+            f"{_split_words(split, capital=True)}: "
+            + display_position_list(config, positions_failed)
             for split, positions_failed in sorted(failed_by_split.items())
         )
         msg += (
@@ -3301,11 +3514,16 @@ def run(
         msg += (
             " Split folder(s) with nothing to write this run, their earlier "
             "outputs removed: "
-            + "; ".join(f"{where} ({len(names)} file(s))"
+            + "; ".join(f"{cleared_words[where]} ({len(names)} file(s))"
                         for where, names in cleared_outputs.items())
             + "."
         )
     msg += stale_note
+    scope_gaps = interface_scope_gaps(
+        config, source_dir / ANALYSIS_DIR_NAME, [p for p, _d in positions]
+    )
+    if scope_gaps:
+        msg = f"{msg.rstrip('.')}. {scope_gaps}"
     _emit(progress_callback, msg)
 
     return StageResult(
@@ -3370,6 +3588,7 @@ def _scope_params(
     analysis_scope: str,
     threshold: Mapping[float, float],
     source_dir: Path,
+    positions: Sequence[int],
 ) -> dict[str, Any]:
     """The measurement parameters, plus what selects an interface scope's rows —
     a changed threshold, or a changed unselected channel, must not
@@ -3387,7 +3606,7 @@ def _scope_params(
         # position, so an unchanged experiment's records stay
         # current; or the per-position map.
         "unselected_channel": unselected_channel_record(
-            source_dir / ANALYSIS_DIR_NAME, analysis_scope
+            source_dir / ANALYSIS_DIR_NAME, analysis_scope, positions
         ),
     }
 
@@ -3495,6 +3714,7 @@ def verify_growth_depth_analysis_outputs(
     source_dir = Path(src_str)
     # What run() would refuse is not verified on an earlier run's.
     try:
+        frame_interval_min(config)
         refusal = _cell_props_refusal(config, _resolve_jobs(config, test=test))
     except ValueError as exc:
         return {"ok": False, "error": str(exc), "found": [], "missing": []}
@@ -3547,7 +3767,7 @@ def _verify_scope(
         channels=scope.channels,
         positions=scope.positions,
         orientations=orientations,
-        gate=replicate_gate(config),
+        gate=replicate_gate(config, quiet=True),  # run() printed the notes
         clock=clock_record(source_dir, config, [p for p, _d in scope.positions]),
     )
     # Which splits did the last run write? Without this a split directory that
@@ -3633,6 +3853,7 @@ def _verify_scope(
                         if is_interface_scope(analysis_scope) else [],
                     ),
                     source_dir,
+                    [p for p, _d in scope.positions],
                 )
                 if current else None
             ),
@@ -3640,7 +3861,7 @@ def _verify_scope(
             owns_dir=False,
         )
         if reason:
-            stale.append(f"{analysis_scope}/{split_label or 'root'}: {reason}")
+            stale.append(f"{analysis_scope}, {_split_words(split_label)}: {reason}")
         for name in core:
             p = apply_suffix_to_path(out_dir / name, v_suffix)
             if p.exists() and p.stat().st_size > 0:
@@ -3674,7 +3895,7 @@ def _verify_scope(
             name=RUN_RECORD_NAME,
         )
         if reason:
-            stale.append(f"{WHOLE_CHAMBER}/depth_time maps: {reason}")
+            stale.append(f"{WHOLE_CHAMBER}, the depth x time maps: {reason}")
     return {
         "ok": bool(found) and not missing and not stale,
         "found": found,

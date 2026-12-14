@@ -14,10 +14,18 @@ is not a nightly update).
   and each release is published from its tag, so the two name the same version
   once a release is published; between pushing a tag and publishing its release,
   this command sees it first.
+- **First the tools, asked.** Once the checkout has passed every refusal, it asks
+  whether to update pixi (``pixi self-update``), and uv (``uv self update``) and
+  marimo (``uv tool upgrade marimo``) when the installer recorded installing them
+  (:func:`friendchip.io.user_dirs.installed_tools`; never a copy the user installed
+  themselves). Each is recommended: Enter means yes. All are asked before any runs;
+  with no terminal none is asked and none runs. A failed tool update is a warning,
+  never a failed FriendChip update (user, 2026-12-04).
 - **Up to date** when the installed version (the checkout's own
   ``src/friendchip/__init__.py``) is at or past the latest release: it says
-  "up to date (installed X, latest release Y)" and changes nothing. A ``main``
-  past the last release is up to date; it is never moved back.
+  "up to date (installed X, latest release Y)" and changes nothing in the
+  checkout or its environments. A ``main`` past the last release is up to date;
+  it is never moved back.
 - **Otherwise it checks out the release tag**: a detached HEAD at the release is
   the installed state, and ``git switch <branch>`` returns to development.
 - **What it refuses, by name, changing nothing:** a directory that is not a git
@@ -42,8 +50,8 @@ is not a nightly update).
   alone; a failed rewrite is a warning, the update itself having succeeded.
 - **Then what changed:** the old and new versions, and the new release's
   Highlights from the checkout's own ``CHANGELOG.md``. ``--dry-run`` fetches
-  (that is how it learns the latest release), says what it would do, and changes
-  nothing else.
+  (that is how it learns the latest release), says what it would ask and do, and
+  changes nothing else.
 
 It prints for a person and has no machine-readable mode.
 """
@@ -56,11 +64,13 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from friendchip.io.user_dirs import installed_tools
 from friendchip.ui.console import print_error, print_info, print_success, print_warning
 
 #: The branch a detached release checkout is told to switch back to when it was
@@ -116,6 +126,95 @@ def _pixi_exe() -> str | None:
 def _run_step(cmd: list[str], root: Path) -> int:
     """Run one pixi step in ``root``, its output going to the terminal; its exit code."""
     return subprocess.run(cmd, cwd=root, check=False, stdin=subprocess.DEVNULL).returncode
+
+
+@dataclass(frozen=True)
+class ToolUpdate:
+    """One recommended update to a tool FriendChip runs on: asked, then run."""
+
+    name: str
+    question: str
+    cmd: list[str]
+
+    @property
+    def shown(self) -> str:
+        """The command as a person would type it (the program by its name)."""
+        return shlex.join([Path(self.cmd[0]).name, *self.cmd[1:]])
+
+
+def _uv_exe() -> str | None:
+    """The PATH's uv, else the one uv's own installer puts in ``~/.local/bin``."""
+    found = shutil.which("uv")
+    if found:
+        return found
+    local = Path.home() / ".local" / "bin" / "uv"
+    return str(local) if local.is_file() and os.access(local, os.X_OK) else None
+
+
+def _uv_has_marimo(uv: str) -> bool:
+    """Whether ``uv tool list`` lists a marimo tool."""
+    try:
+        listed = subprocess.run([uv, "tool", "list"], capture_output=True, text=True,
+                                check=False, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(line.startswith("marimo ") for line in listed.stdout.splitlines())
+
+
+def tool_updates(pixi: str) -> list[ToolUpdate]:
+    """The tool updates to offer: pixi always; uv and marimo only when the installer
+    recorded installing them and they are still here.
+
+    Args:
+        pixi: The pixi executable that runs this install.
+    """
+    updates = [ToolUpdate("pixi", "Update pixi?", [pixi, "self-update"])]
+    recorded = installed_tools()
+    uv = _uv_exe() if recorded & {"uv", "marimo"} else None
+    if uv and "uv" in recorded:
+        updates.append(ToolUpdate("uv", "Update uv?", [uv, "self", "update"]))
+    if uv and "marimo" in recorded and _uv_has_marimo(uv):
+        updates.append(ToolUpdate("marimo", "Update marimo?",
+                                  [uv, "tool", "upgrade", "marimo"]))
+    return updates
+
+
+def _terminal_answer(prompt: str) -> str | None:
+    """The line typed at ``prompt``; ``None`` when there is no terminal to ask on."""
+    if not sys.stdin.isatty():
+        return None
+    try:
+        return input(prompt)
+    except EOFError:
+        return "n"
+
+
+def choose_tool_updates(updates: list[ToolUpdate]) -> list[ToolUpdate]:
+    """Ask each question, all before any runs; Enter, ``y`` or ``yes`` (any case) is
+    yes. With no terminal nothing is asked and nothing is chosen.
+
+    Args:
+        updates: What :func:`tool_updates` offers.
+    """
+    chosen = []
+    for update in updates:
+        answer = _terminal_answer(f"{update.question} (recommended) [Y/n] ")
+        if answer is None:
+            print_info(f"No terminal to ask on: not asking \"{update.question}\" "
+                       f"(run: {update.shown}).")
+        elif answer.strip().lower() in ("", "y", "yes"):
+            chosen.append(update)
+    return chosen
+
+
+def _run_tool_updates(chosen: list[ToolUpdate], root: Path) -> None:
+    for update in chosen:
+        print_info(f"· update {update.name}")
+        if _run_step(update.cmd, root) != 0:
+            print_warning(
+                f"`{update.shown}` failed (what it printed says why); the FriendChip "
+                "update carries on."
+            )
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -387,13 +486,20 @@ def self_update(root: Path, *, dry_run: bool) -> int:
     except SelfUpdateRefused as exc:
         print_error(f"self-update refused: {exc}.")
         return 1
+    pixi = _pixi_exe() or "pixi"
+    updates = tool_updates(pixi)
+    if dry_run:
+        for update in updates:
+            print_info(f"Would ask \"{update.question}\" (recommended) and on yes run: "
+                       f"{update.shown}")
+    else:
+        _run_tool_updates(choose_tool_updates(updates), plan.root)
     if plan.up_to_date:
         print_success(
             f"FriendChip is up to date (installed {plan.current}, latest release "
             f"{plan.latest})."
         )
         return 0
-    pixi = _pixi_exe() or "pixi"
     steps = _steps(plan, pixi)
     if not plan.envs:
         print_warning(

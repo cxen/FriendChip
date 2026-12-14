@@ -74,6 +74,7 @@ from friendchip.io.scopes import (
 from friendchip.io.splits import (
     ROOT_SPLIT_TOKEN,
     VERIFICATIONS_DIR_NAME,
+    refuse_pooled_splits,
     require_path_component,
     require_within,
     sanitize_split_label,
@@ -94,13 +95,12 @@ from friendchip.runners._helpers import (
     LEVEL_COLUMN,
     PLOT_DPI,
     PLOTS_DIR_NAME,
-    POSITIONS_SELECTED_KEY,
     SENSITIVITY_MIN_CELLS,
     DeclaredExclusionError,
     GroupAxis,
     PartialLevelCoverage,
-    PositionSelection,
     ProgressCallback,
+    ReplicateGate,
     ScopedTableInAnalysisRoot,
     UnscopedTableInAnalysisRoot,
     _apply_plot_style,
@@ -108,6 +108,7 @@ from friendchip.runners._helpers import (
     _emit,
     _ensure_mpl_agg,
     _get_channel_metadata,
+    _is_fluor_channel,
     _resolve_split_ranges,
     _save_figure_atomic,
     _section,
@@ -139,6 +140,7 @@ from friendchip.runners._helpers import (
     inputs_fingerprint_matches,
     left_out_items,
     level_coverage,
+    level_group_label,
     levels_are_dose,
     load_factors,
     log_declared_exclusions,
@@ -153,6 +155,7 @@ from friendchip.runners._helpers import (
     position_numbers,
     read_csv_keeping_text,
     replicate_gate,
+    replicate_gate_record,
     report_positions_without_data,
     resolve_expt_config,
     resolve_growth_metrics,
@@ -305,7 +308,12 @@ def _cell_type_style(df: Any, expt_config: str | None) -> dict[str, dict]:
     """`_style` keyed by cell type: the label is the type, the colour the
     identity record's (else the preset's for the type's fluorophore), the marker
     the type's (`_ROLE_PLOT_STYLE`). Several members' records are reconciled
-    by `study_type_colours`."""
+    by `study_type_colours`.
+
+    A type the record does not bind (``identity_label`` blank on every row: the
+    ``<channel> (role not declared)`` type) takes its fluorophore's colour, as
+    the record draws it (`identity_table`), never the preset's: under a preset
+    naming the roles, an unbound GFP type was drawn in the prototroph's purple. A declared type with no colour keeps the preset's."""
     base = _style(expt_config)
     style: dict[str, dict] = {k: {} for k in base}
     agreed = study_type_colours({
@@ -323,18 +331,269 @@ def _cell_type_style(df: Any, expt_config: str | None) -> dict[str, dict]:
             base["off"].get(fluor, 0.0),
         )
         style["label"][name] = name
-        colour = given[0] if given else base["colour"].get(fluor)
+        unbound = "identity_label" in rows and not (
+            rows["identity_label"].fillna("").astype(str).str.strip().ne("").any()
+        )
+        fallback = (
+            channel_colour(None, fluor) if unbound and _is_fluor_channel(fluor)
+            else base["colour"].get(fluor)
+        )
+        colour = given[0] if given else fallback
         if colour:
             style["colour"][name] = colour
         style["marker"][name], style["ls"][name], style["off"][name] = marker, ls, off
     return style
 
 
-def _as_written(df: Any, grouped: bool) -> Any:
-    """A table as written: a cell-type grouping names its column ``cell_type``."""
-    if not grouped or "channel" not in df.columns:
+#: The columns a study's per-level group carries beside its ``channel`` key
+#: (`_group_by_level`): the cell type (or channel) the key splits, the grouping
+#: factor's name and the level's text. Internal: a written table names them
+#: ``cell_type`` / ``channel``, `AXIS_FACTOR_COLUMN` and `LEVEL_COLUMN`.
+_GROUP_BASE = "_group_base"
+_GROUP_FACTOR = "_group_factor"
+_GROUP_LEVEL = "_group_level"
+#: How a per-level group is named on a figure and in the run's summary:
+#: ``Prototroph [Medium: M9]``. The bracket keeps the cell type's own words first
+#: (`channel_display_order` reads the label's start, and a trailing number as an
+#: auxotroph's), and a level never ends the name.
+_LEVEL_GROUP_NAME = "{base} [{factor}: {level}]"
+#: A level's line style and marker on a figure, in level order; its colour stays
+#: its cell type's.
+_LEVEL_LINESTYLES = ("-", "--", ":", "-.")
+_LEVEL_MARKERS = ("o", "^", "s", "D", "v", "P")
+
+
+def _blank(value: Any) -> bool:
+    """A missing or blank cell."""
+    return value is None or value != value or not str(value).strip()
+
+
+def _grouping_factor_apart_from_dose(df: Any, dose_factor: str | None) -> str | None:
+    """The grouping factor a STUDY's dose-response is fitted WITHIN, or None.
+
+    When the members bind ``analysis.factors.group_by`` to one factor (a medium)
+    and ``analysis.factors.dose`` to another (an antibiotic), one curve per cell
+    type pooled every level of the first into one dose-response, so its IC50
+    and MIC described no medium (user, 2026-12-07): each level gets
+    its own curve. That is the factor's name here, when the frame (an aggregate:
+    `growth_aggregate`'s ``axis_factor`` / ``level``) binds ONE grouping factor,
+    other than ``dose_factor``, with MORE THAN ONE level; None otherwise, so a
+    study on one level, an ungrouped one, and one whose two roles bind the same
+    factor fit exactly as before. The rule cannot tell a medium from any other
+    treatment, so any such factor splits the curve (a numeric inducer too).
+
+    Never raises: two grouping factors (which `friendchip aggregate` refuses)
+    split nothing, and the dose is the one the caller resolved past the gates
+    (`_pooled_dose_name`), so a member the gates leave out has no say in it.
+
+    Args:
+        df: A study's rows, read for ``axis_factor`` and ``level``; a frame
+            without them (one experiment's table) gives None.
+        dose_factor: The dose factor's name (`_pooled_dose_name`); None when no
+            dose is bound.
+    """
+    cols = set(getattr(df, "columns", ()))
+    if dose_factor is None or not {AXIS_FACTOR_COLUMN, LEVEL_COLUMN} <= cols:
+        return None
+    names = {str(v).strip() for v in df[AXIS_FACTOR_COLUMN] if not _blank(v)}
+    if len(names) != 1:
+        return None
+    axis = axis_from_factor_name(next(iter(names))).name
+    if axis.casefold() == axis_from_factor_name(dose_factor).name.casefold():
+        return None
+    levels = {level_group_label(v) for v in df[LEVEL_COLUMN] if not _blank(v)}
+    return axis if len(levels) > 1 else None
+
+
+def _experiment_grouping_levels(
+    root: Path, config: Mapping[str, Any], table: Any,
+    *, declared: Iterable[int] = (),
+) -> tuple[str, dict[int, Any]] | None:
+    """``(factor, {position: level})`` when ONE experiment's dose-response is
+    fitted within each level of its grouping factor, else None.
+
+    `_grouping_factor_apart_from_dose`'s rule for a single experiment, read off
+    its sample sheet rather than an aggregate's columns (user, 2026-12-07): ``analysis.factors.group_by`` binds a factor other than the one
+    ``analysis.factors.dose`` binds, and the positions ``table`` holds carry
+    more than one of its levels. Counted on ``table`` before the sparse and
+    coupled gates, so a verdict drawn from the data cannot rename a group.
+
+    The positions the user DECLARED excluded are not counted: they
+    leave every per-level statistic, so a blank level on one is no
+    gap in the levels fitted, and a level only they carry adds no curve. The
+    declaration is the config's, never the data's, so this does not breach the
+    rule above.
+
+    Raises `PartialLevelCoverage` when the sheet gives some of the counted
+    positions a level and not others: a data error, the stage's named rc=1.
+
+    Args:
+        root: The experiment's source directory (the sample sheet's home).
+        config: The experiment config; ``analysis.factors`` binds the roles.
+        table: The scope's rows before any gate, read for ``position``.
+        declared: The position numbers the user declared excluded (the
+            replicate gate's ``excluded``); none by default.
+    """
+    if "position" not in getattr(table, "columns", ()):
+        return None
+    factors = load_factors(root, dict(config))
+    dose, group = factors.role("dose"), factors.role("group_by")
+    if dose is None or group is None:
+        return None
+    axis = axis_from_factor_name(group.name).name
+    if axis.casefold() == axis_from_factor_name(dose.name).name.casefold():
+        return None
+    level_map = build_group_map(root, dict(config))
+    left_out = {int(p) for p in declared}
+    positions = sorted(
+        {int(p) for p in position_numbers(table["position"]).dropna()} - left_out
+    )
+    covered = {p: level_map.get(p) for p in positions}
+    coverage = level_coverage(positions, covered)
+    if coverage.status == "partial":
+        raise PartialLevelCoverage(
+            coverage.missing, group_axis(root, dict(config)),
+            extra="The dose-response is fitted once per level of this factor, "
+                  "so a position without one has no curve to join.",
+        )
+    levels = {level_group_label(v) for v in covered.values() if not _blank(v)}
+    return (axis, covered) if len(levels) > 1 else None
+
+
+def _pooled_dose_name(df: Any) -> str | None:
+    """The dose factor a study's rows bind (`resolve_pooled_dose`), or None: a
+    frame without the dose columns, or one binding none. Raises where that
+    door does (two dose factors; a level missing), as the fit would."""
+    cols = set(getattr(df, "columns", ()))
+    if not {DOSE_FACTOR_COLUMN, DOSE_LEVEL_COLUMN} <= cols:
+        return None
+    dose, _unbound = resolve_pooled_dose(df)
+    return dose.name if dose is not None else None
+
+
+def _level_group_name(base: str, factor: str, level: str) -> str:
+    """The key a per-level group is fitted, drawn and reported under."""
+    return _LEVEL_GROUP_NAME.format(base=base, factor=factor, level=level)
+
+
+def _group_by_level(df: Any, factor: str | None) -> Any:
+    """A study's rows keyed by (cell type, grouping level) when ``factor`` (from
+    `_grouping_factor_apart_from_dose`) is set: ``channel`` becomes
+    `_level_group_name`, so every per-``channel`` step (the normalisation to
+    dose 0, the fit, the MIC, every figure) runs once per level and nothing
+    pools the levels. The cell type (or channel) and the level ride in
+    `_GROUP_BASE` / `_GROUP_LEVEL`, from which `_as_written` writes them.
+
+    Phase, the chamber average, is never fitted and keeps its name. A row with
+    no level is partial metadata, refused (``ValueError``) rather than pooled
+    into a bucket of its own.
+
+    Args:
+        df: The study's rows after `_group_by_cell_type`.
+        factor: The grouping factor's name, or None to return ``df`` unchanged.
+    """
+    if factor is None or "channel" not in df.columns:
         return df
-    return df.rename(columns={"channel": CELL_TYPE_COLUMN})
+    blank = df[LEVEL_COLUMN].map(_blank)
+    if blank.any():
+        keys = [c for c in ("date", "microscope") if c in df.columns]
+        members = sorted({
+            "/".join(str(r[c]) for c in keys if not _blank(r[c])) or "(unnamed)"
+            for _i, r in df.loc[blank, keys].iterrows()
+        }) if keys else ["(unnamed)"]
+        raise ValueError(
+            f"{', '.join(members)}: no {factor!r} level on some rows, while the "
+            f"study fits one dose-response per {factor!r} level. Re-run "
+            "`friendchip aggregate` on experiments that each bind "
+            "analysis.factors.group_by."
+        )
+    out = df.copy()
+    base = out["channel"].astype(str)
+    phase = base.str.lower() == "phase"
+    level = out[LEVEL_COLUMN].map(level_group_label)
+    out[_GROUP_BASE] = base
+    out[_GROUP_FACTOR] = factor
+    out[_GROUP_LEVEL] = level.where(~phase, None)
+    out["channel"] = [
+        b if p else _level_group_name(b, factor, lv)
+        for b, p, lv in zip(base, phase, level, strict=True)
+    ]
+    return out
+
+
+def _level_order(levels: Any) -> list[str]:
+    """Levels in figure order: numbers ascending, then text."""
+    def key(text: str) -> tuple:
+        try:
+            return (0, float(text), "")
+        except ValueError:
+            return (1, 0.0, text)
+    return sorted({str(v) for v in levels}, key=key)
+
+
+def _level_style(base: dict[str, dict], df: Any) -> dict[str, dict]:
+    """``base`` (keyed by cell type or channel) extended to every per-level key
+    in ``df``: the cell type's colour and label words, the level's line style
+    and marker, so two levels of one cell type are told apart."""
+    style = {k: dict(v) for k, v in base.items()}
+    if _GROUP_BASE not in df.columns:
+        return style
+    groups = df[[_GROUP_BASE, _GROUP_LEVEL, "channel"]].drop_duplicates("channel")
+    order = _level_order(groups[_GROUP_LEVEL].dropna())
+    for _i, row in groups.iterrows():
+        key, cell = str(row["channel"]), str(row[_GROUP_BASE])
+        if key == cell:
+            continue
+        rank = order.index(str(row[_GROUP_LEVEL]))
+        style["label"][key] = key
+        style["colour"][key] = channel_colour(base["colour"], cell)
+        style["marker"][key] = _LEVEL_MARKERS[rank % len(_LEVEL_MARKERS)]
+        style["ls"][key] = _LEVEL_LINESTYLES[rank % len(_LEVEL_LINESTYLES)]
+        style["off"][key] = base["off"].get(cell, 0.0)
+    return style
+
+
+def _figure_style(df: Any, expt_config: str | None) -> dict[str, dict]:
+    """The figure style for a frame: per cell type on a study, per channel on
+    one experiment, then per (cell type, level) where the study splits."""
+    plain = df
+    if _GROUP_BASE in df.columns:
+        plain = df.assign(channel=df[_GROUP_BASE])
+    base = (
+        _cell_type_style(plain, expt_config) if _by_cell_type(plain)
+        else _style(expt_config)
+    )
+    return _level_style(base, df)
+
+
+def _as_written(table: Any, source: Any) -> Any:
+    """A fit table as written: a cell-type grouping (``source`` grouped by
+    `_group_by_cell_type`) names its column ``cell_type``; a per-level study
+    (`_group_by_level`) writes each row's cell type (or channel) there, and its
+    grouping factor and level beside it (`AXIS_FACTOR_COLUMN`, `LEVEL_COLUMN`).
+
+    Args:
+        table: The fit table, keyed by ``channel``.
+        source: The frame the table was fitted from.
+    """
+    if "channel" not in table.columns:
+        return table
+    if _GROUP_BASE in getattr(source, "columns", ()):
+        groups = (
+            source[["channel", _GROUP_BASE, _GROUP_FACTOR, _GROUP_LEVEL]]
+            .drop_duplicates("channel").set_index("channel")
+        )
+        keys = table["channel"].astype(str)
+        table = table.copy()
+        at = list(table.columns).index("channel")
+        table["channel"] = keys.map(groups[_GROUP_BASE]).fillna(keys)
+        level = keys.map(groups[_GROUP_LEVEL])
+        table.insert(at + 1, AXIS_FACTOR_COLUMN,
+                     keys.map(groups[_GROUP_FACTOR]).where(level.notna()))
+        table.insert(at + 2, LEVEL_COLUMN, level)
+    if not _by_cell_type(source):
+        return table
+    return table.rename(columns={"channel": CELL_TYPE_COLUMN})
 
 
 # ---------------------------------------------------------------------------
@@ -2535,8 +2794,9 @@ def _plot_greulich(
         seen = sorted({str(b) for b in fit_input["sem_basis"].dropna().unique()})
         if seen:
             basis = f"error bars: SEM {', '.join(seen)}"
+    bw_note = None
     if ax_bw is not None and biomass_weighted is not None:
-        _draw_biomass_weighted_panel(
+        bw_note = _draw_biomass_weighted_panel(
             ax_bw, *biomass_weighted,
             reported_results=results_df, reported_curve=curve_df,
             style=style, axis=axis, dose_xlim=ax.get_xlim(),
@@ -2546,6 +2806,12 @@ def _plot_greulich(
     if param_boxes is not None:
         # After the layout, which sets the panel height the boxes are measured in.
         _clear_parameter_boxes(fig, ax, param_boxes)
+        _legend_clear_of_boxes(fig, ax, param_boxes, panels=(ax, ax_lo))
+    if bw_note is not None:
+        # The second fit's legend against its own IC50* comparison box: the
+        # same rule, out to the right, the one side that panel has free, as a
+        # six-curve figure showed.
+        _legend_clear_of_boxes(fig, ax_bw, bw_note, panels=(ax_bw,), side="right")
     # The basis joins the stamped foot caption (below any run-wide note): a text
     # of its own in the corner ran into the caption once it wrapped.
     with active_footnote(wrap_footnote(fig, basis)):
@@ -2563,7 +2829,8 @@ def _draw_parameter_boxes(
     width, so a wide box (an unconstrained channel's ``IC50* NOT CONSTRAINED``
     line) covered its neighbour's left half. One packer lays them
     out from their measured extents instead, side by side under the top-right
-    corner, or stacked when the row would not fit inside the axes. Each keeps
+    corner, or stacked in as many columns as the axes' width holds when the
+    row would not fit (a study fitted per level has a box per curve). Each keeps
     its channel's colour, and a provisional one its dashed edge. Returns the
     anchored artist, for `_clear_parameter_boxes`, or None when nothing is drawn.
     """
@@ -2600,15 +2867,33 @@ def _draw_parameter_boxes(
             bbox_transform=ax.transAxes,
         )
 
-    # HPacker packs left to right; the first channel stays rightmost.
-    row = HPacker(children=[_framed(*b) for b in reversed(boxes)],
-                  align="top", pad=0, sep=4)
-    row.set_figure(fig)  # measured before it is added, so it needs the dpi
+    def _grid(columns: int) -> Any:
+        # Rows of ``columns`` boxes, the first channel top right: HPacker packs
+        # left to right, so each row is reversed.
+        rows = [boxes[i:i + columns] for i in range(0, len(boxes), columns)]
+        if len(rows) == 1:
+            packer = HPacker(children=[_framed(*b) for b in reversed(rows[0])],
+                             align="top", pad=0, sep=4)
+        else:
+            packer = VPacker(children=[
+                HPacker(children=[_framed(*b) for b in reversed(row)],
+                        align="top", pad=0, sep=4)
+                for row in rows
+            ], align="right", pad=0, sep=4)
+        packer.set_figure(fig)  # measured before it is added, so it needs the dpi
+        return packer
+
+    # As many columns as the axes' width holds: one row when it fits, else a
+    # stack, filled into a second column and on when a study's per-level
+    # groups give more boxes than one column holds.
     renderer = fig.canvas.get_renderer()
-    if row.get_bbox(renderer).width > 0.96 * ax.get_window_extent(renderer).width:
-        row = VPacker(children=[_framed(*b) for b in boxes],
-                      align="right", pad=0, sep=4)
-    anchored = _anchored(row)
+    room = 0.96 * ax.get_window_extent(renderer).width
+    packer = None
+    for columns in range(len(boxes), 0, -1):
+        packer = _grid(columns)
+        if columns == 1 or packer.get_bbox(renderer).width <= room:
+            break
+    anchored = _anchored(packer)
     ax.add_artist(anchored)
     return anchored
 
@@ -2654,6 +2939,69 @@ def _clear_parameter_boxes(fig: Any, ax: Any, anchored: Any) -> None:
     ax.set_ylim(lo, lo + (top - lo) / bottom)
 
 
+def _legend_clear_of_boxes(
+    fig: Any, ax: Any, anchored: Any, *, panels: tuple[Any, ...],
+    side: str = "left",
+) -> None:
+    """Move a panel's legend off the panel when it covers a parameter box.
+
+    The legend grows up from the lower left and the boxes fill columns leftward
+    from the upper right, so with a curve per (channel, level) (six curves: a
+    data and a fit entry each, the reference lines and the MIC marker) the
+    legend covered the boxes' left column. It then goes outside,
+    to the left of the panels' tick labels and axis label, top-aligned with the
+    panel: the one side free in every layout (a lower panel of refused
+    channels below, the second fit's panel to the right). The saved figure is
+    cropped to its artists, so it widens to hold it. A legend clear of the
+    boxes keeps its place.
+
+    The second fit's panel, right of the reported one, has the same clash
+    between its legend and its framed IC50* comparison note with six curves
+    (three entries each); its free side is the right.
+
+    Args:
+        fig: The figure.
+        ax: The panel holding the legend and the boxes.
+        anchored: The boxes (`_draw_parameter_boxes`), or a framed text (the
+            second fit's comparison note), measured with its frame.
+        panels: Every panel in the legend's column (the fitted one, and the
+            refused channels' below it when the figure is split).
+        side: ``"left"`` puts a moved legend left of the panels' tick labels,
+            ``"right"`` right of their extent; both top-aligned with ``ax``.
+    """
+    legend = ax.get_legend()
+    if legend is None:
+        return
+    renderer = fig.canvas.get_renderer()
+    if not legend.get_window_extent(renderer).overlaps(
+        _drawn_extent(anchored, renderer)
+    ):
+        return
+    legend.set_in_layout(False)  # the panels' own extent, without the legend
+    extents = [p.get_tightbbox(renderer) for p in panels]
+    legend.set_in_layout(True)
+    if side == "right":
+        edge, loc = max(e.x1 for e in extents) + 6.0, "upper left"
+    else:
+        edge, loc = min(e.x0 for e in extents) - 6.0, "upper right"
+    x = ax.transAxes.inverted().transform((edge, 0.0))[0]
+    legend.set_loc(loc)
+    legend.set_bbox_to_anchor((x, 1.0), transform=ax.transAxes)
+
+
+def _drawn_extent(artist: Any, renderer: Any) -> Any:
+    """An artist's extent in display units, a framed text's frame included.
+
+    A `Text`'s own extent is its glyphs only, and its frame is placed at draw
+    time, so the frame is positioned here first and measured instead.
+    """
+    patch = getattr(artist, "get_bbox_patch", lambda: None)()
+    if patch is None:
+        return artist.get_window_extent(renderer)
+    artist.update_bbox_position_size(renderer)
+    return patch.get_window_extent(renderer)
+
+
 def _draw_biomass_weighted_panel(
     ax: Any,
     results_df: Any,
@@ -2665,7 +3013,7 @@ def _draw_biomass_weighted_panel(
     style: dict[str, dict],
     axis: GroupAxis | None,
     dose_xlim: tuple[float, float] | None = None,
-) -> None:
+) -> Any:
     """The SECOND fit's panel: the Greulich model fitted to the
     biomass-weighted rate, beside the reported one.
 
@@ -2680,6 +3028,9 @@ def _draw_biomass_weighted_panel(
     a rebound to many times baseline would flatten the fitted curves here the
     same way it did on the main panel before refused channels got their own. Normalised like the main panel, so 1.0 is each channel's
     drug-free baseline.
+
+    Returns the framed IC50* comparison note, which the caller keeps the
+    legend clear of (`_legend_clear_of_boxes`) once the layout is set.
     """
     import numpy as np
 
@@ -2758,15 +3109,16 @@ def _draw_biomass_weighted_panel(
     # the drug-free point at 1.0 (the same fix as the refused panel's).
     lo_lim, hi_lim = ax.get_ylim()
     ax.set_ylim(lo_lim, hi_lim + (0.08 * len(lines) + 0.05) * (hi_lim - lo_lim))
-    ax.text(0.98, 0.97, "\n".join(lines), transform=ax.transAxes, ha="right",
-            va="top", fontsize=8, color="0.25",
-            bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "0.8",
-                  "boxstyle": "round,pad=0.3"})
+    note = ax.text(0.98, 0.97, "\n".join(lines), transform=ax.transAxes,
+                   ha="right", va="top", fontsize=8, color="0.25",
+                   bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "0.8",
+                         "boxstyle": "round,pad=0.3"})
     _apply_plot_style(
         ax, xlabel=axis_label(axis), ylabel="Normalised growth rate",
         title="Second fit — biomass-weighted rate",
     )
     ax.legend(loc="lower left", fontsize=8)
+    return note
 
 
 def decorate_output_name(
@@ -3330,7 +3682,9 @@ def run_growth_model(
 
     Args:
         df: The growth table of one split (and one scope), with the columns listed
-            above; a copy is used, the input is not modified.
+            above; a copy is used, the input is not modified. A frame whose
+            ``split_label`` names more than one split raises `ValueError`
+            (`refuse_pooled_splits`).
         out_dir: The directory every fit table and figure of this call is written to
             (created if needed).
         expt_config: The experiment type that names and colours each channel in the
@@ -3352,8 +3706,10 @@ def run_growth_model(
     """
     import pandas as pd
 
+    # One dose curve over two splits is a curve over two media.
+    refuse_pooled_splits(df)
     out_dir = Path(out_dir)
-    style = _cell_type_style(df, expt_config) if _by_cell_type(df) else _style(expt_config)
+    style = _figure_style(df, expt_config)
     # Every output carries its metric and (when split) its split, so the two
     # trajectories coexist in ONE directory — see decorate_output_name.
     name = partial(
@@ -3502,7 +3858,7 @@ def _fit_and_plot(
 
         save_csv_atomic(
             out_dir / name("greulich_model_results.csv"),
-            _as_written(results_df, _by_cell_type(df)), index=False,
+            _as_written(results_df, df), index=False,
         )
         plots.append(name("greulich_model_results.csv"))
 
@@ -3609,7 +3965,7 @@ def _biomass_weighted_second_fit(
     results, _ = with_baseline_columns(results, sub, sens_sub, weighted)
     # The caller's namer (split and scope bound), with the WEIGHTED metric.
     table = name("greulich_model_results.csv", metric=weighted)
-    save_csv_atomic(out_dir / table, _as_written(results, _by_cell_type(df)), index=False)
+    save_csv_atomic(out_dir / table, _as_written(results, sub), index=False)
     _emit(progress_callback, f"  Saved {table} (biomass-weighted second fit)")
     return results, curve, _build_fit_input(sub, weighted), table
 
@@ -4122,6 +4478,7 @@ def run_from_paths(
     source_dir: Path | None = None,
     scope: str | None = None,
     positions: Collection[int] | None = None,
+    gate: ReplicateGate | None = None,
 ) -> dict[str, Any]:
     """
     Load data from disk and run run_growth_model.
@@ -4175,6 +4532,9 @@ def run_from_paths(
             held no other; `None` fits every row. Only the experiment stage passes
             it, from ``positions.selected``: a study, or a table fitted
             by path, is never narrowed by an experiment's positions.
+        gate: The replicate gate the fit is drawn under, the one the experiment
+            stage built once for every scope and metric and names in its records; `None` builds it here from `config` (`replicate_gate`),
+            or the study gate when `config` is `None`.
     """
     data_path = Path(data_path).expanduser().resolve()
     if not data_path.exists():
@@ -4255,7 +4615,7 @@ def run_from_paths(
                     expt_config=expt_config, metric=metric,
                     mic_threshold=mic_threshold,
                     progress_callback=progress_callback, config=config,
-                    source_dir=source_dir, scope=scope_name,
+                    source_dir=source_dir, scope=scope_name, gate=gate,
                 )
         return _merge_scope_results(results)
     if scope is None and SCOPE_COLUMN not in df.columns:
@@ -4271,7 +4631,7 @@ def run_from_paths(
                     expt_config=expt_config, metric=metric,
                     mic_threshold=mic_threshold,
                     progress_callback=progress_callback, config=config,
-                    source_dir=source_dir, scope=inferred,
+                    source_dir=source_dir, scope=inferred, gate=gate,
                 )
         # No scope anywhere: in an experiment's analysis directory its un-tokened
         # fit shares `growth_model/` with the scope tables' fits, and its clear
@@ -4287,7 +4647,7 @@ def run_from_paths(
         df, data_path, data_home, cm_path, out_dir,
         expt_config=expt_config, metric=metric, mic_threshold=mic_threshold,
         progress_callback=progress_callback, config=config,
-        source_dir=source_dir, scope=scope,
+        source_dir=source_dir, scope=scope, gate=gate,
     )
 
 
@@ -4344,6 +4704,7 @@ def _run_from_frame(
     config: dict[str, Any] | None,
     source_dir: Path | None,
     scope: str | None,
+    gate: ReplicateGate | None = None,
 ) -> dict[str, Any]:
     """`run_from_paths` over a table already read — one scope's rows.
 
@@ -4364,7 +4725,7 @@ def _run_from_frame(
     per split ``sparse_gate_notes``: the sparse gate's own "could not run"
     reason and the coupled gate's "not applied" note)
     rather than logged: this runs once per METRIC, and the
-    callers name the exclusion once per scope.
+    callers name the exclusion once per scope. ``gate`` is the stage's one gate; ``None`` builds it here, the study gate without a config.
     """
     # A whole-table skip below fits and draws nothing, so this metric's earlier
     # outputs here, in every split, would otherwise look current.
@@ -4396,7 +4757,8 @@ def _run_from_frame(
                 "declared_excluded": {},
                 "dq_untrustworthy_excluded": list(dq.dropped),
             })
-    gate = replicate_gate(config) if config is not None else study_replicate_gate()
+    if gate is None:
+        gate = replicate_gate(config) if config is not None else study_replicate_gate()
     declared = declared_positions(df, gate)
     sparse = drop_sparse_channels(df, gate)
     kept = sparse.kept
@@ -4411,6 +4773,14 @@ def _run_from_frame(
         # A study (no single config) pools by cell type. After the
         # gate, which judges each member's (position, channel) on its own cells.
         kept = _group_by_cell_type(kept)
+        # And within each level of a grouping factor other than the dose (a
+        # medium beside an antibiotic): one curve per (cell type, level), never
+        # one across the levels. The levels are counted on the
+        # table before any gate, so a gate's verdict cannot rename a group; the
+        # dose is the one past the gates, as the fit resolves it.
+        kept = _group_by_level(
+            kept, _grouping_factor_apart_from_dose(table, _pooled_dose_name(kept))
+        )
     elif source_dir is not None:
         # One experiment: the group is (channel, cell type), which splits a
         # channel only on a plate mixing orientations.
@@ -4418,6 +4788,22 @@ def _run_from_frame(
             Path(source_dir), dict(config), Path(source_dir) / ANALYSIS_DIR_NAME
         )
         kept = experiment_cell_groups(kept, identity)
+        # And within each level of a grouping factor other than the dose, one
+        # curve per (channel, level), as a study's. The level rides
+        # in the group columns only: `_fit_frame` reads the dose off the sheet
+        # where the table has no level column, so none is left behind.
+        within = _experiment_grouping_levels(
+            Path(source_dir), config, table, declared=gate.excluded or {},
+        )
+        if within is not None:
+            factor, level_map = within
+            pos = position_numbers(kept["position"])
+            kept = _group_by_level(
+                kept.assign(**{LEVEL_COLUMN: [
+                    level_map.get(int(p)) if p == p else None for p in pos
+                ]}),
+                factor,
+            ).drop(columns=[LEVEL_COLUMN])
     if (sparse.dropped or sparse.coupled or declared) and getattr(
         sparse.kept, "empty", False
     ):
@@ -4877,7 +5263,9 @@ def run(
     if not src_str:
         return StageResult("growth_model", 1, "source_directory not set in config")
     try:
-        replicate_gate(config)  # fail fast on an unreadable declaration
+        # Built once and handed to every scope, the gate its records name; an
+        # unreadable declaration fails fast here.
+        gate = replicate_gate(config)
     except DeclaredExclusionError as exc:
         return StageResult("growth_model", 1, str(exc))
     results: dict[str, StageResult] = {}
@@ -4885,7 +5273,7 @@ def run(
         # Every figure saved for an interface scope says so on its face.
         with active_scope(scope):
             results[scope] = _run_scope(
-                config, analysis_scope=scope, test=test,
+                config, analysis_scope=scope, gate=gate, test=test,
                 progress_callback=progress_callback,
             )
     whole = results[WHOLE_CHAMBER]
@@ -4935,20 +5323,24 @@ _PRE_DOSE_AGGREGATE_NOTE = (
 
 def _resolve_scope_job(
     config: Mapping[str, Any], source_dir: Path, analysis_scope: str, *, test: bool,
+    quiet: bool = False,
 ) -> tuple[Path, Path, str | None]:
     """``(growth_csv, out_dir, skip_reason)`` for one scope — the ONE derivation
     ``_run_scope`` and ``_verify_scope`` share ([INV-11]).
 
     ``skip_reason`` is set when the bound axis is known and is not a dose: a
     deliberate rc=0 skip both sides must agree on. Only when the factors are
-    KNOWN; with no factor table the fit detects the axis for itself.
+    KNOWN; with no factor table the fit detects the axis for itself. ``quiet``
+    (the verifier) reads the sheet without logging its warnings again.
     """
     growth_csv = growth_data_csv(_input_root(source_dir), analysis_scope)
     out_dir = _output_dir(source_dir, analysis_scope, test=test)
-    return growth_csv, out_dir, no_dose_reason(config, source_dir)
+    return growth_csv, out_dir, no_dose_reason(config, source_dir, quiet=quiet)
 
 
-def no_dose_reason(config: Mapping[str, Any], source_dir: Path) -> str | None:
+def no_dose_reason(
+    config: Mapping[str, Any], source_dir: Path, *, quiet: bool = False
+) -> str | None:
     """Why a dose-response fit does not apply to this experiment, or None.
 
     Set when the experiment's factors are KNOWN and no numeric, varying factor is
@@ -4960,11 +5352,126 @@ def no_dose_reason(config: Mapping[str, Any], source_dir: Path) -> str | None:
     Args:
         config: The experiment config (``analysis.factors`` binds the roles).
         source_dir: The experiment's source directory, holding the sample sheet.
+        quiet: True reads the sheet without logging its warnings, for the
+            verifier: the stage logged them when it ran.
     """
     cfg = dict(config)
-    if load_factors(source_dir, cfg) and dose_axis(source_dir, cfg) is None:
+    if (
+        load_factors(source_dir, cfg, quiet=quiet)
+        and dose_axis(source_dir, cfg, quiet=quiet) is None
+    ):
         return _NO_DOSE_REASON
     return None
+
+
+#: The ``_job.json`` key naming the factors ``group_by`` and ``dose`` resolved to.
+FACTOR_BINDINGS_KEY = "factor_bindings"
+
+
+def _factor_bindings(config: Mapping[str, Any], source_dir: Path) -> dict[str, Any]:
+    """The factors ``analysis.factors`` binds to ``group_by`` and ``dose``, as
+    resolved against the sample sheet (``"auto"`` read as what it picked), the
+    one derivation the stage records and its verifier compares.
+
+    The fit is drawn per level of the grouping factor when it is not the dose, so a changed binding changes the outputs without touching
+    ``growth_data.csv``. Read quietly: the stage logs the sheet through its own
+    read, and a status read must not print.
+
+    Args:
+        config: The experiment config.
+        source_dir: The experiment's source directory, holding the sample sheet.
+    """
+    # No factor table at all binds nothing; an empty one keeps the roles it
+    # resolved, so a record drawn from it reads the same.
+    table = load_factors(source_dir, dict(config), quiet=True)
+    roles = table.roles if table is not None else {}
+    return {role: roles.get(role) for role in ("group_by", "dose")}
+
+
+#: The records' key naming the replicate gate the fit ran with
+#: (`replicate_gate_record`): a declared exclusion or another threshold changes
+#: the fit, and can regroup its curves, without touching ``growth_data.csv``,
+#: so a fit drawn under another gate is stale. That includes a
+#: reworded exclusion reason: the figures' foot caption names each declared
+#: position with its reason (`active_exclusions`), so the outputs carry the old
+#: text.
+REPLICATE_GATE_KEY = "replicate_gate"
+
+
+def _recorded_settings(
+    config: Mapping[str, Any], source_dir: Path, gate: ReplicateGate
+) -> dict[str, Any]:
+    """What every growth_model record carries beside its fingerprints and its
+    verifier compares: the factor bindings (`_factor_bindings`) and the
+    replicate gate (`replicate_gate_record`), keyed by `FACTOR_BINDINGS_KEY` and
+    `REPLICATE_GATE_KEY`.
+
+    Args:
+        config: The experiment config.
+        source_dir: The experiment's source directory, holding the sample sheet.
+        gate: The replicate gate `run` or the verifier built once for the whole
+            call (`replicate_gate`), never one built here per scope.
+    """
+    return {
+        FACTOR_BINDINGS_KEY: _factor_bindings(config, source_dir),
+        REPLICATE_GATE_KEY: replicate_gate_record(gate),
+    }
+
+
+def _settings_moved(data: Any, current: Mapping[str, Any]) -> str | None:
+    """Why a record drawn under other settings is stale, else None.
+
+    A key the record lacks (written before the stage recorded it) reads as
+    current, or every fit on disk would read stale; an unreadable record is
+    left to the check that names it.
+
+    Args:
+        data: A record the stage wrote, as parsed (anything else reads current).
+        current: `_recorded_settings` of the config being verified.
+    """
+    if not isinstance(data, Mapping):
+        return None
+    reasons: list[str] = []
+    recorded = data.get(FACTOR_BINDINGS_KEY)
+    if isinstance(recorded, Mapping):
+        changed = [
+            f"{role} {recorded.get(role)!r} -> {value!r}"
+            for role, value in current[FACTOR_BINDINGS_KEY].items()
+            if recorded.get(role) != value
+        ]
+        if changed:
+            reasons.append(
+                "drawn under other factor bindings (" + ", ".join(changed) + ")"
+            )
+    recorded = data.get(REPLICATE_GATE_KEY)
+    if isinstance(recorded, Mapping):
+        gate = current[REPLICATE_GATE_KEY]
+        changed = [
+            key for key in sorted({*recorded, *gate})
+            if recorded.get(key) != gate.get(key)
+        ]
+        if changed:
+            reasons.append(
+                "drawn under another replicate gate (" + ", ".join(changed)
+                + " changed)"
+            )
+    if not reasons:
+        return None
+    return "; ".join(reasons) + "; re-run growth_model"
+
+
+def _record_moved(record: Path, current: Mapping[str, Any]) -> str | None:
+    """`_settings_moved` of a record on disk; an unreadable one reads current.
+
+    Args:
+        record: A ``_job.json`` the stage wrote.
+        current: `_recorded_settings` of the config being verified.
+    """
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _settings_moved(data, current)
 
 
 # The verifier's record (finding GM-1 of the growth_model review).
@@ -5022,10 +5529,12 @@ def _run_scope(
     config: Mapping[str, Any],
     *,
     analysis_scope: str,
+    gate: ReplicateGate | None = None,
     test: bool = False,
     progress_callback: ProgressCallback | None = None,
 ) -> StageResult:
-    """The Greulich fit of ONE scope's growth_data.csv."""
+    """The Greulich fit of ONE scope's growth_data.csv. ``gate`` is the one
+    `run` built for every scope; ``None`` builds it here."""
     # The one resolver — the local `Path(... or "")` read "." when unset, which
     # is a directory, so an unset config fitted whatever the cwd held.
     src_str = source_directory(config)
@@ -5111,9 +5620,15 @@ def _run_scope(
     coupled_excluded: set[str] = set()
     # Per split, what each gate could not do.
     sparse_notes: dict[str, str] = {}
+    if gate is None:
+        gate = replicate_gate(config)
     declared_excluded = log_declared_exclusions(
-        replicate_gate(config), f"growth_model ({analysis_scope})"
+        gate, f"growth_model ({analysis_scope})"
     )
+    # What every record of this run carries and verify compares: the factors
+    # the fit was grouped and dosed by, and the replicate gate the fit ran
+    # with.
+    settings = _recorded_settings(config, source_dir, gate)
     # A skip is recorded beside the outputs so the verifier can agree with it;
     # an earlier run's record must not outlive this one.
     (out_dir / SKIP_RECORD_NAME).unlink(missing_ok=True)
@@ -5173,6 +5688,9 @@ def _run_scope(
                 source_dir=source_dir,
                 scope=analysis_scope,
                 positions=read_positions,
+                # The gate the records name, never a second build per metric
+                # inside the fit.
+                gate=gate,
             )
         except FileNotFoundError as exc:
             failures.append(f"{metric}: {exc}")
@@ -5246,6 +5764,8 @@ def _run_scope(
             # The positions read, only when the selection narrowed the run, so
             # the verifier reads a skip from another selection as stale.
             **selection.record(),
+            # A skip reached under another grouping or gate is not current.
+            **settings,
         })
         # A narrowed run says so on every outcome, as in the other analyses.
         msg = f"Skipping growth_model: {skipped[0]}" + selection.note()
@@ -5293,6 +5813,7 @@ def _run_scope(
                 "metrics": list(metrics), "expt_config": expt_config,
                 **selection.record(),
             },
+            extra=settings,
         )
     if by_dir:
         save_json_atomic(out_dir / RUN_RECORD_NAME, {
@@ -5305,6 +5826,7 @@ def _run_scope(
             ),
             "inputs_fingerprint": fingerprint_inputs([growth_csv]),
             **selection.record(),
+            **settings,
         })
 
     where = f"{out_dir}" + (" (test mode)" if test else "")
@@ -5397,9 +5919,18 @@ def verify_growth_model_outputs(
     if not src_str:
         return {"ok": False, "error": "source_directory not set"}
     source_dir = Path(src_str)
+    # The records carry the replicate gate: an unreadable
+    # declaration is the verdict run() returns for it, never a traceback.
+    # [INV-11] like run(), the gate is built once and every scope shares it,
+    # never one built per scope. Read quietly: the same roles, so
+    # the same gate, without printing the sheet's warnings run() printed.
+    try:
+        gate = replicate_gate(config, quiet=True)
+    except DeclaredExclusionError as exc:
+        return {"ok": False, "error": str(exc)}
     # [INV-11] the scopes run() fitted: the same call on the same root.
     parts = {
-        scope: _verify_scope(config, source_dir, scope, test=test)
+        scope: _verify_scope(config, source_dir, scope, gate=gate, test=test)
         for scope in scopes_available(_input_root(source_dir))
     }
     whole = parts[WHOLE_CHAMBER]
@@ -5424,36 +5955,16 @@ def verify_growth_model_outputs(
     return out
 
 
-def _selection_moved(
-    record: Mapping[str, Any], selection: PositionSelection,
-) -> str | None:
-    """Why a run or skip record was written under another ``positions.selected``
-    than the config's, else None. A record without the key was written from
-    every position of the table, as is any record from before it."""
-    recorded = record.get(POSITIONS_SELECTED_KEY)
-    wanted = selection.record().get(POSITIONS_SELECTED_KEY)
-    recorded = sorted(int(p) for p in recorded) if recorded else None
-    if recorded == wanted:
-        return None
-
-    def _say(numbers: list[int] | None) -> str:
-        if not numbers:
-            return "every position of the table"
-        return selection.shown(numbers)
-
-    return (
-        f"fitted from positions {_say(recorded)}; the config's positions.selected "
-        f"reads {_say(wanted)}"
-    )
-
-
 def _verify_scope(
-    config: Mapping[str, Any], source_dir: Path, analysis_scope: str, *, test: bool,
+    config: Mapping[str, Any], source_dir: Path, analysis_scope: str, *,
+    gate: ReplicateGate, test: bool,
 ) -> dict[str, Any]:
-    """One scope's fit against the record its run wrote."""
-    # [INV-11] the same derivation run() uses: input, output and skip.
+    """One scope's fit against the record its run wrote, under ``gate``, the
+    one `verify_growth_model_outputs` built for every scope."""
+    # [INV-11] the same derivation run() uses: input, output and skip, read
+    # without printing the sheet's warnings again.
     growth_csv, out_dir, no_dose = _resolve_scope_job(
-        config, source_dir, analysis_scope, test=test
+        config, source_dir, analysis_scope, test=test, quiet=True
     )
     if no_dose:
         return {"ok": True, "skipped": no_dose, "found": [], "missing": []}
@@ -5477,7 +5988,9 @@ def _verify_scope(
                 "stale": [f"{skip_record.name}: recorded for a different growth_data.csv"],
                 "found": [], "missing": [],
             }
-        moved = _selection_moved(rec, selection)
+        moved = selection.moved_from(rec) or _settings_moved(
+            rec, _recorded_settings(config, source_dir, gate)
+        )
         if moved:
             return {"ok": False, "stale": [f"{skip_record.name}: {moved}"],
                     "found": [], "missing": []}
@@ -5494,10 +6007,22 @@ def _verify_scope(
         for d in sorted({out_dir, *(p.parent for p in out_dir.rglob("_job.json"))})
         if d.is_dir() and (reason := manifest_contradicts_disk(d, owns_dir=False))
     ]
+    # A fit drawn under other factor bindings (a group_by change regroups the
+    # curves) or another replicate gate (a declared exclusion leaves the fit);
+    # a record from before the keys reads as current.
+    run_record = out_dir / RUN_RECORD_NAME
+    records = sorted(out_dir.rglob(JOB_MANIFEST_NAME))
+    settings = (
+        _recorded_settings(config, source_dir, gate)
+        if records or run_record.is_file() else {}
+    )
+    stale_parts += [
+        f"{r.parent.name}: {moved}"
+        for r in records if (moved := _record_moved(r, settings))
+    ]
     # The normalised figures are in these same directories, named
     # by the same record. The run record says which directories those are, so a
     # directory deleted whole is a contradiction too, not a silent pass.
-    run_record = out_dir / RUN_RECORD_NAME
     if run_record.is_file():
         try:
             rec = json.loads(run_record.read_text(encoding="utf-8"))
@@ -5509,7 +6034,10 @@ def _verify_scope(
             stale_parts.append(
                 f"{RUN_RECORD_NAME}: recorded for a different growth_data.csv"
             )
-        moved = _selection_moved(rec, selection)
+        moved = selection.moved_from(rec)
+        if moved:
+            stale_parts.append(f"{RUN_RECORD_NAME}: {moved}")
+        moved = _settings_moved(rec, settings)
         if moved:
             stale_parts.append(f"{RUN_RECORD_NAME}: {moved}")
         for rel in rec.get("dirs") or []:

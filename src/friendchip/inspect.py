@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from friendchip.config.store import utc_now_iso
+from friendchip.io.discovery import TIFF_SET_SUFFIX
 
 
 def _package_versions() -> dict[str, str | None]:
@@ -395,14 +396,10 @@ def inspect_file(
             return out
 
     # bioio path (LIF, or ND2 with engine=auto/bioio)
-    try:
-        import bioio  # type: ignore[import-untyped]
-    except Exception as exc:  # noqa: BLE001 - diagnostic
-        out["bioio_error"] = str(exc)
-        return out
+    from friendchip.io.tiff_set import open_raw_image
 
     try:
-        img = bioio.BioImage(str(img_path))
+        img = open_raw_image(img_path)
     except Exception as exc:  # noqa: BLE001 - diagnostic
         out["bioio_error"] = str(exc)
         return out
@@ -608,10 +605,10 @@ def _read_pixel_sizes_bioio(path: Path) -> dict[str, object]:
     import io
 
     try:
-        import bioio  # type: ignore[import-untyped]
+        from friendchip.io.tiff_set import open_raw_image
 
         with contextlib.redirect_stderr(io.StringIO()):
-            img = bioio.BioImage(str(path))
+            img = open_raw_image(path)
             sizes = img.physical_pixel_sizes
             channel_names: list[str] = list(img.channel_names or [])
 
@@ -655,6 +652,25 @@ def lif_frame_times(image: Any) -> list[Any]:
         return []
     sizes = image.sizes
     return list(stamps[:: max(1, int(sizes.get("C", 1)))][: int(sizes.get("T", 1))])
+
+
+def _read_timestamps_tiff_set(path: Path) -> dict[str, Any]:
+    """The times the TIFFs' own metadata recorded (OME-TIFF timelapses). A position
+    without them is listed untimed, which is no fault: the constant interval is used."""
+    from friendchip.io.tiff_set import read_tiff_set
+
+    return {
+        "positions": [
+            {
+                "index": int(p["number"]),
+                "scene": p["token"],
+                "n_frames": int(p["last_frame"]),
+                "times": list(p.get("times") or []),
+            }
+            for p in read_tiff_set(path)["positions"]
+        ],
+        "error": None,
+    }
 
 
 def _read_timestamps_lif(path: Path) -> dict[str, Any]:
@@ -764,6 +780,8 @@ def read_frame_timestamps(path: str | Path) -> dict[str, Any]:
             return _read_timestamps_nd2(img_path)
         if img_path.suffix.lower() == ".lif":
             return _read_timestamps_lif(img_path)
+        if img_path.suffix.lower() == TIFF_SET_SUFFIX:
+            return _read_timestamps_tiff_set(img_path)
         return {"positions": [], "error": f"No timestamp reader for {img_path.suffix}"}
     except Exception as exc:  # noqa: BLE001 - diagnostic
         return {"positions": [], "error": str(exc)}

@@ -21,6 +21,8 @@ let cropBustToken = Date.now();
 // two chambers share one URL, and setting `src` to the value it already holds
 // need not fire `onload` again: loadCropPosition draws at once when it matches.
 let cropImageUrl = "";
+// The alignment grid drawn over the image while turning it.
+let cropShowGrid = false;
 
 const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d");
@@ -341,6 +343,7 @@ function updateCropPanel() {
     btn.classList.toggle("active", btn.dataset.cropMode === cropActive));
   syncInputs("crop", rects.crop);
   syncInputs("stabilization", rects.stabilization);
+  syncRotationInputs(pos);
   updateCropPreviews(rects);
   renderCropBadges();
   const overlap = rectsOverlap(rects.crop, rects.stabilization);
@@ -419,12 +422,26 @@ function drawCropCanvas() {
     drawRect(rect, "crop", true);
     if (rect) drawRectLabel(rect, shownName(p));
   });
+  if (cropShowGrid) drawAlignmentGrid();
   const rects = currentRects();
   const other = cropActive === "crop" ? "stabilization" : "crop";
   drawRect(rects[other], other);
   drawRect(rects[cropActive], cropActive);
   if (cropDraftRect) drawRect(cropDraftRect, cropActive, true);
 }
+/** Thin axis-aligned lines to straighten a chip against. */
+function drawAlignmentGrid() {
+  const step = Math.max(32, Math.round(Math.min(canvas.width, canvas.height) / 16));
+  ctx.save();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+  ctx.lineWidth = Math.max(1, Math.round(Math.min(canvas.width, canvas.height) / 1000));
+  ctx.beginPath();
+  for (let x = step; x < canvas.width; x += step) { ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, canvas.height); }
+  for (let y = step; y < canvas.height; y += step) { ctx.moveTo(0, y + 0.5); ctx.lineTo(canvas.width, y + 0.5); }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function updateCursor(pt) {
   const rects = currentRects();
   const activeHandle = hitHandle(pt, rects[cropActive]);
@@ -482,7 +499,10 @@ async function loadCropPosition(idx) {
   cropImage.onerror = () => {
     document.getElementById("cropStatus").textContent = "Could not load image for " + shownName(pos);
   };
-  const url = pos.imageUrl + "?token=" + encodeURIComponent(token) + "&t=" + cropBustToken;
+  // The turn rides the URL: the server reads it from the config, the
+  // browser caches per turn, so a new angle is never shown the old picture.
+  const url = pos.imageUrl + "?token=" + encodeURIComponent(token) + "&t=" + cropBustToken
+    + "&rot=" + encodeURIComponent(pos.rotationDeg || 0);
   if (url === cropImageUrl && cropImage.complete && cropImage.naturalWidth) {
     // Another chamber of the image already shown: no new load, so no onload.
     drawCropCanvas();
@@ -649,6 +669,68 @@ async function saveCurrentCropPosition() {
   return false;
 }
 
+/* ── Rotation ───────────────────────────────────────────────────────
+ * One angle per exported image (its chambers share it), saved on its own
+ * endpoint a moment after the last change. The server turns the picture with
+ * the stages' own turn, so a rect drawn on it lands on the pixels they read. */
+const ROTATION_LIMIT = 10;
+
+function syncRotationInputs(pos) {
+  const value = String(pos?.rotationDeg || 0);
+  for (const id of ["cropRotation", "cropRotationSlider"]) {
+    const el = document.getElementById(id);
+    if (document.activeElement !== el) el.value = value;
+    el.disabled = !pos;
+  }
+  document.getElementById("cropRotationAll").disabled = !pos;
+}
+
+function rotationInputValue(id) {
+  const raw = Number(document.getElementById(id).value);
+  if (!Number.isFinite(raw)) return null;
+  return Math.round(clamp(raw, -ROTATION_LIMIT, ROTATION_LIMIT) * 100) / 100;
+}
+
+function mirrorRotationInput(id) {
+  const value = rotationInputValue(id);
+  if (value === null) return;
+  const twin = id === "cropRotation" ? "cropRotationSlider" : "cropRotation";
+  document.getElementById(twin).value = String(value);
+}
+
+function onRotationInput(id) {
+  const pos = currentCropPosition();
+  const value = rotationInputValue(id);
+  if (!pos || value === null) return;
+  const twin = id === "cropRotation" ? "cropRotationSlider" : "cropRotation";
+  document.getElementById(twin).value = String(value);
+  debounce("crop-rotation", () => { saveRotation(pos, value, false); }, 300);
+}
+
+async function saveRotation(pos, value, all) {
+  const res = await api("/api/crop/rotation", {
+    method: "POST", body: { image: pos.source, rotation_deg: value, all },
+  });
+  if (!res.ok) { chamberOutcome(await res.text()); syncRotationInputs(currentCropPosition()); return; }
+  const data = await res.json().catch(() => ({}));
+  if (data.config) state.mergeConfig?.(data.config, "crop");
+  // Reload from the server: the turn is in each position's entry, and a
+  // stabilisation strip the turn pulled in off the corners must replace the
+  // page's copy, or the next autosave would send the old one back. Unsaved
+  // proposals and edits survive the reload (refreshCropPositions).
+  await refreshCropPositions();
+  // The picture's URL carries the turn, so this loads the turned image.
+  if (cropPositions.length) await loadCropPosition(cropCurrentIdx);
+  chamberOutcome(data.message || "");
+}
+
+async function applyRotationToAll() {
+  const pos = currentCropPosition();
+  const value = rotationInputValue("cropRotation");
+  if (!pos || value === null) return;
+  await saveRotation(pos, value, true);
+}
+
 /* ── Chambers ──────────────────────────────────────────────────────────────────
  * Several chambers on one image: each is a position of its own, numbered by the
  * server (chamber k of PosNN is the position PosNN-kk). The
@@ -722,6 +804,19 @@ async function removeChamber() {
 }
 
 export function initCrop() {
+  // The two mirror each other while moving; the turn is SAVED on release
+  // (`change`), never per tick of a drag.
+  for (const id of ["cropRotation", "cropRotationSlider"]) {
+    document.getElementById(id).addEventListener("input", () => mirrorRotationInput(id));
+    document.getElementById(id).addEventListener("change", () => onRotationInput(id));
+  }
+  document.getElementById("cropRotationAll").addEventListener("click", applyRotationToAll);
+  document.getElementById("cropGridToggle").addEventListener("click", evt => {
+    cropShowGrid = !cropShowGrid;
+    evt.currentTarget.setAttribute("aria-pressed", String(cropShowGrid));
+    evt.currentTarget.classList.toggle("active", cropShowGrid);
+    drawCropCanvas();
+  });
   for (const kind of ["crop", "stabilization"]) {
     for (const fieldId of Object.values(coordFields[kind])) {
       document.getElementById(fieldId).addEventListener("change", () => onCoordInput(kind));

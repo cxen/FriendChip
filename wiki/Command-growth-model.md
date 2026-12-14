@@ -1,5 +1,7 @@
 # Command: `growth-model`
 
+> Task-first guide: [[Guide Compare Doses and Replicates]].
+
 Fit the **Greulich (2015) dose–response model** to growth-rate data and produce half-inhibition dose (IC50) / MIC estimates
 plus annotated plots. Works on a single experiment or across pooled biological replicates.
 
@@ -13,6 +15,76 @@ pixi run -e bioio friendchip growth-model --base-dir /studies/StrainA+StrainB
 
 Runs in **`bioio`**. → interpretation: [[Analysis Growth Model]].
 
+## When to use it
+
+- To get the **half-inhibition dose** (`half_inhibition_dose`, where growth is half the drug-free
+  rate), Greulich's concentration scale **IC50\*** (the fitted `IC50` column, which equals the half
+  dose only when ρ = λ₀\*/λ₀ = 1) and the **MIC** (dose for ~complete inhibition) per channel, with
+  confidence intervals.
+- To overlay the fitted dose–response curve on your measured per-dose means.
+- Use `--base-dir` once you have several dated replicates aggregated (see [[Command aggregate]]); use
+  `--growth-data` for a quick single-experiment fit.
+
+> `growth-model` is **also run automatically as the last step of [[Command reanalyse]]** for a single
+> experiment, so you usually only invoke it directly for the cross-experiment (`--base-dir`) case or
+> to override the metric / MIC threshold.
+
+## Do this
+
+1. On a study, build the aggregate first ([[Command aggregate]]), then give its root to
+   `--base-dir`. The fits land in `<study>/<scope>/growth_model/[<split>/]`, one per analysis
+   scope.
+2. On one experiment you rarely need the command: [[Command reanalyse]] runs the `growth_model`
+   stage, which fits every scope's table (*Two entry points*, under Reference). Use
+   `--growth-data` on one scope's `growth_data.csv` to fit another metric or MIC threshold; it
+   writes to `<exp>/Growth_rates_analysis/growth_model/[<split>/]`.
+3. Open `greulich_model_results_<trajectory>[_<scope>][_<split>].csv` and
+   `greulich_model_fit_<trajectory>[_<scope>][_<split>].png`, then judge each row as below.
+
+## How to judge the fit
+
+Read each row's `status` before any number:
+
+- **`fit ok`**: the fit is usable. Quote the potency from `half_inhibition_dose` with its 95% CI,
+  not from the `IC50` column.
+- **`unconstrained: …`**: provisional. The data do not pin the scale IC50\* down; its estimate
+  stays in the table, but its model MIC is drawn hollow or faint and no summary averages it.
+- **`refused: …` and `skipped: non-monotone dose-response`**: no potency and no model MIC. This
+  is a verdict on the data (the response is not the monotone fall the model draws), not a failed
+  run.
+- **Any other `skipped: …`** (a Phase channel, too few doses) **and `fit failed: …`** (an
+  optimiser error): no fit was made, so there is no number to read.
+
+Then check the flags. For example, a `fit ok` row whose `half_inhibition_dose_extrapolated` is
+`true` has a potency beyond the highest dose tested: report it as "above the top dose", not as a
+measured dose.
+
+> **Watch the fit-quality flags.** The output reports `half_inhibition_dose_extrapolated`,
+> `IC50_extrapolated` and `mic_model_extrapolated` (true when that value lies beyond the highest
+> measured dose — i.e. not a measured dose). The potency is `half_inhibition_dose`; the `IC50`
+> column is Greulich's scale IC50\*, which the half dose is never below, so read the potency's flag,
+> not `IC50_extrapolated`. A resistant strain can show a high half dose that is really an
+> extrapolation, and on a deliberately sub-MIC dose range the model MIC is *always* one, or absent:
+> when the curve does not reach the threshold within the MIC search range (a fixed multiple of the
+> top dose; *Fixed numbers* under Reference) `mic_model` is NaN and `mic_model_extrapolated` reads `false`, which there
+> means "no model MIC", not "a MIC within the tested range". `monotonic=false` is a third: the fit was refused
+> because the channel's response is not monotone-decreasing. That is a verdict on the data, not a
+> failed run: an interaction between strains can make a dose response non-monotone. See [[Analysis Growth Model]] → *How to interpret* #3 and #6.
+
+## Next step
+
+- What every column, figure and refusal means: [[Analysis Growth Model]], with the walk-through in
+  [[Guide Compare Doses and Replicates]].
+- Which metric to fit: [[Analysis Growth Rate Metric]].
+- Test the dose levels against each other across replicates:
+  [[Command growth-significance-multi]].
+- Compare potencies across dates in the warehouse (`v_ic50_across_dates`):
+  [[Command growth-database]].
+
+## Reference
+
+### What it leaves out, and says so
+
 On a study, an acquisition whose `data_quality` verdict is false (the aggregate's `dq_trustworthy`)
 is left out of the fit, named once per scope on the console; a blank verdict (the stage never ran)
 stays, as in the warehouse's views.
@@ -23,7 +95,7 @@ sparse-channel gate, and a prototroph + auxotroph pair with no dose split declar
 aggregate without `dose_split`) is not coupled. Each line names its gate (`sparse-channel gate: …`
 or `coupled gate not applied: …`).
 
-## Two entry points
+### Two entry points
 
 There are **two** spellings, and they answer different questions:
 
@@ -74,7 +146,7 @@ many experiments writes their `growth_model/` output.
 
 `friendchip growth-model` (hyphen) is the path-driven form documented below — it takes
 `--base-dir` or `--growth-data` rather than a config, and is how you fit a study. On a table inside
-an experiment (a `friendchip_config.json` up to three levels above it) it reads that config the way
+an experiment (a `friendchip_config.json` up to `EXPERIMENT_CONFIG_LEVELS_UP` directories above it) it reads that config the way
 the stage does: the same no-dose skip, the same experiment type, the experiment's own replicate gate
 and `dose_splits`.
 
@@ -111,7 +183,7 @@ its config still lists in `splits.split_ranges` is kept even when the table lack
 narrowed by `growth_analysis.selected_splits` leaves it out of the table. The log says how many it
 removed and why. The other metric's files and anything else in the folder are not touched.
 
-## Flags
+### Flags
 
 You must give **exactly one** of `--base-dir` or `--growth-data`.
 
@@ -151,34 +223,27 @@ mCherry auxotroph. The results table then has a `cell_type` column (`Prototroph`
 …) where an experiment's has `channel`, and the figures label, colour and mark each curve by its
 cell type. An experiment's `growth_data.csv`, or an aggregate built before the identity columns,
 is fitted per channel. On a study with one pairing throughout, the two groupings give the same
-numbers.
+numbers. A cell type the record does not bind (`GFP (role not declared)`) is drawn in its
+fluorophore's colour under any `--expt-config`, never in the colour the preset gives a role.
 
-## When to use it
+**An experiment or study grouped by another factor than the dose is fitted per level of it.** When
+an experiment (or a study's members) binds `analysis.factors.group_by` to one factor (a medium) and
+`analysis.factors.dose` to another (an antibiotic), and its positions (the study's rows) hold more
+than one level of the first, each (channel or cell type, level) gets its own dose-response: one curve per medium, normalised to
+that medium's own dose-0 mean, and no curve across the media. The results table keeps one row per
+curve, with the cell type (or channel) in its first column and the grouping factor and level
+beside it (`axis_factor`, `level`); the figures name each curve `Prototroph [Medium: M9]`, in its
+cell type's colour, with a line and marker per level. The rule reads only the factors' names, so
+any second factor splits the curve, a numeric one (an inducer) as much as a medium. An experiment
+or study on one level, an ungrouped one, and one whose two roles bind the same factor are fitted
+as before. A row with no level in a study that splits is refused, naming its member (exit 1); an
+experiment whose sheet gives some positions no level of the factor is refused, naming them (exit
+1). In one experiment a position declared excluded (`growth_analysis.excluded_positions`) is not
+counted: it leaves every per-level fit anyway, so a blank level on it is no refusal, and a level
+only it carries adds no curve. Phase, never fitted, is not split. The warehouse keeps the levels apart too
+(`v_ic50_across_dates`, [[Command growth-database]]).
 
-- To get the **half-inhibition dose** (`half_inhibition_dose`, where growth is half the drug-free
-  rate), Greulich's concentration scale **IC50\*** (the fitted `IC50` column, which equals the half
-  dose only when ρ = λ₀\*/λ₀ = 1) and the **MIC** (dose for ~complete inhibition) per channel, with
-  confidence intervals.
-- To overlay the fitted dose–response curve on your measured per-dose means.
-- Use `--base-dir` once you have several dated replicates aggregated (see [[Command aggregate]]); use
-  `--growth-data` for a quick single-experiment fit.
-
-> `growth-model` is **also run automatically as the last step of [[Command reanalyse]]** for a single
-> experiment, so you usually only invoke it directly for the cross-experiment (`--base-dir`) case or
-> to override the metric / MIC threshold.
-
-> **Watch the fit-quality flags.** The output reports `half_inhibition_dose_extrapolated`,
-> `IC50_extrapolated` and `mic_model_extrapolated` (true when that value lies beyond the highest
-> measured dose — i.e. not a measured dose). The potency is `half_inhibition_dose`; the `IC50`
-> column is Greulich's scale IC50\*, which the half dose is never below, so read the potency's flag,
-> not `IC50_extrapolated`. A resistant strain can show a high half dose that is really an
-> extrapolation, and on a deliberately sub-MIC dose range the model MIC is *always* one, or absent:
-> past 10× the top dose `mic_model` is NaN and `mic_model_extrapolated` reads `false`, which there
-> means "no model MIC", not "a MIC within the tested range". `monotonic=false` is a third: the fit was refused
-> because the channel's response is not monotone-decreasing. That is a verdict on the data, not a
-> failed run: an interaction between strains can make a dose response non-monotone. See [[Analysis Growth Model]] → *How to interpret* #3 and #6.
-
-## The dose axis
+### The dose axis
 
 The dose is whatever the experiment binds to `analysis.factors.dose` — it does **not** have to be
 called Cm. On a study it is each member's binding too: `friendchip aggregate` records it on every
@@ -219,3 +284,13 @@ from the members*.
 
 Any numeric bound factor with a zero — `Antibiotic_uM` as much as `Cm` — is a dose this command
 fits. See [[Experiment Factors]].
+
+### Fixed numbers
+
+The MIC search range and how far up `--growth-data` looks for an experiment's config are module
+constants, checked against the code:
+
+| Constant | Value |
+|---|---|
+| `friendchip.runners.growth_model._MIC_SEARCH_MULT` | 10 (× the top dose) |
+| `friendchip.cli.main.EXPERIMENT_CONFIG_LEVELS_UP` | 3 (directories) |

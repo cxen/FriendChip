@@ -324,11 +324,18 @@ def _ram_admission(config: Mapping[str, Any] | None) -> tuple[float, int]:
         low=0.0,
         high=1.0,
     )
+    # The line names the bound the value missed: a typed -1 read "not a reserve
+    # (0 to 1.67e+299 GB)", a ceiling no one types.
     reserve_gb = _finite_or(
         reserve_gb,
         "ram_reserve_gb",
         _shipped_ram_reserve_gb(),
-        noun=f"a reserve (0 to {_RAM_RESERVE_MAX_GB:.3g} GB)",
+        noun=(
+            "a reserve small enough to count in bytes "
+            f"(at most {_RAM_RESERVE_MAX_GB:.3g} GB)"
+            if reserve_gb > _RAM_RESERVE_MAX_GB
+            else "a reserve (0 GB or more)"
+        ),
         low=0.0,
         high=_RAM_RESERVE_MAX_GB,
     )
@@ -549,7 +556,9 @@ def _estimate_ram_job_bytes(
     it also carries a fixed cost that does not: the interpreter, the model weights,
     the framework's own buffers. Three direct per-worker RSS measurements of a
     segmentation run put that at **1.31 GiB + 6.34 MiB/frame** (40 → 1.56 GiB,
-    120 → 2.06, 363 → 3.56; linear to three figures).
+    120 → 2.06, 363 → 3.56; linear to three figures). An 811-frame movie's worker
+    peaked above that line (7.39 GiB), so the segmentation slope is set to cover it
+    and over-reserves the short clips a little (`SEGMENTATION_BUDGET`).
 
     The old form was ``max(floor, pixels × frames × bpp)``, and no constant fixes
     it: fit ``bpp`` at full length and the middle of the range is under-reserved;
@@ -639,7 +648,8 @@ class StageBudget:
     frames_over_split_hull: bool = False
 
 # Calibrated from direct per-worker RSS at three clip lengths. The measured law is
-# AFFINE: 6.34 MiB/frame + 1.31 GiB baseline on a 179,469 px crop = 37 bytes/px/frame.
+# AFFINE: 6.34 MiB/frame + 1.31 GiB baseline on a 179,469 px crop = 37 bytes/px/frame
+# up to 363 frames; raised to 45 to cover an 811-frame worker.
 # The earlier "over-reserves ~3x" reading was WRONG: a 40-frame clip,
 # and per-worker RAM inferred by subtraction, which misses the baseline.
 SEGMENTATION_BUDGET = StageBudget(
@@ -647,13 +657,19 @@ SEGMENTATION_BUDGET = StageBudget(
     gpu_bytes_per_pixel=2600,
     min_gpu_bytes=512 * 2**20,
     default_gpu_bytes=2500 * 2**20,
-    # The measured SLOPE (6.34 MiB/frame over 179,469 px). With the intercept below
-    # this reproduces the measurements to <1%, pinned by
+    # The SLOPE, set to COVER every measurement rather than fit the short ones.
+    # 37 B/px (6.34 MiB/frame over 179,469 px) reproduced 40-363 frames to
+    # within 1%. Then a worker of an 811-frame movie peaked at
+    # 7,571 MiB where 37 reserved 6,772: measured 2026-12-02 as per-worker VmHWM
+    # over a whole run, so any creep across a worker's jobs is in it, as
+    # admission needs. With the intercept below, 45 covers 811 frames and
+    # over-reserves 40 / 120 / 363 frames by 3 / 7 / 13%: an over-reserve only
+    # admits fewer workers, an under-reserve risks the OOM killer. Pinned by
     # `SegmentationRamBudgetIsCalibratedTests`. Engages when the frame count is
     # known (`_max_frame_count`: the Mark-and-Find group's export range, so every
     # bio2tiff-exported experiment); the flat default governs a run with
     # no range anywhere.
-    ram_bytes_per_pixel=37,
+    ram_bytes_per_pixel=45,
     # The measured INTERCEPT: 1.31 GiB of model + interpreter + fixed buffers,
     # which a worker carries whatever the clip length. This was a `min_ram_bytes`
     # floor until 2026-08-11 — the same number, but `max()`-ed against the product

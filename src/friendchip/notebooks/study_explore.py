@@ -469,6 +469,11 @@ def _(con, pl, table_names):
     #: an earlier run's split outputs. A database built before the column read
     #: them as rows; the Overview tab says so.
     has_stale_split_outputs = "stale_split_outputs" in _exp_cols
+    #: `experiments.dose_factor`: the factor each acquisition binds to
+    #: `analysis.factors.dose`, whose level `growth_data.cm` carries per position.
+    #: A database built before it has neither, and the Growth panel then reads
+    #: the grouping level as the dose, saying so.
+    has_dose_factor = "dose_factor" in _exp_cols
 
     def _columns_of(table: str) -> set:
         """The columns a table actually has — a metric is only queried where it is."""
@@ -583,7 +588,7 @@ def _(con, pl, table_names):
     fit_columns = _columns_of("growth_model_fits")
     return (
         channel_organisms, fit_columns, group_expr, growth_columns, has,
-        has_analysis_params, has_dose_splits, has_named_groups,
+        has_analysis_params, has_dose_factor, has_dose_splits, has_named_groups,
         has_stale_split_outputs, iface_columns, iface_source, q, query_errors,
         replicate_expr, whole_sql,
     )
@@ -672,7 +677,7 @@ def _(CHANNEL_COLORS, alt, channel_organisms, growth_columns, mo, pl):
         )
 
     normalise_toggle = mo.ui.checkbox(
-        value=False, label="Normalise to each replicate's own zero-dose mean",
+        value=False, label="Normalise to each replicate's own dose-0 mean",
     )
     points_toggle = mo.ui.checkbox(
         value=False, label="Show individual position points",
@@ -1657,7 +1662,8 @@ def _():
     def position_number(name):
         """3 from `Pos03`, 10402 from `Pos04-02`, None for no number (a copy of
         `io.names.parse_position_index`): a dash tail no chamber has
-        (`Pos100-02`) is None, never another position's number."""
+        (`Pos100-02`) is None, never another position's number. A bare decimal
+        is a number a float column wrote: `"2.0"` is 2, `"1.5"` None."""
         import re as _door_re
 
         text = str(name).strip()
@@ -1667,6 +1673,9 @@ def _():
             if 0 < image <= 99 and 0 < k <= 99:
                 return 10000 + image * 100 + k
             return None
+        decimal = _door_re.fullmatch(r"(\d+)\.(\d+)", text)
+        if decimal is not None:
+            return None if decimal.group(2).strip("0") else int(decimal.group(1))
         m = _door_re.search(r"(\d+)$", text)
         return int(m.group(1)) if m else None
 
@@ -1911,9 +1920,9 @@ def _():
 
 @app.cell(hide_code=True)
 def _(
-    MIN_CELLS_PER_FRAME, group_expr, growth_columns, has, iface_columns,
-    metric_select, pl, q, replicate_expr, sparse_channel_gate, whole_sql,
-    iface_source,
+    MIN_CELLS_PER_FRAME, group_expr, growth_columns, has, has_dose_factor,
+    iface_columns, metric_select, pl, q, replicate_expr, sparse_channel_gate,
+    whole_sql, iface_source,
 ):
     #: A metric is only NAMED in a query where its table has the column; else
     #: the value is NULL and the panel says why (`metric_absent`). Naming it
@@ -1957,6 +1966,24 @@ def _(
             f"{declared} as declared_excluded, {why} as declared_exclusion_reason"
         )
 
+    #: The DOSE beside the grouping level: `dose_factor` names the factor an
+    #: acquisition binds to `analysis.factors.dose` (NULL where it binds none),
+    #: `dose_value` its level at the position, which the warehouse keeps as
+    #: `cm`. The two roles may bind different factors (grouped by a medium or an
+    #: inducer, dosed with an antibiotic), so `level` cannot stand in for the
+    #: dose: the Growth panel reads these through `dose_view`.
+    #: NULL where the database predates them.
+    def _dose_sql(alias: str, columns: set) -> str:
+        factor = (
+            "nullif(trim(e.dose_factor), '')" if has_dose_factor
+            else "cast(null as varchar)"
+        )
+        value = (
+            f"try_cast({alias}.cm as double)" if "cm" in columns
+            else "cast(null as double)"
+        )
+        return f"{factor} as dose_factor, {value} as dose_value"
+
     #: The tables that lack the chosen metric outright (empty when both carry it).
     metric_absent = {
         t for t, cols in (("growth_data", growth_columns),
@@ -1986,6 +2013,7 @@ def _(
         f"{_sparse_sql('g', growth_columns)}, "
         "try_cast(g.level as varchar) as level, "
         "try_cast(g.level as double) as dose, "
+        f"{_dose_sql('g', growth_columns)}, "
         f"{_metric_sql('g', growth_columns)} as value "
         "from growth_data g join experiments e using (experiment_id) "
         "where e.dq_trustworthy is not false "
@@ -2006,6 +2034,7 @@ def _(
         "try_cast(i.radius_microns as double) as radius_microns, "
         "try_cast(i.level as varchar) as level, "
         "try_cast(i.level as double) as dose, "
+        f"{_dose_sql('i', iface_columns)}, "
         f"{_metric_sql('i', iface_columns)} as value "
         f"from {iface_source} i join experiments e using (experiment_id) "
         "where e.dq_trustworthy is not false"
@@ -2472,7 +2501,7 @@ def _(np, pl):
 
     def no_baseline_note(left_out: dict, axis_short: str, consequence: str = ""):
         """`(summary, detail)` markdown naming each group a normalise could not
-        divide, with its level-0 mean (None = no level-0 value at all);
+        divide, with its dose-0 mean (None = no dose-0 value at all);
         `("", "")` when none was left out."""
         if not left_out:
             return "", ""
@@ -2480,7 +2509,7 @@ def _(np, pl):
         summary = (
             f"**No positive {axis_short}=0 baseline for {n} "
             f"group{'' if n == 1 else 's'}.** Dividing by a zero or negative "
-            "level-0 mean would break or reverse the order of the levels."
+            f"{axis_short}=0 mean would break or reverse the order of the doses."
             + (f" {consequence}" if consequence else "")
         )
         lines = [
@@ -2507,11 +2536,238 @@ def _(np, pl):
 
 
 @app.cell(hide_code=True)
+def _(pl, position_name):
+    # ── The dose ───────────────────────────────────────────────
+    # The Growth panel's x axis, its normalise and the Greulich curve read the
+    # acquisitions' DOSE (`dose_factor` + `dose_value`, the warehouse's `cm`),
+    # never the grouping `level`: the two roles may bind different factors. An
+    # experiment grouped by an inducer and dosed with an antibiotic was drawn
+    # against the inducer, titled "Dose", normalised by inducer 0, and its
+    # stored antibiotic-unit curves cut off at the largest inducer level.
+    # `levels_are_dose` and `_NO_DOSE_REASON` are copies of `unified_explore.py`'s
+    # (themselves `_helpers/factors.levels_are_dose` and `growth_model`'s), and the
+    # verdict over a selection is `factors.resolve_pooled_dose`'s outcome, held
+    # to both by `TheStudyGrowthPanelReadsTheDoseTests`.
+    _NO_DOSE_REASON = (
+        "no numeric dose axis is bound — a dose-response fit does not apply"
+    )
+
+    def levels_are_dose(values) -> bool:
+        """Ordered numeric levels WITH a zero — `factors.levels_are_dose`."""
+        seen_zero = False
+        n = 0
+        for v in values:
+            if v is None:
+                return False
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                return False
+            if f != f:  # NaN
+                return False
+            n += 1
+            if f == 0.0:
+                seen_zero = True
+        return bool(n) and seen_zero
+
+    def factor_axis_name(name) -> str:
+        """`axis_from_factor_name(name).name`: a blank name and the default
+        dose's aliases read as one factor, as `explore.py`'s copy reads them, so
+        a grouping axis spelt one way and a dose spelt the other are one
+        factor."""
+        clean = str(name or "").strip()
+        alias = not clean or clean.lower() in {"cm", "chloramphenicol"}  # lab-term-exempt: the default Cm axis alias
+        return "Cm" if alias else clean
+
+    def within_label(factor, level):
+        """`"<factor>: <level>"` as one polars expression: the grouping level a
+        dose curve is drawn within, `""` where there is none. A numeric level is
+        spelt as its float, so a growth row's `5.0` and a stored fit's `5` name
+        one level."""
+        text = pl.coalesce(
+            level.cast(pl.String).cast(pl.Float64, strict=False).cast(pl.String),
+            level.cast(pl.String),
+        )
+        return (
+            pl.when(level.is_null()).then(pl.lit(""))
+            .otherwise(factor.cast(pl.String) + ": " + text)
+        )
+
+    def name_fit_levels(fits, shown):
+        """`fits` with each stored fit's grouping level named as the Growth
+        panel draws its acquisition: `growth_model` fits one experiment per
+        level of a grouping factor apart from the dose only where it has more
+        than one, so an acquisition on ONE level stores its fit with no level
+        while its points are drawn within `"<factor>: <level>"`. Such a fit
+        takes that level's name; a fit with no level over an acquisition drawn
+        within several levels, or none, keeps `""`. The name only: no number
+        moves.
+
+        `within_blank` is what to call a fit whose `within` is `""` where a
+        panel names it beside levelled ones: "not grouped", or, for an
+        acquisition the Growth panel does not draw (blank for its metric, no
+        cells within its radius), that its level is unknown.
+
+        Args:
+            fits: One stored fit per row, with `replicate`, `strain_condition`
+                and `within` (`within_label`'s name, `""` for none).
+            shown: The Growth panel's acquisitions and the levels it draws
+                them within (`replicate`, `strain_condition`, `within`), read
+                before the normalise toggle drops a replicate.
+        """
+        keys = ["replicate", "strain_condition"]
+        unknown = "level unknown (not in the Growth panel)"
+        if fits is None or not {*keys, "within"} <= set(fits.columns):
+            return fits
+        if (
+            shown is None or shown.is_empty()
+            or not {*keys, "within"} <= set(shown.columns)
+        ):
+            return fits.with_columns(pl.lit(unknown).alias("within_blank"))
+        tmp = [f"_fit_{k}" for k in keys]
+        one = (
+            shown.select(
+                *[pl.col(k).cast(pl.String).alias(t) for k, t in zip(keys, tmp)],
+                pl.col("within").cast(pl.String).fill_null(""),
+            )
+            .unique()
+            .group_by(tmp)
+            .agg(
+                pl.col("within").first().alias("_fit_one"),
+                pl.len().alias("_fit_n"),
+                (pl.col("within") == "").any().alias("_fit_blank"),
+            )
+            .select(
+                *tmp,
+                pl.when((pl.col("_fit_n") == 1) & ~pl.col("_fit_blank"))
+                .then(pl.col("_fit_one")).otherwise(pl.lit("")).alias("_fit_one"),
+            )
+        )
+        return (
+            fits.with_columns(
+                *[pl.col(k).cast(pl.String).alias(t) for k, t in zip(keys, tmp)]
+            )
+            .join(one, on=tmp, how="left", maintain_order="left")
+            .with_columns(
+                pl.when(pl.col("within").fill_null("") == "")
+                .then(pl.col("_fit_one").fill_null(""))
+                .otherwise(pl.col("within"))
+                .alias("within"),
+                pl.when(pl.col("_fit_one").is_null()).then(pl.lit(unknown))
+                .otherwise(pl.lit("not grouped")).alias("within_blank"),
+            )
+            .drop(*tmp, "_fit_one")
+        )
+
+    def dose_view(frame) -> dict:
+        """The selection's dose axis: `{"frame", "dose", "factor", "reason"}`.
+
+        `frame` is the panel's rows (`replicate`, `position`, `axis_factor`,
+        `level`, `dose_factor`, `dose_value`). Where no acquisition binds a dose
+        (or the database predates the columns), `dose` is False, `reason` None and
+        the frame is returned as it came: the grouping level is the axis, as
+        before. Where one does, the selection must bind ONE dose factor, every
+        acquisition binding it and every position carrying a level, with a zero
+        among them, as `growth_model` fits a study; otherwise `reason` says why
+        in its words and no dose axis is drawn. Else the frame comes back on the
+        dose: `dose` and `level` are the dose, `axis_factor` its factor, and
+        `within` (`"<factor>: <level>"`, `""` for none) the grouping level when the
+        acquisition groups by a factor apart from the dose, which the panel draws
+        and normalises each curve within.
+        """
+        view = {"frame": frame, "dose": False, "factor": None, "reason": None}
+        if frame is None or frame.is_empty() or "dose_factor" not in frame.columns:
+            return view
+        bound = frame.with_columns(
+            pl.col("dose_factor").cast(pl.String).fill_null("")
+            .str.strip_chars().alias("_factor")
+        )
+        if (bound["_factor"] == "").all():
+            return view
+        members: dict = {}
+        missing: list = []
+        for r in bound.select(
+            ["replicate", "position", "_factor", "dose_value"]
+        ).iter_rows(named=True):
+            member = str(r["replicate"])
+            members.setdefault(member, set()).add(r["_factor"])
+            if r["_factor"] and r["dose_value"] is None:
+                try:
+                    where = f"{member}/{position_name(int(r['position']))}"
+                except (TypeError, ValueError):
+                    where = f"{member}/{r['position']}"
+                if where not in missing:
+                    missing.append(where)
+        names = sorted({n for found in members.values() for n in found if n})
+        unbound = sorted(m for m, found in members.items() if "" in found)
+        reason = None
+        if len(names) > 1:
+            listing = "; ".join(
+                f"{m}: {', '.join(sorted(n for n in found if n)) or 'none'}"
+                for m, found in sorted(members.items())
+            )
+            reason = (
+                "The selected acquisitions bind different dose factors "
+                f"(analysis.factors.dose) — {listing}. One dose-response curve "
+                "through two treatments is not a comparison: select the "
+                "acquisitions that bind the same dose."
+            )
+        elif unbound:
+            reason = (
+                _NO_DOSE_REASON + f" ({', '.join(unbound)}: no factor bound to "
+                "analysis.factors.dose)"
+            )
+        elif missing:
+            shown = ", ".join(missing[:10]) + (" …" if len(missing) > 10 else "")
+            reason = (
+                f"The dose factor {names[0]!r} has no level for {len(missing)} "
+                f"position(s): {shown}. Complete the sample sheet, re-run "
+                "growth_analysis and rebuild the database."
+            )
+        elif not levels_are_dose(bound["dose_value"].to_list()):
+            reason = (
+                f"the dose factor {names[0]!r} is not a dose (a Greulich fit needs "
+                "ordered numeric levels including a zero, because every curve is "
+                "normalised to the zero-dose mean)"
+            )
+        if reason is not None:
+            return {**view, "factor": names[0] if len(names) == 1 else None,
+                    "reason": reason}
+        factor = names[0]
+        # The grouping factor IS the dose where the two names are one factor
+        # once case and the default dose's aliases are folded, as
+        # `growth_model._grouping_factor_apart_from_dose` reads them; the
+        # dose names above are compared as written, as `resolve_pooled_dose`
+        # compares them.
+        _fold = factor_axis_name(factor).casefold()
+        same = [
+            a for a in bound["axis_factor"].cast(pl.String).drop_nulls()
+            .unique().to_list()
+            if a != "(unbound)" and factor_axis_name(a).casefold() == _fold
+        ]
+        apart = ~pl.col("axis_factor").cast(pl.String).fill_null("(unbound)").is_in(
+            ["(unbound)", *same]
+        )
+        on_dose = bound.drop("_factor").with_columns(
+            pl.when(apart)
+            .then(within_label(pl.col("axis_factor"), pl.col("level")))
+            .otherwise(pl.lit(""))
+            .alias("within"),
+            pl.col("dose_value").cast(pl.String).alias("level"),
+            pl.col("dose_value").alias("dose"),
+            pl.lit(factor).alias("axis_factor"),
+        )
+        return {"frame": on_dose, "dose": True, "factor": factor, "reason": None}
+
+    return dose_view, name_fit_levels, within_label
+
+
+@app.cell(hide_code=True)
 def _(
-    declared_out, group_key, growth, iface_growth, left_out_note,
-    metric_absent, metric_select, no_baseline_note, normalise_toggle,
-    params_disagreement_note, pl, positive_baselines, radius_select, sel,
-    sparse_out, variant_select,
+    declared_out, dose_view, group_key, growth, has_dose_factor, iface_growth,
+    left_out_note, metric_absent, metric_select, no_baseline_note,
+    normalise_toggle, params_disagreement_note, pl, positive_baselines,
+    radius_select, sel, sparse_out, variant_select,
 ):
     #: Per-replicate means, and the mean over what the comparison does NOT
     #: separate. Positions are collapsed first because they are media-coupled
@@ -2591,14 +2847,33 @@ def _(
     axis_numeric = True
     axis_mixed = False
     axis_title = "Dose"
+    #: Why the selection has no dose axis though an acquisition binds a dose
+    #: (`dose_view`'s reason), said on the panel; "" when it has one or none
+    #: binds a dose. `pre_dose_note` says the database cannot tell.
+    dose_note = ""
+    pre_dose_note = ""
     #: The replicates the normalise could not divide, named on the panel
     #: whatever else it draws (all of them left out draws nothing).
     baseline_note = ("", "")
+    #: Each acquisition and the grouping levels it is drawn within, read
+    #: before the normalise toggle drops a replicate without a usable
+    #: baseline, so a stored fit's name does not hang on that toggle
+    #: (`name_fit_levels`).
+    acquisition_levels = pl.DataFrame()
     if _d is None or _d.is_empty():
         per_rep = mean_over_reps = pl.DataFrame()
         growth_shown = pl.DataFrame()
     else:
-        _d = _d.filter(_d["value"].is_not_null() & _d["level"].is_not_null())
+        #: The x axis is the bound DOSE wherever the selection has one, the
+        #: grouping level drawn within it as `within`. Judged
+        #: before rows without a grouping level go: an acquisition grouped by
+        #: nothing still has its dose.
+        _view = dose_view(_d.filter(_d["value"].is_not_null()))
+        _d = _view["frame"]
+        _d = _d.filter(_d["level"].is_not_null())
+        if "within" not in _d.columns:
+            _d = _d.with_columns(pl.lit("").alias("within"))
+        dose_note = _view["reason"] or ""
         growth_shown = _d
         if _d.is_empty():
             per_rep = mean_over_reps = pl.DataFrame()
@@ -2608,26 +2883,46 @@ def _(
             # number is only a COORDINATE when every selected acquisition varies the
             # SAME quantity: two configurations binding different factors that both
             # spell levels 0/5 are not at the same dose, so a mixed selection is drawn
-            # per level, never on a shared numeric axis.
+            # per level, never on a shared numeric axis. On the dose,
+            # `axis_factor` is the dose's factor, one by `dose_view`'s verdict.
             _axis_factors = sorted({
                 str(a) for a in _d["axis_factor"].drop_nulls().unique().to_list()
             }) if "axis_factor" in _d.columns else []
             axis_mixed = len(_axis_factors) > 1
-            axis_numeric = _d["dose"].null_count() == 0 and not axis_mixed
+            # A selection where an acquisition binds a dose but which has no dose
+            # axis is drawn per grouping level, never as a number to normalise
+            # or fit: the grouping level is not the dose.
+            axis_numeric = (
+                _d["dose"].null_count() == 0 and not axis_mixed and not dose_note
+            )
             axis_title = (
                 "Dose" if not _axis_factors
                 else (_axis_factors[0].replace("_", " ") if not axis_mixed
                       else " / ".join(_axis_factors).replace("_", " "))
             )
+            if not has_dose_factor and axis_numeric:
+                pre_dose_note = (
+                    "_This database predates `experiments.dose_factor`, so the "
+                    "grouping level is drawn as the dose, which is right only "
+                    "where each acquisition binds `analysis.factors.group_by` "
+                    "and `analysis.factors.dose` to one factor. Rebuild it with "
+                    "`friendchip growth-database`._"
+                )
             _rep_keys = [
                 "replicate", "strain_condition", "experiment_group", "channel",
-                "organism", "axis_factor", "level", "dose",
+                "organism", "axis_factor", "within", "level", "dose",
             ]
             per_rep = _d.group_by(_rep_keys).agg(
                 pl.col("value").mean().alias("value")
             )
+            acquisition_levels = per_rep.select(
+                ["replicate", "strain_condition", "within"]
+            ).unique()
             if normalise_toggle.value and axis_numeric:
-                _bkeys = ["replicate", "strain_condition", "channel"]
+                # Each curve divides by its OWN dose-0 mean: a replicate's,
+                # within its grouping level where it groups apart from the dose,
+                # as `growth_model` normalises each (channel, level) fit.
+                _bkeys = ["replicate", "strain_condition", "channel", "within"]
                 # Only a finite, positive zero-dose mean divides: a
                 # negative one would reverse the order of the doses.
                 _base, _left = positive_baselines(
@@ -2668,7 +2963,7 @@ def _(
             # The mean is per ORGANISM: a channel can pool two strains. And per
             # AXIS FACTOR: a level of one quantity is not a level of another.
             _mean_keys = (
-                ["organism", "axis_factor", "level", "dose"]
+                ["organism", "axis_factor", "within", "level", "dose"]
                 + ([_key] if _key and _key != "replicate" else [])
                 + (["replicate"] if _key == "replicate" else [])
             )
@@ -2686,9 +2981,9 @@ def _(
                 .sort(_mean_keys)
             )
     return (
-        axis_mixed, axis_numeric, axis_title, baseline_note, growth_scope,
-        growth_shown, growth_src, mean_over_reps, metric_gap_note, params_note,
-        per_rep, sparse_note,
+        acquisition_levels, axis_mixed, axis_numeric, axis_title, baseline_note,
+        dose_note, growth_scope, growth_shown, growth_src, mean_over_reps,
+        metric_gap_note, params_note, per_rep, pre_dose_note, sparse_note,
     )
 
 
@@ -2698,6 +2993,7 @@ def _(
     axis_mixed,
     axis_numeric,
     axis_title,
+    dose_note,
     fade,
     figure,
     group_key,
@@ -2713,6 +3009,7 @@ def _(
     normalise_toggle,
     organism_color,
     per_rep,
+    pl,
     points_toggle,
     radius_select,
     replicates_toggle,
@@ -2737,8 +3034,12 @@ def _(
             return (alt.X("dose:Q", title=axis_title) if axis_numeric
                     else level_x(axis_title if axis_mixed else "Level"))
 
+        #: The grouping level a dose curve is drawn within (`dose_view`), when
+        #: an acquisition groups by a factor apart from the dose: each level is
+        #: its own line, never joined to another level's at the same dose.
+        _within = "within" in per_rep.columns and bool((per_rep["within"] != "").any())
         _tip = ["experiment_group", "strain_condition", "replicate", "organism",
-                "channel", "level", "value"]
+                "channel", *(["within"] if _within else []), "level", "value"]
         _colour = organism_color(per_rep)
         _sel = legend_toggle("organism")
         # EVERY replicate is drawn, always — the faint traces are not a garnish
@@ -2747,32 +3048,65 @@ def _(
         # so colour stays free for the comparison the user asked for.
         _rep_base = alt.Chart(per_rep).encode(
             x=_x(), y=alt.Y("value:Q", title=_y), color=_colour,
-            detail=alt.Detail(["replicate:N", "strain_condition:N"]), tooltip=_tip,
-            opacity=fade(_sel, 0.4),
+            detail=alt.Detail(["replicate:N", "strain_condition:N", "within:N"]),
+            tooltip=_tip, opacity=fade(_sel, 0.4),
         )
         _reps = (
             _rep_base.mark_line(point=True, strokeDash=[4, 3], strokeWidth=1.2)
             if axis_numeric else
             _rep_base.mark_point(size=40)
         )
+        #: What separates the means: the Compare key and the grouping level,
+        #: one series column naming both, so neither takes the other's channel.
+        _parts = (
+            ([_key] if _key and _key != "replicate" else [])
+            + (["within"] if _within else [])
+        )
+        _series_title = " · ".join(
+            "grouping level" if c == "within" else c.replace("_", " ") for c in _parts
+        )
+
+        def _with_series(frame):
+            if not _parts or not set(_parts) <= set(frame.columns):
+                return frame
+            return frame.with_columns(
+                pl.concat_str(
+                    [
+                        # An acquisition grouped by nothing says so, never a blank.
+                        pl.col(c).cast(pl.String).fill_null("")
+                        .replace("", "not grouped") if c == "within"
+                        else pl.col(c).cast(pl.String).fill_null("")
+                        for c in _parts
+                    ],
+                    separator=" · ",
+                ).alias("series")
+            )
+
+        _means = _with_series(mean_over_reps)
         _enc = {}
         if _key == "replicate":
-            _enc["detail"] = alt.Detail("replicate:N")
-        elif _key:
-            _title = _key.replace("_", " ")
+            _enc["detail"] = alt.Detail(
+                ["replicate:N", *(["within:N"] if _within else [])]
+            )
+        if _parts:
             # A dash pattern separates LINES; points need a shape, and a nudge
-            # so two groups at one level do not sit on top of each other.
+            # so two groups at one level do not sit on top of each other. The
+            # legend is wide enough to show the level at the end of a long name.
+            _legend = alt.Legend(labelLimit=420, titleLimit=420)
             if axis_numeric:
-                _enc["strokeDash"] = alt.StrokeDash(f"{_key}:N", title=_title)
+                _enc["strokeDash"] = alt.StrokeDash(
+                    "series:N", title=_series_title, legend=_legend
+                )
             else:
-                _enc["shape"] = alt.Shape(f"{_key}:N", title=_title)
-                _enc["xOffset"] = alt.XOffset(f"{_key}:N")
+                _enc["shape"] = alt.Shape("series:N", title=_series_title,
+                                          legend=_legend)
+                _enc["xOffset"] = alt.XOffset("series:N")
         # Hidden, the replicates still shape the mean and its SEM; only the
         # faint traces go, and the chart title says so.
         _layers = [_reps] if replicates_toggle.value else []
         if points_toggle.value and not growth_shown.is_empty():
             _layers.append(
-                alt.Chart(growth_shown)
+                alt.Chart(_with_series(growth_shown))
                 .mark_circle(size=16)
                 .encode(
                     x=_x(), y=alt.Y("value:Q", title=_y), color=_colour,
@@ -2781,16 +3115,17 @@ def _(
                 )
             )
         _layers.append(
-            alt.Chart(mean_over_reps).mark_errorbar().encode(
+            alt.Chart(_means).mark_errorbar().encode(
                 x=_x(), y=alt.Y("lo:Q", title=_y), y2="hi:Q",
                 color=_colour, opacity=fade(_sel), **_enc,
             )
         )
-        _mean_base = alt.Chart(mean_over_reps).encode(
+        _mean_base = alt.Chart(_means).encode(
             x=_x(), y=alt.Y("mean:Q", title=_y), color=_colour, opacity=fade(_sel),
             tooltip=[c for c in ("experiment_group", "strain_condition", "replicate",
-                                 "organism", "level", "mean", "sem", "n_replicates")
-                     if c in mean_over_reps.columns],
+                                 "organism", "within", "level", "mean", "sem",
+                                 "n_replicates")
+                     if c in _means.columns and (c != "within" or _within)],
             **_enc,
         )
         _layers.append(
@@ -2812,7 +3147,10 @@ def _(
         if normalise_toggle.value and not axis_numeric:
             _notes.append(
                 "_Normalise skipped: "
-                + ("the selection mixes acquisitions that vary DIFFERENT factors "
+                + ("the selection has no dose axis (above), and a grouping level "
+                   "is not a dose to divide by its zero._"
+                   if dose_note else
+                   "the selection mixes acquisitions that vary DIFFERENT factors "
                    f"({axis_title}), so there is no shared zero to divide by._"
                    if axis_mixed else
                    "the selection's axis is categorical, so there is no zero dose "
@@ -2855,11 +3193,16 @@ def _(
 
 @app.cell(hide_code=True)
 def _(
+    acquisition_levels,
     alt,
+    axis_mixed,
     axis_numeric,
+    axis_title,
     curve_font,
+    dose_note,
     fade,
     figure,
+    fit_columns,
     group_expr,
     has,
     legend_toggle,
@@ -2867,6 +3210,7 @@ def _(
     mean_over_reps,
     metric_token,
     mo,
+    name_fit_levels,
     no_stored_fit_note,
     normalise_toggle,
     np,
@@ -2875,7 +3219,7 @@ def _(
     q,
     replicate_expr,
     sel,
-    split_name, split_sql, whole_sql,
+    split_name, split_sql, whole_sql, within_label,
 ):
     #: The FITTED Greulich curve over the same points, evaluated from the stored
     #: parameters rather than refitted here — one source of truth, and a curve a
@@ -2913,22 +3257,52 @@ def _(
         "select " + replicate_expr("e") + " as replicate, e.strain_condition, "
         + group_expr("e") + " as experiment_group, "
         "f.channel, try_cast(f.IC50 as double) ic50, "
-        "try_cast(f.lambda0_star as double) l0, f.status "
+        # The fit's own grouping level: an experiment varying a factor apart
+        # from the dose (a medium) has one fit per level, each its
+        # own curve; NULL on a fit across the whole experiment.
+        + ("cast(f.level as varchar) as level, " if "level" in fit_columns
+           else "cast(null as varchar) as level, ")
+        # The factor that level is a level OF, so the curve's legend names it as
+        # the Growth panel names its `within`.
+        + ("coalesce(nullif(f.axis_factor, ''), nullif(e.group_by_factor, ''), "
+           "'level') as level_factor, " if "axis_factor" in fit_columns
+           else "coalesce(nullif(e.group_by_factor, ''), 'level') as level_factor, ")
+        + "try_cast(f.lambda0_star as double) l0, f.status "
         "from growth_model_fits f join experiments e using (experiment_id) "
         f"where {split_sql('f.split')} and f.model_metric = '{metric_token()}' "
         f"and {whole_sql('f', 'growth_model_fits')} "
         "and e.dq_trustworthy is not false"
     )) if has("growth_model_fits", "experiments") and metric_token() else None
+    if fits_for_curve is not None and {"level", "level_factor"} <= set(
+        fits_for_curve.columns
+    ):
+        fits_for_curve = name_fit_levels(
+            fits_for_curve.with_columns(
+                within_label(pl.col("level_factor"), pl.col("level")).alias("within")
+            ),
+            acquisition_levels,
+        )
 
     if metric_token() is None:
         # Not "no stored fit for this selection": the runner never fits this
         # metric, so no selection would have one.
         curve_chart = mo.md(no_stored_fit_note())
-    elif not normalise_toggle.value or not axis_numeric:
+    elif not axis_numeric:
+        # Said, never a blank: with acquisitions of different factors selected
+        # the panel rendered empty and gave no reason.
         curve_chart = mo.md(
-            "" if not axis_numeric
-            else "_Tick **Normalise** to overlay the fitted Greulich curve — the model "
-                 "is fitted to the normalised quantity._"
+            "_No fitted Greulich curve: "
+            + ("the selection has no dose axis (said above)._" if dose_note
+               else "the selection mixes acquisitions that vary different factors "
+               f"({axis_title}), so there is no shared dose axis to draw one on._"
+               if axis_mixed
+               else f"the selection's axis ({axis_title}) is categorical, and the "
+               "model is defined on a dose._")
+        )
+    elif not normalise_toggle.value:
+        curve_chart = mo.md(
+            "_Tick **Normalise** to overlay the fitted Greulich curve — the model "
+            "is fitted to the normalised quantity._"
         )
     elif (
         fits_for_curve is None or fits_for_curve.is_empty()
@@ -2937,6 +3311,13 @@ def _(
         curve_chart = mo.md("_No stored Greulich fit for this selection and split._")
     else:
         _grid = np.linspace(0.0, float(mean_over_reps["dose"].max() or 1.0), 120)
+        #: An acquisition on ONE level of a factor apart from the dose is fitted
+        #: across the experiment, so its stored fit carries no level while the
+        #: Growth panel draws its points within that level: `name_fit_levels`
+        #: (above) gives its curve that one level's name, never "not grouped"
+        #: beside them. A fit with no level over an acquisition
+        #: showing several keeps "not grouped". The name only: the fit and the
+        #: means are as stored.
         _rows = []
         _refused = 0
         for r in fits_for_curve.iter_rows(named=True):
@@ -2955,8 +3336,24 @@ def _(
                 _rows.append({"replicate": r["replicate"], "channel": r["channel"],
                               "organism": r["organism"],
                               "strain_condition": r["strain_condition"],
+                              "within": r.get("within") or "",
+                              "within_blank": r.get("within_blank") or "not grouped",
                               "dose": float(d), "fitted": float(v)})
         _csel = legend_toggle("organism")
+        #: One curve per (replicate, grouping level): a dash per level, named
+        #: by its factor, so two media's curves of one replicate are neither
+        #: joined nor told apart by tooltip alone. A fit with no level keeps the
+        #: one dash.
+        _by_level = any(r["within"] for r in _rows)
+        if _by_level:
+            # An acquisition grouped by nothing says so, never a blank entry,
+            # and one the Growth panel does not draw says its level is unknown.
+            for r in _rows:
+                r["within"] = r["within"] or r["within_blank"]
+        _dash = (
+            {"strokeDash": alt.StrokeDash("within:N", title="Grouping level")}
+            if _by_level else {}
+        )
         _refusal_note = mo.md(
             f"_{_refused} stored fit(s) were refused by the monotonicity, "
             "dose-response or lack-of-fit guard and carry no curve — a "
@@ -2967,14 +3364,18 @@ def _(
         # much a finding when the others drew fine.
         _body = mo.md("_No channel in this selection has a usable fit._") if not _rows else figure(live(
             alt.Chart(pl.DataFrame(_rows))
-            .mark_line(strokeWidth=2, strokeDash=[6, 3])
+            .mark_line(strokeWidth=2, **({} if _by_level else {"strokeDash": [6, 3]}))
             .encode(
-                x=alt.X("dose:Q", title="Dose"),
+                # The dose the fits were made on, named as the Growth panel names
+                # its axis; the grid runs to that panel's largest dose.
+                x=alt.X("dose:Q", title=axis_title),
                 y=alt.Y("fitted:Q", title="Normalised growth rate"),
                 color=organism_color(fits_for_curve),
-                detail=alt.Detail(["replicate:N", "strain_condition:N"]),
-                tooltip=["replicate", "organism", "strain_condition", "dose", "fitted"],
+                detail=alt.Detail(["replicate:N", "strain_condition:N", "within:N"]),
+                tooltip=["replicate", "organism", "strain_condition", "within", "dose",
+                         "fitted"],
                 opacity=fade(_csel),
+                **_dash,
             )
             .properties(width="container", height=300,
                         title="The fitted Greulich curve per replicate, from the "
@@ -2987,8 +3388,9 @@ def _(
 
 @app.cell(hide_code=True)
 def _(
-    baseline_note, curve_chart, growth, growth_chart, growth_note, growth_shown,
-    metric_gap_note, mo, params_note, selection_note, sparse_note,
+    baseline_note, curve_chart, dose_note, growth, growth_chart, growth_note,
+    growth_shown, metric_gap_note, mo, params_note, pre_dose_note,
+    selection_note, sparse_note,
 ):
     growth_panel = mo.vstack([
         mo.md("""
@@ -2997,9 +3399,17 @@ def _(
         On a categorical axis (a medium, a strain pairing) the traces are points per
         level rather than a line — a line would claim an order the levels do not have.
 
-        Normalising divides each replicate by **its own** drug-free mean before
-        averaging, which is what the Greulich fit does; pooling the baseline across
-        replicates gives a different answer and no replicate's own zero lands on 1.0.
+        The x axis is the **dose** the acquisitions bind (`analysis.factors.dose`),
+        named by its factor. Where an acquisition groups by another factor too (a
+        medium, an inducer), each of its levels is its own line, dashed by level, as
+        `growth_model` fits one curve per level. Where none binds a dose, the axis is
+        the grouping level; where the selection's doses cannot share one axis, the
+        panel says why and draws the grouping levels by name.
+
+        Normalising divides each replicate by **its own** dose-0 mean (within each
+        grouping level) before averaging, which is what the Greulich fit does;
+        pooling the baseline across replicates gives a different answer and no
+        replicate's own zero lands on 1.0.
 
         **Cells within** (sidebar) draws the same panel over only the cells inside a
         distance condition's radius of a partner (the interface scopes `growth_analysis`
@@ -3011,6 +3421,11 @@ def _(
         mo.md("_No `growth_data` — rebuild the database._")
         if growth is None or growth.is_empty() else mo.md(""),
         mo.md(metric_gap_note) if metric_gap_note else mo.md(""),
+        mo.callout(mo.md(
+            f"**No dose axis for this selection:** {dose_note} The grouping "
+            "levels are drawn by name instead; nothing is normalised or fitted."
+        ), kind="warn") if dose_note else mo.md(""),
+        mo.md(pre_dose_note) if pre_dose_note else mo.md(""),
         sparse_note,
         params_note,
         mo.callout(mo.vstack([
@@ -3037,7 +3452,15 @@ def _(fit_columns, group_expr, has, metric_token, q, replicate_expr, whole_sql):
         "select " + replicate_expr("e") + " as replicate, e.strain_condition, "
         + group_expr("e") + " as experiment_group, e.date, e.microscope, "
         "e.experiment_id, f.channel, f.split, f.model_metric, f.status, "
-        "try_cast(f.IC50 as double) as ic50, "
+        # One fit per level of a grouping factor apart from the dose, NULL on a
+        # fit across the whole experiment, and the factor it is a
+        # level OF, so the chart names it as the curve panel does.
+        + ("cast(f.level as varchar) as level, " if "level" in fit_columns
+           else "cast(null as varchar) as level, ")
+        + ("coalesce(nullif(f.axis_factor, ''), nullif(e.group_by_factor, ''), "
+           "'level') as level_factor, " if "axis_factor" in fit_columns
+           else "coalesce(nullif(e.group_by_factor, ''), 'level') as level_factor, ")
+        + "try_cast(f.IC50 as double) as ic50, "
         "try_cast(f.lambda0_star as double) as lambda0_star, "
         # The potency, and the runner's own flag for it past the top dose: read,
         # never re-derived from the dose axis here. NULL = not recorded (an
@@ -3060,10 +3483,23 @@ def _(fit_columns, group_expr, has, metric_token, q, replicate_expr, whole_sql):
 
 @app.cell(hide_code=True)
 def _(
-    alt, fade, figure, fits, ic50_font, legend_toggle, live, metric_token, mo,
-    no_stored_fit_note, organism_color, pl, sel, selection_note, split_name,
+    acquisition_levels, alt, fade, figure, fits, font_px, ic50_font,
+    legend_toggle, live, metric_token, mo, name_fit_levels, no_stored_fit_note,
+    organism_color, pl, sel, selection_note, split_name, within_label,
 ):
     _d = sel(fits)
+    #: The grouping level a fit is drawn within, `"<factor>: <level>"`, named
+    #: as the curve panel names it (`within_label`); "" on a fit across the
+    #: whole experiment. An acquisition on ONE level, which
+    #: `growth_model` fits across the experiment, takes that level's name
+    #: (`name_fit_levels`), as its curve does.
+    if _d is not None and {"level", "level_factor"} <= set(_d.columns):
+        _d = name_fit_levels(
+            _d.with_columns(
+                within_label(pl.col("level_factor"), pl.col("level")).alias("within")
+            ),
+            acquisition_levels,
+        )
     #: How many plotted potencies the runner flagged past the top dose, and how
     #: many fits carry no flag at all, from a table written before the flag
     #: existed.
@@ -3111,8 +3547,20 @@ def _(
         _n_half_unflagged = int((_f["half_dose_verdict"] == "not recorded").sum())
         _isel = legend_toggle("organism")
         _tip = ["experiment_group", "strain_condition", "replicate", "organism",
-                "channel", "model_metric", "status", "half_dose",
+                "channel", "within", "model_metric", "status", "half_dose",
                 "half_dose_verdict", "ic50", "lambda0_star"]
+        #: Each level's fit beside the others within its acquisition. An
+        #: offset draws no legend, so each point is named by a label above it.
+        _levels = "within" in _f.columns and bool((_f["within"] != "").any())
+        if _levels:
+            # A fit grouped by nothing beside levelled ones says so, never a
+            # blank label, as the curve panel's legend says it;
+            # `within_blank` holds the words (`name_fit_levels`).
+            _f = _f.with_columns(
+                pl.when(pl.col("within") == "").then(pl.col("within_blank"))
+                .otherwise(pl.col("within")).alias("within")
+            )
+        _offset = {"xOffset": alt.XOffset("within:N")} if _levels else {}
 
         def _points(frame, filled):
             return (
@@ -3125,6 +3573,23 @@ def _(
                     shape=alt.Shape("strain_condition:N", title="Configuration"),
                     tooltip=_tip,
                     opacity=fade(_isel),
+                    **_offset,
+                )
+            )
+
+        def _level_labels(frame):
+            # ONE label per (acquisition, level), above its highest point: a
+            # label per point overprinted where two organisms' fits sit close.
+            _top = frame.group_by(["replicate", "within"]).agg(
+                pl.col("half_dose").max()
+            )
+            return (
+                alt.Chart(_top)
+                .mark_text(dy=-12, fontSize=font_px(10, ic50_font), color="#888888")
+                .encode(
+                    x=alt.X("replicate:N", title="Acquisition"),
+                    y=alt.Y("half_dose:Q", title="Half-inhibition dose"),
+                    text="within:N", **_offset,
                 )
             )
 
@@ -3137,6 +3602,7 @@ def _(
         _layers = [
             *([_points(_within, True)] if _within.height else []),
             *([_points(_beyond, False)] if _beyond.height else []),
+            *([_level_labels(_f)] if _levels and _f.height else []),
         ]
         ic50_chart = mo.md(
             "_No half-inhibition dose in this split: no stored fit halves "
@@ -3154,8 +3620,14 @@ def _(
             ic50_font)
         # Every fit, named — including the refusals, which are findings, and a
         # fit whose curve never halves (no half dose; IC50* still stated).
+        _table_levels = (
+            "within" in _d.columns and bool((_d["within"].fill_null("") != "").any())
+        )
         fit_status_table = (
             _d.with_columns(
+                pl.when(pl.col("within") == "").then(pl.col("within_blank"))
+                .otherwise(pl.col("within")).alias("within")
+                if _table_levels else pl.col("within"),
                 pl.when(pl.col("half_dose_extrapolated").is_null())
                 .then(pl.lit(None, dtype=pl.String))
                 .when(pl.col("half_dose_extrapolated"))
@@ -3164,14 +3636,20 @@ def _(
                 .alias("half_dose_verdict")
             )
             .select(["experiment_group", "strain_condition", "replicate", "organism",
-                     "channel", "model_metric", "status", "half_dose",
+                     "channel", "within", "model_metric", "status", "half_dose",
                      "half_dose_verdict", "ic50", "lambda0_star"])
             .sort(["experiment_group", "strain_condition", "organism", "replicate"])
         )
     fits_panel = mo.vstack([
         mo.md("""
         One point per acquisition: the **half-inhibition dose**, the dose at which the
-        fitted curve halves growth — the potency. `ic50` in the table is Greulich's
+        fitted curve halves growth — the potency. An experiment that varies a factor
+        apart from the dose (a medium beside the drug) is fitted once per level of
+        it, and those points sit side by side within their acquisition, each named
+        `<factor>: <level>` above it; an acquisition on one level of it is fitted
+        once and named by that level, and one grouped by nothing beside them reads
+        `not grouped`, or `level unknown (not in the Growth panel)` when the Growth
+        panel above does not draw its acquisition. `ic50` in the table is Greulich's
         concentration scale IC50\\*, not the potency: it equals the half dose only at
         ρ = `lambda0_star` = 1, so it compares across strains only together with ρ.
         **Hollow = past the highest dose tested** (`growth_model`'s own
@@ -4943,7 +5421,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(growth_src, normalise_toggle, pl, positive_baselines):
+def _(dose_view, growth_src, normalise_toggle, pl, positive_baselines):
     #: The canvas reads the growth frame UNFILTERED by Who (group /
     #: configuration / replicate) on purpose — see the panel's note — but over
     #: the same CELLS as the Growth panel: `growth_src` is the whole chamber or
@@ -4953,18 +5431,59 @@ def _(growth_src, normalise_toggle, pl, positive_baselines):
     #: over levels and positions are technical replicates. `level` (text) is
     #: the key and `dose` its numeric reading, so a categorical experiment gets
     #: a trace too.
+    #:
+    #: Each ACQUISITION is put on its own dose by the Growth panel's
+    #: `dose_view`, one at a time, because the canvas reaches past the
+    #: selection and its traces need not share a dose: a grouping
+    #: level apart from the dose becomes `within`, a trace of its own. One that
+    #: binds a dose the canvas cannot draw keeps its grouping level, with no
+    #: numeric `dose` (never the grouping level read as a dose), and
+    #: `canvas_reasons` says why, keyed by (configuration, replicate).
+    #: An acquisition left with no level to key a trace on (grouped by nothing,
+    #: its dose not drawable or not bound) is offered no trace at all, so its
+    #: reason is said above the picker instead: `canvas_unoffered`, by the same
+    #: key, and `canvas_unoffered_note`, "" when none.
+    canvas_reasons: dict = {}
+    canvas_unoffered: dict = {}
     if growth_src is None or growth_src.is_empty():
         canvas_rep = canvas_avg = pl.DataFrame()
     else:
-        _d = growth_src.filter(
-            growth_src["value"].is_not_null() & growth_src["level"].is_not_null()
-        )
+        _d = growth_src.filter(growth_src["value"].is_not_null())
+        _acq = "experiment_id" if "experiment_id" in _d.columns else "replicate"
+        _parts = []
+        for _, _one in _d.group_by(_acq, maintain_order=True):
+            _view = dose_view(_one)
+            _f = _view["frame"]
+            if _view["reason"]:
+                _f = _f.with_columns(pl.lit(None, dtype=pl.Float64).alias("dose"))
+                for _k in _f.select(["strain_condition", "replicate"]).unique().rows():
+                    canvas_reasons[_k] = _view["reason"]
+            if _f.filter(pl.col("level").is_not_null()).is_empty():
+                for _k in _one.select(["strain_condition", "replicate"]).unique().rows():
+                    canvas_unoffered[_k] = _view["reason"] or (
+                        "it binds neither a dose nor a grouping level"
+                    )
+            if "within" not in _f.columns:
+                _f = _f.with_columns(pl.lit("").alias("within"))
+            _parts.append(_f.select(
+                "strain_condition", "replicate", "channel",
+                # The root split as "", never null: a null key matches nothing
+                # in a polars join, so no trace of an unsplit acquisition found
+                # its dose-0 mean and Normalise left them all raw.
+                # `split_is_selected` reads "" as the root.
+                pl.col("split_label").cast(pl.String).fill_null(""),
+                pl.col("axis_factor").cast(pl.String).fill_null("(unbound)"),
+                "within", pl.col("level").cast(pl.String),
+                pl.col("dose").cast(pl.Float64), "value",
+            ))
+        _d = pl.concat(_parts, how="vertical_relaxed") if _parts else _d
+        _d = _d.filter(_d["level"].is_not_null()) if _parts else _d.clear()
         if _d.is_empty():
             canvas_rep = canvas_avg = pl.DataFrame()
         else:
             canvas_rep = _d.group_by(
                 ["strain_condition", "replicate", "channel", "split_label",
-                 "level", "dose"]
+                 "axis_factor", "within", "level", "dose"]
             ).agg(pl.col("value").mean().alias("value"))
             if normalise_toggle.value:
                 # A trace with no zero dose keeps its raw values: the join finds
@@ -4975,7 +5494,10 @@ def _(growth_src, normalise_toggle, pl, positive_baselines):
                 # name, and `canvas_avg` averaged across the two.
                 # Only a finite, positive zero-dose mean divides; a
                 # trace without one stays raw, on the raw panel.
-                _zkeys = ["strain_condition", "replicate", "channel", "split_label"]
+                # Each trace divides by ITS OWN dose-0 mean: a replicate's,
+                # within its grouping level where it groups apart from the dose.
+                _zkeys = ["strain_condition", "replicate", "channel", "split_label",
+                          "within"]
                 _z, _ = positive_baselines(
                     canvas_rep.filter(pl.col("dose") == 0)
                     .select([*_zkeys, pl.col("value").alias("_z")]),
@@ -5001,32 +5523,49 @@ def _(growth_src, normalise_toggle, pl, positive_baselines):
                 # eligible acquisition with an ineligible one inside a single
                 # configuration mixes ratios and rates into one number.
                 canvas_rep.group_by(
-                    ["strain_condition", "channel", "split_label", "level", "dose",
-                     "normalised"]
+                    ["strain_condition", "channel", "split_label", "axis_factor",
+                     "within", "level", "dose", "normalised"]
                 )
                 .agg(pl.col("value").mean().alias("value"))
             )
-    return canvas_avg, canvas_rep
+    canvas_unoffered_note = (
+        "**Offered no trace:** "
+        + " ".join(
+            f"{_k[0]} {_k[1]}: {canvas_unoffered[_k].rstrip('.')}."
+            for _k in sorted(canvas_unoffered, key=lambda k: (str(k[0]), str(k[1])))
+        )
+        + " With no grouping level and no dose to draw it on, it has no x."
+    ) if canvas_unoffered else ""
+    return (
+        canvas_avg, canvas_reasons, canvas_rep, canvas_unoffered,
+        canvas_unoffered_note,
+    )
 
 
 @app.cell(hide_code=True)
 def _(canvas_avg, canvas_rep, growth_scope, mo, split_is_selected, split_name):
+    #: A grouping level drawn within the dose (`within`) is a trace of its
+    #: own, named at the end of the label.
+    def _within(r):
+        return f" :: {r['within']}" if r["within"] else ""
+
     _opts: list[str] = []
     if not canvas_avg.is_empty():
+        _keys = ["strain_condition", "channel", "within"]
         _opts += [
-            f"AVG :: {r['strain_condition']} :: {r['channel']}"
+            f"AVG :: {r['strain_condition']} :: {r['channel']}{_within(r)}"
             for r in canvas_avg.filter(
                 split_is_selected("split_label")
-            ).select(["strain_condition", "channel"]).unique()
-            .sort(["strain_condition", "channel"]).iter_rows(named=True)
+            ).select(_keys).unique().sort(_keys).iter_rows(named=True)
         ]
     if not canvas_rep.is_empty():
+        _keys = ["strain_condition", "replicate", "channel", "within"]
         _opts += [
             f"REP :: {r['strain_condition']} :: {r['replicate']} :: {r['channel']}"
+            f"{_within(r)}"
             for r in canvas_rep.filter(
                 split_is_selected("split_label")
-            ).select(["strain_condition", "replicate", "channel"]).unique()
-            .sort(["strain_condition", "replicate", "channel"]).iter_rows(named=True)
+            ).select(_keys).unique().sort(_keys).iter_rows(named=True)
         ]
     canvas_select = mo.ui.multiselect(
         options=_opts, value=[],
@@ -5037,47 +5576,91 @@ def _(canvas_avg, canvas_rep, growth_scope, mo, split_is_selected, split_name):
 
 
 @app.cell(hide_code=True)
-def _(canvas_avg, canvas_rep, canvas_select, pl, split_is_selected):
+def _(
+    canvas_avg, canvas_reasons, canvas_rep, canvas_select, has_dose_factor, pl,
+    split_is_selected,
+):
     #: Rebuild the selected traces. The label IS the key — parsed back rather
     #: than carried alongside, so a trace on the canvas cannot disagree with its
-    #: own name.
+    #: own name. A fifth (REP) or fourth (AVG) part is the grouping level the
+    #: trace is drawn within.
     _frames = []
+    _acqs: set = set()
     for _label in canvas_select.value:
         _parts = [s.strip() for s in _label.split(" :: ")]
-        if _parts[0] == "AVG" and len(_parts) == 3 and not canvas_avg.is_empty():
-            _, _cond, _chan = _parts
-            _f = canvas_avg.filter(
-                (pl.col("strain_condition") == _cond)
-                & (pl.col("channel") == _chan)
-                & split_is_selected("split_label")
-            )
-        elif _parts[0] == "REP" and len(_parts) == 4 and not canvas_rep.is_empty():
-            _, _cond, _rep, _chan = _parts
-            _f = canvas_rep.filter(
-                (pl.col("strain_condition") == _cond)
-                & (pl.col("replicate") == _rep)
-                & (pl.col("channel") == _chan)
-                & split_is_selected("split_label")
-            )
+        if _parts[0] == "AVG" and len(_parts) in (3, 4) and not canvas_avg.is_empty():
+            _cond, _chan = _parts[1:3]
+            _rep = None
+            _src = canvas_avg
+        elif _parts[0] == "REP" and len(_parts) in (4, 5) and not canvas_rep.is_empty():
+            _cond, _rep, _chan = _parts[1:4]
+            _src = canvas_rep.filter(pl.col("replicate") == _rep)
         else:
             continue
+        _w = _parts[-1] if len(_parts) == (4 if _rep is None else 5) else ""
+        _f = _src.filter(
+            (pl.col("strain_condition") == _cond)
+            & (pl.col("channel") == _chan)
+            & (pl.col("within") == _w)
+            & split_is_selected("split_label")
+        )
         if not _f.is_empty():
+            _acqs |= {k for k in canvas_reasons
+                      if k[0] == _cond and (_rep is None or k[1] == _rep)}
             _frames.append(
-                _f.select(["level", "dose", "value", "normalised"]).with_columns(
-                    pl.lit(_label).alias("trace")
-                )
+                _f.select(["axis_factor", "level", "dose", "value", "normalised"])
+                .with_columns(pl.lit(_label).alias("trace"))
             )
     canvas_df = pl.concat(_frames) if _frames else pl.DataFrame()
-    return (canvas_df,)
+    #: The canvas's x axis over what is PINNED: a dose only when every trace
+    #: has one and they are all one factor's; otherwise each trace by its
+    #: level, the factor named in the tick when traces vary different things,
+    #: and the reason said.
+    canvas_axis = {"numeric": False, "title": "Level", "notes": [], "pre_dose": ""}
+    if not canvas_df.is_empty():
+        _factors = sorted(set(canvas_df["axis_factor"].to_list()))
+        _named = [f for f in _factors if f != "(unbound)"]
+        canvas_axis["notes"] = [
+            f"{_k[0]} {_k[1]}: {canvas_reasons[_k]}" for _k in sorted(_acqs)
+        ]
+        if len(_factors) > 1:
+            canvas_axis["notes"].append(
+                "The pinned traces are drawn against different factors ("
+                + ", ".join(_factors) + "), which share no axis: each level "
+                "is drawn by name, its factor in front."
+            )
+            canvas_df = canvas_df.with_columns(
+                pl.when(pl.col("axis_factor") == "(unbound)").then(pl.col("level"))
+                .otherwise(pl.col("axis_factor") + ": " + pl.col("level"))
+                .alias("level")
+            )
+        canvas_axis["numeric"] = (
+            canvas_df["dose"].null_count() == 0 and len(_factors) == 1
+        )
+        canvas_axis["title"] = (
+            " / ".join(_named).replace("_", " ") if _named
+            else ("Dose" if canvas_axis["numeric"] else "Level")
+        )
+        if not has_dose_factor:
+            canvas_axis["pre_dose"] = (
+                "_This database predates `experiments.dose_factor`, so each "
+                "trace is drawn against its grouping level, which is the dose "
+                "only where the acquisition binds `analysis.factors.group_by` "
+                "and `analysis.factors.dose` to one factor. Rebuild it with "
+                "`friendchip growth-database`._"
+            )
+    return canvas_axis, canvas_df
 
 
 @app.cell(hide_code=True)
 def _(
     alt,
+    canvas_axis,
     canvas_df,
     canvas_font,
     canvas_raw_font,
     canvas_select,
+    canvas_unoffered_note,
     fade,
     figure,
     growth_scope,
@@ -5096,23 +5679,27 @@ def _(
             "another's.*"
         )
     else:
-        # A dose axis only when EVERY pinned trace has one; a single categorical
-        # trace makes the whole canvas nominal, through the one door.
-        _numeric = canvas_df["dose"].null_count() == 0
+        # A dose axis only when EVERY pinned trace has one, all of one factor
+        # (`canvas_axis`); otherwise the whole canvas is nominal, through the
+        # one door, and the reason is said above it.
+        _numeric = canvas_axis["numeric"]
         _raw_title = f"{metric_select.value} (h⁻¹)"
 
         def _panel(frame, title, y_title, name, font):
             _tsel = legend_toggle("trace")
             _base = alt.Chart(frame).encode(
                 opacity=fade(_tsel),
-                x=alt.X("dose:Q", title="Dose") if _numeric else level_x("Level"),
+                x=(alt.X("dose:Q", title=canvas_axis["title"]) if _numeric
+                   else level_x(canvas_axis["title"])),
                 y=alt.Y("value:Q", title=y_title),
                 # Coloured by the TRACE, not the channel: the traces here may
                 # come from different configurations, so a channel palette
                 # would give two different experiments the same colour.
+                # Wide enough to show the grouping level at the END of a name.
                 color=alt.Color("trace:N", title="Trace",
-                                scale=alt.Scale(scheme="category20")),
-                tooltip=["trace", "level", "value", "normalised"],
+                                scale=alt.Scale(scheme="category20"),
+                                legend=alt.Legend(labelLimit=520)),
+                tooltip=["trace", "axis_factor", "level", "value", "normalised"],
             )
             return figure(live((
                 _base.mark_line(point=True, strokeWidth=2.5) if _numeric
@@ -5124,22 +5711,28 @@ def _(
         # with Normalise on, so the two units cannot share a y axis and must not
         # share a name. They get one panel each, named, rather than one axis
         # labelled after whichever the toggle says.
+        _why = mo.callout(mo.md(
+            "**No shared dose axis for these traces:** "
+            + " ".join(canvas_axis["notes"])
+            + " Traces without a dose are not normalised."
+        ), kind="warn") if canvas_axis["notes"] else mo.md(canvas_axis["pre_dose"])
         _norm = canvas_df.filter(pl.col("normalised"))
         _raw = canvas_df.filter(~pl.col("normalised"))
         _head = f"Custom mixed comparison — {split_name()}, {growth_scope}"
         if _norm.is_empty() or _raw.is_empty():
-            canvas_chart = _panel(
+            canvas_chart = mo.vstack([_why, _panel(
                 canvas_df, _head,
                 "Normalised growth rate" if _raw.is_empty() else _raw_title,
                 "normalised" if _raw.is_empty() else "raw", canvas_font,
-            )
+            )])
         else:
             canvas_chart = mo.vstack([
+                _why,
                 mo.md(
                     "⚠️ _**Normalise** applied to some traces only: "
                     f"{_norm['trace'].n_unique()} had a usable drug-free baseline "
-                    f"and {_raw['trace'].n_unique()} did not (a categorical axis, "
-                    "no level 0, or a zero baseline). Ratios and rates are "
+                    f"and {_raw['trace'].n_unique()} did not (no dose, no dose 0, "
+                    "or a zero baseline). Ratios and rates are "
                     "different quantities, so they are drawn on separate axes "
                     "rather than compared._"
                 ),
@@ -5162,7 +5755,16 @@ def _(
         split, normalisation and **Cells within** radius in the sidebar — the same
         cells the Growth panel is drawn over; the group, configuration and replicate
         filters do **not** apply here — the point of the canvas is to reach past them.
+
+        Each acquisition is drawn against the dose it binds
+        (`analysis.factors.dose`), the axis titled by that factor. Where it groups
+        by a factor apart from the dose, each grouping level is a trace of its
+        own, its name ending in `<factor>: <level>`, and **Normalise** divides
+        each trace by its own dose-0 mean. Traces that share no dose are drawn by
+        level, the reason said above the chart.
         """),
+        mo.callout(mo.md(canvas_unoffered_note), kind="warn")
+        if canvas_unoffered_note else mo.md(""),
         canvas_select,
         canvas_chart,
         canvas_df,

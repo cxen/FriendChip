@@ -7,6 +7,22 @@ one: every cross-experiment reader that walks one tree (`aggregate`, `growth-sig
 the unified explorer) reaches half a pair. If the share refuses symlinks, a link farm cannot
 join the trees. A study joins them with a **registry**.
 
+## When to use it
+
+- The dates of one strain pair are filed under more than one instrument's tree, and the
+  cross-experiment outputs must see them all: `aggregate` and `growth-database` build from a
+  study.
+- To list which experiments belong together, with a written reason for each one left out.
+- To check whether a study's aggregate or database is still built from what is on disk.
+
+## Do this
+
+1. Dry-run `study sync` over the instrument roots, read its report, then run it with
+   `--apply` to write one registry per pair.
+2. Add an exclusion, with its reason, for any date that does not belong (*The registry* below).
+3. Build the outputs from the study with `aggregate --study` and `growth-database --study`.
+4. Run `study status` before reading an output.
+
 ```bash
 # one study per pair, from both microscope trees — dry run first
 pixi run -e bioio friendchip study sync \
@@ -24,7 +40,27 @@ pixi run -e bioio friendchip study status "<share>/Studies/StrainA+StrainB"
 
 Runs in **`bioio`**.
 
-## The registry: `friendchip_study.json`
+## How to judge
+
+- **`study status`** gives each output one verdict: `CURRENT` (built from what is on disk),
+  `STALE` (followed by the members and why: rebuild it), `UNREGISTERED` (no manifest says what it
+  was built from, so it cannot be judged: rebuild it via `--study`) or `ABSENT` (not built yet).
+  It exits 1 on any `STALE` or `UNREGISTERED` output. `CURRENT` does not cover every column the
+  aggregate stamps (*`study status`* below).
+- **`members bind DIFFERENT grouping factors`** from `study sync`: `aggregate` will refuse the
+  study. Exclude one side with a reason, or split the study (*When one pair folder holds two
+  grouping axes* below).
+- **`source could not be listed`** and `NOTHING WRITTEN`, exit 1: a share did not answer, so
+  `--apply` wrote no registry. Run the sync again once the share is readable.
+
+## Next step
+
+Build and read the outputs: [[Command aggregate]], [[Command growth-database]]; how the grouping
+axis is bound: [[Experiment Factors]].
+
+## Reference
+
+### The registry: `friendchip_study.json`
 
 ```json
 {
@@ -62,7 +98,7 @@ Runs in **`bioio`**.
 - `members_at_last_sync` and `last_synced` are what the last sync **saw**, kept only so the next
   sync can say what is new. Nothing reads them to decide work.
 
-## `study sync`
+### `study sync`
 
 | Flag | Required | What it does |
 |---|---|---|
@@ -111,7 +147,7 @@ says `NOTHING WRITTEN` where it would say `applied`, and **exits 1**, so a scrip
 no registry was written (a dry run of the same share still exits 0). Re-run the sync when the root
 is readable: it writes them then.
 
-## `study status`
+### `study status`
 
 Lists every member (date, microscope, bound axis, `analysed` / `not analysed` /
 `EXCLUDED — <reason>`) and then, for each output the study can hold, a verdict:
@@ -155,7 +191,7 @@ for the file it wrote. `--output`/`--out` may name anything, so an output is nev
 A manifest from an older FriendChip version carries no path and is read by name only: every such
 build went to the study directory, because nothing else was expressible then.
 
-### How staleness is decided: `_study_manifest.json`
+#### How staleness is decided: `_study_manifest.json`
 
 `aggregate --study` and `growth-database --study` write a manifest **beside their output**
 recording, per member, two hashes: the SHA-256 of the files that output read (content, not
@@ -183,7 +219,7 @@ above speaks for the analysed members only"), and does not make an output stale 
 experiment the output does not yet speak for, which is a different fact from an output that no
 longer matches its inputs.
 
-## The `microscope` column
+### The `microscope` column
 
 Every study aggregate row, every `experiments` row in the database, and the
 `v_growth_by_dose` / `v_growth_by_factor` views carry `microscope`. It is read from the
@@ -193,7 +229,7 @@ Nikon), else blank — never guessed. `growth-significance-multi` keeps it on it
 replicate table; it adds no ANOVA term, because a date is imaged on one instrument, so blocking
 on date already blocks on the microscope.
 
-## When one pair folder holds two grouping axes
+### When one pair folder holds two grouping axes
 
 `sync` derives one study per pair *folder*, so a folder whose experiments bind **different**
 `analysis.factors.group_by` factors produces a study `aggregate` will refuse — one table cannot
@@ -222,7 +258,7 @@ Keeping the inert parent is the point of the arrangement: a new experiment dropp
 folder joins it unexcluded and appears in `study status` as unassigned — the prompt to file it
 into an arm. Delete the parent and that experiment silently belongs to nothing.
 
-## What a study does not do
+### What a study does not do
 
 - It does not move data. Raw files, configs and analysis trees stay where the instrument put
   them; `experiment_id`, the reports, and every absolute path in every config are unchanged.
@@ -232,5 +268,3 @@ into an arm. Delete the parent and that experiment silently belongs to nothing.
   ([[Command batch]]).
 - It does not judge experiments. A date with a timelapse break belongs in `exclude` with the
   reason written down; the tool will not decide that for you.
-
-→ [[Command aggregate]], [[Command growth-database]], [[Experiment Factors]].

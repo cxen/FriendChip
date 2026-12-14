@@ -1,6 +1,6 @@
 # Experiment factors — how an analysis knows what to compare
 
-> Task-first guide: [[Guide Process a New Experiment]].
+> Task-first guides: [[Guide Process a New Experiment]] and [[Guide Start from TIFF Files]].
 
 Every growth analysis groups positions by one per-position quantity. That
 quantity need not be **numeric** or **named `Cm`**: an experiment whose variable
