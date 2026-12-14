@@ -27,9 +27,10 @@ You often have `explore.py` already: every full `growth_analysis` run installs i
 ## Do this
 
 1. Install marimo once, as a user-level tool: `bash install.sh --with-notebooks` does it for you,
-   or run the `uv tool install` command under *Installing marimo* below. Without FriendChip's
-   libraries in it, launch with `--sandbox` (step 3), which builds the notebook a throwaway
-   environment from the template's own header.
+   or run the `uv tool install` command under *Installing marimo* below. A marimo you already have
+   works too: launch with `--sandbox` (step 3), which builds the notebook a throwaway environment
+   from the template's own header, or without it and accept marimo's prompt to install what is
+   missing (*Your own marimo* below).
 2. Install, or refresh, the notebook in the experiment directory:
 
    ```bash
@@ -100,8 +101,8 @@ FriendChip's own `numpy scipy pillow plotly tifffile wigglystuff` (`plotly` draw
 explorer's 3D view). Note `polars` and `altair` arrive via
 `[recommended]`, so they are not repeated.
 
-> **`pillow` is not optional.** `explore.py` imports `PIL` to composite the Spatial / Timepoint
-> mask overlay; without it that tab fails with `No module named 'PIL'`. `pandas` is not listed:
+> **`pillow` is for one tab.** `explore.py` imports `PIL` to composite the Spatial / Timepoint
+> mask overlay; without it that tab says what it needs and the others work. `pandas` is not listed:
 > the template does not import it (the ridgeline is drawn with Altair).
 
 With that installed you can launch a notebook directly:
@@ -124,11 +125,9 @@ against the notebook's own directory, never the shell's working directory — ma
 `uv tool install` is idempotent — re-run the whole command with any package added or removed and
 uv rewrites the tool environment and its receipt to match.
 
-> **Why FriendChip's libraries are listed separately.** A marimo carrying only its own extras can
-> *lint and launch* a notebook but **cannot run one**: `explore.py` fails with `No module named
-> 'numpy'`. Of its eight third-party imports, marimo's extras supply only `marimo`, `altair` and
-> `polars`. If you keep a global marimo for other projects, add the last `--with` line before using
-> it on FriendChip experiments — or use `--sandbox`.
+> **Why FriendChip's libraries are listed separately.** marimo's own extras bring only `marimo`,
+> `altair` and `polars` of what `explore.py` imports. Installing the rest up front saves the
+> download at the first opening.
 
 > **Adding to an existing marimo.** `uv tool install` **replaces** a tool's requirement set with
 > exactly what you pass — it does not merge — and `uv tool upgrade` has no `--with` (it keeps the
@@ -136,6 +135,35 @@ uv rewrites the tool environment and its receipt to match.
 > "add one package" command: re-run `uv tool install` with your *full* desired set. Your current
 > set is listed in `~/.local/share/uv/tools/marimo/uv-receipt.toml`. Or just use `--sandbox` below
 > and change nothing.
+
+#### Your own marimo
+
+Any marimo opens the notebooks, with or without these libraries:
+
+```bash
+marimo edit '<exp>/explore.py'
+```
+
+Run all cells. If a package is missing, marimo opens a *Missing packages* prompt that lists every
+one the notebook needs; press *Install*, and the cells run again once they are installed. The
+packages go into the environment that marimo runs in, so a marimo you share with other projects
+gains them.
+
+- **Choose `uv` in the list beside *Install* if marimo came from `uv tool install`.** Such a marimo
+  has no pip, so marimo's default `pip` fails with `No module named pip`, and `pixi` fails too. marimo
+  does not offer a package again after a failed try: restart it, then choose `uv`.
+- If the notebook's sidebar covers the prompt, fold the sidebar with its arrow.
+- `uv tool upgrade marimo` removes packages added this way. Accept the prompt again afterwards, or
+  install them with the tool (*Installing marimo* above), which an upgrade keeps.
+
+What works without them:
+
+- `numpy`, `polars`, `altair` and `scipy` (`duckdb` in the study explorer) are needed by every tab.
+- Without `tifffile`, `pillow` or `wigglystuff` only the Spatial tab of `explore.py` is missing;
+  without `plotly`, only the 3D view of `study_explore.py`; without `vl-convert-python`, only the
+  PNG, SVG, PDF and HTML downloads. The tab or figure says so.
+- The app view (`marimo run`) cannot install anything: it says what is missing. Open the notebook once in the editor first,
+  or use `--sandbox`.
 
 #### Alternative: `--sandbox`, no extra install
 
@@ -1052,6 +1080,12 @@ data, and the camera button on the figure saves a PNG.
 missing header entry is invisible, because the import resolves anyway. A deliberately minimal
 marimo install (marimo's own extras only, none of FriendChip's) is therefore the test bed that
 catches a header that has drifted from the imports.
+
+**Import a package at the top of a cell, never inside a function.** marimo's prompt lists only what
+it sees a cell import, and names the package after the module. One that a single tab needs goes
+under a guard, with a row in that template's `OPTIONAL_PACKAGES`, which also gives the real package
+name where it differs (`vl_convert` is `vl-convert-python`). `EveryPackageIsAskedForTests` holds the
+prompt to the header.
 
 **A widget is created in one cell and read in another.** marimo forbids reading a UIElement's
 `.value` in the cell that created it, and `mo.lazy` does not exempt it — a tab that built its frame player and read it one line later

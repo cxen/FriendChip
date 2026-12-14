@@ -1,7 +1,7 @@
 {
   "schema_version": 12,
-  "last_updated": "2026-12-14T00:19:34.266665+00:00",
-  "friendchip_version": "1.1.0",
+  "last_updated": "2026-12-14T12:45:04.702213+00:00",
+  "friendchip_version": "1.1.1",
   "general": {
     "experiment_type": null,
     "experiment_group": null

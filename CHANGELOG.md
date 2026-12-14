@@ -6,6 +6,36 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.1.1] — 2026-12-14
+
+### Highlights
+
+- **The notebooks open in any marimo.** Without `--sandbox`, marimo's install prompt now lists every
+  package the notebook needs, `tifffile` for the Spatial tab included. Choose `uv` beside *Install*
+  if you installed marimo with uv.
+- **A missing package costs only its own tab.** Without the image packages only the Spatial tab of
+  `explore.py` is missing, and without `plotly` only the 3D view of the study explorer.
+- **The app view says what is missing.** `marimo run` without the needed packages showed a blank
+  page; it now names them and how to get them.
+
+### Upgrading from 1.1.0
+
+- **Nothing needs re-running**, and no result changes.
+- **Refresh the notebook in each experiment** with
+  `friendchip explore --config <experiment>/friendchip_config.json`. It replaces the `explore.py`
+  there, so keep a copy under another name if you edited it.
+
+### Fixed
+
+- **The notebooks ask for every package they need**. Opened with `marimo edit` in a
+  marimo that has none of FriendChip's libraries, `explore.py` was offered only some of them, and its
+  Spatial tab then failed on `tifffile` and said to start over with `--sandbox`. marimo's install
+  prompt now lists everything in each notebook's header, `vl-convert-python` under its real name
+  (choose `uv` beside *Install* if marimo was installed with uv).
+  Without `tifffile`, `pillow` or `wigglystuff` only the Spatial tab is missing, and without `plotly`
+  only the study explorer's 3D view. An installed copy changes when it is refreshed
+  (`friendchip explore`).
+
 ## [1.1.0] — 2026-12-14
 
 ### Highlights
@@ -657,7 +687,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/cxen/FriendChip/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/cxen/FriendChip/compare/v1.0.4...v1.1.0
 [1.0.4]: https://github.com/cxen/FriendChip/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/cxen/FriendChip/compare/v1.0.2...v1.0.3

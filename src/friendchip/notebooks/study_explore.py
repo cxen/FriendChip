@@ -16,6 +16,9 @@
 #
 #     marimo edit --sandbox study_explore.py
 #
+# Any other marimo opens it too: run all cells, and the editor offers to install
+# every package above that is missing.
+#
 # Keep this list in sync with the imports in the cells below — an import that is not
 # listed here will fail under --sandbox even though it works in a fat local env.
 
@@ -96,6 +99,73 @@ def _():
         CHANNEL_COLORS, Path, TABLE_NOTES, UNSPLIT, UNSPLIT_LABEL, alt, duckdb,
         np, pl,
     )
+
+
+# ─── The package one view needs ───────────────────────────────────
+@app.cell(hide_code=True)
+def _():
+    # Imported at the top of a cell, never inside a function: marimo offers to
+    # install only what it sees a cell import. Guarded, so a marimo without it
+    # loses the 3D correlation view and nothing else.
+    try:
+        import plotly.graph_objects as go
+    except ImportError:
+        go = None
+    return (go,)
+
+
+# ─── Ask for what is missing ──────────────────────────────────────
+@app.cell(hide_code=True)
+def _(mo):
+    #: Packages every tab needs.
+    REQUIRED_PACKAGES = ("altair", "duckdb", "numpy", "polars")
+    #: Packages the notebook can open without: module -> (the name marimo turns
+    #: into the package to install, the package). `vl_convert` is published as
+    #: `vl-convert-python`; under its own name marimo would offer `vl-convert`,
+    #: which does not exist.
+    OPTIONAL_PACKAGES = {
+        "vl_convert": ("vl_convert_python", "vl-convert-python"),
+        "plotly": ("plotly", "plotly"),
+    }
+
+    def _ask_for_packages():
+        """Fail, in the editor, when one is missing: marimo opens its install
+        prompt only when a cell fails on an import. Nothing reads this cell, so
+        the rest of the notebook runs. The app view cannot install: there each
+        tab or figure says what it lacks, and this cell says it for a package
+        they all need, where the page would otherwise be blank."""
+        import importlib
+        import importlib.util
+
+        importlib.invalidate_caches()
+        if mo.app_meta().mode != "edit":
+            absent = [m for m in REQUIRED_PACKAGES
+                      if importlib.util.find_spec(m) is None]
+            if not absent:
+                return None
+            return mo.callout(
+                mo.md("This notebook needs "
+                      + ", ".join(f"`{m}`" for m in absent)
+                      + ", which this marimo does not have. Start it with "
+                      "`--sandbox`, or open it once with `marimo edit` and accept "
+                      "the prompt to install what is missing."),
+                kind="danger",
+            )
+        missing = [v for module, v in OPTIONAL_PACKAGES.items()
+                   if importlib.util.find_spec(module) is None]
+        if missing:
+            raise ModuleNotFoundError(
+                "Not installed: " + ", ".join(package for _, package in missing)
+                + ". Install from marimo's prompt, top left: choose uv beside "
+                "Install if you installed marimo with uv, and fold the sidebar with "
+                "its arrow if it covers the prompt. Only the tabs and downloads that "
+                "use them are missing until then.",
+                name=missing[0][0],
+            )
+        return None
+
+    _ask_for_packages()
+    return
 
 
 # ─── The figure door ────────────────────────────────
@@ -280,8 +350,8 @@ def _(alt, mo):
                 ))
         else:
             buttons.append(mo.md(
-                "<small>PNG/SVG/PDF need `vl-convert-python` "
-                "(run with `--sandbox`)</small>"
+                "<small>PNG/SVG/PDF/HTML need `vl-convert-python` (start with "
+                "`--sandbox`, or install it and run the notebook again)</small>"
             ))
         buttons.append(mo.download(
             data=lambda: json.dumps(_export_spec(chart), indent=1).encode(),
@@ -5943,7 +6013,7 @@ def _(
     alt, corr_3d_font, corr_depth_font, corr_depth_method, corr_depth_out,
     corr_depth_scope, corr_depth_src, corr_radius_font, corr_radius_method,
     corr_radius_out, corr_radius_src, corr_trace_select, figure, figure_3d,
-    left_out_note, level_x, mo, organism_color, pl, split_name,
+    go, left_out_note, level_x, mo, organism_color, pl, split_name,
 ):
     #: One trace is one (configuration, organism, level); its value at each
     #: point is the mean over ACQUISITIONS of each acquisition's chamber mean,
@@ -6112,9 +6182,14 @@ def _(
                 "_The 3D view needs a trace with both a radius sweep and a depth "
                 "correlation in the cells chosen._"
             )
+        elif go is None:
+            corr_3d_chart = mo.callout(
+                mo.md("The 3D view needs `plotly`. Install it from the prompt "
+                      "`marimo edit` shows, or start the notebook with "
+                      "`--sandbox`."),
+                kind="danger",
+            )
         else:
-            import plotly.graph_objects as go
-
             _scale = organism_color(_joined).to_dict().get("scale", {})
             _hue = dict(zip(_scale.get("domain", []), _scale.get("range", []),
                             strict=False))

@@ -3682,8 +3682,8 @@ def run_explore_command(args: argparse.Namespace) -> int:
     host_flag = " --host 0.0.0.0" if is_ssh_session() else ""
     # marimo is NOT a FriendChip dependency — it is expected as a global tool
     # (`uv tool install marimo`). The template carries PEP 723 inline metadata, so
-    # `--sandbox` lets uv build the notebook's own env; drop it if your global marimo
-    # already has altair/polars/scipy/tifffile/wigglystuff.
+    # `--sandbox` lets uv build the notebook's own env. Without it the notebook opens
+    # in any marimo, whose editor offers to install what is missing.
     # No `-- --experiment <path>` needed: the template defaults to mo.notebook_dir(), and it
     # was just copied into the experiment directory, so it self-locates. Pass --experiment
     # only to point one notebook at a *different* experiment.

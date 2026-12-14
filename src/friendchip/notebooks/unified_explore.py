@@ -16,6 +16,9 @@
 #
 #     marimo edit --sandbox unified_explore.py
 #
+# Any other marimo opens it too: run all cells, and the editor offers to install
+# every package above that is missing.
+#
 # Keep this list in sync with the imports in the cells below — an import that is not
 # listed here will fail under --sandbox even though it works in a fat local env.
 #
@@ -134,6 +137,59 @@ def _():
         pl,
         re,
     )
+
+
+# ─── Ask for what is missing ──────────────────────────────────────
+@app.cell(hide_code=True)
+def _(mo):
+    #: Packages every tab needs.
+    REQUIRED_PACKAGES = ("altair", "numpy", "polars", "scipy")
+    #: Packages the notebook can open without: module -> (the name marimo turns
+    #: into the package to install, the package). `vl_convert` is published as
+    #: `vl-convert-python`; under its own name marimo would offer `vl-convert`,
+    #: which does not exist.
+    OPTIONAL_PACKAGES = {
+        "vl_convert": ("vl_convert_python", "vl-convert-python"),
+    }
+
+    def _ask_for_packages():
+        """Fail, in the editor, when one is missing: marimo opens its install
+        prompt only when a cell fails on an import. Nothing reads this cell, so
+        the rest of the notebook runs. The app view cannot install: there each
+        tab or figure says what it lacks, and this cell says it for a package
+        they all need, where the page would otherwise be blank."""
+        import importlib
+        import importlib.util
+
+        importlib.invalidate_caches()
+        if mo.app_meta().mode != "edit":
+            absent = [m for m in REQUIRED_PACKAGES
+                      if importlib.util.find_spec(m) is None]
+            if not absent:
+                return None
+            return mo.callout(
+                mo.md("This notebook needs "
+                      + ", ".join(f"`{m}`" for m in absent)
+                      + ", which this marimo does not have. Start it with "
+                      "`--sandbox`, or open it once with `marimo edit` and accept "
+                      "the prompt to install what is missing."),
+                kind="danger",
+            )
+        missing = [v for module, v in OPTIONAL_PACKAGES.items()
+                   if importlib.util.find_spec(module) is None]
+        if missing:
+            raise ModuleNotFoundError(
+                "Not installed: " + ", ".join(package for _, package in missing)
+                + ". Install from marimo's prompt, top left: choose uv beside "
+                "Install if you installed marimo with uv, and fold the sidebar with "
+                "its arrow if it covers the prompt. Only the tabs and downloads that "
+                "use them are missing until then.",
+                name=missing[0][0],
+            )
+        return None
+
+    _ask_for_packages()
+    return
 
 
 # ─── The figure door ────────────────────────────────
@@ -318,8 +374,8 @@ def _(alt, mo):
                 ))
         else:
             buttons.append(mo.md(
-                "<small>PNG/SVG/PDF need `vl-convert-python` "
-                "(run with `--sandbox`)</small>"
+                "<small>PNG/SVG/PDF/HTML need `vl-convert-python` (start with "
+                "`--sandbox`, or install it and run the notebook again)</small>"
             ))
         buttons.append(mo.download(
             data=lambda: json.dumps(_export_spec(chart), indent=1).encode(),

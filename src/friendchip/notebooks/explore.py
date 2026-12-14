@@ -19,6 +19,9 @@
 #
 #     marimo edit --sandbox explore.py
 #
+# Any other marimo opens it too: run all cells, and the editor offers to install
+# every package above that is missing.
+#
 # Keep this list in sync with the imports in the cells below — an import that is not
 # listed here will fail under --sandbox even though it works in a fat local env.
 #
@@ -56,6 +59,80 @@ def _():
     warnings.filterwarnings("ignore", category=OptimizeWarning)
 
     return Path, alt, curve_fit, json, np, pl, re
+
+
+# ─── The packages one tab needs ───────────────────────────────────
+@app.cell(hide_code=True)
+def _():
+    # Imported at the top of a cell, never inside a function: marimo offers to
+    # install only what it sees a cell import. Guarded, so a marimo without them
+    # loses the Spatial tab and nothing else.
+    try:
+        import tifffile
+        from PIL import Image
+        from wigglystuff import PlaySlider
+
+        spatial_missing = ""
+    except ImportError as _exc:
+        tifffile = Image = PlaySlider = None
+        spatial_missing = str(_exc)
+    return Image, PlaySlider, spatial_missing, tifffile
+
+
+# ─── Ask for what is missing ──────────────────────────────────────
+@app.cell(hide_code=True)
+def _(mo):
+    #: Packages every tab needs.
+    REQUIRED_PACKAGES = ("altair", "numpy", "polars", "scipy")
+    #: Packages the notebook can open without: module -> (the name marimo turns
+    #: into the package to install, the package). `vl_convert` is published as
+    #: `vl-convert-python`; under its own name marimo would offer `vl-convert`,
+    #: which does not exist.
+    OPTIONAL_PACKAGES = {
+        "vl_convert": ("vl_convert_python", "vl-convert-python"),
+        "tifffile": ("tifffile", "tifffile"),
+        "PIL": ("PIL", "pillow"),
+        "wigglystuff": ("wigglystuff", "wigglystuff"),
+    }
+
+    def _ask_for_packages():
+        """Fail, in the editor, when one is missing: marimo opens its install
+        prompt only when a cell fails on an import. Nothing reads this cell, so
+        the rest of the notebook runs. The app view cannot install: there each
+        tab or figure says what it lacks, and this cell says it for a package
+        they all need, where the page would otherwise be blank."""
+        import importlib
+        import importlib.util
+
+        importlib.invalidate_caches()
+        if mo.app_meta().mode != "edit":
+            absent = [m for m in REQUIRED_PACKAGES
+                      if importlib.util.find_spec(m) is None]
+            if not absent:
+                return None
+            return mo.callout(
+                mo.md("This notebook needs "
+                      + ", ".join(f"`{m}`" for m in absent)
+                      + ", which this marimo does not have. Start it with "
+                      "`--sandbox`, or open it once with `marimo edit` and accept "
+                      "the prompt to install what is missing."),
+                kind="danger",
+            )
+        missing = [v for module, v in OPTIONAL_PACKAGES.items()
+                   if importlib.util.find_spec(module) is None]
+        if missing:
+            raise ModuleNotFoundError(
+                "Not installed: " + ", ".join(package for _, package in missing)
+                + ". Install from marimo's prompt, top left: choose uv beside "
+                "Install if you installed marimo with uv, and fold the sidebar with "
+                "its arrow if it covers the prompt. Only the tabs and downloads that "
+                "use them are missing until then.",
+                name=missing[0][0],
+            )
+        return None
+
+    _ask_for_packages()
+    return
 
 
 # ─── The figure door ────────────────────────────────
@@ -240,8 +317,8 @@ def _(alt, mo):
                 ))
         else:
             buttons.append(mo.md(
-                "<small>PNG/SVG/PDF need `vl-convert-python` "
-                "(run with `--sandbox`)</small>"
+                "<small>PNG/SVG/PDF/HTML need `vl-convert-python` (start with "
+                "`--sandbox`, or install it and run the notebook again)</small>"
             ))
         buttons.append(mo.download(
             data=lambda: json.dumps(_export_spec(chart), indent=1).encode(),
@@ -7016,6 +7093,7 @@ def _(
 # is rendered in the next cell, which is the one that reads the player.
 @app.cell(hide_code=True)
 def _(
+    PlaySlider,
     experiment_path,
     mask_frame_number,
     mo,
@@ -7026,6 +7104,7 @@ def _(
     spatial_lineage_dir,
     spatial_lineage_refusal,
     spatial_metric_refusal,
+    spatial_missing,
     spatial_mode_sel,
     spatial_pos_sel,
     split_select,
@@ -7035,7 +7114,14 @@ def _(
     spatial_player = None
     spatial_notice = None
 
-    if spatial_error is not None:
+    if spatial_missing:
+        spatial_notice = mo.callout(
+            mo.md(f"This tab needs `tifffile`, `pillow` and `wigglystuff` "
+                  f"({spatial_missing}). Install them from the prompt "
+                  "`marimo edit` shows, or start the notebook with `--sandbox`."),
+            kind="danger",
+        )
+    elif spatial_error is not None:
         spatial_notice = spatial_error
     elif spatial_ch_sel.value is None:
         spatial_notice = mo.callout(mo.md("No channel selected."), kind="warn")
@@ -7093,27 +7179,19 @@ def _(
                     )
                     _files = _in_split
             spatial_frames = _files
-            try:
-                from wigglystuff import PlaySlider
-            except ImportError as _exc:
-                spatial_notice = mo.callout(
-                    mo.md(f"Missing dependency: `{_exc}`. "
-                          "Run with `marimo edit --sandbox`."),
-                    kind="danger",
-                )
-            else:
-                # PlaySlider (wigglystuff ≥0.5) uses interval_ms, not fps
-                # (3 fps ≈ 333 ms), and defaults max_value to 100 — span it to
-                # the frame count so every frame is reachable.
-                spatial_player = mo.ui.anywidget(
-                    PlaySlider(value=0, min_value=0, max_value=len(_files) - 1,
-                               step=1, interval_ms=333)
-                )
+            # PlaySlider (wigglystuff ≥0.5) uses interval_ms, not fps
+            # (3 fps ≈ 333 ms), and defaults max_value to 100 — span it to
+            # the frame count so every frame is reachable.
+            spatial_player = mo.ui.anywidget(
+                PlaySlider(value=0, min_value=0, max_value=len(_files) - 1,
+                           step=1, interval_ms=333)
+            )
     return spatial_frames, spatial_notice, spatial_player, spatial_scope_note
 
 
 @app.cell(hide_code=True)
 def _(
+    Image,
     mask_frame_number,
     mo,
     np,
@@ -7126,6 +7204,7 @@ def _(
     spatial_player,
     spatial_pos_sel,
     spatial_scope_note,
+    tifffile,
 ):
     def _spatial_tab():
         if spatial_notice is not None:
@@ -7135,9 +7214,6 @@ def _(
 
         def _frame_view():
             import io
-
-            import tifffile
-            from PIL import Image
 
             pos = spatial_pos_sel.value
             ch = spatial_ch_sel.value
@@ -7232,16 +7308,7 @@ def _(
             _frame_view(),
         ])
 
-    def _spatial_tab_fallback():
-        try:
-            return _spatial_tab()
-        except ImportError as e:
-            return mo.callout(
-                mo.md(f"Missing dependency: `{e}`. Run with `marimo edit --sandbox`."),
-                kind="danger",
-            )
-
-    tab4_content = _spatial_tab_fallback()
+    tab4_content = _spatial_tab()
     return (tab4_content,)
 
 
