@@ -14,6 +14,7 @@ from typing import Any
 
 from friendchip.config.adapters import source_directory
 from friendchip.config.store import save_json_atomic, utc_now_iso
+from friendchip.io.install import checkout_root
 from friendchip.io.names import name_list
 from friendchip.stages.base import StageResult, is_disabled
 
@@ -318,7 +319,13 @@ _DIRTY_PATHSPEC = ("src", "pixi.lock", "pixi.toml")
 
 
 def _run_git(args: list[str], cwd: Path) -> str | None:
-    """stdout of one git call, or None on any failure (absent git, timeout, rc)."""
+    """stdout of one git call, or None on any failure (absent git, timeout, rc).
+
+    git refuses a repository another account owns ("dubious ownership"), which is
+    what a shared install is to everyone but its owner, whose reports would then
+    lose the commit. The one checkout this code is already being executed from is
+    named safe for this call alone; no git setting is written.
+    """
     # A GIT_DIR in the environment would override where we point git.
     env = {
         k: v
@@ -327,8 +334,8 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
     }
     try:
         done = subprocess.run(
-            ["git", *args], cwd=cwd, env=env, capture_output=True, text=True,
-            timeout=10, check=False,
+            ["git", "-c", f"safe.directory={checkout_root()}", *args], cwd=cwd,
+            env=env, capture_output=True, text=True, timeout=10, check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None

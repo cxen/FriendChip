@@ -23,7 +23,9 @@ under the experiment's own source directory. FriendChip never writes into the co
   two only, so Windows and Intel Macs are not supported.
 - **GPU (optional):** segmentation and tracking use an NVIDIA GPU through CUDA when one is present
   (Linux only; an NVIDIA driver of 525 or newer) and fall back to the CPU when there is none.
-- **Disk:** the first install downloads several GB across the three environments.
+- **Disk:** about 30 GB for the three environments, nearly all of it CUDA, PyTorch and the
+  scientific Python libraries. Several accounts on one machine can share one install: see
+  *One install for every account on a machine* below.
 - `git` and `curl` must be on your PATH.
 
 ### Recommended — one-line installer
@@ -53,6 +55,41 @@ instead; run it again once a release is out.
   also sets up uv and marimo as a global tool, and remembers that it did, so a later run and
   `friendchip self-update` offer to update them. If you already keep your own uv or marimo, the
   installer leaves it alone and never offers to update it. See [[Command explore]].
+
+### One install for every account on a machine
+
+On a shared workstation, install FriendChip once and let every account run it. Each user types
+`friendchip`, everyone runs the same version, and the disk holds one copy.
+
+1. Choose a directory on a disk with room for it, such as `/opt/friendchip`, and an account to own
+   it. Only that account can change or update the install. The install cannot be moved afterwards:
+   its path is written into the environments.
+2. As that account, download the installer and run it with `--shared`:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/cxen/FriendChip/main/install.sh | bash -s -- --shared /opt/friendchip
+   ```
+
+3. As root, once, put it on every account's PATH:
+
+   ```bash
+   ln -s /opt/friendchip/bin/friendchip /usr/local/bin/friendchip
+   ```
+
+4. From another account, check it: `friendchip --version`.
+
+The directory holds everything the install needs: the checkout (`app/`), its own Pixi (`bin/`) and
+the package cache (`cache/`). Every account can read it, so nobody else needs Pixi or a clone.
+Experiments, notification settings, the models Omnipose downloads and marimo stay each user's own;
+`--with-notebooks` is refused with `--shared`, so a user who wants notebooks installs marimo
+themselves.
+
+- An account with an earlier install of its own keeps running that one while
+  `~/.local/bin/friendchip` is there. To switch, remove that file and the old install's directory
+  (`~/.local/share/friendchip` unless it was installed elsewhere).
+- Use the `friendchip` command, not `pixi run`: a plain `pixi run` on an install you cannot write
+  fails. `friendchip batch` and the `run_pipeline.sh` FriendChip writes already allow for it.
+  Scripts from `friendchip generate-slurm` do not: on a cluster, give them an install you own.
 
 ### For development — manual Pixi setup
 
@@ -93,6 +130,9 @@ unreleased commits of your own, a FriendChip run still going, or a SLURM job
 by the same rule and refuses the same changed files and unreleased commits, but it does not look
 for a running FriendChip or a SLURM job, and it does not run `verify-env`: `friendchip
 self-update` is the one to use.
+
+A shared install is updated by the account that owns it, for everyone: `friendchip self-update`
+as that account. From any other account it refuses and names the owner.
 
 Read the release's *Upgrading* notes in the changelog before re-running anything: they say which
 stages a new release asks you to re-run, if any.

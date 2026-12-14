@@ -27,7 +27,8 @@ branch. Installed some other way, update it the way you installed it.
    checkout already has it runs `pixi install --locked`, then `verify-env`, then `check-lock` in
    `bioio` (did the release move any package to an older version than the one you had). When the
    installer's `friendchip` command (`~/.local/bin/friendchip`) belongs to this install, it then
-   rewrites that command with the release's own `install.sh --launcher-only`. It ends with the
+   rewrites that command with the release's own `install.sh --launcher-only`. A shared install
+   ([[Getting Started]]) has its command beside the checkout, and that one is rewritten. It ends with the
    old and new versions and the release's highlights.
 4. Read the release's *Upgrading* notes in `CHANGELOG.md` before re-running anything: they say
    which stages the release asks you to re-run, if any.
@@ -81,9 +82,12 @@ Each refusal names its reason and changes nothing; it never stashes, resets or d
 
 - a directory that is not a git checkout (installed some other way);
 - another FriendChip process running from this checkout (a stage, a batch, the webapp): its
-  workers would import the new code part way through a run. It finds them on Linux only; on
+  workers would import the new code part way through a run. The message names the process and
+  whose it is: on a shared install it may be another user's. It finds them on Linux only; on
   macOS, make sure none is running yourself;
 - running inside a SLURM job;
+- an install this account cannot write, which is what a shared install is to everyone but the
+  account that owns it: the message names that account;
 - no `pixi` on the PATH;
 - when there is a release to move to: a tracked file changed or staged (commit, stash or
   discard it yourself; an untracked file does not stop it, though git refuses a move that would

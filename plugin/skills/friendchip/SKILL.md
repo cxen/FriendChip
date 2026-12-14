@@ -31,6 +31,9 @@ Outside the checkout (an experiment directory, another repo), point Pixi at it:
 `pixi run --manifest-path <checkout>/pixi.toml -e bioio friendchip …`. Take that manifest from the
 first of these that names one (item 1 says when even that one needs the user):
 
+(When that checkout is a shared install, one this account cannot write, a plain `pixi run` fails:
+run `<checkout>/../bin/friendchip …` instead, which picks the environment itself.)
+
 1. **The stage reports.** Each records the manifest that wrote it (`process.manifest` in
    `<exp>/.friendchip/reports/*.json`); the session-start hook names every one, newest first,
    with whether it exists on this machine and whether it is a linked git worktree (a likely

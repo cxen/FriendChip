@@ -6,6 +6,39 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-14
+
+### Highlights
+
+- **One install can serve every account on a workstation.** `install.sh --shared <dir>` puts
+  FriendChip in one directory that everyone can run by typing `friendchip`, instead of about 30 GB
+  in each home. *Getting Started* has the steps.
+- **Only the account that owns a shared install updates it.** For everyone else
+  `friendchip self-update` and the update notice name that account.
+- **`friendchip self-update` waits for other users too.** It refuses while any account is running
+  FriendChip from the install, and says whose run it is.
+
+### Upgrading from 1.1.1
+
+- **Nothing needs re-running**, and no result changes.
+- **Your own install works as before.** To switch to a shared one, remove
+  `~/.local/bin/friendchip` and then the old install; a `run_pipeline.sh` that names the old one is
+  rewritten by `friendchip migrate --config <experiment>/friendchip_config.json`.
+
+### Added
+
+- **One install for every account on a machine**. `install.sh --shared <dir>` puts
+  FriendChip, its environments and its own Pixi in one directory that every account can run and only
+  its owner can change, so a shared workstation holds one copy of about 30 GB instead of one per
+  user. `friendchip batch` and the generated `run_pipeline.sh` work from it, stage reports still
+  record the commit, and `friendchip self-update` refuses for anyone but the owner, whom it names.
+  `friendchip generate-slurm` does not support a shared install yet. See *Getting Started*.
+
+### Fixed
+
+- **`friendchip self-update` sees another user's running FriendChip** started with
+  `python -m friendchip`; it used to miss it.
+
 ## [1.1.1] — 2026-12-14
 
 ### Highlights
@@ -687,7 +720,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/cxen/FriendChip/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/cxen/FriendChip/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/cxen/FriendChip/compare/v1.0.4...v1.1.0
 [1.0.4]: https://github.com/cxen/FriendChip/compare/v1.0.3...v1.0.4

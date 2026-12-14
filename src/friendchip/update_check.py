@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from friendchip import __version__
+from friendchip.io.install import checkout_root, is_read_only, owner_name
 
 logger = logging.getLogger("friendchip.update_check")
 
@@ -401,10 +402,17 @@ def notice_line(release: ReleaseInfo) -> str:
     Args:
         release: The newer release (:func:`available_update`).
     """
+    root = checkout_root()
+    how = (
+        f"this install belongs to the account {owner_name(root)}, which updates it "
+        "for everyone"
+        if is_read_only(root)
+        else f"run `{UPDATE_COMMAND}`"
+    )
     return (
         f"FriendChip {release.version} is available (you have {__version__}). "
-        f"Full changelog: {release.changelog_url}  How to update: run "
-        f"`{UPDATE_COMMAND}` ({UPDATE_GUIDE_URL})"
+        f"Full changelog: {release.changelog_url}  How to update: {how} "
+        f"({UPDATE_GUIDE_URL})"
     )
 
 

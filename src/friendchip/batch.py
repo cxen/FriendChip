@@ -58,6 +58,7 @@ from friendchip.config.store import (
     PIPELINE_STAGE_ORDER,
     load_config,
 )
+from friendchip.io.install import pixi_run_argv
 from friendchip.stages.registry import ALIASES, STAGES, normalize_stage_name
 from friendchip.stages.reports import (
     STATUS_OK,
@@ -176,11 +177,7 @@ def stage_plan(what: str, *, skip_movies: bool = False) -> list[tuple[str, str]]
 
 
 def stage_argv(env: str, stage: str, config_path: Path, manifest: Path | None) -> list[str]:
-    argv = ["pixi", "run"]
-    if manifest is not None:
-        argv += ["--manifest-path", str(manifest)]
-    argv += ["-e", env, "friendchip", stage, "--config", str(config_path)]
-    return argv
+    return pixi_run_argv(manifest, env, "friendchip", stage, "--config", str(config_path))
 
 
 def _config_values(argv: list[str]) -> list[str]:
@@ -517,10 +514,9 @@ def run_batch(
 
 
 def notify_send_argv(config_path: Path, manifest: Path | None) -> list[str]:
-    argv = ["pixi", "run"]
-    if manifest is not None:
-        argv += ["--manifest-path", str(manifest)]
-    return argv + ["-e", "bioio", "friendchip", "notify", "send", "--config", str(config_path)]
+    return pixi_run_argv(
+        manifest, "bioio", "friendchip", "notify", "send", "--config", str(config_path)
+    )
 
 
 def _send_queued_movies(
@@ -567,10 +563,9 @@ _STUDY_OUTPUTS: tuple[tuple[str, str], ...] = (
 
 
 def study_argv(command: str, study_dir: Path, manifest: Path | None) -> list[str]:
-    argv = ["pixi", "run"]
-    if manifest is not None:
-        argv += ["--manifest-path", str(manifest)]
-    return argv + ["-e", "bioio", "friendchip", command, "--study", str(study_dir)]
+    return pixi_run_argv(
+        manifest, "bioio", "friendchip", command, "--study", str(study_dir)
+    )
 
 
 def _registry_instruments(study_dirs: Iterable[Path]) -> list[str]:

@@ -31,7 +31,8 @@ is not a nightly update).
 - **What it refuses, by name, changing nothing:** a directory that is not a git
   checkout; a run inside a SLURM allocation; any other FriendChip process running
   from this checkout (Linux only), whose workers would import the new code half
-  way through a run; no ``pixi`` on the PATH; and, when there is a release to move
+  way through a run; an install this account cannot write (a shared one, which its
+  owner updates); no ``pixi`` on the PATH; and, when there is a release to move
   to, a tracked file changed or staged, or a commit that is in no release and on
   no remote branch (the user's own work, which the move would leave behind). It
   never stashes, resets or discards. An untracked file does not stop it, though
@@ -46,7 +47,8 @@ is not a nightly update).
 - **Then the launcher.** When ``~/.local/bin/friendchip`` (the command the
   installer writes) names this checkout, the release's own ``install.sh
   --launcher-only`` rewrites it, so a change to the launcher reaches an install
-  the way the code does. A launcher naming another install, or none, is left
+  the way the code does. A shared install's launcher is the one beside its checkout
+  (``<dir>/bin/friendchip``), rewritten with ``--shared <dir>``. A launcher naming another install, or none, is left
   alone; a failed rewrite is a warning, the update itself having succeeded.
 - **Then what changed:** the old and new versions, and the new release's
   Highlights from the checkout's own ``CHANGELOG.md``. ``--dry-run`` fetches
@@ -70,6 +72,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from friendchip.io.install import (
+    checkout_root,
+    is_read_only,
+    owner_name,
+    pixi_run_argv,
+    shared_prefix,
+)
 from friendchip.io.user_dirs import installed_tools
 from friendchip.ui.console import print_error, print_info, print_success, print_warning
 
@@ -109,13 +118,6 @@ class Plan:
     @property
     def up_to_date(self) -> bool:
         return not self.git_move
-
-
-def install_root() -> Path:
-    """The repository the running FriendChip was imported from."""
-    import friendchip
-
-    return Path(friendchip.__file__).resolve().parents[2]
 
 
 def _pixi_exe() -> str | None:
@@ -305,10 +307,13 @@ def live_processes(root: Path) -> list[tuple[int, str]]:
             for a in argv
         )
         if not ours and "-m" in argv and "friendchip" in argv:
+            # Another account's /proc/<pid>/exe is unreadable, and realpath then
+            # answers with the link itself: its argv[0] names the Python instead.
             try:
-                ours = os.path.realpath(entry / "exe").startswith(prefix)
+                exe = os.readlink(entry / "exe")
             except OSError:
-                ours = False
+                exe = argv[0]
+            ours = os.path.isabs(exe) and os.path.realpath(exe).startswith(prefix)
         if ours:
             found.append((int(entry.name), " ".join(argv)[:160]))
     return found
@@ -346,6 +351,11 @@ def plan_update(root: Path) -> Plan:
     root = root.resolve()
     if not (root / "pixi.toml").is_file():
         raise SelfUpdateRefused(f"{root} has no pixi.toml: it is not a FriendChip checkout")
+    if is_read_only(root):
+        raise SelfUpdateRefused(
+            f"{root} is an install this account cannot change: it belongs to the account "
+            f"{owner_name(root)}, which updates it for everyone who uses it"
+        )
     top = _git(root, "rev-parse", "--show-toplevel")
     if top.returncode != 0 or Path(top.stdout.strip()).resolve() != root:
         raise SelfUpdateRefused(
@@ -353,7 +363,10 @@ def plan_update(root: Path) -> Plan:
         )
     running = live_processes(root)
     if running:
-        listed = "; ".join(f"pid {pid}: {cmd}" for pid, cmd in running)
+        listed = "; ".join(
+            f"pid {pid} ({owner_name(Path('/proc') / str(pid))}): {cmd}"
+            for pid, cmd in running
+        )
         raise SelfUpdateRefused(
             f"FriendChip is running from this checkout ({listed}): its workers would "
             "import the new code mid-run. Update once it has finished"
@@ -418,25 +431,27 @@ def _steps(plan: Plan, pixi: str) -> list[tuple[str, list[str]]]:
         for env in plan.envs
     ]
     steps += [
-        (f"verify {env}", [pixi, "run", "--manifest-path", manifest, "-e", env,
-                           "verify-env"])
+        (f"verify {env}", [pixi, *pixi_run_argv(plan.root / "pixi.toml", env,
+                                                "verify-env")[1:]])
         for env in plan.envs
     ]
     if LOCK_CHECK_ENV in plan.envs:
-        steps.append((LOCK_STEP, [pixi, "run", "--manifest-path", manifest, "-e",
-                                         LOCK_CHECK_ENV, "check-lock", "--base",
-                                         plan.old_rev]))
+        steps.append((LOCK_STEP, [pixi, *pixi_run_argv(
+            plan.root / "pixi.toml", LOCK_CHECK_ENV, "check-lock", "--base",
+            plan.old_rev)[1:]]))
     return steps
 
 
 def launcher_for(root: Path) -> Path | None:
     """The installed ``friendchip`` launcher when it names the checkout at ``root``,
-    else ``None`` (no launcher, an unreadable one, or one for another install).
+    else ``None`` (no launcher, an unreadable one, or one for another install). A
+    shared install's is the one beside its checkout.
 
     Args:
         root: The checkout.
     """
-    launcher = LAUNCHER.expanduser()
+    prefix = shared_prefix(root)
+    launcher = prefix / "bin" / "friendchip" if prefix else LAUNCHER.expanduser()
     try:
         text = launcher.read_text(encoding="utf-8")
     except OSError:
@@ -451,6 +466,17 @@ def launcher_for(root: Path) -> Path | None:
     if len(named) != 1:
         return None
     return launcher if Path(named[0]).resolve() == root.resolve() else None
+
+
+def launcher_command(root: Path) -> list[str]:
+    """The command that rewrites this install's launcher with its own installer.
+
+    Args:
+        root: The checkout.
+    """
+    prefix = shared_prefix(root)
+    shared = ["--shared", str(prefix)] if prefix else []
+    return ["bash", str(root / "install.sh"), *shared, "--launcher-only"]
 
 
 def release_highlights(changelog: str, version: str) -> list[str]:
@@ -478,7 +504,7 @@ def self_update(root: Path, *, dry_run: bool) -> int:
     environments; 0 when done or already up to date, 1 when refused or a step fails.
 
     Args:
-        root: The checkout (:func:`install_root` from the CLI).
+        root: The checkout (:func:`friendchip.io.install.checkout_root` from the CLI).
         dry_run: Fetch and say what would be done; change nothing else.
     """
     try:
@@ -516,7 +542,8 @@ def self_update(root: Path, *, dry_run: bool) -> int:
             print_info(f"  {name}: {' '.join(cmd)}")
         launcher = launcher_for(plan.root)
         if launcher is not None:
-            print_info(f"  rewrite the launcher {launcher}: bash install.sh --launcher-only")
+            print_info(f"  rewrite the launcher {launcher}: "
+                       f"{shlex.join(launcher_command(plan.root))}")
         print_info("Nothing was changed (--dry-run); the fetch updated the remote's refs only.")
         return 0
     print_info(
@@ -551,7 +578,7 @@ def self_update(root: Path, *, dry_run: bool) -> int:
     launcher = launcher_for(plan.root)
     if launcher is not None:
         print_info(f"· rewrite the launcher {launcher}")
-        refresh = ["bash", str(plan.root / "install.sh"), "--launcher-only"]
+        refresh = launcher_command(plan.root)
         if _run_step(refresh, plan.root) != 0:
             print_warning(
                 f"The update is installed, but {launcher} was not rewritten: run "
@@ -591,4 +618,4 @@ def self_update_command(args: argparse.Namespace) -> int:
     Args:
         args: The parsed arguments: ``dry_run``.
     """
-    return self_update(install_root(), dry_run=bool(args.dry_run))
+    return self_update(checkout_root(), dry_run=bool(args.dry_run))

@@ -16,6 +16,7 @@ from typing import Any
 
 from friendchip import __version__
 from friendchip.config.adapters import source_directory
+from friendchip.io.install import pixi_run_flags, shared_prefix
 from friendchip.io.tempnames import TEMP_SUFFIX, temp_prefix
 
 DEFAULT_CONFIG_FILENAME = "friendchip_config.json"
@@ -2343,8 +2344,12 @@ def _find_pixi_manifest() -> Path | None:
     return None
 
 
-def _automated_block() -> str:
-    """Render the automated stage lines from PIPELINE_STAGE_ORDER."""
+def _automated_block(run_flags: str = "") -> str:
+    """Render the automated stage lines from PIPELINE_STAGE_ORDER.
+
+    Args:
+        run_flags: Extra ``pixi run`` flags, with a trailing space; "" for none.
+    """
     env_w = max(len(env) for env, _ in PIPELINE_STAGE_ORDER)
     stage_w = max(len(stage) for _, stage in PIPELINE_STAGE_ORDER)
     lines: list[str] = []
@@ -2366,7 +2371,7 @@ def _automated_block() -> str:
                 "Optical Flow page.",
             ]
         lines.append(
-            f'pixi run --manifest-path "$MANIFEST" -e {env:<{env_w}} '
+            f'pixi run {run_flags}--manifest-path "$MANIFEST" -e {env:<{env_w}} '
             f'friendchip {stage:<{stage_w}} --config "$CONFIG"'
         )
     return "\n".join(lines) + "\n"
@@ -2442,6 +2447,15 @@ def generate_pipeline_script(
 
     config_q = shlex.quote(config_str)
     manifest_q = shlex.quote(manifest_str)
+    # An install this account cannot write (a shared one) is run as it is, with the
+    # pixi it ships: the account may have none of its own. On any other
+    # install both are empty and the script is what it always was.
+    run_flags = "".join(f"{flag} " for flag in pixi_run_flags(pixi_manifest))
+    prefix = shared_prefix(pixi_manifest.parent) if pixi_manifest and run_flags else None
+    shared_path = (
+        "\n# A shared FriendChip install: use the pixi it ships.\n"
+        f'PATH={shlex.quote(str(prefix / "bin"))}:"$PATH"\n' if prefix else ""
+    )
     script_path_q = shlex.quote(str(script_path))
 
     body = f"""\
@@ -2473,25 +2487,25 @@ set -euo pipefail
 
 CONFIG={config_q}
 MANIFEST={manifest_q}
-
+{shared_path}
 # ── Manual steps — run these before submitting the automated job ──────────────
 # These require webapp configuration or visual inspection; they cannot run
 # unattended.  Work through them in order, then run this script.
 #
 # 1. Export TIFFs (configure position/frame selection in webapp first):
-#    pixi run --manifest-path "$MANIFEST" -e bioio friendchip bio2tiff  --config "$CONFIG"
+#    pixi run {run_flags}--manifest-path "$MANIFEST" -e bioio friendchip bio2tiff  --config "$CONFIG"
 #
 # 2. Set crop and stabilisation rectangles in the webapp (Crop/Stabilisation tab).
 #    Crop/stabilisation is applied on-the-fly from the config — no separate step needed.
 #
 # 3. Denoise:
-#    pixi run --manifest-path "$MANIFEST" -e bioio friendchip denoising --config "$CONFIG"
+#    pixi run {run_flags}--manifest-path "$MANIFEST" -e bioio friendchip denoising --config "$CONFIG"
 #
 # 4. Generate preview movies and inspect the result before continuing:
-#    pixi run --manifest-path "$MANIFEST" -e bioio friendchip movies    --config "$CONFIG"
+#    pixi run {run_flags}--manifest-path "$MANIFEST" -e bioio friendchip movies    --config "$CONFIG"
 
 # ── Automated job ────────────────────────────────────────────────────────
-{_automated_block()}"""
+{_automated_block(run_flags)}"""
 
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
     script = (

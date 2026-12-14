@@ -269,7 +269,8 @@ Prints the installed version, then the latest release:
     FriendChip 0.21.0 is available (you have 0.20.0). Full changelog: https://github.com/cxen/FriendChip/blob/v0.21.0/CHANGELOG.md  How to update: run `friendchip self-update` (https://github.com/cxen/FriendChip/wiki/Getting-Started#updating)
 
 or `latest release: 0.20.0; this install is up to date`, or `latest release: unknown (…)` when
-GitHub could not be reached. It asks GitHub only when the answer it keeps for you is more than a
+GitHub could not be reached. On a shared install ([[Getting Started]]) another account owns, the
+line names that account instead of the command. It asks GitHub only when the answer it keeps for you is more than a
 day old, and waits for it at most `CHECK_TIMEOUT_S` ([[Configuration and the Webapp]] → *The update
 notice*). With `FRIENDCHIP_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` or inside a SLURM allocation it
 prints the installed version and `update check off (…)`, and asks nothing. `friendchip status`
