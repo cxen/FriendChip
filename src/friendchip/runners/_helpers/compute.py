@@ -175,7 +175,7 @@ def _auto_gpu_jobs(
 
 #: ``_ram_admission``'s fallbacks: this layer's own, not ``default_config()``'s
 #: (whose ``ram_reserve_gb`` is 8). A caller with no config gets no reserve.
-_RAM_HEADROOM_FALLBACK = 0.40
+_RAM_HEADROOM_FALLBACK = 0.75
 _RAM_RESERVE_FALLBACK_GB = 0.0
 #: The largest reserve whose size in bytes is still a float: past it,
 #: ``reserve_gb * 2**30`` is infinite and ``int()`` raised.
@@ -296,11 +296,11 @@ def _ram_admission(config: Mapping[str, Any] | None) -> tuple[float, int]:
     ``_plan_gpu_execution`` and bio2tiff. ``ram_headroom_frac: 0`` is a real
     setting, not "unset": no share of free RAM, so ``_auto_ram_jobs`` admits its
     one-job floor alone — one job at a time. Only ``None`` or a missing key takes
-    the fallback (0.40, and no reserve). A reserve that is not a number reads as
+    the fallback (0.75, and no reserve). A reserve that is not a number reads as
     the shipped reserve, never as none: a typo must not turn the shared-box
     courtesy off. So does a NaN or infinite one, named: ``int()``
     raised on it, stopping every stage that sizes by RAM. A NaN or
-    infinite headroom is named and read as the 0.40: a NaN one took the one-job
+    infinite headroom is named and read as the fallback: a NaN one took the one-job
     floor unnamed, an infinite one raised in ``_auto_ram_jobs``. A
     reserve too large to count in bytes reads as an infinite one does.
     A finite value out of range reads as its infinite neighbour does, named: a
@@ -347,7 +347,7 @@ def _auto_ram_jobs(
     *,
     ceiling: int,
     n_jobs: int,
-    headroom_frac: float = 0.40,
+    headroom_frac: float = _RAM_HEADROOM_FALLBACK,
     reserve_bytes: int = 0,
     available_bytes: int | None = None,
 ) -> int:

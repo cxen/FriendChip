@@ -5185,35 +5185,48 @@ def _opening_depth_um(
     crop_height_px: float,
     pixel_size_um: float,
     chamber_depth_um: float,
+    *,
+    back_buffer_px: float,
 ) -> Any:
     """Reported chamber depth (µm): within-crop depth plus the crop's offset.
 
     The crop ROI excludes the entrance, so the within-crop depth is short of the
-    true depth by ``depth_offset_um = chamber_depth_um − crop_height_um`` (a
-    per-position constant). The arithmetic runs in ``growth_depth_analysis``'s
-    order — px × pixel size, then + offset — so the two agree to the last bit.
-    Pure: workers that do not carry the config call this one.
+    true depth by `depth_offset_um` (a per-position constant). The arithmetic
+    runs in ``growth_depth_analysis``'s order — px × pixel size, then + offset —
+    so the two agree to the last bit. ``back_buffer_px`` is how far the crop's
+    closed edge lies past the back wall (`back_wall.chamber_anchor`),
+    required so that no caller anchors on the crop edge by leaving it out. Pure:
+    workers that do not carry the config call this one.
     """
     return _depth_from_y(y_px, opening_side, crop_height_px) * pixel_size_um + (
-        depth_offset_um(crop_height_px, pixel_size_um, chamber_depth_um)
+        depth_offset_um(
+            crop_height_px, pixel_size_um, chamber_depth_um,
+            back_buffer_px=back_buffer_px,
+        )
     )
 
 
 def depth_offset_um(
-    crop_height_px: float, pixel_size_um: float, chamber_depth_um: float
+    crop_height_px: float,
+    pixel_size_um: float,
+    chamber_depth_um: float,
+    *,
+    back_buffer_px: float,
 ) -> float:
     """How far the imaged opening edge sits inside the true chamber mouth (µm):
-    ``chamber_depth_um − crop_height_px × pixel_size_um``. The one spelling of the
-    N4 anchor, for a caller that places depths on an axis rather than per cell
-    (optical_flow's kymograph rows).
+    ``chamber_depth_um − (crop_height_px − back_buffer_px) × pixel_size_um``, the
+    crop measured from the chamber's back WALL, not its own closed edge. The one spelling of the N4 anchor, for a caller that places
+    depths on an axis rather than per cell (optical_flow's kymograph rows).
 
     Args:
         crop_height_px: The crop rectangle's height along the chamber axis, in pixels.
         pixel_size_um: The pixel size in µm.
         chamber_depth_um: The nominal chamber depth in µm
             (`chamber.chamber_depth_microns`).
+        back_buffer_px: How far the crop's closed edge lies past the back wall,
+            in pixels (`back_wall.chamber_anchor`; 0 = on the wall).
     """
-    return chamber_depth_um - crop_height_px * pixel_size_um
+    return chamber_depth_um - (crop_height_px - back_buffer_px) * pixel_size_um
 
 
 def depth_axis_label(chamber_depth_um: float) -> str:
@@ -5234,19 +5247,21 @@ def _depth_um(
 ) -> Any:
     """The one door for a reported chamber depth (µm) from raw centroid-y.
 
-    Orientation from ``_chamber_orientation``, depth through ``_opening_depth_um``.
-    All-NaN (same shape) when the orientation cannot be resolved — a wrong depth is
-    worse than a missing one.
+    Orientation and back-wall buffer from `back_wall.chamber_anchor`, depth
+    through ``_opening_depth_um``. All-NaN (same shape) when the orientation cannot
+    be resolved — a wrong depth is worse than a missing one.
     """
     import numpy as np  # local: scope.py stays numpy-free at import time
 
-    orient = _chamber_orientation(config, pos_name)
+    from .back_wall import chamber_anchor  # local: back_wall imports this module
+
+    anchor = chamber_anchor(config, pos_name)
     y = np.asarray(y_px, dtype=float)
-    if orient is None:
+    if anchor is None:
         return np.full(y.shape, np.nan, dtype=float)
-    opening_side, crop_height_px = orient
     return _opening_depth_um(
-        y, opening_side, crop_height_px, float(pixel_size_um), _chamber_depth_um(config)
+        y, anchor.opening_side, anchor.crop_height_px, float(pixel_size_um),
+        _chamber_depth_um(config), back_buffer_px=anchor.back_buffer_px,
     )
 
 

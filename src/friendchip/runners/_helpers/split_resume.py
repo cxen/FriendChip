@@ -26,6 +26,7 @@ from typing import Any
 from friendchip.io.names import position_name
 from friendchip.stages.base import ResumePreview
 
+from .back_wall import anchor_record, chamber_anchor
 from .factors import (
     GroupAxis,
     ReplicateGate,
@@ -47,7 +48,6 @@ from .resume import (
 )
 from .scope import (
     _chamber_depth_um,
-    _chamber_orientation,
     channel_colour,
     channel_legend,
 )
@@ -172,10 +172,11 @@ def split_view_params(
             [int(p), str(ch)] for p, ch in sparse.coupled_pairs
         ),
         "left_out_reasons": [list(item) for item in left_out_items(sparse, gate)],
-        # The crop and stabilisation rectangles, as the depths read them.
+        # The crop and stabilisation rectangles and the back-wall buffer, as the
+        # depths read them.
         "chamber_depth_um": _chamber_depth_um(config),
         "chambers": {
-            position_name(number): list(_chamber_orientation(config, pos_dir.name) or ())
+            position_name(number): anchor_record(chamber_anchor(config, pos_dir.name))
             for number, pos_dir in entries
         },
     }

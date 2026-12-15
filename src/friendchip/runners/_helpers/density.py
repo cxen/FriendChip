@@ -9,7 +9,12 @@ cell, from different input tables. This module fixes each of those choices once:
 
 * **Centroid**: ``np.rint`` of the table's ``x``/``y`` (:func:`centroid_pixels`).
 * **Denominator**: the disk's IN-FRAME pixels (a disk clipped by the frame edge
-  divides by what it can see, never by πR²).
+  divides by what it can see, never by πR²), inside the CHAMBER: a crop drawn
+  with a margin past a wall holds background there, and every count and area
+  leaves out the chamber's window (`back_wall.chamber_window`). A
+  window of all 0 is the whole frame, the rule before the walls were measured,
+  so a chamber with no measured margin measures exactly as before; a record
+  names the window only where it clips.
 * **Own density excludes the focal cell** (Applet parity: its ``--exclude_self``
   is ``store_true`` with default ``True``). The focal cell's pixels inside the
   disk are subtracted by LABEL, so the own mask must be a label image whose ids
@@ -106,13 +111,24 @@ class DiskSampler:
     def __init__(self, radii: Sequence[float]) -> None:
         self._spans = {float(r): disk_row_spans(float(r)) for r in radii}
 
-    def frame(self, mask: np.ndarray) -> FrameDiskSampler:
-        """A handle that prefix-sums *mask* once and serves every radius from it."""
+    def frame(
+        self, mask: np.ndarray, *, window: tuple[int, int, int, int]
+    ) -> FrameDiskSampler:
+        """A handle that prefix-sums *mask* once and serves every radius from it.
+
+        Args:
+            mask: The frame's mask or label image (non-zero = occupied).
+            window: Pixels past the chamber's walls to leave out, ``(top,
+                bottom, left, right)`` (`back_wall.chamber_window`); all 0 is the
+                whole frame. Required, so no caller forgets the walls.
+        """
         binary = mask > 0
         height, width = int(binary.shape[0]), int(binary.shape[1])
         rowcum = np.zeros((height, width + 1), dtype=np.int64)
         np.cumsum(binary, axis=1, out=rowcum[:, 1:])
-        return FrameDiskSampler(rowcum, (height, width), self._spans)
+        top, bottom, left, right = (max(0, int(v)) for v in window)
+        bounds = (top, max(top, height - bottom), left, max(left, width - right))
+        return FrameDiskSampler(rowcum, (height, width), self._spans, bounds)
 
 
 class FrameDiskSampler:
@@ -123,22 +139,26 @@ class FrameDiskSampler:
         rowcum: np.ndarray,
         shape: tuple[int, int],
         spans: dict[float, tuple[np.ndarray, np.ndarray]],
+        bounds: tuple[int, int, int, int] | None = None,
     ) -> None:
         self._rowcum = rowcum
         self.shape = shape
         self._spans = spans
+        #: The chamber's pixels, ``(row0, row1, col0, col1)`` half-open.
+        self.bounds = bounds if bounds is not None else (0, shape[0], 0, shape[1])
 
     def _segments(
         self, radius: float, ys: np.ndarray, xs: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         dys, hws = self._spans[float(radius)]
-        height, width = self.shape
+        row0, row1, col0, col1 = self.bounds
         rows = ys[:, None] + dys[None, :]
-        in_rows = (rows >= 0) & (rows < height)
-        # Clip the segment to the frame: the FFT's zero padding contributed
-        # nothing outside it, and the effective area counted only in-frame pixels.
-        hi = np.clip(xs[:, None] + hws[None, :], -1, width - 1)
-        lo = np.clip(xs[:, None] - hws[None, :], 0, width)
+        in_rows = (rows >= row0) & (rows < row1)
+        # Clip the segment to the chamber inside the frame: the FFT's zero padding
+        # contributed nothing outside the frame, and the effective area counted
+        # only in-frame pixels; past a measured wall is background.
+        hi = np.clip(xs[:, None] + hws[None, :], col0 - 1, col1 - 1)
+        lo = np.clip(xs[:, None] - hws[None, :], col0, col1)
         return rows, in_rows, lo, hi
 
     def counts_at(self, radius: float, ys: np.ndarray, xs: np.ndarray) -> np.ndarray:
@@ -178,6 +198,7 @@ def _focal_pixels_within(
     ys: np.ndarray,
     xs: np.ndarray,
     radii: Sequence[float],
+    bounds: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray:
     """``(n_cells, n_radii)`` pixels of each cell's OWN label inside each disk.
 
@@ -199,6 +220,11 @@ def _focal_pixels_within(
     named = (cell_labels > 0) & (cell_labels <= max_label)
     lut[cell_labels[named]] = np.flatnonzero(named)
     py, px = np.nonzero(own_labels > 0)
+    if bounds is not None:
+        # The disk counted only the chamber's pixels: so is the cell subtracted.
+        row0, row1, col0, col1 = bounds
+        held = (py >= row0) & (py < row1) & (px >= col0) & (px < col1)
+        py, px = py[held], px[held]
     owner = lut[own_labels[py, px]]
     keep = owner >= 0
     owner, py, px = owner[keep], py[keep], px[keep]
@@ -249,10 +275,19 @@ def neighbourhood_counts(
     ys, xs = centroid_pixels(x, y)
     n = int(labels.size)
     height, width = partner_frame.shape
+    if own_frame.bounds != partner_frame.bounds:
+        raise ValueError(
+            f"the two channels' chamber windows differ: {own_frame.bounds} vs "
+            f"{partner_frame.bounds}"
+        )
+    # In the FRAME, not the chamber: a centroid a pixel past a measured wall is
+    # still a cell, its disk clipped to the chamber like any other.
     inside = (ys >= 0) & (ys < height) & (xs >= 0) & (xs < width)
     idx = np.flatnonzero(inside)
     yi, xi = ys[idx], xs[idx]
-    focal = _focal_pixels_within(own_labels, labels[idx], yi, xi, radii)
+    focal = _focal_pixels_within(
+        own_labels, labels[idx], yi, xi, radii, own_frame.bounds
+    )
     area: dict[float, np.ndarray] = {}
     own: dict[float, np.ndarray] = {}
     partner: dict[float, np.ndarray] = {}

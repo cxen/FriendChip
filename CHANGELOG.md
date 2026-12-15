@@ -6,6 +6,52 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-15
+
+### Highlights
+
+- **Crop with a margin of background around a chamber, if you like.** FriendChip now finds the
+  chamber's back and side walls in the Phase images, so a margin no longer shifts any result.
+- **Depth is measured from the back wall it finds, not from the crop's edge.** Depths move by the
+  margin, typically under 2 µm; the depth correlations do not change. Re-run the depth analyses.
+- **Partner and own density stop at the chamber's walls.** Background past a wall no longer counts
+  as empty chamber, so cells near a wall have their real partner share. A chamber cropped on its
+  walls keeps its results; one cropped with a margin needs the analyses re-run from `proximity`.
+- **The depth profile leaves out a chamber's bin of fewer than three cells**, so one or two cells
+  at the mouth or the wall no longer stretch the axis. The table keeps them.
+- **A run may use 75% of the free memory, up from 40%**, so more jobs run at once.
+- **The crop page stays put** when you add a chamber or turn the image, and its hints are one line.
+
+### Changed
+
+- **A run may use 75% of the free RAM, up from 40%**. `compute.ram_headroom_frac` now
+  defaults to 0.75, still after the 8 GB `ram_reserve_gb`, so RAM-sized stages seat more jobs at
+  once: segmentation of an 841-frame movie with 55 GiB free seats four workers instead of two. No
+  result changes. A config that already holds a value keeps it; lower it on a shared machine.
+- **Depth is anchored on the chamber's back wall, measured from the images, not on the crop's
+  edge**. A crop may now run past the back wall, to keep the cells against it: each
+  stage that reports depth (`growth_depth_analysis`, `single_cell_analysis`, `interaction_model`,
+  `growth_radius_analysis`'s `partner_effect`, `optical_flow`'s depth axes) measures how far, records
+  it in `Tiff/<PosNN>/meta/back_wall.json`, and subtracts it. Depths move by that margin, typically
+  under 2 µm, on crops drawn against the wall too, so those stages' outputs read stale until they are
+  run again. See *Anchoring to the back wall* in the chamber-depth page.
+- **Partner and own density leave out a crop's margin past the chamber's walls**. A
+  crop drawn with background past the back or side walls counted that background as empty chamber,
+  lowering the partner share of every cell near a wall. The side walls are now measured beside the
+  back wall, and every density disk (`proximity`, `growth_radius_analysis`) is clipped to the
+  measured walls; the opening side never is. A chamber cropped on or inside its walls measures
+  exactly as before and its tables stay current; one with a measured margin is measured again from
+  `proximity`, and its interface cell-frames can change.
+
+### Fixed
+
+- **The crop page no longer jumps to the bottom** when a chamber is added or removed or the image
+  is turned: each outcome is written on its own line. The panel's hints are one line
+  each; the detail stays in the help buttons.
+- **The depth profile draws a chamber's bin only on `MIN_CELLS_PER_BIN` cell-frames**:
+  a bin of one or two cells at the mouth or past the wall set the axis with a ±6 h⁻¹ error bar. The
+  table keeps every bin, and the figure counts what it left out.
+
 ## [1.2.0] — 2026-12-14
 
 ### Highlights
@@ -720,7 +766,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/cxen/FriendChip/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/cxen/FriendChip/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/cxen/FriendChip/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/cxen/FriendChip/compare/v1.0.4...v1.1.0

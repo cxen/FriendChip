@@ -102,8 +102,13 @@ depth?*
 - **Two co-cultured strains share one chamber**, so how much of the other strain a cell has around
   it varies from cell to cell and frame to frame. A disk occupancy at the cell's centroid measures
   that per cell-frame, from the masks alone, before any growth rate exists.
-- **The denominator is the part of the disk inside the frame.** A cell near the image edge is
-  judged on what can be seen, not on a full disk whose missing part would read as empty.
+- **The denominator is the part of the disk inside the chamber.** A cell near the image edge is
+  judged on what can be seen, not on a full disk whose missing part would read as empty. A crop
+  drawn with a margin past the back or side walls holds background there, which would read as empty
+  chamber and lower the partner share of every cell against a wall: the walls are measured from the
+  images (*Anchoring to the back wall* in [[Analysis Chamber Depth]]), and each disk
+  leaves out the margin past them. A crop that stops on or inside a wall clips nothing; the opening
+  side is never clipped.
 - **The cell is left out of its own density**: own density counts the other cells of its strain,
   as the Applet's density did.
 - **A chamber has a single opening onto the medium channel.** Depth is a cell's distance from
@@ -122,8 +127,10 @@ depth?*
 
 - s = the pixel size (µm/px); R = a distance from `growth_radius_analysis.distances_microns`
   (default 5 / 10 / 15 µm); r = R / s, the disk radius in pixels.
-- ĉ = the cell's centroid, rounded to the nearest pixel; D = the pixels p of the frame with
-  |p − ĉ|² ≤ r², so |D| counts in-frame pixels only.
+- ĉ = the cell's centroid, rounded to the nearest pixel; D = the pixels p of the chamber window
+  with |p − ĉ|² ≤ r², so |D| counts in-frame pixels inside the measured walls only. The window is
+  the frame less the whole pixels past each measured wall; a cell whose centroid lies a pixel past a
+  wall is still measured, on its clipped disk.
 - The masks are the two channels' tracked label stacks (`tracking_strack.h5`) on the same frame.
 - θ_R = the interface cut at R, `growth_radius_analysis.interface_threshold` (default 0.1 / 0.2 /
   0.3 at 5 / 10 / 15 µm).

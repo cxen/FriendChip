@@ -1635,12 +1635,14 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             # Fraction of a GPU job's nominal share held back as VRAM headroom.
             "gpu_mem_headroom": 0.15,
             # Fraction of psutil-available RAM the admission estimator may commit
-            # across concurrent jobs (mirrors bio2tiff's 0.40 default). Applies to
-            # the GPU path too ([INV-18]): GPU concurrency is min(VRAM, cores, RAM),
-            # so this fraction is the default shared-box courtesy — FriendChip only
-            # commits 40% of currently-free RAM and backs off as a node fills.
+            # across concurrent jobs, after the reserve below. Applies to the GPU
+            # path too ([INV-18]): GPU concurrency is min(VRAM, cores, RAM). The
+            # rest is margin for what starts after the probe, which is read once per
+            # stage. 0.40 until 2026-12-14: once segmentation's RAM budget grew with
+            # the movie length it seated two workers on an 841-frame movie
+            # with 55 GiB free.
             # 0 = one job at a time (the sizing floor); read by _ram_admission.
-            "ram_headroom_frac": 0.40,
+            "ram_headroom_frac": 0.75,
             # Absolute host-RAM floor (GiB) left for other tenants / the OS, subtracted
             # before the headroom fraction ([INV-18]). 0 = no reserve. Sizing floors at
             # 1 job, so a small box still works.

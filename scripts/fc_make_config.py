@@ -67,7 +67,7 @@ cfg["compute"] = {
     "max_gpu_jobs": 4,
     "gpu_mem_per_job_mb": 0,      # 0 → runner built-in estimate
     "gpu_mem_headroom": 0.15,
-    "ram_headroom_frac": 0.40,
+    "ram_headroom_frac": 0.75,
     "max_retries": 1,
     "retry_backoff_s": 5,
 }

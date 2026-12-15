@@ -188,7 +188,9 @@ from friendchip.runners._helpers import (
     axis_label,
     axis_slug,
     build_group_map,
+    chamber_anchors_record,
     chamber_labels,
+    chamber_window,
     channel_pair,
     channel_style,
     coverage_message,
@@ -220,6 +222,7 @@ from friendchip.runners._helpers import (
     log_declared_exclusions,
     log_resume_decision,
     manifest_contradicts_disk,
+    measure_back_walls,
     member_cell_identity,
     mixed_channels,
     name_axis_columns,
@@ -664,6 +667,7 @@ def _measurement_radii(settings: _RadiusSettings, *, test: bool = False) -> list
 def _measurement_params(
     settings: _RadiusSettings,
     valid_positions: list[_PositionEntry],
+    config: Mapping[str, Any],
     *,
     test: bool = False,
 ) -> dict[str, Any]:
@@ -678,7 +682,7 @@ def _measurement_params(
     *inside* the sweep, so `radii` is the augmented ladder (`_measurement_radii`),
     not the bare grid.
     """
-    return {
+    params: dict[str, Any] = {
         "radii": _measurement_radii(settings, test=test),
         "start_frame": settings.start_frame,
         "end_frame": settings.end_frame,
@@ -699,6 +703,27 @@ def _measurement_params(
         # kept as it was so a sweep measured before its retirement is reused.
         "mark_correlation_g": "mean_mark_at_least_1_sd_above_zero",
     }
+    # The disks leave out a crop's margin past the chamber's walls:
+    # named only for a chamber where it clips, so a sweep measured before the
+    # walls were read is reused while none does.
+    windows = _chamber_windows(config, valid_positions)
+    if windows:
+        params["chamber_windows"] = {
+            position_name(n): list(w) for n, w in sorted(windows.items())
+        }
+    return params
+
+
+def _chamber_windows(
+    config: Mapping[str, Any], valid_positions: Sequence[_PositionEntry]
+) -> dict[int, tuple[int, int, int, int]]:
+    """Each position's chamber window (`chamber_window`) where it clips."""
+    out: dict[int, tuple[int, int, int, int]] = {}
+    for pe in valid_positions:
+        window = chamber_window(config, position_name(pe.number))
+        if window.clips():
+            out[pe.number] = tuple(window)  # type: ignore[assignment]
+    return out
 
 
 @dataclass(frozen=True)
@@ -977,7 +1002,7 @@ def preview_resume(
                 inputs=_measurement_inputs(
                     scope.valid_positions, scope.resources_by_pos
                 ),
-                params=_measurement_params(settings, scope.valid_positions),
+                params=_measurement_params(settings, scope.valid_positions, config),
                 config=config,
                 level_map=level_map,
                 force=force_recompute(config),
@@ -1529,6 +1554,7 @@ def _measure_partner_occupancy(
     pixel_size_um: float = _DEFAULT_PIXEL_TO_MICRON,
     chan_a_index: FrameIndex | None = None,
     chan_b_index: FrameIndex | None = None,
+    window: tuple[int, int, int, int] = (0, 0, 0, 0),
 ) -> list[dict[str, Any]]:
     """Partner/own occupancy of every measurable cell of one position, per radius.
 
@@ -1582,7 +1608,7 @@ def _measure_partner_occupancy(
             stack[plane] for stack, plane in zip(stacks, planes, strict=True)
         ]
         handles: list[FrameDiskSampler] = [
-            disc_sampler.frame(image) for image in label_images
+            disc_sampler.frame(image, window=window) for image in label_images
         ]
 
         # (side, that side's cells here, the in-frame row positions, its tallies)
@@ -1681,6 +1707,7 @@ def _measure_position_job(
     pixel_size_um: float,
     split_text: str,
     spill_dir: Path | None = None,
+    windows_by_pos: Mapping[int, tuple[int, int, int, int]] | None = None,
 ) -> tuple[int, str, Any, dict[str, pd.DataFrame]]:
     """Single-arg (by position number) adapter for ``run_jobs_parallel``.
 
@@ -1702,6 +1729,7 @@ def _measure_position_job(
             descriptor_by_pos.get(pos_number),
             pixel_size_um,
             split_text,
+            (windows_by_pos or {}).get(pos_number, (0, 0, 0, 0)),
         )
     )
     measurement_df = _measurements_to_df(measurements)
@@ -1727,6 +1755,7 @@ def _measure_position_worker(
     split_descriptor: str | None,
     pixel_size_um: float,
     split_text: str,
+    window: tuple[int, int, int, int] = (0, 0, 0, 0),
 ) -> tuple[str, list[dict[str, Any]], dict[str, pd.DataFrame]]:
     """Load one position's masks/CSVs and compute the distance-independent outputs.
 
@@ -1787,6 +1816,7 @@ def _measure_position_worker(
         end_frame=window_end,
         split_descriptor=split_descriptor,
         pixel_size_um=pixel_size_um,
+        window=window,
     )
     # Distance-INDEPENDENT A2 (nearest-donor) — computed once here at the base. Its
     # distance grid spans the widest swept radius
@@ -4085,6 +4115,10 @@ def _run_single(
     # report is the union MINUS these.
     positions_with_output: set[int] = set()
     all_output_dirs: list[Path] = []
+    # Each chamber's walls, measured before any disk is drawn; a --test run reads
+    # what is recorded and writes none.
+    if not test:
+        measure_back_walls(config, [pe.label for pe in positions])
 
     for split_token in split_order:
         split_label = describe_split_token(split_token)  # a key, not log text
@@ -4146,7 +4180,9 @@ def _run_single(
         # only when measuring and kept on a reuse, so both records are written
         # after them, at the end of the split.
         resume_inputs = _measurement_inputs(valid_positions, resources_by_pos)
-        resume_params = _measurement_params(settings, valid_positions, test=test)
+        resume_params = _measurement_params(
+            settings, valid_positions, config, test=test
+        )
         # `exec_failures` accumulates across splits, so THIS split's tally is the
         # difference. Needed because the manifest below fingerprints every
         # position in `valid_positions`, failed workers included.
@@ -4248,6 +4284,7 @@ def _run_single(
                     pixel_size_um=settings.pixel_size_um,
                     split_text=split_text,
                     spill_dir=spill_dir,
+                    windows_by_pos=_chamber_windows(config, valid_positions),
                 ),
                 config=config,
                 ram_per_job_bytes=ram_per_job,
@@ -4754,6 +4791,10 @@ def _partner_effect_params(
         **replicate_gate_record(replicate_gate(config, quiet=quiet)),
         "fit_model": PARTNER_EFFECT_FIT_MODEL,
     }
+    # The depth term reads each chamber's measured back-wall buffer;
+    # a record from before any was measured still matches while none is.
+    if chambers := chamber_anchors_record(config):
+        params["chambers"] = chambers
     if axis is not None:
         pooled, splits = _level_applies_splits(config, axis)
         if pooled:
@@ -4794,6 +4835,10 @@ def _write_partner_effect(
 
     adjusted_dir = scope_root / RADIUS_ANALYSIS_DIR
     key_plots: list[str] = []
+    # The depth term's anchors, each back wall measured and recorded first so
+    # the fit and its record read the same buffers.
+    if not test:
+        measure_back_walls(config)
     try:
         pos_entries = _discover_tracking_positions(
             tracking_root, list(positions) if positions else None, config=config)

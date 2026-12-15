@@ -183,6 +183,7 @@ from friendchip.runners._helpers import (
     log_declared_exclusions,
     log_resume_decision,
     manifest_contradicts_disk,
+    measure_back_walls,
     member_cell_identity,
     name_axis_columns,
     note_sparse,
@@ -2778,6 +2779,10 @@ def run(
     except (GroupingUnavailable, ValueError, OSError) as exc:
         return StageResult("interaction_model", 1, f"Cannot resolve the grouping axis: {exc}")
     set_active_axis(axis)  # [INV-22] figures must not name another factor
+    # Each chamber's back wall, measured and recorded before any depth is read,
+    # so the depth term and the split records read the record.
+    if not test:
+        measure_back_walls(config)
 
     # Fail-fast on partial dose metadata, decided at the one door (`level_coverage`,
     # _helpers/factors.py; one door for the partial-coverage guards) rather

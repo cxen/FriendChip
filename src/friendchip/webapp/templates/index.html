@@ -391,8 +391,9 @@
                   <button type="button" id="cropRotationAll">Apply to all images</button>
                   <button type="button" id="cropGridToggle" aria-pressed="false">Grid</button>
                 </div>
+                <div class="status" id="cropRotationOutcome" role="status"></div>
               </div>
-              <div class="side-hint">A chip imaged off-axis: turn the image until the chamber walls line up with the <strong>Grid</strong> (positive turns it counter-clockwise), then draw. The turn belongs to the image, so its chambers share it; every stage turns the frames the same way before cropping. Changing it re-runs the stages from denoising and segmentation on.</div>
+              <div class="side-hint">Line the chamber walls up with the <strong>Grid</strong>. Changing it re-runs from denoising on.</div>
               <div class="side-group"><button class="primary" id="saveCrop" disabled>Save & Continue</button></div>
               <div class="side-group"><button id="clearCropRect">Clear Active Rectangle</button></div>
               <div class="side-group"><button id="finishCrop">Finish Cropping</button></div>
@@ -403,8 +404,9 @@
                   <button type="button" id="addCropChamber">Add chamber</button>
                   <button type="button" id="removeCropChamber" disabled>Remove chamber</button>
                 </div>
+                <div class="status" id="cropChamberOutcome" role="status"></div>
               </div>
-              <div class="side-hint">An image showing more than one chamber: <strong>Add chamber</strong> cuts it into chambers, each with its own crop, analysed as a position of its own and named <em>Pos02-01</em>, <em>Pos02-02</em>. The first press keeps what is drawn as chamber 1 and adds chamber 2 to draw. To edit another chamber, pick it above or click inside its dashed crop. Crops of one image&rsquo;s chambers may not overlap.</div>
+              <div class="side-hint">Several chambers in one image: add one per chamber, then draw each crop.</div>
               <div class="side-group">
                 <div class="side-label">Crop coordinates<button type="button" class="param-icon" data-param-help="crop-rect" data-config-key="crop_stabilisation.positions" aria-label="About Crop rectangle"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-crop"></use></svg></button></div>
                 <div class="coord-inputs">
@@ -427,9 +429,9 @@
                 <div class="legend-row"><span class="swatch crop"></span><span>Crop</span></div>
                 <div class="legend-row"><span class="swatch stab"></span><span>Stabilisation</span></div>
               </div>
-              <div class="side-hint">Drag to draw. <strong>Click</strong> to auto-seed the active rect: on <em>Crop</em> it drops a chamber-sized box at the click; on <em>Stabilisation</em> it makes a full-width strip over the bright label row at the click's height (on a turned image, as wide as the image reaches). Arrow keys nudge 1&nbsp;px (Shift&nbsp;= 10&nbsp;px).</div>
+              <div class="side-hint">Drag to draw, click to auto-place. Arrows nudge 1&nbsp;px (Shift&nbsp;= 10).</div>
               <div class="side-group"><button id="seedCropRects">Seed Remaining Positions</button></div>
-              <div class="side-hint">Draw a few positions by hand, then <strong>Seed</strong> proposes both rectangles for every position you have not drawn, from the ones you have. Nothing is saved until you act on it &mdash; step through with Next and press Save &amp; Continue on each after checking it (adjusting a proposal also accepts it; unsaved proposals are gone on reload).</div>
+              <div class="side-hint">Proposes rectangles for undrawn positions; check and save each.</div>
               <div class="side-group">
                 <label for="cropImportPath" class="side-label">Import rectangles from a file</label>
                 <div class="field-row">
@@ -437,7 +439,7 @@
                   <button type="button" id="importCropRects">Import</button>
                 </div>
               </div>
-              <div class="side-hint"><strong>Import</strong> reads both rectangles per position from a FriendChip, old-pipeline or Applet config file (any path). Like Seed: proposals only, not saved until you press Save &amp; Continue or adjust one — step through and save each.</div>
+              <div class="side-hint">From a FriendChip, old-pipeline or Applet config; check and save each.</div>
               <div class="status" id="cropStatus"></div>
               <div class="status" id="cropOutcome" role="status"></div>
             </aside>
@@ -1201,7 +1203,7 @@
               <p class="field-help">Share of each job's VRAM held back.</p>
             </div>
             <div class="field">
-              <label for="computeRamHeadroomFrac">RAM headroom fraction <span class="label-hint">default 0.40</span><button type="button" class="param-icon" data-param-help="compute-ram-headroom" data-config-key="compute.ram_headroom_frac" aria-label="About RAM headroom fraction"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <label for="computeRamHeadroomFrac">RAM headroom fraction <span class="label-hint">default 0.75</span><button type="button" class="param-icon" data-param-help="compute-ram-headroom" data-config-key="compute.ram_headroom_frac" aria-label="About RAM headroom fraction"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
               <input type="number" id="computeRamHeadroomFrac" class="w-sm" value="" min="0" max="1" step="0.05">
               <p class="field-help">Share of free RAM a run may use. Lower on a shared machine.</p>
             </div>

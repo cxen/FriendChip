@@ -545,7 +545,7 @@ export const PARAM_HELP = {
     body: "Share of the card's free VRAM held back when sizing (default 0.15): jobs are sized against free × (1 − headroom), and each worker's VRAM cap shrinks by the same share. Raise it if a GPU stage runs out of memory beside another program on the card.",
     why: "Other programs may use the card too; holding some memory back keeps a run from failing when they do." },
   "compute-ram-headroom": { icon: "ic-threshold", title: "RAM headroom fraction",
-    body: "Share of the currently free RAM a run may commit (default 0.40). Lower it on a shared machine. <strong>0</strong> commits none, so a RAM-sized stage runs one job at a time; <strong>1</strong> commits all of it above the reserve.",
+    body: "Share of the currently free RAM a run may commit (default 0.75). Lower it on a shared machine. <strong>0</strong> commits none, so a RAM-sized stage runs one job at a time; <strong>1</strong> commits all of it above the reserve.",
     why: "On a shared computer a run that takes all the free memory can crash its own or other people's work; this limits its share." },
   "compute-ram-reserve": { icon: "ic-threshold", title: "RAM reserve",
     body: "Host RAM, in GiB, always left free for other users and the system (default 8). Raise it on a shared machine. Sizing still floors at one job.",

@@ -202,6 +202,7 @@ from friendchip.runners._helpers import (
     PLOT_DPI,
     REPORTER_BACKGROUNDS,
     SMALL_DAUGHTER_MAX_SHARE,
+    ChamberAnchor,
     DeclaredExclusionError,
     GroupAxis,
     GroupingUnavailable,
@@ -212,7 +213,6 @@ from friendchip.runners._helpers import (
     SparseChannelPairs,
     _apply_plot_style,
     _chamber_depth_um,
-    _chamber_orientation,
     _ci95_across_positions,
     _clear_stale_outputs,
     _depth_from_y,
@@ -238,6 +238,7 @@ from friendchip.runners._helpers import (
     axis_vs_phrase,
     cell_number_rate,
     chamber_aliases,
+    chamber_anchor,
     channel_color_map,
     channel_colour,
     channel_legend,
@@ -273,10 +274,12 @@ from friendchip.runners._helpers import (
     log_reporter_exclusions,
     log_resume_decision,
     manifest_contradicts_disk,
+    measure_back_walls,
     member_cell_identity,
     name_axis_columns,
     note_sparse,
     pooled_keep_fraction,
+    position_name,
     position_numbers,
     position_selection_record,
     read_job_manifest,
@@ -700,7 +703,7 @@ def _track_size_homeostasis(
 
 def _track_depth_um(
     track: pd.DataFrame,
-    orientation: tuple[str, float] | None,
+    orientation: ChamberAnchor | None,
     pixel_size_um: float,
     chamber_depth_um: float = DEFAULT_CHAMBER_DEPTH_UM,
 ) -> float:
@@ -715,13 +718,13 @@ def _track_depth_um(
     """
     if orientation is None or _COL_Y not in track.columns:
         return _NAN
-    side, crop_h_px = orientation
+    side, crop_h_px, buffer_px, _measured = orientation
     y = pd.to_numeric(track[_COL_Y], errors="coerce").dropna().to_numpy(dtype=float)
     if y.size == 0:
         return _NAN
-    return float(
-        np.mean(_opening_depth_um(y, side, crop_h_px, pixel_size_um, chamber_depth_um))
-    )
+    return float(np.mean(_opening_depth_um(
+        y, side, crop_h_px, pixel_size_um, chamber_depth_um, back_buffer_px=buffer_px
+    )))
 
 
 #: A track that ends (without dividing) with its centroid this close to the chamber
@@ -743,7 +746,7 @@ def _track_end_fate(
     *,
     divided: bool,
     window_last: float | None,
-    orientation: tuple[str, float] | None,
+    orientation: ChamberAnchor | None,
     pixel_size_um: float,
     chamber_depth_um: float = DEFAULT_CHAMBER_DEPTH_UM,
 ) -> tuple[str, float]:
@@ -755,10 +758,11 @@ def _track_end_fate(
     if orientation is not None and _COL_Y in track.columns and frames.notna().any():
         last_y = pd.to_numeric(track.loc[frames.idxmax(), _COL_Y], errors="coerce")
         if np.isfinite(last_y):
-            side, crop_h_px = orientation
+            side, crop_h_px, buffer_px, _measured = orientation
             in_crop = float(_depth_from_y(float(last_y), side, crop_h_px) * pixel_size_um)
             end_depth = float(_opening_depth_um(
-                float(last_y), side, crop_h_px, pixel_size_um, chamber_depth_um
+                float(last_y), side, crop_h_px, pixel_size_um, chamber_depth_um,
+                back_buffer_px=buffer_px,
             ))
     if divided:
         return "divided", end_depth
@@ -819,7 +823,7 @@ def _analyse_channel_csv(
     cm: float,
     pixel_size_um: float,
     dt_h: float,
-    orientation: tuple[str, float] | None = None,
+    orientation: ChamberAnchor | None = None,
     frame_minutes: Mapping[int, float] | None = None,
     chamber_depth_um: float = DEFAULT_CHAMBER_DEPTH_UM,
     reporters: tuple[str, ...] = (),
@@ -1600,7 +1604,7 @@ def _single_cell_analysis_job(
     pixel_size_um: float,
     dt_h: float,
     split_token: str = ROOT_SPLIT_TOKEN,
-    orientations: dict[int, tuple[str, float]] | None = None,
+    orientations: dict[int, ChamberAnchor] | None = None,
     frame_minutes: Mapping[int, Mapping[int, float]] | None = None,
     chamber_depth_um: float = DEFAULT_CHAMBER_DEPTH_UM,
     reporters: tuple[str, ...] = (),
@@ -1713,7 +1717,7 @@ def _load_single_cell_data(
             orientations={
                 pos_num: orient
                 for pos_num, pos_dir in pos_entries
-                if (orient := _chamber_orientation(config, pos_dir.name)) is not None
+                if (orient := chamber_anchor(config, pos_dir.name)) is not None
             },
         ),
         config=config,
@@ -6722,6 +6726,10 @@ def run(
             "single_cell_analysis", 1,
             coverage_message(coverage, axis),
         )
+    # Each chamber's back wall, measured and recorded before any depth is read,
+    # so every depth and the split records read the record.
+    if not test:
+        measure_back_walls(config, [position_name(n) for n in discovered])
     _emit(
         progress_callback,
         f"Single-cell analysis: pixel={pixel_size_um} µm/px, dt={time_between_min} min, "

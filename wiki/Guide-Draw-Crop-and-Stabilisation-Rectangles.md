@@ -30,8 +30,11 @@ The crop is the region whose cells are segmented, tracked and measured. Draw it:
   depths run across the wall between them. When one image holds several chambers, cut it into
   chambers (section 5) instead of drawing one box round all of them.
 - **from just inside the chamber's opening to its closed end wall.** The bright band at the
-  entrance stays outside the crop. The deep edge must reach the end wall: every depth is anchored
-  there, so a crop that stops short places its cells too deep by the gap.
+  entrance stays outside the crop. The deep edge must reach the end wall and may run a little past
+  it, so the cells against the wall are not lost at the crop's edge: every depth is anchored on the
+  wall, which each depth stage measures from the images (*Anchoring to the back wall* in
+  [[Analysis Chamber Depth]]). A crop that stops short of the wall places its cells too deep by the
+  gap.
 - **the same way on every position.** Keep the same margins from the side walls and the opening,
   so the positions measure the same part of the chamber.
 

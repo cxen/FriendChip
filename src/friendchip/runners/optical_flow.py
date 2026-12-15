@@ -30,7 +30,6 @@ from friendchip.runners._helpers import (
     _apply_shift_and_crop,
     _as_exported,
     _chamber_depth_um,
-    _chamber_orientation,
     _clear_stale_outputs,
     _collect_masks,
     _crop_roi_from_config,
@@ -54,6 +53,7 @@ from friendchip.runners._helpers import (
     _stab_shifts_with_frames,
     _test_reduce_positions,
     _tiff_root,
+    chamber_anchor,
     config_choice,
     config_switch,
     crop_stab_geometry_refusal,
@@ -71,6 +71,7 @@ from friendchip.runners._helpers import (
     load_h5_dataset,
     log_resume_decision,
     manifest_contradicts_disk,
+    measure_back_walls,
     not_acquired_frames,
     optical_flow_job_dir,
     raw_tiffs_refusal,
@@ -678,6 +679,7 @@ def _save_summary_png(
     opening_side: str | None = None,
     px_um: float | None = None,
     chamber_depth_um: float | None = None,
+    back_buffer_um: float = 0.0,
     dt_min: float | None = None,
     flux_row: int | None = None,
     frame_pairs: list[tuple[int, int]] | None = None,
@@ -740,7 +742,7 @@ def _save_summary_png(
             stride=stride,
             opening_side=opening_side,
             px_um=px_um,
-            chamber_depth_um=chamber_depth_um,
+            chamber_depth_um=chamber_depth_um, back_buffer_um=back_buffer_um,
             dt_min=dt_min,
             flux_row=flux_row,
         )
@@ -792,6 +794,7 @@ def _save_kymograph_png(
     opening_side: str | None,
     px_um: float | None,
     chamber_depth_um: float | None = None,
+    back_buffer_um: float = 0.0,
     dt_min: float | None,
     flux_row: int | None,
     frame_pairs: list[tuple[int, int]] | None = None,
@@ -859,12 +862,17 @@ def _save_kymograph_png(
     anchored = bool(oriented and len_unit == "µm" and chamber_depth_um)
     depth_edges = (
         np.arange(h + 1, dtype=float) * to_len
-        + (depth_offset_um(h, to_len, float(chamber_depth_um or 0.0)) if anchored else 0.0)
+        + (depth_offset_um(
+            h, to_len, float(chamber_depth_um or 0.0),
+            back_buffer_px=back_buffer_um / to_len,
+        ) if anchored else 0.0)
         if oriented else np.arange(h + 1, dtype=float)
     )
     # The depth (from the opening) of the row growth_of measures across.
     flux_depth = (
-        float(_display_depth(flux_row, opening_side, h, units, chamber_depth_um))
+        float(_display_depth(
+            flux_row, opening_side, h, units, chamber_depth_um, back_buffer_um
+        ))
         if oriented and flux_row is not None else None
     )
     depth_label = (
@@ -1139,18 +1147,24 @@ def _gated_row_means(
 def _display_depth(
     rows: Any, opening_side: str, h: int, units: Mapping[str, Any],
     chamber_depth_um: float | None,
+    back_buffer_um: float,
 ) -> Any:
     """Depth of image rows on a figure's axis, in the axis' unit, through the one
     depth door.
 
     Calibrated (µm) with a chamber depth: from the TRUE opening, `_opening_depth_um`
-    (N4). Without one, inside the crop — the same door with a zero offset (the
-    chamber depth set to the crop's own height), in µm or pixels as labelled.
+    (N4), the crop measured from the back wall (*back_buffer_um*, in
+    the field's rows as ``back_buffer_um / to_len``). Without one, inside the crop —
+    the same door with a zero offset (the chamber depth set to the crop's own
+    height), in µm or pixels as labelled.
     """
     to_len = float(units.get("to_len") or 1.0)
     if units.get("len_unit") == "µm" and chamber_depth_um:
-        return _opening_depth_um(rows, opening_side, h, to_len, float(chamber_depth_um))
-    return _opening_depth_um(rows, opening_side, h, to_len, h * to_len)
+        return _opening_depth_um(
+            rows, opening_side, h, to_len, float(chamber_depth_um),
+            back_buffer_px=back_buffer_um / to_len,
+        )
+    return _opening_depth_um(rows, opening_side, h, to_len, h * to_len, back_buffer_px=0.0)
 
 
 def _depth_profile(
@@ -1242,6 +1256,7 @@ def _plot_flow_frame(
     opening_side: str | None = None,
     px_um: float | None = None,
     chamber_depth_um: float | None = None,
+    back_buffer_um: float = 0.0,
     dt_min: float | None = None,
     flux_row: int | None = None,
     series: dict[str, list[float]] | None = None,
@@ -1410,7 +1425,9 @@ def _plot_flow_frame(
             # The row-index form `h - 1 - row` sat 1 px off every other depth on a
             # bottom opening, and the axis was the depth inside the crop, 11-13 µm
             # short of the one every other figure reports.
-            depth_axis = _display_depth(np.arange(h), opening_side, h, units, chamber_depth_um)
+            depth_axis = _display_depth(
+                np.arange(h), opening_side, h, units, chamber_depth_um, back_buffer_um
+            )
             v_out = flow_y if opening_side == "bottom" else -flow_y
             flux_depth = float(depth_axis[flux_row]) if flux_row is not None else None
 
@@ -1968,6 +1985,7 @@ def _process_job(
     flux_config: Mapping[str, Any] | None = None,
     force: bool = False,
     chamber_depth_um: float | None = None,
+    back_buffer_um: float = 0.0,
     restore_contrast: bool = False,
     raw_pos: str | None = None,
 ) -> str:
@@ -2421,7 +2439,7 @@ def _process_job(
             stride=stride,
             opening_side=opening_side,
             px_um=px_um,
-            chamber_depth_um=chamber_depth_um,
+            chamber_depth_um=chamber_depth_um, back_buffer_um=back_buffer_um,
             dt_min=dt_min,
             flux_row=flux_row,
         )
@@ -2489,7 +2507,7 @@ def _process_job(
                         viz_dir, rec["prev_fn"], rec["curr_fn"], consistent_ranges,
                         opening_side=opening_side,
                         px_um=px_um,
-                        chamber_depth_um=chamber_depth_um,
+                        chamber_depth_um=chamber_depth_um, back_buffer_um=back_buffer_um,
                         dt_min=dt_min,
                         flux_row=flux_row,
                         series=series,
@@ -2580,6 +2598,7 @@ def _optical_flow_job(
     orientations: dict[str, str] | None = None,
     px_um: float | None = None,
     chamber_depth_um: float | None = None,
+    back_buffers_um: Mapping[str, float] | None = None,
     dt_min: float | None = None,
     flux_config: Mapping[str, Any] | None = None,
     force: bool = False,
@@ -2605,6 +2624,7 @@ def _optical_flow_job(
         px_um, dt_min, flux_config,
         force=force,
         chamber_depth_um=chamber_depth_um,
+        back_buffer_um=(back_buffers_um or {}).get(pos, 0.0),
         restore_contrast=(pos, channel) in restore_contrast,
         raw_pos=(raw_positions or {}).get(pos),
     )
@@ -3086,6 +3106,14 @@ def run(
         len(positions), len(channels), mask_types, OPTICAL_FLOW_METHOD, pairing_mode,
     )
     _emit(progress_callback, f"Optical flow: {len(positions)} position(s) × {len(channels)} channel(s)")
+    # Each chamber's back wall, measured and recorded before the depth axes are
+    # drawn; an undecidable orientation simply has no depth panels.
+    if not test:
+        measure_back_walls(config, positions)
+    anchors = {
+        p: a for p in positions if (a := chamber_anchor(config, p)) is not None
+    }
+    px_um = _resolve_pixel_size_um(config, channels[0] if channels else "")
 
     # Build job list
     jobs: list[tuple[str, str, str, str, dict[str, Any]]] = []
@@ -3146,13 +3174,14 @@ def run(
             # The diagnostic sheet draws the chamber opening and the flux line
             # growth_of integrates across, so the movie and the number refer to the
             # same geometry. Unresolved orientation simply omits the depth panels.
-            orientations={
-                p: o[0] for p in positions
-                if (o := _chamber_orientation(config, p)) is not None
-            },
-            px_um=_resolve_pixel_size_um(config, channels[0] if channels else ""),
+            orientations={p: a.opening_side for p, a in anchors.items()},
+            px_um=px_um,
             # Depth axes read from the TRUE opening, as every depth does (N4).
             chamber_depth_um=_chamber_depth_um(config),
+            # Each crop's run past the back wall, in µm.
+            back_buffers_um={
+                p: a.back_buffer_px * float(px_um or 0.0) for p, a in anchors.items()
+            },
             dt_min=declared_interval_min(config),
             # growth_of's settings, from which the one geometry door draws the line
             # exactly where growth_of measures.

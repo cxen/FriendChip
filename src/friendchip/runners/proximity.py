@@ -67,6 +67,7 @@ from friendchip.runners._helpers import (
     _resolve_split_ranges,
     _resolve_tracking_root,
     _section,
+    chamber_window,
     channel_pair,
     density_fractions,
     display_position_list,
@@ -78,6 +79,7 @@ from friendchip.runners._helpers import (
     lineage_files,
     load_frame_index,
     manifest_contradicts_disk,
+    measure_back_walls,
     neighbourhood_counts,
     own_fraction_column,
     partner_fraction_column,
@@ -112,6 +114,8 @@ class _ProximityJob:
     split_token: str
     lineage_dirs: tuple[Path, Path]
     out_dirs: tuple[Path, Path]
+    #: Pixels of the crop past the chamber's walls (`chamber_window`).
+    window: tuple[int, int, int, int] = (0, 0, 0, 0)
 
 
 @dataclass(frozen=True)
@@ -136,14 +140,19 @@ class _ProximityScope:
     def radii_px(self) -> tuple[float, ...]:
         return tuple(distance_radius_px(d, self.pixel_size_um) for d in self.distances_um)
 
-    def params(self) -> dict[str, Any]:
-        """Everything that moves a value in the table."""
-        return {
+    def params(self, job: _ProximityJob) -> dict[str, Any]:
+        """Everything that moves a value in *job*'s tables. The chamber's window
+        is named only where it clips, so a table measured before the walls were
+        read still matches while its chamber has no measured margin."""
+        params: dict[str, Any] = {
             "distances_um": list(self.distances_um),
             "pixel_size_um": self.pixel_size_um,
             "radii_px": list(self.radii_px),
             "density_definition": DENSITY_DEFINITION,
         }
+        if any(job.window):
+            params["chamber_window"] = list(job.window)
+        return params
 
 
 def _job_inputs(job: _ProximityJob) -> list[Path]:
@@ -179,7 +188,9 @@ def _lineage_dir(pos_dir: Path, channel: str, token: str) -> Path | None:
     return None if lin is None else lin.lineage_dir
 
 
-def _resolve_jobs(config: Mapping[str, Any], *, test: bool = False) -> _ProximityScope:
+def _resolve_jobs(
+    config: Mapping[str, Any], *, test: bool = False, measure: bool = False
+) -> _ProximityScope:
     """Configured positions × the splits growth_analysis will read, both channels.
 
     Splits come from ``growth_analysis.selected_splits``: the proximity table is
@@ -191,6 +202,10 @@ def _resolve_jobs(config: Mapping[str, Any], *, test: bool = False) -> _Proximit
     or lineage not yet run) is not a job; a position with no job under ANY split
     is named by ``run()``. Raises ``ValueError`` on a split declaration two
     folders would share.
+
+    Each job carries its chamber's window (`chamber_window`, read from the
+    walls' record). *measure* (``run()``'s real path only, never ``--test`` or
+    the verifier) first measures the walls where no current record exists.
     """
     source_dir = Path(source_directory(config) or ".")
     tracking_root = _resolve_tracking_root(source_dir)
@@ -219,9 +234,12 @@ def _resolve_jobs(config: Mapping[str, Any], *, test: bool = False) -> _Proximit
         excludes=CHANNEL_SPLIT_EXCLUDES,
     )
 
+    if measure:
+        measure_back_walls(config, [position_name(n) for n in positions])
     jobs: list[_ProximityJob] = []
     mixed: list[str] = []
     for number, pos_dir in discovered:
+        window = chamber_window(config, position_name(number))
         # A position tracked over the whole movie is measured once, at its root
         # lineage/, whatever its splits: the table is keyed by the
         # lineage stage's ids, which every split's cut keeps.
@@ -239,7 +257,9 @@ def _resolve_jobs(config: Mapping[str, Any], *, test: bool = False) -> _Proximit
             out_a, out_b = (
                 (d / VERIFICATIONS_DIR_NAME if test else d) for d in (dir_a, dir_b)
             )
-            jobs.append(_ProximityJob(number, token, (dir_a, dir_b), (out_a, out_b)))
+            jobs.append(_ProximityJob(
+                number, token, (dir_a, dir_b), (out_a, out_b), window
+            ))
     return _ProximityScope(
         tracking_root, pair, positions, split_order, jobs, distances, pixel_size_um,
         tuple(stale), tuple(mixed),
@@ -267,6 +287,7 @@ def measure_pair(
     frame_indices: tuple[Any, Any],
     distances_um: Sequence[float],
     pixel_size_um: float,
+    window: tuple[int, int, int, int] = (0, 0, 0, 0),
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Each channel's proximity table: one row per input cell-frame, keyed by
     (`trackID`, `frame`) and sorted by frame then trackID.
@@ -287,6 +308,9 @@ def measure_pair(
             fraction column each.
         pixel_size_um: The image's pixel size in µm/px, which turns each distance into a
             disk radius in px.
+        window: Pixels of the crop past the chamber's walls, ``(top, bottom,
+            left, right)``, which every disk leaves out (`chamber_window`); all
+            0 is the whole frame.
     """
     radii = [distance_radius_px(d, pixel_size_um) for d in distances_um]
     sampler = DiskSampler(radii)
@@ -317,7 +341,7 @@ def measure_pair(
         if not all(0 <= planes[s] < len(labels[s]) for s in (0, 1)):
             continue
         masks = [labels[s][planes[s]] for s in (0, 1)]
-        handles = [sampler.frame(m) for m in masks]
+        handles = [sampler.frame(m, window=window) for m in masks]
         for side in (0, 1):
             rows = positions_by_frame[side].get(frame)
             if rows is None or rows.size == 0:
@@ -349,7 +373,7 @@ def _measure_job(
     pair: tuple[str, str],
     distances_um: tuple[float, ...],
     pixel_size_um: float,
-    params: dict[str, Any],
+    scope_params: Any,
 ) -> dict[str, Any]:
     """Worker: measure one position × split and write both channels' tables.
 
@@ -363,7 +387,9 @@ def _measure_job(
         (load_frame_index(a.tracks_h5), load_frame_index(b.tracks_h5)),
         distances_um,
         pixel_size_um,
+        job.window,
     )
+    params = scope_params(job)
     inputs = _job_inputs(job)
     rows: dict[str, int] = {}
     unmeasured: dict[str, int] = {}
@@ -465,7 +491,7 @@ def run(
         return StageResult(STAGE, 0, msg)
 
     try:
-        scope = _resolve_jobs(config, test=test)
+        scope = _resolve_jobs(config, test=test, measure=not test)
     except ValueError as exc:
         return StageResult(STAGE, 1, str(exc))
     if scope.tracking_root is None:
@@ -511,13 +537,12 @@ def run(
         f"Proximity: {len(scope.jobs)} position×split job(s), distances {tokens} "
         f"at {scope.pixel_size_um} µm/px ({DENSITY_DEFINITION})",
     )
-    params = scope.params()
     worker = partial(
         _measure_job,
         pair=scope.pair,
         distances_um=scope.distances_um,
         pixel_size_um=scope.pixel_size_um,
-        params=params,
+        scope_params=scope.params,
     )
     done: dict[tuple[int, str], dict[str, Any]] = {}
 
@@ -614,7 +639,6 @@ def verify_proximity_outputs(
     refusal = skipped_cell_props_refusal(_job_lineage_dirs(scope))
     if refusal:
         return {"ok": False, "error": refusal, "found": [], "missing": []}
-    params = scope.params()
     found: list[str] = []
     missing: list[str] = []
     stale: list[str] = []
@@ -629,7 +653,7 @@ def verify_proximity_outputs(
             reason = manifest_contradicts_disk(
                 out_dir,
                 inputs=inputs,
-                params=params,
+                params=scope.params(job),
                 check_inputs=True,
                 owns_dir=False,
                 name=PROXIMITY_MANIFEST_NAME,

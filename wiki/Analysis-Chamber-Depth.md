@@ -31,7 +31,7 @@ depth axis.
 
 | Figure | What it shows | How to read it |
 |---|---|---|
-| `depth_profile_<channel>` | Mean growth against depth, one line per level, per split | The shape a single correlation hides; the band is t₀.₉₇₅·SD/√k over the k positions in the bin (*The mathematics* below). A sparse, coupled or declared-excluded chamber is not drawn in its level |
+| `depth_profile_<channel>` | Mean growth against depth, one line per level, per split | The shape a single correlation hides; the band is t₀.₉₇₅·SD/√k over the k positions in the bin (*The mathematics* below). A position's bin is drawn only on `MIN_CELLS_PER_BIN` cell-frames (the table keeps it; the figure counts what it left out), so one or two cells just past the back wall or at the mouth never set the axis. A sparse, coupled or declared-excluded chamber is not drawn in its level |
 | `depth_pearson_correlation_vs_{axis}`, `depth_spearman_correlation_vs_{axis}` | Each channel's depth↔growth correlation against the grouping level, mean ± 95% CI across positions | The sign of r says which way growth changes from the opening to the closed end, not why. Drawn only on a numeric grouping axis |
 | `depth_time_map_<channel>_<value>` | Depth (opening at the top) against time over the whole movie, one panel per group (a grid of positions when not grouped), colour the median value per frame and depth bin | Read edges that hold across many frames, not single bins. Grey is "no data", never a low value. A white line marks each medium switch; the bar above a panel shows `data_quality`'s steady, settling and drifting intervals |
 | `depth_time_edges_<channel>` | Where the maps change: the growth edge (black), each position's edge (thin grey), each reporter's peak depth, and each split's steady-state depth (a wide translucent bar) | A triangle at the bottom is a frame whose growth never halves within the measured depth |
@@ -136,13 +136,15 @@ to a track: a p over the rows would treat them as independent and come out far t
 
 - y = its centroid row in the crop (pixels); H = the crop height (pixels); s = the pixel size
   (`growth_analysis.pixel_size_um`, µm/px).
+- b = how far the crop's closed edge runs past the chamber's back wall (pixels), measured from the
+  images (*Anchoring to the back wall*); 0 where it could not be measured.
 - L = `chamber.chamber_depth_microns` (default 60 µm).
 - g = its `growth_rate_sliding_window` (h⁻¹); only cell-frames with both y and g enter.
 
 ```
-Depth           d = s·y + (L − s·H)          opening at the top of the crop
-                d = s·(H − y) + (L − s·H)    opening at the bottom
-                depth_offset_um = L − s·H    (the same constant for every cell of the position)
+Depth           d = s·y + (L − s·(H − b))          opening at the top of the crop
+                d = s·(H − y) + (L − s·(H − b))    opening at the bottom
+                depth_offset_um = L − s·(H − b)    (the same constant for every cell of the position)
 
 Correlation     correlation = Pearson r(d, g) or Spearman ρ(d, g)  over every cell-frame (SciPy)
                 blank with under 2 cell-frames, or when d or g is constant
@@ -164,7 +166,7 @@ Figures         profile: mean over positions of the per-position bin means, ± t
 Here xᵣ is the row's regressor vector (1, u) and eᵣ its residual. Because depth_offset_um is a
 constant per position, it moves every depth and bin but no correlation and no p. The rules behind
 the orientation and the anchor are under *How depth is derived*; what the anchor assumes is under
-*Important caveat — the anchoring assumes the crop reaches the closed end*.
+*Important caveat — the anchoring assumes the nominal chamber depth*.
 
 ### What it cannot tell you
 
@@ -174,9 +176,9 @@ the orientation and the anchor are under *How depth is derived*; what the anchor
 - **A replicated result.** One experiment's positions share an acquisition, and the level is
   confounded with chamber position; the clustered p corrects for windows within a track, not for
   chambers.
-- **True depths near the mouth.** The anchor assumes the crop reaches the closed end and the
-  nominal chamber depth is right; read depths near the opening with a ~2 µm tolerance (*One depth,
-  everywhere*).
+- **True depths near the mouth.** The anchor assumes the nominal chamber depth is right, and
+  where the back wall could not be measured, that the crop ends on it; read depths near the opening
+  with a ~2 µm tolerance (*One depth, everywhere*).
 - **The profile's uncertainty within a chamber.** `sem_growth_rate` treats overlapping windows as
   independent, so it is narrower than the real uncertainty.
 
@@ -200,15 +202,45 @@ gives its first value). A position whose orientation can't be resolved
 is skipped with a warning; if **no** position can be oriented the stage stops with a message pointing
 you at the Crop/Stab config.
 
-#### Anchoring to the closed end
+#### Anchoring to the back wall
 
 The crop excludes the chamber **entrance** (the mouth, at depth 0), so the within-crop depth is then
-**anchored to the closed end**: each position's depth is shifted up by
-`chamber_depth_microns − crop_height_um` so the deep edge of the crop lands at the nominal chamber
-depth, and the cropped entrance shows as **empty space near 0** (the mouth). For a 60 µm chamber imaged
+**anchored to the chamber's back wall**: each position's depth is shifted up by
+`chamber_depth_microns − (crop_height − back-wall buffer)` so the back wall lands at the nominal
+chamber depth, and the cropped entrance shows as **empty space near 0** (the mouth).
+
+A crop may run past the back wall, a background margin drawn so the cells against the wall are not
+lost at the crop's edge. That margin is the **back-wall buffer**, measured from the images, not
+assumed. On Phase frames spread over the movie, stabilised and turned as every stage reads them,
+the crop is widened along the chamber and each row's texture is taken: the cells make texture, the
+substrate past the wall is flat. Walking in from the substrate, the wall is the first row where the
+texture rises halfway to the level of the chamber's back quarter (a chamber empties from the mouth, so its back stays packed), to a fraction of a pixel. A chamber whose texture does not
+stand out from the substrate's, or whose reading lies further from the crop's edge than a wall can, is
+left **unmeasured**: its buffer is 0 and its crop's closed edge is taken as the wall, as before, and
+the run says so for that position.
+
+| Constant | Value |
+|---|---|
+| `friendchip.runners._helpers.back_wall.BACK_WALL_FRAMES` | 12 (Phase frames read per chamber, spread over the movie) |
+| `friendchip.runners._helpers.back_wall.BACK_WALL_MARGIN_PX` | 40 (pixels read past each end of the crop) |
+| `friendchip.runners._helpers.back_wall.BACK_WALL_MIN_CONTRAST` | 2.0 (the chamber's texture over the substrate's below which no wall is read) |
+| `friendchip.runners._helpers.back_wall.BACK_WALL_MAX_PX` | 20 (the largest buffer, past the wall or short of it, read as a wall) |
+
+The two **side walls** are read the same way across the columns, over the back half of the crop's
+rows, and recorded beside the back wall. Depth does not use them: the partner and own densities do,
+leaving out the margin past each measured wall so the background is not counted as empty chamber
+(see [[Analysis Growth Analysis]]). Only a measured margin past a wall is left out; a negative
+reading (a crop that stops inside the cells) clips nothing.
+
+Each stage that reports depth, and `proximity` and `growth_radius_analysis` for the densities,
+measures the buffers at the start of its run and records each in
+`Tiff/<PosNN>/meta/back_wall.json` (a chamber's as `back_wall_<PosNN-kk>.json`), keyed by the crop,
+the stabilisation rectangle and the turn: a crop drawn again is measured again. Every other reader,
+the verifier included, reads that record. Each stage's job record holds the buffer, so a buffer
+that changes reads the stage's outputs as stale. For a 60 µm chamber imaged
 over a 45 µm crop, depths land in `[15, 60]` and the `[0, 15]` band is the un-imaged mouth. Because the
 shift is a per-position **constant**, the depth↔growth correlation is unchanged (shift-invariant), but
-depths become **comparable across positions** — every position is on one closed-end reference (the
+depths become **comparable across positions** — every position is on one back-wall reference (the
 applied `depth_offset_um` is recorded in both CSVs).
 
 #### One depth, everywhere
@@ -230,13 +262,14 @@ edge of the bright entrance band. Whether that is the phase halo or a chamber ne
 settled, so read depths near the mouth with a ~2 µm tolerance. A crop that stops short of the
 end wall is placed too deep by the gap.
 
-### Important caveat — the anchoring assumes the crop reaches the closed end
+### Important caveat — the anchoring assumes the nominal chamber depth
 
 Depth 0 is the chamber **opening**; the reported depth is an estimate of true distance from the mouth,
-obtained by assuming each position's crop **reaches the chamber's closed end** (depth =
-`chamber_depth_microns`). That assumption is what lets depths be compared across positions. If a
-position's crop stops short of the closed end, its depths are anchored too deep by the shortfall — so
-set `chamber_depth_microns` to the real chamber depth and keep the crop consistent across positions.
+obtained by placing each position's measured back wall at `chamber_depth_microns`. That is what lets
+depths be compared across positions. A crop that runs past the wall is measured and corrected
+(*Anchoring to the back wall*); a crop that stops short of the wall reads as a negative buffer when
+the wall is still inside the widened window, and an unmeasured one is anchored on the crop's own edge,
+too deep by any shortfall. Set `chamber_depth_microns` to the real chamber depth.
 The imaged region is the crop you drew, `Y µm` tall with `Y < chamber_depth_microns` (the crop
 height, never assumed square); its width plays no part in any depth.
 
@@ -561,7 +594,7 @@ on a pooled run. On a plate that mixes orientations a channel's rows are split b
 | level column | the position's grouping level |
 | `chamber_opening_side` | `top` or `bottom`, from the Crop/Stab rectangles |
 | `crop_height_um` | the crop's height (µm) |
-| `depth_offset_um` | the closed-end shift added to every depth (µm), `chamber_depth_microns − crop_height_um` |
+| `depth_offset_um` | the shift added to every depth (µm), `chamber_depth_microns − (crop_height_um − back-wall buffer)` |
 | `n_observations`, `n_tracks` | cell-frames and distinct original tracks behind the row (a track split by the jump gate counts once) |
 | `min_chamber_depth_um`, `mean_chamber_depth_um`, `max_chamber_depth_um` | the depths those cell-frames span (µm from the opening) |
 | `mean_growth_rate` | their mean growth rate (h⁻¹) |

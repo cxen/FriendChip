@@ -152,6 +152,7 @@ from friendchip.runners._helpers import (
     MAP_EXIT_SPEED,
     MAP_GROWTH,
     MATURATION_NOTE,
+    MIN_CELLS_PER_BIN,
     MOUTH_BAND_UM,
     NOT_REPORTER_VALUES,
     PEAK_NO_DATA,
@@ -163,6 +164,7 @@ from friendchip.runners._helpers import (
     REPORTER_FLAG_COLUMN,
     STEADY_FOUND,
     STORED_SIGNAL_NOTE,
+    ChamberAnchor,
     DeclaredExclusionError,
     GroupAxis,
     GroupingUnavailable,
@@ -170,7 +172,6 @@ from friendchip.runners._helpers import (
     ReplicateGate,
     _apply_plot_style,
     _chamber_depth_um,
-    _chamber_orientation,
     _ci95_across_positions,
     _clear_stale_outputs,
     _discover_tracking_positions,
@@ -189,9 +190,11 @@ from friendchip.runners._helpers import (
     active_reporter_exclusions,
     active_scope,
     along_track_rate,
+    anchor_record,
     axis_label,
     axis_slug,
     axis_vs_phrase,
+    chamber_anchor,
     channel_color_map,
     channel_colour,
     channel_legend,
@@ -233,6 +236,7 @@ from friendchip.runners._helpers import (
     map_activity_values,
     map_reporter_value,
     map_reporter_values,
+    measure_back_walls,
     member_cell_identity,
     name_axis_columns,
     note_sparse,
@@ -266,6 +270,9 @@ from friendchip.runners._helpers import (
     track_clustered_slope_p,
     without_sparse_pairs,
     write_job_manifest,
+)
+from friendchip.runners._helpers import (
+    depth_offset_um as _depth_offset_um,
 )
 from friendchip.stages.base import StageResult
 
@@ -407,7 +414,7 @@ def _measurement_params(
     chamber_depth_um: float,
     channels: tuple[str, ...],
     positions: list[tuple[int, Path]],
-    orientations: dict[int, tuple[str, float]],
+    orientations: dict[int, ChamberAnchor],
     gate: ReplicateGate,
     clock: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -418,10 +425,12 @@ def _measurement_params(
     figures leave out.
 
     `chamber_depth_microns` is in here because it is NOT presentational: it sets
-    `depth_offset_um = chamber_depth - crop_height`, which shifts every datum and
-    every bin edge. So is the orientation, which is derived from the crop/stab
-    rectangles and decides which edge of the image is depth 0 — re-drawing a crop
-    silently re-registers the whole profile.
+    `depth_offset_um = chamber_depth − (crop_height − back-wall buffer)`, which
+    shifts every datum and every bin edge. So is each position's anchor: the
+    orientation, derived from the crop/stab rectangles, decides which edge of the
+    image is depth 0, and the back-wall buffer measured past the crop's closed
+    edge moves every depth — re-drawing a crop silently re-registers
+    the whole profile.
 
     ``clock`` (`clock_record`, over the positions read) times the speed toward
     the exit and the promoter activity: a re-timed experiment reads stale. Only the whole chamber is timed (the speed toward the exit,
@@ -437,27 +446,32 @@ def _measurement_params(
         "chamber_depth_microns": float(chamber_depth_um),
         "channels": list(channels),
         "positions": sorted(int(p) for p, _d in positions),
+        # The measured back-wall buffer moves every depth.
         "orientations": {
-            str(pos): [side, float(height)]
-            for pos, (side, height) in sorted(orientations.items())
+            str(pos): anchor_record(anchor)
+            for pos, anchor in sorted(orientations.items())
         },
         **replicate_gate_record(gate),
     }
 
 
 def _oriented_positions(
-    config: Mapping[str, Any], positions: list[tuple[int, Path]]
-) -> dict[int, tuple[str, float]]:
-    """``{position number: (exit side, crop height px)}`` for the positions whose
-    chamber orientation the crop/stab rectangles decide.
+    config: Mapping[str, Any], positions: list[tuple[int, Path]], *, measure: bool = False
+) -> dict[int, ChamberAnchor]:
+    """``{position number: ChamberAnchor}`` for the positions whose chamber
+    orientation the crop/stab rectangles decide.
 
-    The value is the shared helper's tuple unchanged: it is hashed into the
-    run's parameter record, so it must be the same ``(str, float)`` the verifier
-    rebuilds. A position the helper cannot decide is named and left out.
+    The anchor is hashed into the run's parameter record, so it must be the same
+    value the verifier rebuilds: the run measures each back wall first
+    (*measure*, `measure_back_walls`, which records it), and both sides then read
+    the record (`chamber_anchor`). A position the helper cannot decide is named
+    and left out.
     """
-    oriented: dict[int, tuple[str, float]] = {}
+    if measure:
+        measure_back_walls(config, [pos_dir.name for _n, pos_dir in positions])
+    oriented: dict[int, ChamberAnchor] = {}
     for number, pos_dir in positions:
-        resolved = _chamber_orientation(config, pos_dir.name)
+        resolved = chamber_anchor(config, pos_dir.name)
         if resolved is None:
             logger.warning(
                 "%s: chamber orientation is undecidable (crop or stabilisation "
@@ -653,6 +667,7 @@ def _selection_tables(
     pixel_size_um: float,
     opening_side: str,
     crop_height_px: float,
+    back_buffer_px: float,
     chamber_depth_um: float,
     bin_um: float,
     clustered_method: str = P_METHOD_TRACK_CLUSTERED,
@@ -669,12 +684,15 @@ def _selection_tables(
     if not bool(chosen.any()):
         return [], []
     crop_height_um = crop_height_px * pixel_size_um
-    depth_offset_um = chamber_depth_um - crop_height_um
+    depth_offset_um = _depth_offset_um(
+        crop_height_px, pixel_size_um, chamber_depth_um, back_buffer_px=back_buffer_px
+    )
     # The one depth door, shared with partner_effect and single_cell
     #: same arithmetic, same order, so the three agree to the
     # last bit.
     depth_um = _opening_depth_um(
-        y_px[chosen], opening_side, crop_height_px, pixel_size_um, chamber_depth_um
+        y_px[chosen], opening_side, crop_height_px, pixel_size_um, chamber_depth_um,
+        back_buffer_px=back_buffer_px,
     )
     rates = growth[chosen]
     tracks = None if track_ids is None else track_ids[chosen]
@@ -770,6 +788,7 @@ def _exit_speed_rows(
     pixel_size_um: float,
     opening_side: str,
     crop_height_px: float,
+    back_buffer_px: float,
     chamber_depth_um: float,
     bin_um: float,
 ) -> pd.DataFrame:
@@ -788,7 +807,8 @@ def _exit_speed_rows(
     the depth tables count it), so a bin resting on one track says so.
     """
     depth = _opening_depth_um(
-        y_px, opening_side, crop_height_px, pixel_size_um, chamber_depth_um
+        y_px, opening_side, crop_height_px, pixel_size_um, chamber_depth_um,
+        back_buffer_px=back_buffer_px,
     )
     speed = -along_track_rate(table, depth, hours=hours)
     rows = depth_time_bins(
@@ -821,6 +841,7 @@ def _depth_time_rows(
     pixel_size_um: float,
     opening_side: str,
     crop_height_px: float,
+    back_buffer_px: float,
     chamber_depth_um: float,
     bin_um: float,
     hours: np.ndarray | None = None,
@@ -837,7 +858,8 @@ def _depth_time_rows(
     beside it.
     """
     depth = _opening_depth_um(
-        y_px, opening_side, crop_height_px, pixel_size_um, chamber_depth_um
+        y_px, opening_side, crop_height_px, pixel_size_um, chamber_depth_um,
+        back_buffer_px=back_buffer_px,
     )
     values: dict[str, Any] = {MAP_GROWTH: growth}
     frames = pd.to_numeric(table[_COL_FRAME], errors="coerce").to_numpy(dtype=float)
@@ -868,6 +890,7 @@ def _measure_lineage_table(
     pixel_size_um: float,
     opening_side: str,
     crop_height_px: float,
+    back_buffer_px: float,
     chamber_depth_um: float,
     bin_um: float,
     interface: tuple[tuple[str, float, str | None], ...] = (),
@@ -924,7 +947,7 @@ def _measure_lineage_table(
         maps.append(_depth_time_rows(
             table, y_px, growth, reporters=reporters, channel=channel,
             position=position, pixel_size_um=pixel_size_um,
-            opening_side=opening_side, crop_height_px=crop_height_px,
+            opening_side=opening_side, crop_height_px=crop_height_px, back_buffer_px=back_buffer_px,
             chamber_depth_um=chamber_depth_um, bin_um=bin_um,
             hours=hours if reporters else None,
         ))
@@ -932,7 +955,7 @@ def _measure_lineage_table(
         speeds.append(_exit_speed_rows(
             table, y_px, hours, channel=channel, position=position,
             pixel_size_um=pixel_size_um, opening_side=opening_side,
-            crop_height_px=crop_height_px, chamber_depth_um=chamber_depth_um,
+            crop_height_px=crop_height_px, back_buffer_px=back_buffer_px, chamber_depth_um=chamber_depth_um,
             bin_um=bin_um,
         ))
     track_ids, clustered_method = _cluster_ids(table)
@@ -990,7 +1013,7 @@ def _measure_lineage_table(
             level=level,
             pixel_size_um=pixel_size_um,
             opening_side=opening_side,
-            crop_height_px=crop_height_px,
+            crop_height_px=crop_height_px, back_buffer_px=back_buffer_px,
             chamber_depth_um=chamber_depth_um,
             bin_um=bin_um,
             clustered_method=clustered_method,
@@ -1003,7 +1026,7 @@ def _depth_analysis_job(
     job: tuple[int, Path],
     *,
     cm_map: dict[int, float],
-    orientations: dict[int, tuple[str, float]],
+    orientations: dict[int, ChamberAnchor],
     channels: tuple[str, ...],
     pixel_size_um: float,
     chamber_depth_um: float,
@@ -1028,7 +1051,7 @@ def _depth_analysis_job(
     if orient is None:
         return {"scopes": {}, "skipped": [], "maps": pd.DataFrame(),
                 "speed": pd.DataFrame()}
-    opening_side, crop_height_px = orient
+    opening_side, crop_height_px, back_buffer_px, _measured = orient
     cm = cm_map.get(pos_num, _NAN)
     # This position's channel kept whole per scope; a default scope that does
     # not cover the position (no prototroph/auxotroph pair) is left out.
@@ -1053,7 +1076,7 @@ def _depth_analysis_job(
         per_scope = _measure_lineage_table(
             csv, channel=ch, position=pos_num, level=cm,
             pixel_size_um=pixel_size_um, opening_side=opening_side,
-            crop_height_px=crop_height_px, chamber_depth_um=chamber_depth_um,
+            crop_height_px=crop_height_px, back_buffer_px=back_buffer_px, chamber_depth_um=chamber_depth_um,
             bin_um=bin_um, interface=here, threshold=threshold, skipped=lost,
             maps=maps, reporters=reporters, clock=clock, speeds=speeds,
         )
@@ -1093,7 +1116,7 @@ def _depth_analysis_job(
 def _gather_split_rows(
     positions: list[tuple[int, Path]],
     cm_map: dict[int, float],
-    orientations: dict[int, tuple[str, float]],
+    orientations: dict[int, ChamberAnchor],
     channels: tuple[str, ...],
     pixel_size_um: float,
     chamber_depth_um: float,
@@ -1299,20 +1322,30 @@ def _draw_depth_profile_figures(
 ) -> list[str]:
     """``depth_profile_<channel>`` — mean growth vs bin centre, one line per level.
 
-    Every figure shares one depth axis: the nominal chamber ``[0, depth]``,
-    widened to the bin centres of the whole table when any fall outside it (with
-    a warning — nothing is clipped). Levels are coloured by rank
-    (``level_colours``), never by value, so a categorical axis colours the same way.
+    A position's bin is drawn only on `MIN_CELLS_PER_BIN` cell-frames, the
+    depth-time maps' rule: a bin of one or two cells at either end of the chamber
+    is one cell's rate, and with positions as replicates it would set the axis
+    (the table keeps every bin; each figure counts what it left out). Every
+    figure shares one depth axis: the nominal chamber ``[0, depth]``, widened to
+    the bin centres drawn when any fall outside it, with a warning when a bin
+    starts more than one bin past the wall or the opening — nothing drawn is
+    clipped. The bin just past either is cells within a bin of it, the back
+    wall's measured reach, and does not warn. Levels are coloured by rank (``level_colours``), never by
+    value, so a categorical axis colours the same way.
     """
     if profiles.empty:
         return []
-    drawable = profiles.dropna(subset=["depth_bin_center_um", "mean_growth_rate"])
+    measured = profiles.dropna(subset=["depth_bin_center_um", "mean_growth_rate"])
+    drawable = measured[measured["n_observations"] >= MIN_CELLS_PER_BIN]
     if drawable.empty:
         return []
     lo = float(drawable["depth_bin_center_um"].min())
     hi = float(drawable["depth_bin_center_um"].max())
     left, right = _depth_axis_limits(lo, hi, chamber_depth_um)
-    if hi > chamber_depth_um or lo < 0:
+    if (
+        float(drawable["depth_bin_start_um"].max()) > chamber_depth_um
+        or float(drawable["depth_bin_end_um"].min()) < 0
+    ):
         logger.warning(
             "Anchored depth range %.1f–%.1f µm falls outside the nominal chamber "
             "[0, %.1f µm]; the depth axis is widened to the data and no datum is "
@@ -1329,6 +1362,10 @@ def _draw_depth_profile_figures(
         ranked = sorted(pd.unique(for_channel["level"].dropna()))
         if not ranked:
             continue
+        thin = int(
+            ((measured["channel"] == channel)
+             & (measured["n_observations"] < MIN_CELLS_PER_BIN)).sum()
+        )
         colours = level_colours(ranked)
         fig, ax = plt.subplots(figsize=(7.5, 5))
         for value in ranked:
@@ -1353,6 +1390,13 @@ def _draw_depth_profile_figures(
             y_from_zero=True,
         )
         ax.legend(fontsize=8, title=axis_label(axis), ncol=2)
+        if thin:
+            ax.text(
+                0.01, 0.01,
+                f"{thin} position-bin(s) under {MIN_CELLS_PER_BIN} cell-frames "
+                "not drawn (kept in the table)",
+                transform=ax.transAxes, fontsize=7, color="#666666",
+            )
         fig.tight_layout()
         name = f"depth_profile_{channel}{suffix}.png"
         _save_figure_atomic(fig, out / name, dpi=PLOT_DPI)
@@ -3086,7 +3130,7 @@ def run(
             coverage_message(coverage, axis),
         )
 
-    orientations = _oriented_positions(config, positions)
+    orientations = _oriented_positions(config, positions, measure=not test)
     if not orientations:
         return StageResult(
             "growth_depth_analysis", 1,

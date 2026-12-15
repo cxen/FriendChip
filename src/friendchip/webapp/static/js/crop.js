@@ -711,7 +711,7 @@ async function saveRotation(pos, value, all) {
   const res = await api("/api/crop/rotation", {
     method: "POST", body: { image: pos.source, rotation_deg: value, all },
   });
-  if (!res.ok) { chamberOutcome(await res.text()); syncRotationInputs(currentCropPosition()); return; }
+  if (!res.ok) { rotationOutcome(await res.text()); syncRotationInputs(currentCropPosition()); return; }
   const data = await res.json().catch(() => ({}));
   if (data.config) state.mergeConfig?.(data.config, "crop");
   // Reload from the server: the turn is in each position's entry, and a
@@ -721,7 +721,15 @@ async function saveRotation(pos, value, all) {
   await refreshCropPositions();
   // The picture's URL carries the turn, so this loads the turned image.
   if (cropPositions.length) await loadCropPosition(cropCurrentIdx);
-  chamberOutcome(data.message || "");
+  rotationOutcome(data.message || "");
+}
+
+/** A turn's outcome, on its own line under the rotation controls: in view
+ * where the person is working, so the page never scrolls to show it. It used to
+ * share #cropOutcome at the foot of the side panel and scroll there on every
+ * change of the slider. */
+function rotationOutcome(text) {
+  document.getElementById("cropRotationOutcome").textContent = text;
 }
 
 async function applyRotationToAll() {
@@ -738,9 +746,9 @@ async function applyRotationToAll() {
  * saved rectangles; removing down to one chamber makes the image one position
  * again. Both write through the server; the page then reloads the list. */
 function chamberOutcome(text) {
-  const outcome = document.getElementById("cropOutcome");
-  outcome.textContent = text;
-  outcome.scrollIntoView({ block: "nearest" });
+  // Under the chamber buttons, so it is in view without scrolling: at the foot
+  // of the side panel it scrolled the page down on every press.
+  document.getElementById("cropChamberOutcome").textContent = text;
 }
 
 async function addChamber() {
