@@ -20,6 +20,11 @@ name ending ``_<tok>_<scope>[_<split>]`` (``<tok>`` the metric token):
                                          (a numeric dose axis with a zero only)
   vs_<axis>_<channel>_<tok>.png        — box+strip plot with CLD letters per channel
   mean_ci95_vs_<axis>_<channel>_<tok>.png — group means ± 95% CI vs the axis, per channel
+  percell_growth_violins_<channel>_<scope>.png — the per-window rates of every split, one
+                                         panel each, in ``<scope>/significance/`` itself:
+                                         the whole chamber beside each interface scope's
+                                         cells, and in an interface scope its own cells
+  percell_growth_violins_{chambers,bins}_whole_chamber.csv — what they are drawn from
   NOTE: ``<axis>`` is the bound grouping factor's slug (``axis_slug``) — the literal
   ``cm`` on a Cm axis, ``antibiotic`` / ``medium`` / … otherwise. The box+strip plot
   is drawn on ANY axis (per-level boxes are the right instrument for named levels);
@@ -45,6 +50,7 @@ import math
 import os
 import shutil
 from collections.abc import Callable, Collection, Iterator, Mapping
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -67,11 +73,18 @@ from friendchip.config.adapters import source_directory
 from friendchip.config.store import DEFAULT_DORMANT_THRESHOLD_PER_HOUR
 from friendchip.io.names import position_name
 from friendchip.io.scopes import (
+    FAMILY_INTERFACE,
+    FAMILY_INTERFACE_BOTH,
+    NOT_IN_SCOPE,
     WHOLE_CHAMBER,
     growth_data_csv,
+    interface_scope,
+    parse_scope,
+    resolve_unselected,
     scope_file_suffix,
     scope_output_dir,
     scopes_available,
+    unselected_by_position,
 )
 from friendchip.io.splits import (
     ROOT_SPLIT_TOKEN,
@@ -84,7 +97,10 @@ from friendchip.io.tempnames import TEMP_SUFFIX
 from friendchip.runners._helpers import (
     ANALYSIS_DIR_NAME,
     PLOT_DPI,
+    PROXIMITY_CSV_NAME,
     SENSITIVITY_MIN_CELLS,
+    VIOLIN_MIN_OBSERVATIONS,
+    BinnedValues,
     DeclaredExclusionError,
     GroupAxis,
     GroupingUnavailable,
@@ -93,12 +109,14 @@ from friendchip.runners._helpers import (
     ReplicateGate,
     ResumeDecision,
     SplitLineage,
+    ViolinPanel,
     _apply_plot_style,
     _clear_stale_outputs,
     _emit,
     _fit_random_intercept,
     _fit_title,
     _random_intercept_variance,
+    _resolve_split_ranges,
     _resolve_tracking_root,
     _save_figure_atomic,
     _section,
@@ -112,7 +130,9 @@ from friendchip.runners._helpers import (
     axis_slug,
     axis_title_suffix,
     axis_vs_phrase,
+    bin_values,
     build_group_map,
+    chamber_violin,
     channel_color_map,
     channel_colour,
     channel_display_order,
@@ -123,8 +143,12 @@ from friendchip.runners._helpers import (
     deterministic_jitter,
     display_position_list,
     display_position_number,
+    dose_axis,
+    dose_splits,
+    draw_violins,
     drop_sparse_channels,
     dunnett_against_level_zero,
+    experiment_cell_group,
     experiment_cell_groups,
     fingerprint_inputs,
     force_recompute,
@@ -133,6 +157,9 @@ from friendchip.runners._helpers import (
     growth_channels,
     has_positive_baseline,
     inputs_fingerprint_matches,
+    interface_thresholds,
+    interface_verdicts,
+    job_is_complete,
     job_manifest_path,
     kept_warnings,
     left_out_items,
@@ -151,8 +178,10 @@ from friendchip.runners._helpers import (
     name_with_metric,
     note_coupling,
     note_sparse,
+    pooled_table_refusal,
     position_numbers,
     read_job_manifest,
+    rekey_by_source_track,
     replicate_gate,
     replicate_gate_record,
     report_positions_without_data,
@@ -171,6 +200,8 @@ from friendchip.runners._helpers import (
     splits_preview,
     stale_cut_refusal,
     table_position_selection,
+    tint,
+    violin_limits,
     wrap_level,
     write_job_manifest,
 )
@@ -1813,6 +1844,10 @@ def _load_single_cell_growth(
 #: the metric-scope guard in `run()` must tell them from another metric's files.
 _METRIC_FREE_PREFIXES: tuple[str, ...] = ("percell_", "singlecell_")
 
+#: The files `_run_violins` writes: one figure over every split, so they sit in
+#: ``significance/`` itself, on an unsplit experiment beside the split's own files.
+_VIOLIN_PREFIX = "percell_growth_violins_"
+
 #: The record a scope's run writes into its ``significance/`` directory after the
 #: swap: the table it read (fingerprinted) and the positions, when narrowed. The
 #: verifier reads a tree from another table or another selection as stale; without
@@ -1847,6 +1882,9 @@ _OUTPUT_GLOBS: tuple[str, ...] = (
     "percell_growth_distribution_*.png",  # audit-exempt: best-effort
     "percell_distribution_summary*.csv",  # audit-exempt: best-effort
     "percell_mixed_effects_summary*.csv",  # audit-exempt: needs a converged fit
+    # Written by `_run_violins` beside the split folders, not by a split's run.
+    "percell_growth_violins_*.png",  # audit-exempt: needs chambers with enough windows
+    "percell_growth_violins_*.csv",  # audit-exempt: whole chamber, as the lineage read
     # back-compat: [pre-2026-08-18 spelling] axis-slug clear patterns, as above — audit-exempt.
     "percell_dormant_fraction_vs_cm*.png",
     "percell_mixed_effects_fit_vs_cm*.png",  # back-compat: clear pattern; audit-exempt
@@ -2275,8 +2313,8 @@ def _sig_dir(analysis_dir: Path, scope: str, *, test: bool) -> Path:
 #: SENSITIVITY_MIN_CELLS cells. The count is the constant's; the column names it
 #: points at are public schema and keep their spelling.
 _SENSITIVITY_FOOTNOTE = (
-    f"Level-0 baseline also counted at {SENSITIVITY_MIN_CELLS:g} cells per frame: "
-    "see the *_min_cells_40 columns of the normalised significance_summary."
+    f"Level-0 baseline also counted at {SENSITIVITY_MIN_CELLS:g} cells per frame "
+    "(*_min_cells_40 columns)."
 )
 
 
@@ -2785,6 +2823,603 @@ def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
     return _current(job, force=force, unmade_key=_NOT_WRITTEN)
 
 
+# --- the growth violins over every split ---------------------------
+
+#: What these figures MEAN, recorded in `_VIOLIN_RECORD`; bump it with any change to
+#: what they hold or show. Apart from `_OUTPUT_DEFINITION`, which is a split's.
+_VIOLIN_DEFINITION = "growth-violins-v1"
+
+#: The record of one scope's violins, beside them in its ``significance/``.
+_VIOLIN_RECORD = "_violins_job.json"
+
+#: Bin of the rates, in h⁻¹: `growth_analysis` writes them to two decimals.
+VIOLIN_RATE_BIN = 0.01
+
+#: The whole chamber's colour beside, or in place of, a cell type's.
+_WHOLE_CHAMBER_GREY = "#8a8a8a"
+
+#: How strongly the farthest interface distance takes its cell type's colour; the
+#: nearest takes all of it.
+_FARTHEST_TINT = 0.35
+
+_Pair = tuple[int, str]
+#: ``{split: {(position, channel): its rates}}`` of one selection of cells.
+_SplitCounts = dict[str | None, dict[_Pair, BinnedValues]]
+
+
+class _ViolinPlan(NamedTuple):
+    """What the violins of every scope are drawn from, resolved once.
+
+    A selection is named by the scope that defines it: the whole chamber, or an
+    ``interface_both_<R>um`` (its cells, of either strain). ``interface_<R>um``
+    defines none: it shows one strain from each."""
+
+    whole: _ScopeInputs
+    per_cell: _PerCellSource
+    #: The splits in the order of the movie, with the names the config gives them.
+    splits: dict[str | None, str]
+    #: selection → split → the pairs its level statistics hold.
+    pairs: dict[str, dict[str | None, frozenset[_Pair]]]
+    #: selection → split → the chambers its gates took out.
+    left_out: dict[str, dict[str | None, tuple[tuple[str, str], ...]]]
+    #: interface selection → (distance in µm, partner-fraction cut), farthest first.
+    cuts: dict[str, tuple[float, float]]
+    #: ``interface_<R>um`` → the channel each position keeps whole there.
+    kept_whole: dict[str, str | dict[int, str] | None]
+    #: (position, channel) → the group it is counted in (`experiment_cell_group`).
+    groups: dict[_Pair, str]
+    tables: dict[tuple[int, str, str | None], SplitLineage]
+    #: The x label of each split's panel.
+    xlabels: dict[str | None, str]
+    #: Splits left out: their cut of the movie is out of date.
+    refused: list[str]
+
+
+class _ViolinResult(NamedTuple):
+    """What `_run_violins` reports; the same when the figures were kept."""
+
+    outputs: dict[str, list[str]]
+    notes: list[str]
+    failed: list[str]
+    redrawn: bool
+
+
+def _violin_splits(
+    config: Mapping[str, Any], splits: list[str | None]
+) -> dict[str | None, str]:
+    """The splits in the order of the movie, not of the alphabet, each with the name
+    the config gives it; one the config does not declare goes last, as its token."""
+    declared = {
+        split_file_suffix(name).removeprefix("_"): (start, name)
+        for name, start, _end in _resolve_split_ranges(config, refuse_collisions=False)
+    }
+    last = (math.inf, "")
+    order = sorted(splits, key=lambda s: (declared.get(s or "", last)[0], s or ""))
+    return {s: declared[s][1] if s in declared else s or "" for s in order}
+
+
+def _violin_xlabels(
+    config: Mapping[str, Any], inputs: _ScopeInputs, splits: Collection[str | None]
+) -> dict[str | None, str]:
+    """The x label of each of *splits*, in the movie's order: before the last split that
+    applies the dose, a split without it shows the dose its chambers get later, and
+    the label says so."""
+    label = axis_label(inputs.axis)
+    doses = dose_splits(config)
+    dose = dose_axis(inputs.source_dir, dict(config), quiet=True) if doses else None
+    by_dose = dose is not None and axis_slug(dose) == axis_slug(inputs.axis)
+    order = list(splits)
+    last = max((n for n, split in enumerate(order) if split in doses), default=-1)
+    return {
+        split: f"later {label}" if by_dose and n < last and split not in doses else label
+        for n, split in enumerate(order)
+    }
+
+
+def _violin_plan(
+    config: Mapping[str, Any], source_dir: Path, *, quiet: bool
+) -> _ViolinPlan | None:
+    """Resolve what every scope's violins read, or None where the per-cell family is
+    not drawn at all (no levels, no tracked position).
+
+    The whole chamber's cells are chosen by the whole chamber's gates and an
+    interface's by that scope's, in every figure, so one violin is the same wherever
+    it is drawn. Raises `_ScopeRefused` where the whole chamber cannot be analysed.
+    """
+    analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    scopes = scopes_available(analysis_dir)
+    whole = _scope_inputs(config, source_dir, WHOLE_CHAMBER, test=False, quiet=True)
+    if whole.per_cell is None or not whole.per_cell.entries:
+        return None
+    selections = {WHOLE_CHAMBER: whole}
+    distances = {
+        scope: parsed.distance_um for scope in scopes
+        if (parsed := parse_scope(scope)) is not None
+        and parsed.family == FAMILY_INTERFACE_BOTH and parsed.distance_um is not None
+    }
+    cuts: dict[str, tuple[float, float]] = {}
+    thresholds = interface_thresholds(config, sorted(distances.values()))
+    for scope, distance in sorted(distances.items(), key=lambda kv: -kv[1]):
+        try:
+            selections[scope] = _scope_inputs(
+                config, source_dir, scope, test=False, quiet=True)
+        except _ScopeRefused as exc:  # its own run reported it
+            if not quiet:
+                logger.info("Growth violins: %s is not drawn: %s", scope, exc)
+            continue
+        cuts[scope] = (distance, thresholds[distance])
+
+    splits = _violin_splits(config, whole.splits)
+    identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
+    entries = whole.per_cell.entries
+    channels = whole.per_cell.channels
+    refused: list[str] = []
+    tables: dict[tuple[int, str, str | None], SplitLineage] = {}
+    for split in splits:
+        token = split or ROOT_SPLIT_TOKEN
+        if stale := _stale_cuts(config, entries, channels, token):
+            refused.append(f"{split_log_phrase(split)}: {stale}")
+            continue
+        for (number, ch), lin in split_rate_tables(entries, channels, token).items():
+            if (number, ch) in whole.eligible.get(split, ()):
+                tables[number, ch, split] = lin
+    return _ViolinPlan(
+        whole=whole, per_cell=whole.per_cell, splits=splits,
+        pairs={
+            scope: {split: frozenset(held.eligible.get(split, ())) for split in splits}
+            for scope, held in selections.items()
+        },
+        left_out={
+            scope: {
+                split: next(
+                    (rows.left_out for rows in reversed(
+                        held.rows.get(split, {}).values())), ())
+                for split in splits
+            }
+            for scope, held in selections.items()
+        },
+        cuts=cuts,
+        kept_whole={
+            scope: unselected_by_position(analysis_dir, scope)
+            for scope in scopes
+            if (parsed := parse_scope(scope)) is not None
+            and parsed.family == FAMILY_INTERFACE and parsed.distance_um is not None
+            and interface_scope(parsed.distance_um, both=True) in cuts
+        },
+        groups={
+            (number, ch): experiment_cell_group(identity, number, ch)
+            for number, ch, _split in tables
+        },
+        tables=tables, xlabels=_violin_xlabels(config, whole, splits), refused=refused,
+    )
+
+
+def _violin_params(plan: _ViolinPlan, scope: str) -> dict[str, Any]:
+    """Everything but the lineage and proximity tables that a scope's violins
+    depend on, resolved. One scope's y range holds every scope's violins, so each
+    record names all of it."""
+    axis, gate = plan.whole.axis, plan.whole.gate
+    return {
+        "output_definition": _VIOLIN_DEFINITION,
+        "scope": scope,
+        "splits": [[split or "", name, plan.xlabels[split]] for split, name in plan.splits.items()],
+        "axis": [axis_slug(axis), axis_column(axis), axis is None or axis.numeric],
+        **replicate_gate_record(gate),
+        "shown_as": shown_names(
+            gate, [*plan.whole.selection.numbers, *(gate.excluded or {})]),
+        "pairs": {
+            selection: {
+                split or "": sorted(f"{position_name(p)}/{ch}" for p, ch in held)
+                for split, held in by_split.items()
+            }
+            for selection, by_split in plan.pairs.items()
+        },
+        "left_out": {
+            selection: {split or "": [list(i) for i in items]
+                        for split, items in by_split.items()}
+            for selection, by_split in plan.left_out.items()
+        },
+        "cuts": {selection: list(cut) for selection, cut in plan.cuts.items()},
+        "kept_whole": {
+            name: {str(k): v for k, v in kept.items()} if isinstance(kept, dict) else kept
+            for name, kept in plan.kept_whole.items()
+        },
+        "groups": {f"{position_name(p)}/{ch}": g for (p, ch), g in plan.groups.items()},
+        "styles": channel_styles(
+            channel_color_map(plan.whole.expt_config), plan.groups.values()),
+        "levels": {
+            position_name(p): level if isinstance(level, str) else float(level)
+            for p in sorted({p for p, _ch in plan.groups})
+            if (level := plan.per_cell.levels.get(p)) is not None
+        },
+        "read": {
+            f"{position_name(p)}/{ch}/{split or ''}": [lin.split or "", list(lin.window or ())]
+            for (p, ch, split), lin in plan.tables.items()
+        },
+        "refused": plan.refused,
+    }
+
+
+def _violin_decision(
+    config: Mapping[str, Any], plan: _ViolinPlan, scope: str, *, force: bool = False,
+    ask_unmade: bool = True,
+) -> ResumeDecision:
+    """Are a scope's violins the ones a run would draw now? The one decision `run`,
+    its preview and the verifier take ([INV-11]); ``ask_unmade`` also redraws what
+    could not be read last time."""
+    out = _sig_dir(plan.whole.source_dir / ANALYSIS_DIR_NAME, scope, test=False)
+    decision = job_is_complete(
+        out, inputs=_violin_inputs(plan), params=_violin_params(plan, scope),
+        check_inputs=True, owns_dir=False, name=_VIOLIN_RECORD,
+        force=force or force_recompute(config), require_params=True,
+    )
+    if decision.complete and ask_unmade:
+        unmade = (read_job_manifest(out, _VIOLIN_RECORD) or {}).get(_NOT_WRITTEN)
+        if unmade:
+            return ResumeDecision(False, f"not read last time: {', '.join(unmade)}")
+    return decision
+
+
+def _violin_inputs(plan: _ViolinPlan) -> list[Path]:
+    """The tables the violins read: every rate table, and with an interface scope
+    the proximity table beside it."""
+    return [
+        path for lin in plan.tables.values()
+        for path in (lin.updated_csv, *([lin.proximity_csv] if plan.cuts else []))
+    ]
+
+
+def _violin_job(
+    job: tuple[int, list[tuple[str, str | None, SplitLineage]]],
+    *,
+    pairs: Mapping[str, Mapping[str | None, frozenset[_Pair]]],
+    cuts: Mapping[str, tuple[float, float]],
+) -> tuple[list[tuple[str, str | None, _Pair, BinnedValues]], list[str], list[str]]:
+    """Module-level (picklable) worker: one position's rates, counted per selection,
+    with what it had no proximity measurement for and what it could not read.
+
+    The counts and not the rows: five million windows are an ordinary experiment.
+    """
+    number, tables = job
+    counted: list[tuple[str, str | None, _Pair, BinnedValues]] = []
+    unmeasured: list[str] = []
+    unread: list[str] = []
+    for ch, split, lin in tables:
+        pair = (number, ch)
+        wanted = [s for s, by_split in pairs.items() if pair in by_split.get(split, ())]
+        if not wanted:
+            continue
+        where = f"{position_name(number)}/{ch}" + (f"/{split}" if split else "")
+        try:
+            table = pd.read_csv(
+                lin.updated_csv,
+                usecols=lambda c: c in (_SINGLE_CELL_COL, "trackID", "frame"))
+            if _SINGLE_CELL_COL not in table.columns:
+                continue
+            rates = pd.to_numeric(table[_SINGLE_CELL_COL], errors="coerce")
+            table = table[rates.notna()]
+            values = rates[rates.notna()].to_numpy(dtype=float)
+            chosen = {WHOLE_CHAMBER: np.ones(len(values), dtype=bool)}
+            near = [s for s in wanted if s in cuts]
+            if near and {"trackID", "frame"} <= set(table.columns):
+                verdicts = interface_verdicts(
+                    lin, [cuts[s][0] for s in near], dict(cuts[s] for s in near)) or {}
+                keys = list(zip(
+                    table["trackID"].astype(int).tolist(),
+                    table["frame"].astype(int).tolist(), strict=True))
+                for s in near:
+                    if cuts[s][0] not in verdicts:
+                        continue
+                    at = rekey_by_source_track(verdicts[cuts[s][0]], lin.updated_csv)
+                    chosen[s] = np.fromiter(
+                        (bool(at.get(key, False)) for key in keys), bool, len(keys))
+        except (OSError, ValueError) as exc:
+            unread.append(f"{where} ({exc})")
+            continue
+        for s in wanted:
+            if s not in chosen:
+                unmeasured.append(f"{where} at {cuts[s][0]:g} µm")
+            elif (held := bin_values(values[chosen[s]], VIOLIN_RATE_BIN)) is not None:
+                counted.append((s, split, pair, held))
+    return counted, unmeasured, unread
+
+
+def _count_violins(
+    config: Mapping[str, Any], plan: _ViolinPlan, progress_callback: ProgressCallback | None
+) -> tuple[dict[str, _SplitCounts], list[str], list[str]]:
+    """Every selection's rates, with the notes of the run and what could not be read."""
+    by_position: dict[int, list[tuple[str, str | None, SplitLineage]]] = {}
+    for (number, ch, split), lin in plan.tables.items():
+        by_position.setdefault(number, []).append((ch, split, lin))
+    results, failures = run_jobs_parallel(
+        sorted(by_position.items(), key=lambda kv: kv[0]),
+        partial(_violin_job, pairs=plan.pairs, cuts=plan.cuts),
+        config=config, ram_per_job_bytes=_SINGLE_CELL_RAM_PER_JOB_BYTES,
+        progress_callback=progress_callback,
+        dashboard_title="growth_significance · violins",
+    )
+    counts: dict[str, _SplitCounts] = {s: {} for s in plan.pairs}
+    unmeasured: list[str] = []
+    failed = [f"{position_name(job[0])} ({exc})" for job, exc in failures]
+    for counted, missing, unread in results:
+        for selection, split, pair, held in counted:
+            counts[selection].setdefault(split, {})[pair] = held
+        unmeasured += missing
+        failed += unread
+    notes = [f"Growth violins leave out {reason}" for reason in plan.refused]
+    if unmeasured:
+        notes.append(
+            f"Growth violins: no {PROXIMITY_CSV_NAME} measurement for "
+            f"{', '.join(sorted(unmeasured))}; run proximity.")
+    thin = sorted({
+        f"{position_name(number)}/{ch}" + (f"/{split}" if split else "") + f" ({selection})"
+        for selection, by_split in counts.items() for split, held in by_split.items()
+        for (number, ch), values in held.items() if values.n < VIOLIN_MIN_OBSERVATIONS
+    })
+    if thin:
+        notes.append(
+            f"Growth violins leave out {len(thin)} chamber(s) with fewer than "
+            f"{VIOLIN_MIN_OBSERVATIONS} windows: {', '.join(thin)}.")
+    return counts, notes, failed + plan.refused
+
+
+def _violin_scope_groups(
+    plan: _ViolinPlan, scope: str, group: str
+) -> tuple[str, list[str]]:
+    """What a scope's figure of one group shows: its name in the title, and the
+    selections drawn; none when the group is not in the scope."""
+    parsed = parse_scope(scope)
+    if parsed is None:
+        return "", []
+    if scope == WHOLE_CHAMBER:
+        if plan.cuts:
+            return "whole chamber and interface", [WHOLE_CHAMBER, *plan.cuts]
+        return "whole chamber", [WHOLE_CHAMBER]
+    if scope in plan.cuts:
+        return f"interface {plan.cuts[scope][0]:g} µm", [scope]
+    if parsed.distance_um is None or scope not in plan.kept_whole:
+        return "", []
+    both = interface_scope(parsed.distance_um, both=True)
+    # A group is one cell type, so every position keeps it whole or none does.
+    shown = {
+        WHOLE_CHAMBER if kept == ch else both
+        for (number, ch), name in plan.groups.items()
+        if name == group and (
+            kept := resolve_unselected(plan.kept_whole[scope], number)) != NOT_IN_SCOPE
+    }
+    if shown == {WHOLE_CHAMBER}:
+        return "whole chamber", [WHOLE_CHAMBER]
+    return (f"interface {parsed.distance_um:g} µm", [both]) if shown == {both} else ("", [])
+
+
+def _draw_scope_violins(
+    plan: _ViolinPlan, counts: Mapping[str, _SplitCounts], scope: str, out: Path
+) -> list[str]:
+    """One scope's figures, a file per group; the names written."""
+    palette = channel_color_map(plan.whole.expt_config)
+    levels = plan.per_cell.levels
+    near = list(plan.cuts)
+    strength = dict(zip(
+        near, np.linspace(_FARTHEST_TINT, 1.0, len(near)) if len(near) > 1 else [1.0],
+        strict=False))
+    written: list[str] = []
+    for group in sorted(set(plan.groups.values())):
+        what, selections = _violin_scope_groups(plan, scope, group)
+        kept = plan.kept_whole.get(scope)
+        members = {
+            pair for pair, name in plan.groups.items() if name == group
+            and pd.notna(levels.get(pair[0], float("nan")))
+            and (scope not in plan.kept_whole
+                 or resolve_unselected(kept, pair[0]) != NOT_IN_SCOPE)
+        }
+        if not selections or not members:
+            continue
+        order = sorted({levels[number] for number, _ch in members})
+
+        def cells(
+            selection: str, split: str | None, level: Any, members=members
+        ) -> dict[int, BinnedValues]:
+            held = counts[selection].get(split, {})
+            return {pair[0]: held[pair] for pair in members
+                    if pair in held and levels[pair[0]] == level}
+
+        panels: list[ViolinPanel] = []
+        for split in plan.splits:
+            # One range per group and split in every scope's figure.
+            everything = [
+                violin for selection in counts for level in order
+                if (violin := chamber_violin(
+                    {p: v for (p, ch), v in counts[selection].get(split, {}).items()
+                     if plan.groups.get((p, ch)) == group and levels.get(p) == level},
+                    VIOLIN_RATE_BIN)) is not None
+            ]
+            drawn = [[cells(s, split, level) for s in selections] for level in order]
+            if everything and any(
+                chamber_violin(c, VIOLIN_RATE_BIN) is not None for row in drawn for c in row
+            ):
+                panels.append(ViolinPanel(
+                    plan.splits[split], plan.xlabels[split],
+                    [wrap_level(level_group_label(level)) for level in order],
+                    drawn, violin_limits(everything)))
+        if not panels:
+            continue
+        colour = channel_colour(palette, group)
+        left_out = _violin_left_out(plan, selections[-1])
+        name = f"{_VIOLIN_PREFIX}{group}{scope_file_suffix(scope)}.png"
+        with active_exclusions(plan.whole.gate, left_out):
+            draw_violins(
+                out / name,
+                title=f"{channel_legend(palette, group)} · {what}",
+                ylabel="Growth rate (h⁻¹)",
+                groups=[
+                    ("whole chamber", _WHOLE_CHAMBER_GREY) if s == WHOLE_CHAMBER
+                    else (f"interface {plan.cuts[s][0]:g} µm", tint(colour, strength[s]))
+                    for s in selections
+                ],
+                panels=panels, width=VIOLIN_RATE_BIN,
+                join_levels=plan.whole.axis is None or plan.whole.axis.numeric,
+            )
+        written.append(name)
+    return written
+
+
+def _violin_left_out(plan: _ViolinPlan, selection: str) -> tuple[tuple[str, str], ...]:
+    """The chambers the gates took out, over every split: each reason names its
+    splits unless it holds in all of them."""
+    where: dict[tuple[str, str], list[str]] = {}
+    for split in plan.splits:
+        for label, reason in plan.left_out[selection][split]:
+            where.setdefault((label, reason), []).append(plan.splits[split])
+    return tuple(
+        (label, reason if len(named) == len(plan.splits)
+         else f"{reason} ({', '.join(named)} only)")
+        for (label, reason), named in where.items()
+    )
+
+
+def _write_violin_tables(
+    plan: _ViolinPlan, counts: Mapping[str, _SplitCounts], out: Path
+) -> list[str]:
+    """What the violins are drawn from, for a reader: each chamber's count, median and
+    mean, and its windows per rate bin. ``cells`` is the selection: a scope's name."""
+    chambers: list[dict[str, Any]] = []
+    bins: list[pd.DataFrame] = []
+    for selection, by_split in counts.items():
+        for split in plan.splits:
+            for (number, ch), held in sorted(by_split.get(split, {}).items()):
+                key = {
+                    "channel": plan.groups[number, ch], "split_label": split or "",
+                    "cells": selection, "position": position_name(number),
+                    "level": plan.per_cell.levels.get(number, float("nan")),
+                }
+                chambers.append({
+                    **key, "n_windows": held.n, "median": held.median, "mean": held.mean,
+                    "drawn": held.n >= VIOLIN_MIN_OBSERVATIONS,
+                })
+                filled = np.flatnonzero(held.counts)
+                bins.append(pd.DataFrame({
+                    **key,
+                    "growth_rate": np.round((held.first + filled) * VIOLIN_RATE_BIN, 6),
+                    "n_windows": held.counts[filled],
+                }))
+    if not chambers:
+        return []
+    tables = {"chambers": pd.DataFrame(chambers), "bins": pd.concat(bins)}
+    names = []
+    for what, table in tables.items():
+        name = f"{_VIOLIN_PREFIX}{what}{scope_file_suffix(WHOLE_CHAMBER)}.csv"
+        save_csv_atomic(out / name, name_axis_columns(table, plan.whole.axis), index=False)
+        names.append(name)
+    return names
+
+
+def _run_violins(
+    config: Mapping[str, Any],
+    source_dir: Path,
+    scopes: Collection[str],
+    progress_callback: ProgressCallback | None,
+) -> _ViolinResult:
+    """Draw the growth violins of *scopes*: the per-window rates of every split.
+
+    After the scopes' own runs and apart from them, because one read of the lineage
+    tables serves every scope and one y range holds every scope's violins; so they
+    are kept or redrawn together. Part of the advisory per-cell family: what raises
+    is reported and never fails the stage.
+    """
+    analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    outputs: dict[str, list[str]] = {}
+    directories = {scope: _sig_dir(analysis_dir, scope, test=False) for scope in scopes}
+
+    def clear(scope: str, names: Collection[str]) -> None:
+        _clear_stale_outputs(
+            directories[scope], (f"{_VIOLIN_PREFIX}*.png", f"{_VIOLIN_PREFIX}*.csv"),
+            keep=lambda path: path.name in names)
+
+    try:
+        plan = _violin_plan(config, source_dir, quiet=False)
+        if plan is None or not plan.tables:
+            for scope in scopes:
+                clear(scope, ())
+                job_manifest_path(directories[scope], _VIOLIN_RECORD).unlink(missing_ok=True)
+            notes = [f"Growth violins leave out {r}" for r in plan.refused] if plan else []
+            for note in notes:
+                logger.warning("%s", note)
+            return _ViolinResult({}, notes, plan.refused if plan else [], True)
+        set_active_axis(plan.whole.axis)
+        decisions = {
+            scope: _violin_decision(config, plan, scope, force=force_recompute(config))
+            for scope in scopes
+        }
+        first = next((d for d in decisions.values() if not d.complete), None)
+        log_resume_decision(
+            "growth violins", first or next(iter(decisions.values())))
+        if first is None:
+            records = {
+                scope: read_job_manifest(directories[scope], _VIOLIN_RECORD) or {}
+                for scope in scopes
+            }
+            notes = list(records[WHOLE_CHAMBER].get(_WARNINGS, ()))
+            for note in notes:
+                logger.warning("%s", note)
+            return _ViolinResult(
+                {s: list(r.get("outputs", ())) for s, r in records.items()}, notes, [], False)
+        _emit(progress_callback, "Growth violins: reading every split's lineage tables")
+        # Their identity is taken before the read: a table rewritten meanwhile is a change.
+        read_from = fingerprint_inputs(_violin_inputs(plan))
+        counts, notes, failed = _count_violins(config, plan, progress_callback)
+        for note in notes:
+            logger.warning("%s", note)
+        for reason in failed:
+            logger.warning("Growth violins: not read: %s", reason)
+        for scope in scopes:
+            job_manifest_path(directories[scope], _VIOLIN_RECORD).unlink(missing_ok=True)
+            names = _draw_scope_violins(plan, counts, scope, directories[scope])
+            if scope == WHOLE_CHAMBER:
+                names += _write_violin_tables(plan, counts, directories[scope])
+            clear(scope, names)
+            outputs[scope] = sorted(names)
+        for scope, names in outputs.items():
+            write_job_manifest(
+                directories[scope], stage="growth_significance", job=f"{scope}/violins",
+                outputs=[directories[scope] / n for n in names],
+                params=_violin_params(plan, scope), name=_VIOLIN_RECORD, stamp_code=True,
+                extra={"inputs_fingerprint": read_from, _WARNINGS: notes,
+                       _NOT_WRITTEN: failed},
+            )
+        _emit(
+            progress_callback,
+            f"Growth violins: {sum(map(len, outputs.values()))} file(s)")
+        return _ViolinResult(outputs, notes, failed, True)
+    except Exception as exc:
+        logger.warning("Growth violins failed: %s", exc, exc_info=True)
+        return _ViolinResult(outputs, [], [str(exc)], True)
+
+
+def _violin_changes(config: Mapping[str, Any], source_dir: Path, *, recorded: bool) -> list[str]:
+    """Why a scope's violins are not the ones a run would draw now. ``recorded`` asks
+    only the scopes whose ``significance/`` holds a record of them, for the verifier:
+    a tree from before them has none."""
+    analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    scopes = [
+        scope for scope in scopes_available(analysis_dir)
+        if not recorded or job_manifest_path(
+            _sig_dir(analysis_dir, scope, test=False), _VIOLIN_RECORD).is_file()
+    ]
+    if not scopes:
+        return []
+    try:
+        plan = _violin_plan(config, source_dir, quiet=True)
+    except (_ScopeRefused, DeclaredExclusionError):
+        return []  # run() stops on it, and says so, before any violin
+    if plan is None or not plan.tables:
+        return []
+    return [
+        f"{scope}: the growth violins: {decision.reason}" for scope in scopes
+        if not (decision := _violin_decision(
+            config, plan, scope, force=False, ask_unmade=not recorded)).complete
+    ]
+
+
 def _scope_jobs(
     config: Mapping[str, Any], source_dir: Path
 ) -> Iterator[tuple[str, dict[str | None, _SplitJob]]]:
@@ -2826,11 +3461,15 @@ def preview_resume(
             for scope, jobs in _scope_jobs(config, Path(src_str))
             for split, job in jobs.items()
         ]
+        redraw = _violin_changes(config, Path(src_str), recorded=False)
     except _ScopeRefused as exc:
         return ResumePreview(stage, note=str(exc))
     except Exception as exc:  # noqa: BLE001 - besteffort: plan must not raise
         return ResumePreview(stage, note=f"cannot be previewed: {exc}")
-    return splits_preview(stage, decisions)
+    preview = splits_preview(stage, decisions)
+    # Not a split, so not in the count: they span the splits.
+    return replace(preview, caveats=(
+        f"the growth violins would be drawn again ({redraw[0]})",)) if redraw else preview
 
 
 def run(
@@ -2875,12 +3514,25 @@ def run(
         replicate_gate(config)  # fail fast on an unreadable declaration
     except DeclaredExclusionError as exc:
         return StageResult("growth_significance", 1, str(exc))
+    # The tables are pooled from lineage tables rebuilt since: another
+    # tracking's rows, refused before anything is written.
+    if refusal := pooled_table_refusal(analysis_dir, Path(src_str)):
+        return StageResult(
+            "growth_significance", 1, refusal, {"outputs_changed": False}
+        )
     results: dict[str, StageResult] = {}
+
+    def legend(channel: str) -> str:
+        # The legends' palette, resolved only when a scope keeps a channel whole.
+        return channel_legend(channel_color_map(
+            resolve_expt_config(config, Path(src_str), "growth_significance")), channel)
+
     for scope in scopes_available(analysis_dir):
-        # Every figure saved for an interface scope says so on its face.
+        # Every figure saved for an interface scope says so on its face, naming
+        # the channel kept whole as the legends do.
         # Every figure here is per level, so each names what it
         # leaves out, inside `_run_scope`, per split.
-        with active_scope(scope):
+        with active_scope(scope, record_dir=analysis_dir, legend=legend):
             results[scope] = _run_scope(
                 config, analysis_scope=scope, test=test,
                 progress_callback=progress_callback,
@@ -2921,7 +3573,20 @@ def run(
             + (f" over {len(results)} scopes" if others else "") + ", outputs kept."
         )
     details = dict(whole.details)
-    details["outputs_changed"] = bool(failed) or kept < total
+    violins = _ViolinResult({}, [], [], False) if test else _run_violins(
+        config, Path(src_str),
+        [scope for scope, r in results.items() if r.return_code == 0], progress_callback)
+    details["violin_outputs"] = violins.outputs
+    details["violin_notes"] = violins.notes
+    details["violin_failures"] = violins.failed
+    details["key_plots"] = [*details["key_plots"], *(
+        str(Path(details["out_dir"]) / name)
+        for name in violins.outputs.get(WHOLE_CHAMBER, ()) if name.endswith(".png"))]
+    if violins.failed:
+        msg += (
+            " The advisory growth violins miss "
+            + "; ".join(violins.failed) + ". The level statistics are unaffected.")
+    details["outputs_changed"] = bool(failed) or kept < total or violins.redrawn
     details["scopes"] = {
         s: {
             "return_code": r.return_code,
@@ -3116,6 +3781,8 @@ def _run_scope_staged(
         known other metrics, so a file from a CUSTOM metric column is kept too.
         """
         name = path.name
+        if name.startswith(_VIOLIN_PREFIX):
+            return True  # of every split: `_run_violins` clears its own
         if name.startswith(_METRIC_FREE_PREFIXES):
             return False  # percell_/singlecell_: metric-independent, always ours
         owner = metric_owner(name, metrics)
@@ -3414,6 +4081,7 @@ def _run_scope_staged(
                 job.output_dir,
                 stage="growth_significance",
                 job=f"{analysis_scope}/{split_label or ROOT_SPLIT_TOKEN}",
+                stamp_code=True,
                 inputs=job.inputs,
                 params=job.params,
                 # Relative names: `normalized/` is the split's too.
@@ -3591,6 +4259,9 @@ def verify_growth_significance_outputs(
         return {"ok": False, "error": "source_directory not set"}
     source_dir = Path(src_str)
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    # [INV-11] what run() refuses.
+    if refusal := pooled_table_refusal(analysis_dir, source_dir):
+        return {"ok": False, "error": refusal}
     found: list[str] = []
     missing: list[str] = []
     stale: list[str] = []
@@ -3602,6 +4273,8 @@ def verify_growth_significance_outputs(
         stale += [f"{scope}: {s}" for s in result.get("stale") or []]
         if scope == WHOLE_CHAMBER:
             expected = result["metrics"]
+    if not test:
+        stale += _violin_changes(config, source_dir, recorded=True)
     out: dict[str, Any] = {
         "ok": not missing and not stale,
         "found": found, "missing": missing, "metrics": expected,

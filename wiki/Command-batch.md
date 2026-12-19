@@ -42,8 +42,7 @@ Read the summary table the log ends with: one row per experiment and stage.
 - **A `failed` row and a `STOP` line**: the batch stopped there (the default). The `FAIL` line
   names the process exit code and the report; fix the cause and re-run the same command.
 - **A `NOTE` line**: not a failure, but worth reading: a report reading `ok`/`partial` while the
-  process exited non-zero, a part run another machine left unfinished (check it there), or a
-  `notify send` that failed (the movies stay queued).
+  process exited non-zero, or a part run another machine left unfinished (check it there).
 - **`STUDY FAIL` / `STUDY SKIP`**: the study refresh did not run or rebuilt nothing; the line says
   why (see *`--study-sync`* below).
 
@@ -111,7 +110,7 @@ regex `+`) and did it again. Both facts are recorded by FriendChip; the batch is
 | `--continue-on-error` | off | Skip the failed experiment's remaining stages and go on to the next experiment. Default is to **stop** — a pipeline running all night past a failure is the case this command was written against. |
 | `--dry-run` | off | Print the commands (`WOULD` lines); run nothing. It still reads every config and stage report, so a stage already `ok` is a `SKIP` as in a real run, and it does not wait on a live run. The printed commands carry `--manifest-path` only when `--manifest` is given — a real run adds this checkout's — so pass `--manifest` to see exactly what would run. With `--study-sync` it runs the registry sync without writing (the instrument roots are still listed) and prints every rebuild as `WOULD … (if not current)` without checking which outputs are current: an upper bound on what a real run rebuilds. |
 | `--rerun-ok` | off | Re-run stages whose report already says `ok`. |
-| `--manifest <pixi.toml>` | this checkout | Which `pixi.toml` the stages, `notify send` and the study rebuilds run through (`pixi run --manifest-path`). Default: the one pixi is running the batch from, else the nearest above the installed package; not looked up on a dry run. |
+| `--manifest <pixi.toml>` | this checkout | Which `pixi.toml` the stages and the study rebuilds run through (`pixi run --manifest-path`). Default: the one pixi is running the batch from, else the nearest above the installed package; not looked up on a dry run. |
 | `--study-sync <studies-root>` | off | After the last experiment, refresh the [[Command study]] outputs that read what the batch changed — see below. |
 | `--study-instruments <glob…>` | the registries' own roots | Instrument roots for that sync. Needed only for a microscope no registry names yet. A repeated flag adds to the list. |
 | `--skip-movies` | off | `pipeline` only: leave out `growth_movies` and `growth_radius_movies`, the slowest stages, so every experiment's tables land first. Render them afterwards with `batch growth_movies` and `batch growth_radius_movies` over the same list; skip-on-ok makes that a no-op for any experiment that already has them. |
@@ -128,15 +127,14 @@ Every line starts with a UTC timestamp and goes to the terminal, and to `--log` 
 |---|---|
 | `ARMED` | The first line: the stage plan and the number of experiments (`[DRY RUN]` on a dry run). |
 | `SKIP` | The stage's report already reads `ok`. |
-| `WOULD` | Dry run: the command that would run. Also for `notify send` and, with `--study-sync`, each study rebuild. |
+| `WOULD` | Dry run: the command that would run. Also, with `--study-sync`, each study rebuild. |
 | `WAIT`, `ENDED` | Another `friendchip` run holds the config; `ENDED` gives the report once it has exited. |
 | `START`, `RETRY` | An attempt begins, with its full command. |
 | `DONE`, `PART` | The attempt wrote a report reading `ok` / `partial`. |
 | `FAIL` | The attempt ended without a report of its own reading `ok`/`partial`; the process exit code and the report are named. |
-| `NOTE` | Worth reading, not a failure: a report reading `ok`/`partial` while the process exited non-zero, a whole run's `ok` trusted beside a newer part run another machine left unfinished (named), or a `notify send` that failed. |
+| `NOTE` | Worth reading, not a failure: a report reading `ok`/`partial` while the process exited non-zero, or a whole run's `ok` trusted beside a newer part run another machine left unfinished (named). |
 | `STOP` | The batch stops after a failed stage (the default), or an experiment's config cannot be read (with `--continue-on-error` that experiment is left out and the batch goes on). |
 | `NEXT` | `--continue-on-error`: going on to the next experiment after a failed stage. |
-| `SEND` | A `notify send` pass for queued movies (see below). |
 | `FINISHED` | Every experiment has been tried (`with failures` when any stage failed). Not written after a `STOP` for a failed stage, and not the last line: the study refresh and the summary follow it. |
 | `SYNC` | `--study-sync`: the registry sync's counts and instrument roots, then an indented `member VANISHED` / `member now EXCLUDED` line per changed member. |
 | `STUDY` | `--study-sync`: a study's decision (`current — nothing to rebuild`, `skipped — …`, `no member analysed yet`); `STUDY FAIL` when the sync could not run, `STUDY SKIP` when no study is rebuilt because a source could not be listed. |
@@ -171,15 +169,6 @@ factors get the database only, and the log says why. A rebuild counts only when 
 manifest's entry was rewritten by it. When an instrument root cannot be listed, **no** study is
 rebuilt: membership comes from the include globs, so an output built then would silently lose every
 member on that root.
-
-### Movies queued for Telegram
-
-After an experiment's stages all end `ok`/`partial`, if its notification outbox holds movies (a
-`movies` run queues them; see [[Command notify]] → *`notify send`*), the batch runs one
-`friendchip notify send` pass for it before starting the next experiment (`SEND` line). A send that
-fails is a `NOTE`, never a batch failure: the movies stay queued for the next pass. A
-`notify send --watch` tab holding the same config is not counted as a run, so the batch does not
-wait on it.
 
 ### Sequential by design
 

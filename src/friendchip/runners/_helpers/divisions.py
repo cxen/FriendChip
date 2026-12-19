@@ -60,9 +60,14 @@ _AREA = "area"
 # rerun, the user's decision): each recorded division is checked HERE, against the mask
 # stack lineage already writes, and raw and validated counts are reported side by side.
 #
-# The rule and its thresholds were tuned by a sweep on 114 hand-scored
-# consensus events (recall 43/43, precision 0.77; every criterion rejects artefacts
-# no other one does) and a per-date calibration recorded in that bead.
+# The rule and its thresholds were tuned by a sweep on 114 consensus
+# events and a per-date calibration recorded in that bead. An AI agent scored the
+# events by eye in two blind passes, no person did, and recall (43/43) and
+# precision (0.77) are IN-SAMPLE: measured on the events the thresholds were tuned
+# on. Held out, 62 events one person scored blind: 26 of 33 kept are
+# real; of those rejected, 0 of 14 (prototroph) and 5 of 15 (auxotroph) are real,
+# all five failing (c). Never tune on those events: they are the only held-out set.
+# Every criterion rejects artefacts no other one does.
 # A division is VALID when all three hold:
 #   (a) containment — both daughters' birth masks lie >= 30% inside the mother's
 #       last-frame mask dilated 1 px (4-connected, i.e. taxicab distance <= 1);
@@ -71,6 +76,14 @@ _AREA = "area"
 #   (c) no re-merge — following both daughters by maximum overlap for 6 frames
 #       after birth, no single label ever covers >= 70% of the two followed
 #       objects' summed area while each has >= 50% of its pixels on it.
+#       What it costs, and why it stays: in all five held-out real
+#       divisions it rejects, segmentation joined the two daughters back into one
+#       mask 2-4 frames after birth. On the masks such a division looks like a
+#       false cut that heals. It is also what stops a repeat: of 86,531 joined-up
+#       pairs, real and false together, followed along their lineage in 224
+#       chambers, 33% lead to a later recorded division that IS validated, so
+#       without (c) one event would count twice or more; 44% lead to no further
+#       recorded division.
 # Labels come from the lineage table's `labelID` column, which indexes
 # `segmentations_strack.h5` (bbox + area matching mislabelled a mother in the
 # tuning sweep's first pass). Not a symmetry filter: real filaments
@@ -78,13 +91,13 @@ _AREA = "area"
 # division-validation notes record).
 #
 # Known blind spots, stated wherever the metrics are described: a MOTHER that is
-# two merged cells passes every criterion (8/8 in the hand set); segmentation
+# two merged cells passes every criterion (8/8 in the scored set); segmentation
 # deletes masks within 3 px of the crop border, so a division at the
 # crop edge can fail validation for that reason alone.
 #
 # Module constants, not config keys: they are the measured output of a tuning
 # sweep, not a preference, and a user changing one would be re-running that sweep
-# without its hand set. Re-tune in a new sweep bead, never here.
+# without its scored events. Re-tune in a new sweep bead, never here.
 _DIV_CONTAINMENT_MIN = 0.30
 _DIV_CONTAINMENT_DILATION_PX = 1
 _DIV_PERSISTENCE_MIN_FRAMES = 2

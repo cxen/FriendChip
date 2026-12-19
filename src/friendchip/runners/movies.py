@@ -83,6 +83,7 @@ from friendchip.runners._helpers import (
     growth_channels,
     is_coculture,
     load_frame_index,
+    merged_style,
     missing_reporter_columns,
     name_list,
     open_h5_frames,
@@ -137,6 +138,8 @@ MOVIES_OUTPUT_DIR = "Movies"
 #: asked for explicitly and for TIFFs only (user, 2026-10-18).
 #: `raw` used to read the denoised set whenever one existed.
 _READS_DENOISED = frozenset({"crop_stab_denoised"})
+#: The `tiff_source` modes that read the raw ``.lif``/``.nd2`` directly.
+_LIF_SOURCES = frozenset({"lif", "lif_no_crop_stab"})
 
 
 def _tiff_source(mv_cfg: Mapping[str, Any]) -> str:
@@ -1516,7 +1519,8 @@ def preview_frame(
             `paths.source_directory`, the TIFF root, `channels.selected` (the channels
             drawn), the `movies` section (source, per-channel enable and paint, preset)
             and the crop/stab rectangles are read.
-        pos_name: The position to preview (`PosNN`).
+        pos_name: The position to preview (`PosNN`); a chamber previews its whole
+            image under a source that applies no crop, as its movie does.
         frame_number: The absolute frame number to draw; one not held by every enabled
             channel is replaced by the nearest that is (with a note). `None` takes the
             middle of the frames all enabled channels share.
@@ -1531,6 +1535,8 @@ def preview_frame(
     # that was sitting in the working directory. `run()` makes the same distinction:
     # it uses `source_directory` for the TIFF modes and the image dir only for the
     # LIF-direct ones, which the preview does not take (see `_preview_channel_maps`).
+    # The name the movie draws: a chamber's image under an uncropped source.
+    asked_name, pos_name = pos_name, _movie_names(config, [pos_name])[0]
     src_dir_str = source_directory(config)
     if not src_dir_str:
         raise ValueError("source_directory is not set.")
@@ -1604,6 +1610,11 @@ def preview_frame(
             "composite exists to preview."
         )
     notes += unresolved
+    if pos_name != asked_name:
+        notes.append(
+            f"This source applies no crop, so the movie shows the whole image: one "
+            f"movie, {pos_name}, for all its chambers."
+        )
     if frame_number is None or frame_number not in common:
         if frame_number is not None:
             notes.append(f"Frame {frame_number} is not in every channel — showing the nearest.")
@@ -2413,12 +2424,17 @@ def _read_metadata_txt(
     # Each position's identity from the sheet (`position_styles`, the one door):
     # a str carrying its own colour table, so a mixed plate and any vocabulary
     # are drawn as declared.
-    return {
-        position_name(pos): style
-        for pos, style in position_styles(
-            Path(source_dir), dict(config) if config else None
-        ).items()
-    }
+    by_number = position_styles(Path(source_dir), dict(config) if config else None)
+    out = {position_name(pos): style for pos, style in by_number.items()}
+    # An image drawn whole takes its chambers' styles together; where they
+    # disagree on a channel none is claimed and `movies.colour_preset` colours it
+    # (`merged_style`).
+    for image in chambered_images(config) if config else {}:
+        out.pop(image, None)
+        style = merged_style(by_number.get(n) for n in _strain_numbers(config, image))
+        if style is not None:
+            out[image] = style
+    return out
 
 
 def _movie_position_styles(
@@ -2512,14 +2528,18 @@ def _position_overlay_label(
     claim comes from the culture column when the sheet has one — the only
     source that actually knows. Channel presence is the fallback for a sheet
     with no culture information: two fluorescence channels are necessary for a
-    pairing, if not sufficient. A chamber is named ``PosNN-kk``.
+    pairing, if not sufficient. A chamber is named ``PosNN-kk``. An
+    image whose chambers hold different strains is named alone: no one line is
+    true of the whole frame.
     """
     shown = display_position(config, pos_name) if config else pos_name
     if source_dir is not None:
-        number = _parse_position_index(pos_name)
         strains = position_strains(Path(source_dir), dict(config) if config else None)
-        if number is not None and strains.get(number):
-            return f"{shown}\n{' + '.join(strains[number])}"
+        held = {tuple(strains.get(n) or ()) for n in _strain_numbers(config, pos_name)}
+        if len(held) > 1:
+            return shown
+        if held and (only := held.pop()):
+            return f"{shown}\n{' + '.join(only)}"
     wording = _PRESET_WORDING.get(str(preset)) if preset else None
     if not wording:
         return shown
@@ -2603,15 +2623,109 @@ def range_positions(config: Mapping[str, Any]) -> list[str]:
     Args:
         config: The experiment config.
     """
-    out = list(_resolve_positions(config))
+    out = _movie_names(config, _resolve_positions(config))
     for pos in _resolve_movie_positions(config):
         if pos not in out:
             out.append(pos)
     return out
 
 
+def _movie_names(config: Mapping[str, Any], positions: Iterable[str]) -> list[str]:
+    """What a movie of ``positions`` is drawn and named as, under its source.
+
+    A chamber is a crop of its image, so only a source that applies the crop
+    (`_CELL_PAINT_SOURCES`) shows one. Every other source draws the whole
+    uncropped frame, which is the image's, not a chamber's: its chambers give one
+    movie, under the image's name. They used to give the same movie once each,
+    under names that said one chamber. Order kept, no duplicates.
+
+    Args:
+        config: The experiment's config; `movies.tiff_source` and the chambers
+            (`source_position`) are read.
+        positions: The positions as selected, images already expanded.
+    """
+    if _tiff_source(_section(config, "movies")) in _CELL_PAINT_SOURCES:
+        return list(positions)
+    return list(dict.fromkeys(source_position(config, pos) for pos in positions))
+
+
+def _chamber_named_movies(
+    config: Mapping[str, Any], positions: Iterable[str], output_base: Path
+) -> list[str]:
+    """Movies in ``output_base`` named for a chamber of an image just drawn whole.
+
+    An earlier version drew the whole image once per chamber under an uncropped
+    source, and a run under a cropped source writes real chamber movies under the
+    same names. Nothing in a movie file says which it is, so they are named for
+    the reader, never deleted.
+
+    Args:
+        config: The experiment's config, read for the images cut into chambers.
+        positions: The names this run drew.
+        output_base: The folder the run wrote to.
+    """
+    cut = chambered_images(config)
+    chambers = [c for name in positions for c in cut.get(name, [])]
+    return sorted(
+        p.name for c in chambers for p in output_base.glob(f"{c}_*.mp4")
+        if not p.name.endswith(".tmp.mp4")
+    )
+
+
+def _movie_slots(config: Mapping[str, Any]) -> tuple[list[str] | None, list[str]]:
+    """``movies.multipanel_assignments`` as the source draws it, and what to say.
+
+    Under an uncropped source a slot naming a chamber draws its image
+    (`_movie_names`); a later slot whose chamber's image is already in the grid is
+    left empty, or the same frame would be drawn twice. The slots keep their
+    places. `None` when no grid is assigned.
+
+    Args:
+        config: The experiment's config.
+    """
+    raw = _section(config, "movies").get("multipanel_assignments")
+    if not isinstance(raw, list):
+        return None, []
+    slots: list[str] = []
+    notes: list[str] = []
+    asked = [str(name) if name else "" for name in raw]
+    for index, name in enumerate(asked, start=1):
+        image = _movie_names(config, [name])[0] if name else ""
+        if image != name:
+            if image in slots or image in asked:
+                notes.append(
+                    f"multipanel: slot {index} names {name}, but this source draws "
+                    f"the whole image and {image} is already in the grid: left empty"
+                )
+                image = ""
+            else:
+                notes.append(
+                    f"multipanel: slot {index} names {name}, but this source draws "
+                    f"the whole image: drawn as {image}"
+                )
+        slots.append(image)
+    return slots, notes
+
+
+def _strain_numbers(config: Mapping[str, Any] | None, pos_name: str) -> list[int]:
+    """The position numbers whose sheet rows say what ``pos_name``'s movie shows.
+
+    Its own; for an image cut into chambers, its chambers' (each reads the image's
+    row unless it has one of its own).
+
+    Args:
+        config: The experiment's config, or `None`.
+        pos_name: The name the movie draws.
+    """
+    names = chambered_images(config).get(pos_name, [pos_name]) if config else [pos_name]
+    return [n for n in (_parse_position_index(name) for name in names) if n is not None]
+
+
 def _resolve_movie_positions(config: Mapping[str, Any]) -> list[str]:
     """Positions for the movies side tool: its OWN selection, else the pipeline's.
+
+    An uncropped source names each image once, whatever chambers it holds
+    (`_movie_names`).
 
     Movies is a side tool with its own position checkboxes in its own tab,
     because wanting a movie of two positions is routine and should not mean
@@ -2629,7 +2743,9 @@ def _resolve_movie_positions(config: Mapping[str, Any]) -> list[str]:
     # (`with_chambers`; `_resolve_positions` already expands): "Pos04" in the
     # movie's own selection drew the whole uncut field.
     own = name_list(_section(config, "movies").get("positions"))
-    return with_chambers(config, own) if own else _resolve_positions(config)
+    return _movie_names(
+        config, with_chambers(config, own) if own else _resolve_positions(config)
+    )
 
 
 def _position_channels(
@@ -2643,15 +2759,16 @@ def _position_channels(
     of bleed-through for a strain that is not in the chamber (user, 2026-09-08:
     "makes them look crap"). bio2tiff no longer exports such a channel, but trees
     exported before that gate still hold the frames, so the movie asks the sheet
-    too. No declaration → unchanged.
+    too. No declaration → unchanged. An image drawn whole shows every chamber cut
+    from it, so a channel any of them holds is drawn.
     """
     from friendchip.runners._helpers import _is_fluor_channel
 
     declared = sheet_channel_declaration(config)  # never raises: metadata never fails a render
-    number = _parse_position_index(pos_name)
-    if not declared or number is None or number not in declared:
+    numbers = _strain_numbers(config, pos_name)
+    if not declared or not numbers or any(n not in declared for n in numbers):
         return channels
-    held = {n.lower() for n in declared[number]}
+    held = {name.lower() for n in numbers for name in declared[n]}
     kept = [
         (name, colour) for name, colour in channels
         if not _is_fluor_channel(name) or name.strip().lower() in held
@@ -3677,6 +3794,7 @@ def _render_lif_position(
     lif_src: tuple[Path, int, list[str | None], int] | None = None,
     apply_crop_stab: bool = True,
     painted: list[str] | None = None,
+    not_drawn: list[str] | None = None,
 ) -> bool:
     """Render one position directly from the source LIF/ND2 file.
 
@@ -3700,7 +3818,9 @@ def _render_lif_position(
     skips, because this is a side tool over whatever inputs exist.
 
     ``painted``, when given, is set to the channels the published movie painted
-    per cell (replaced, so a CPU retry lists them once).
+    per cell (replaced, so a CPU retry lists them once). ``not_drawn``, when
+    given, is set to the asked-for channels the file holds no channel for
+    (replaced, as ``painted`` is).
     """
     if lif_src is None:
         lif_src = _find_lif_position(
@@ -3726,6 +3846,9 @@ def _render_lif_position(
         else:
             logger.warning("%s: channel %r absent in LIF (available: %s), skipping channel.",
                            pos_name, ch, labels)
+    if not_drawn is not None:
+        drawn = {ch for ch, _c, _i in channel_indices}
+        not_drawn[:] = [ch for ch, _c in active_channels if ch not in drawn]
     if not channel_indices:
         logger.warning("%s: no matching channels in LIF, skipping.", pos_name)
         return _declined(skipped, "no matching channels in the file")
@@ -3875,6 +3998,98 @@ def _condition_label_ranges(
     if not splits:
         return None
     return _contiguous_label_ranges([(name, fs) for name, fs, _ in splits]) or None
+
+
+def _channels_without_frames(
+    config: Mapping[str, Any],
+    names: Iterable[str],
+    active_channels: list[tuple[str, ChannelPaint]],
+    treatment_by_position: Mapping[str, str] | None,
+    *,
+    src_dir: Path,
+    tiff_source: str,
+    tiff_dir: str,
+    denoised_root: Path | None,
+) -> dict[str, list[str]]:
+    """Per position, the channels its movie asks for that hold no frames to draw.
+
+    Asked on the driver of each name a TIFF movie draws, through the door the
+    renderer lists its frames by (`_position_render_channels`, then
+    `_resolve_channel_dir`), so a channel the sample sheet declares absent is
+    never named and a channel the renderer finds is never named either. Only a
+    position with at least one channel to draw is listed: with none, its movie is
+    a named skip already.
+    """
+    out: dict[str, list[str]] = {}
+    for name in names:
+        missing: list[str] = []
+        found = False
+        for ch, _paint in _position_render_channels(
+            config, name, active_channels, treatment_by_position,
+        ):
+            ch_dir = _resolve_channel_dir(
+                src_dir, name, ch, tiff_source=tiff_source, tiff_dir=tiff_dir,
+                denoised_root=denoised_root, raw_pos=source_position(config, name),
+            )
+            if ch_dir is None:
+                missing.append(ch)
+            else:
+                found = True
+        if found and missing:
+            out[name] = missing
+    return out
+
+
+def _not_drawn_note(
+    config: Mapping[str, Any],
+    not_drawn: Mapping[str, list[str]],
+    *,
+    tiff_source: str,
+    tiff_dir: str,
+    denoised_root: Path | None,
+) -> str:
+    """One clause per channel a written movie left out, naming its positions and
+    why, or ``""``.
+
+    Under ``crop_stab_denoised``, a reporter of
+    ``acquisition.fluorescence_is_expression`` is one denoising never reaches,
+    and the note says that ``crop_stab`` draws it from the exported TIFFs.
+    """
+    by_channel: dict[str, list[str]] = {}
+    for pos, channels in not_drawn.items():
+        for ch in channels:
+            by_channel.setdefault(ch, []).append(pos)
+    if not by_channel:
+        return ""
+    reporters = (
+        {c.lower() for c in reporter_channels(config)}
+        if tiff_source in _READS_DENOISED else set()
+    )
+    clauses: list[str] = []
+    for ch, positions in by_channel.items():
+        if tiff_source in _READS_DENOISED:
+            why = f"the denoised set {denoised_root} holds no frames for it"
+            if ch.lower() in reporters:
+                why += (
+                    " (denoising leaves a reporter out under "
+                    "acquisition.fluorescence_is_expression; tiff_source crop_stab "
+                    "draws its exported frames)"
+                )
+        elif tiff_source in _LIF_SOURCES:
+            why = "the raw file holds no channel of that name"
+        else:
+            why = f"{tiff_dir} holds no frames for it"
+        clauses.append(f"{ch} not drawn at {', '.join(positions)}: {why}")
+    return "; ".join(clauses)
+
+
+def _say_not_drawn(note: str, progress_callback: ProgressCallback | None) -> None:
+    """Warn once with the not-drawn note, in the log and the progress messages."""
+    if not note:
+        return
+    logger.warning("movies: %s", note)
+    if progress_callback is not None:  # else the log line already said it
+        progress_callback(f"[warning] movies: {note}")
 
 
 def _render_one_position_job(
@@ -4146,10 +4361,7 @@ def run(
     _mp_cols = mv_cfg.get("multipanel_cols")
     multipanel_rows: int | None = int(_mp_rows) if _mp_rows else None
     multipanel_cols: int | None = int(_mp_cols) if _mp_cols else None
-    _mp_assign = mv_cfg.get("multipanel_assignments")
-    multipanel_assignments: list[str] | None = (
-        [str(a) for a in _mp_assign] if isinstance(_mp_assign, list) else None
-    )
+    multipanel_assignments, slot_notes = _movie_slots(config)
 
     crop_stab_positions: dict[str, Any] = (
         config.get("crop_stabilisation", {}).get("positions") or {}
@@ -4161,8 +4373,7 @@ def run(
     output_base.mkdir(parents=True, exist_ok=True)
 
     # ── LIF / ND2 direct-read path ─────────────────────────────────────────────
-    _LIF_MODES = {"lif", "lif_no_crop_stab"}
-    if tiff_source in _LIF_MODES:
+    if tiff_source in _LIF_SOURCES:
         # One file per position covering the full frame range.
         # Split ranges are used as per-frame condition label overlays — not for file separation.
         lif_fr = mv_cfg.get("lif_frame_range")
@@ -4192,6 +4403,8 @@ def run(
         # The channels any written movie painted per cell, after the renderer's
         # refusals: what `friendchip status` judges its reads by.
         lif_painted: set[str] = set()
+        # Per written movie, the channels the file held none of.
+        lif_not_drawn: dict[str, list[str]] = {}
         lif_scene_index = _lif_scene_index(image_dir)
         # How each raw channel is named, once for the run.
         lif_naming = channel_naming_inputs(config, src_dir)
@@ -4238,13 +4451,14 @@ def run(
 
             lif_skips: list[str] = []
             pos_painted: list[str] = []
+            pos_not_drawn: list[str] = []
 
             def _do_lif(
                 encoder: str,
                 *,
                 _pos=pos_name, _chans=pos_active_channels,
                 _preset=pos_preset, _out=output_path, _skipped=lif_skips,
-                _src=pos_lif_src, _painted=pos_painted,
+                _src=pos_lif_src, _painted=pos_painted, _not_drawn=pos_not_drawn,
             ) -> bool:
                 return _render_lif_position(
                     src_dir, _pos, _chans,
@@ -4270,6 +4484,7 @@ def run(
                     lif_src=_src,
                     apply_crop_stab=tiff_source != "lif_no_crop_stab",
                     painted=_painted,
+                    not_drawn=_not_drawn,
                 )
 
             # Same retry/completion policy as the TIFF and multipanel paths: a
@@ -4282,6 +4497,8 @@ def run(
             if ok:
                 written.append(str(output_path))
                 lif_painted.update(pos_painted)
+                if pos_not_drawn:
+                    lif_not_drawn[pos_name] = list(pos_not_drawn)
             elif lif_skips:
                 # The renderer DECLINED the position — missing source file, no
                 # matching channels, an empty frame range. A side tool over
@@ -4311,6 +4528,13 @@ def run(
                 f" — {lif_render_failures} failed with errors "
                 f"({', '.join(lif_failed)}; see details.errors)"
             )
+        lif_note = _not_drawn_note(
+            config, lif_not_drawn, tiff_source=tiff_source, tiff_dir=tiff_dir,
+            denoised_root=None,
+        )
+        _say_not_drawn(lif_note, progress_callback)
+        if lif_note:
+            summary += f"; {lif_note}"
         return StageResult(
             "movies", 1 if lif_render_failures else 0, summary,
             details={
@@ -4319,7 +4543,7 @@ def run(
                 "verification": verification,
                 "cell_painted_channels": sorted(lif_painted),
                 **range_details,
-                **_notification_movies(written, test=test),
+                **({"channels_not_drawn": lif_not_drawn} if lif_not_drawn else {}),
             },
         )
 
@@ -4362,8 +4586,15 @@ def run(
     # The channels any written movie painted per cell, after the renderer's
     # refusals: what `friendchip status` judges the movie's reads by.
     cell_painted: set[str] = set()
+    # The names a written movie drew, asked which channels they had no frames
+    # for: set per layout below.
+    not_drawn_names: list[str] = []
 
     if layout == "multipanel":
+        for note in slot_notes:
+            logger.info("%s", note)
+            if progress_callback is not None:  # else `logger.info` said it
+                progress_callback(note)
         uncut_images = _uncut_slot_images(config, multipanel_assignments, positions)
         # [INV-06] at use, once per drawn name on the driver (the renderer runs
         # twice on a CPU retry): a refused one is left out of the grid, a real
@@ -4451,6 +4682,9 @@ def run(
             ok, err = _render_with_cpu_fallback(_mp, output_path, "multipanel", gpu_encode)
             if ok:
                 written.append(str(output_path))
+                # The panels with frames to draw; a blank one is named by
+                # `multipanel_blank_slots` instead.
+                not_drawn_names = list(mp_maps)
                 cell_painted.update(mp_painted)
                 multipanel_blank = blank_slots
                 for entry in multipanel_blank:
@@ -4524,8 +4758,26 @@ def run(
             errors.append(f"{pos_name}: {why}")
             render_failures += 1
             failed.append(pos_name)
+        # A position's movie is named `<pos>_<first>-<last>.mp4`: only a position
+        # with a written movie is asked which channels it drew without.
+        written_names = {Path(w).name for w in written}
+        not_drawn_names = [
+            p for p in positions
+            if any(n.startswith(f"{p}_") for n in written_names)
+        ]
 
     verification = verify_movies_outputs(config, test=test, written=written)
+
+    not_drawn = _channels_without_frames(
+        config, not_drawn_names, active_channels,
+        treatment_by_position, src_dir=src_dir, tiff_source=tiff_source,
+        tiff_dir=tiff_dir, denoised_root=denoised_root,
+    ) if written else {}
+    not_drawn_note = _not_drawn_note(
+        config, not_drawn, tiff_source=tiff_source, tiff_dir=tiff_dir,
+        denoised_root=denoised_root,
+    )
+    _say_not_drawn(not_drawn_note, progress_callback)
 
     if not written:
         msg = "movies: no videos written."
@@ -4547,6 +4799,20 @@ def run(
         )
     if multipanel_blank:
         summary += "; " + "; ".join(b["message"] for b in multipanel_blank)
+    if not_drawn_note:
+        summary += f"; {not_drawn_note}"
+    chamber_named = [] if test else _chamber_named_movies(config, positions, output_base)
+    if chamber_named:
+        shown = ", ".join(chamber_named[:3])
+        if len(chamber_named) > 3:
+            shown += f" and {len(chamber_named) - 3} more"
+        note = (
+            f"{len(chamber_named)} movie(s) from an earlier run are named for one "
+            f"chamber ({shown}) and were left: one drawn from an uncropped source "
+            "shows the whole image and can be deleted"
+        )
+        logger.warning("movies: %s", note)
+        summary += f"; {note}"
     return StageResult(
         "movies", rc, summary,
         details={
@@ -4556,24 +4822,11 @@ def run(
             "verification": verification,
             "cell_painted_channels": sorted(cell_painted),
             **range_details,
-            **_notification_movies(written, test=test),
             **({"multipanel_blank_slots": multipanel_blank} if multipanel_blank else {}),
+            **({"channels_not_drawn": not_drawn} if not_drawn else {}),
+            **({"chamber_named_movies": chamber_named} if chamber_named else {}),
         },
     )
-
-
-def _notification_movies(written: Sequence[str], *, test: bool) -> dict[str, list[str]]:
-    """The movies this run hands to the Telegram outbox, as a ``details`` entry.
-
-    Every movie written, one per position (or the one multipanel movie), so a
-    run's album is the run. Nothing in test mode: a 20-frame render under
-    ``Verifications/`` is a check, not a result to post. The
-    notification door queues them and the separate sender uploads them; the
-    stage never does.
-    """
-    if test or not written:
-        return {}
-    return {"notification_movies": [str(p) for p in written]}
 
 
 # ---------------------------------------------------------------------------
@@ -4604,12 +4857,7 @@ def _verify_refusals(
     styles = _movie_position_styles(config, src_dir)
     names = positions[:1] if test else list(positions)
     if layout == "multipanel":
-        assignments = _section(config, "movies").get("multipanel_assignments")
-        uncut = _uncut_slot_images(
-            config,
-            [str(a) for a in assignments] if isinstance(assignments, list) else None,
-            names,
-        )
+        uncut = _uncut_slot_images(config, _movie_slots(config)[0], names)
         names += [n for n in uncut if n not in names]
     refused: list[str] = []
     for name in names:

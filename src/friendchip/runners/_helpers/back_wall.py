@@ -44,6 +44,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from .density import ChamberFrame, chamber_bounds
 from .imaging import (
     _apply_shift_and_crop,
     _find_phase_channel_dir,
@@ -611,3 +612,47 @@ def chamber_window(config: Mapping[str, Any], pos_name: str) -> ChamberWindow:
         left=_margin_px(reading.left),
         right=_margin_px(reading.right),
     )
+
+
+def chamber_frames(
+    config: Mapping[str, Any], positions: Iterable[int]
+) -> dict[int, ChamberFrame]:
+    """``{position: (chamber bounds, frame shape)}`` where the crop runs past a wall.
+
+    The window is the walls' record (`chamber_window`; never measured here), the
+    frame the crop's size, which is the frame every mask and centroid of the
+    position is in. A position with no measured margin, or no crop, is left out:
+    every reader keeps all its rows (`rows_outside_chamber`).
+
+    Args:
+        config: The experiment's config.
+        positions: Position numbers (a chamber's too, `position_name`).
+    """
+    from friendchip.io.names import position_name
+
+    frames: dict[int, ChamberFrame] = {}
+    for pos in positions:
+        name = position_name(int(pos))
+        window = tuple(chamber_window(config, name))
+        roi = _crop_roi_from_config(config, name)
+        if not any(window) or roi is None:
+            continue
+        shape = (int(roi[3]), int(roi[2]))
+        frames[int(pos)] = (chamber_bounds(window, shape), shape)
+    return frames
+
+
+def walls_recorded(config: Mapping[str, Any], pos_name: str) -> bool:
+    """Whether *pos_name* has a current walls' record, which `chamber_window`
+    reads: without one its window is the whole crop because nobody measured,
+    not because the crop holds no margin.
+
+    Args:
+        config: The experiment's config.
+        pos_name: The analysed position (a chamber's ``PosNN-kk`` too).
+    """
+    tiff_root = _experiment_tiff_root(config)
+    if _chamber_orientation(config, pos_name) is None or tiff_root is None:
+        return False
+    return _read_record(back_wall_record_path(tiff_root, config, pos_name),
+                        _record_key(config, pos_name)) is not None

@@ -7,8 +7,6 @@ useful for long unattended runs. This command verifies and sets up that integrat
 
 - First-time setup of a backend (Telegram, Discord or email), and checking it delivers before a
   long unattended run.
-- Sending the movies a full `movies` run queued for Telegram, or one position's growth-rate or
-  interface movie.
 - On a cluster, the per-stage summary of an array stage, which the generated SLURM scripts run for
   you ([[Command generate-slurm]]).
 
@@ -18,15 +16,13 @@ useful for long unattended runs. This command verifies and sets up that integrat
    Notifications page; *Choosing a backend* below), and turn each one's enable switch on.
 2. For Telegram, message your bot once, then run `notify discover` to learn the chat ID.
 3. Run `notify test` and read its outcome (below).
-4. After a full `movies` run, run `notify send` to post the queued movies.
 
 ```bash
 pixi run -e bioio friendchip notify discover
 pixi run -e bioio friendchip notify test --config <exp>/friendchip_config.json
-pixi run -e bioio friendchip notify send --config <exp>/friendchip_config.json
 ```
 
-Has four subcommands (`discover`, `test`, `array-summary`, `send`); one is required.
+Has three subcommands (`discover`, `test`, `array-summary`); one is required.
 
 ## How to judge
 
@@ -61,13 +57,10 @@ carrying no result (a *Not applicable* placeholder, a dose view whose every fit 
 at zero) is never attached. Every figure stays on disk and is still listed under `key_plots` in the
 stage report (`<experiment>/.friendchip/reports/<stage>.json`); there is no setting for this.
 
-**Which movies are sent.** Only the movies of the [[Command movies and single-track-movie]]
-side tool: every movie a full run of it wrote (`Movies/PosNN_<range>.mp4`, one per position over the
-whole timelapse, or the one `multipanel_<range>.mp4` with the multipanel layout; a `--test` run
-queues nothing), and only to Telegram. They are queued only when Telegram is selected, enabled and
-has its bot token and chat ID in the process that ran the movies. The stage never uploads them: it
-queues them, and `notify send` (below) posts them as albums. Growth-rate and interface movies go
-out only when you ask for one position's (`notify send --position PosNN --kind growth|interface`).
+**No movies are sent.** A stage message carries text and, from `growth_analysis`, its headline
+figures; every movie stays on disk. Sending movies to Telegram, through a queue that a separate
+`notify send` command uploaded, was removed in 2026-12, because the queue held movies that were never
+sent.
 
 **What a message contains.** Each stage message has the same parts on every service, in this
 order:
@@ -92,7 +85,7 @@ is the thread's first mail, with the subject `[FriendChip] <thread name> — new
 ### Choosing a backend
 
 `notifications.backend` selects the service — or **services**. It takes a single name,
-**`telegram`** (the default), **`discord`**, **`email`**, **`none`**, *or a list*:
+**`telegram`**, **`discord`**, **`email`**, **`none`** (the default), *or a list*:
 
 ```json
 "backend": ["telegram", "email"]
@@ -104,10 +97,9 @@ chat webhook is the reverse, and one config has to cover both.
 
 Each backend keeps its own credentials and its own enable switch, so switching between them never
 loses either, and selecting a backend does not by itself start sending — the matching
-`telegram_enabled` / `discord_enabled` / `email_enabled` flag still has to be on. By default,
-Telegram is both selected and enabled, so until its bot token and chat ID are set every run logs
-one warning that Telegram is enabled but not configured; Discord and email stay off until
-their switch is turned on. In the webapp the
+`telegram_enabled` / `discord_enabled` / `email_enabled` flag still has to be on. By default no
+service is selected, so nothing sends and nothing warns until you choose one. Telegram's switch
+is on, so selecting Telegram is enough; Discord and email also need their switch turned on. In the webapp the
 services are **tick boxes**, not a dropdown; untick all three to turn notifications off (the page
 saves `"none"`).
 
@@ -118,7 +110,7 @@ Two rules the fan-out keeps:
 - **`none` anywhere in the list means off.** Reading it as one option among several would let a
   stale entry re-enable a service you deliberately switched off.
 - **An empty list means off too.** `"backend": []` selects nothing; only a missing, `null` or
-  blank `backend` falls back to the default, `telegram`.
+  blank `backend` falls back to the default, `none`.
 
 | | Telegram | Discord | Email (SMTP) |
 |---|---|---|---|
@@ -147,7 +139,7 @@ out of the config file:
 
 | Key | Default | Effect |
 |---|---|---|
-| `notifications.backend` | `"telegram"` | The service or list of services (above) |
+| `notifications.backend` | `"none"` | The service or list of services (above) |
 | `notifications.telegram_enabled` | `true` | Telegram's switch |
 | `notifications.telegram_topics` | `true` | One forum topic per experiment, where Telegram allows one (below) |
 | `notifications.discord_enabled` | `false` | Discord's switch |
@@ -470,121 +462,6 @@ reporter look broken in `squeue`.
 
 See [[Command generate-slurm]] → *Notifications* for the surrounding mail-option split.
 
-### `notify send`
-
-```bash
-friendchip notify send --config <exp>/friendchip_config.json            # one pass
-friendchip notify send --config <exp>/friendchip_config.json --watch    # keep going (own tab)
-friendchip notify send --config <exp>/friendchip_config.json --list     # what is waiting
-friendchip notify send --config <exp>/friendchip_config.json --position Pos03 --kind growth
-```
-
-Uploads the movies queued in the experiment's **notification outbox** to Telegram. A movies run
-sends no movie itself: twenty movies are ~0.4 GB, and an upload inside the stage would hold it (and
-the shared box's next stage) for as long as the network takes. So the stage writes one small record
-into `<experiment>/.friendchip/notify_outbox/` and returns at once, and this command does the
-uploads. After a run, `friendchip movies` and the webapp's Movies tab say how many movies
-are waiting in the outbox in total (earlier runs' unsent movies included; nothing is said when it
-is empty);
-`friendchip status` lists what is still waiting; `friendchip batch` runs one pass after each
-experiment that queued something.
-
-| Flag | Default | What it does |
-|---|---|---|
-| `--watch` | off | Keep running, sending whatever is queued every `--interval` seconds. Stop it with Ctrl-C. |
-| `--interval <s>` | 60 | Seconds between passes with `--watch`; anything under 5 waits 5. |
-| `--list` | off | List what is waiting; send nothing. |
-| `--position PosNN` | — | Queue this position's movies first, then send. Matched against the `PosNN` that starts each movie's file name, ignoring case but not zero-padding: `pos03` finds `Pos03_…mp4`, `Pos3` does not. |
-| `--kind raw\|growth\|interface` | `raw` | With `--position`: the raw movie (`Movies/`), the growth-rate movies (`whole_chamber/movies/`) or the interface movies (`interface*_<R>um/movies/`), every split. |
-
-**What arrives.** The stage's message first, then the movies as albums of up to ten (twenty
-positions = two parts, *part 1/2*). Each album is posted at once with a still frame of every movie
-as a placeholder captioned *uploading…*; as each upload finishes, in any order and at any time, the
-placeholder is swapped for the movie and the album's caption counts down (*3 of 10 pending* →
-*all 10 done*). If Telegram refuses a swap, that movie is sent as a reply to its album instead.
-
-**Large movies.** The Bot API takes uploads of up to 50 MB. A movie over 48 MB goes **full size**
-over MTProto when you have set that up (next section); otherwise it is re-encoded into a smaller
-copy for the phone (CPU, two threads, never the GPU encoder), and the full file stays on disk; a
-movie that still does not fit is named in its caption by its path.
-
-#### Full-size large movies (optional, MTProto)
-
-Telegram's own protocol, MTProto, takes uploads of up to 2 GB from a bot. `notify send` uses it for a
-movie over 48 MB when all of these hold, and otherwise shrinks it as above:
-
-1. **Telethon and cryptg are installed.** They are in the `bioio` environment; nothing else imports
-   them.
-2. **Your own `api_id` and `api_hash` are in the environment.** Log in at
-   [my.telegram.org](https://my.telegram.org) with your phone number → *API development tools* →
-   create an application (any name and short name; platform *Other*). It shows an **App api_id** (a
-   number) and an **App api_hash**. They belong to *your* Telegram account: never share them, never
-   put them in a config.
-
-   ```bash
-   export FRIENDCHIP_TELEGRAM_API_ID=1234567
-   export FRIENDCHIP_TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef
-   ```
-
-   To read them from other variables, set `notifications.telegram_api_id_env` /
-   `telegram_api_hash_env` (or the webapp's *API ID env var* / *API hash env var*), like the bot
-   token's `telegram_bot_token_env`.
-3. **The session file is private.** MTProto logs in **as the bot** (with the bot token, never your
-   phone number) and keeps that login in `~/.config/friendchip/telegram/bot<id>.session`
-   (`$XDG_CONFIG_HOME/friendchip/…` if set), created mode 600 in a mode-700 directory and reused, so
-   repeated logins do not hit Telegram's flood limits. A session file others can read is refused, not
-   fixed (`chmod 600` it, or delete it to log in again). It is never written inside an experiment.
-
-The upload replaces the album's placeholder exactly as the Bot API swap does, so nothing is posted
-twice. Unset variables are silent; anything else that stops the route (Telethon not installed in
-the checkout that sends, so run `pixi install -e bioio` there after updating; an `api_id` that is not
-a number, a readable session file, a failed connection or upload) is one line
-in the sender's output naming the error's type, and that pass sends its large movies shrunk. Neither
-value is ever logged. Two senders share one session one at a time; the second waits up to ten
-minutes, then shrinks.
-
-> **MTProto does not use `HTTPS_PROXY`.** It connects straight to Telegram's data centres over TCP.
-> On a network where `api.telegram.org` is reachable only through a proxy (some cluster nodes), the
-> connection fails within a minute and that pass shrinks. Check it from the machine that runs the
-> sender (on the cluster, the frontend) before relying on it.
-
-**Nothing goes twice, and a killed sender resumes.** Progress is saved beside the record after every
-call Telegram confirms, so a re-run sends only what is missing. A rate limit is waited out
-(`retry_after`); a server error or a dropped connection leaves the rest queued for the next pass.
-One window cannot be closed: a sender killed after Telegram accepted an album but before its ids
-were saved posts that album again. One sender per experiment: a second one (say `batch`'s pass
-while a `--watch` tab is running) sees the lock and leaves the work to the first.
-
-The sender runs at low priority (`nice 10`). Credentials come from the environment as for every
-notification; neither the record nor the progress file holds one. With Telegram switched off for the
-experiment nothing is sent and the queue stays as it is. The sender's uploads are not counted as a
-run by `batch`, `cleanup` or the concurrent-run guard.
-
-**Exit codes and edge cases.**
-
-- Without `--watch`, a pass exits **1** only when movies are still pending *and* either a send was stopped (a server
-  error or a dropped connection) or Telegram has no bot token or chat ID. Otherwise it exits 0,
-  including when Telegram is switched off for the experiment, when another sender holds the
-  outbox, and with `--list`. Stopping `--watch` with Ctrl-C between passes exits 0. A missing config exits 1.
-- `--position` with no movie of that kind for the position is an error, exit 1, and nothing is
-  sent. An album queued with `--position` has no stage message in front of it, only the album.
-- Queuing the same movies of the same kind again does not add a second album while the first
-  still has something pending: an album nothing has been posted from yet is replaced, and one
-  part-way up is kept and finished. Once an album is done, queuing the same movies sends them
-  again.
-- A movie deleted before its album goes out is marked *missing*, and its caption says the file is
-  gone and gives its path.
-- An experiment worked on in a local copy keeps its queue through **Finish working locally**: a
-  queued movie copied back to the origin is re-pointed there, one left in the working
-  directory keeps its path, and a record the working directory replaced before sending is not
-  left behind at the origin ([[Work Locally]]).
-- The outbox holds, per album, `<key>.json` (what to send, written once; a copy carried home
-  from a working directory has its movie paths re-pointed and gains `rerooted_from`),
-  `<key>.state.json` (what has been sent) and a `<key>/` work directory (placeholder stills and shrunk copies, removed
-  once the album is done), plus `.sender.lock` while a sender runs. A sender refreshes its lock
-  after every movie, so a lock not refreshed for 15 minutes was left by a killed sender and is
-  taken over.
-
 ### How notifications behave during runs
 
 - Each experiment's stage messages route into a **per-experiment thread** (a Telegram forum topic, a
@@ -618,8 +495,7 @@ run by `batch`, `cleanup` or the concurrent-run guard.
   create its own. The reporter job is a single process and creates it lazily.
 - Credentials are read from the environment (`FRIENDCHIP_TELEGRAM_TOKEN`,
   `FRIENDCHIP_TELEGRAM_CHAT_ID`, `FRIENDCHIP_DISCORD_WEBHOOK`, `FRIENDCHIP_SMTP_USER`,
-  `FRIENDCHIP_SMTP_PASSWORD`, and for full-size movies `FRIENDCHIP_TELEGRAM_API_ID` /
-  `FRIENDCHIP_TELEGRAM_API_HASH`) so nothing personal need live in the committed config. A Discord webhook URL *can* be written into the config, but the webapp says it
+  `FRIENDCHIP_SMTP_PASSWORD`) so nothing personal need live in the committed config. A Discord webhook URL *can* be written into the config, but the webapp says it
   is stored in plaintext and travels with any copy of the experiment directory — prefer the env var.
 - Discord's webhook rate limit (roughly 5 requests / 2 s) is answered with HTTP 429 and a
   `retry_after`, which FriendChip honours and retries; otherwise a plot-heavy stage would silently

@@ -261,7 +261,17 @@ exit code, and a report from an older version names none and says nothing.
 ```
 
 It also warns when a stage reports success but **reads** a stage that did not complete —
-"its output is built on missing input".
+"its output is built on missing input". A run refused before it wrote anything, which its
+details say (`refused_before_writing`), is not counted against its readers: an export refused
+before it wrote a frame (no `.lif`/`.nd2` beside TIFFs already exported or placed there by hand,
+say) is named as a failed row of its own and the exit code stays 1, but the stages that read
+those TIFFs are not called built on missing input, nor, after a passing
+`friendchip verify bio2tiff`, older than the export. So is any stage refused by its settings check
+before it started (a missing setting, ROI or upstream folder), which `friendchip reanalyse`
+records as a failed row, unless that row replaces a run that failed or never finished: those
+readers stay named. Any other failed run names its readers, one
+that resumed every job but a failed one included (tracking with one position's masks missing),
+and so does a failed `verify`.
 
 That check uses a hand-maintained consumer map (`STAGE_CONSUMES` in `stages/reports.py`), *not*
 pipeline order. Order is not dependency: `growth_movies` reads `Tracking/`, including the
@@ -275,7 +285,7 @@ from the same map, and a test holds this table to it):
 | Stage | Reads |
 |---|---|
 | `denoising` | `bio2tiff` |
-| `segmentation` | `bio2tiff`, `denoising` |
+| `segmentation` | `bio2tiff` |
 | `tracking` | `segmentation` |
 | `lineage` | `tracking`, `segmentation`, `bio2tiff` |
 | `proximity` | `lineage` |
@@ -283,18 +293,18 @@ from the same map, and a test holds this table to it):
 | `growth_time_analysis` | `lineage`, `growth_analysis`, `proximity`, `bio2tiff` |
 | `growth_radius_analysis` | `lineage`, `growth_analysis`, `proximity` |
 | `growth_depth_analysis` | `lineage`, `growth_analysis`, `proximity`, `bio2tiff` |
-| `single_cell_analysis` | `lineage`, `growth_analysis`, `bio2tiff` |
+| `single_cell_analysis` | `lineage`, `proximity`, `growth_analysis`, `bio2tiff` |
 | `lineage_selection` | `lineage`, `growth_analysis`, `bio2tiff` |
 | `interaction_model` | `lineage`, `growth_analysis`, `growth_radius_analysis` |
-| `growth_significance` | `growth_analysis` |
+| `growth_significance` | `growth_analysis`, `proximity` |
 | `growth_model` | `growth_analysis` |
 | `growth_movies` | `lineage`, `growth_analysis` |
 | `growth_radius_movies` | `lineage`, `growth_analysis`, `proximity`, `growth_radius_analysis` |
 | `accessory_masks` | `segmentation` |
-| `optical_flow` | `segmentation`, `bio2tiff`, `denoising` |
+| `optical_flow` | `segmentation`, `bio2tiff` |
 | `growth_of` | `optical_flow`, `segmentation`, `bio2tiff` |
 | `data_quality` | `lineage`, `growth_analysis`, `segmentation`, `bio2tiff` |
-| `movies` | `bio2tiff`, `denoising` |
+| `movies` | `bio2tiff` |
 
 What the edges stand for:
 
@@ -319,14 +329,18 @@ its export's report) flags nothing. `growth_aggregate` and `growth_database` are
 they write no per-experiment report, and `friendchip study status` judges them.
 
 Some reads happen only under a setting, so their edges stand only where the setting turned the
-read on. `status` judges them on what the movie on disk was drawn with: its report names the
+read on. The denoised set is one: with `segmentation.use_denoised` off, a failed or later
+`denoising` is never named against segmentation. The setting is read from the config as it stands.
+The movies' cell paint is judged on what the movie on disk was drawn with: its report names the
 channels it painted per cell (`details.cell_painted_channels`, after any paint the movie refused
 and drew as the image), and the config as it stands decides only for a report written before
 movies recorded that:
 
 | Stage | Also reads | Only when |
 |---|---|---|
-| `movies` | `lineage`, `growth_analysis` | a channel the movie draws paints its cells (`movies.channels.*.paint` is `cell`): each of `channels.selected` not switched off, or, when none of them is drawn, each `movies.channels` entry not switched off |
+| `segmentation` | `denoising` | `segmentation.use_denoised` is on |
+| `optical_flow` | `denoising` | `optical_flow.denoised_method` names a method |
+| `movies` | `lineage`, `growth_analysis`, `denoising` | `lineage` and `growth_analysis`: a channel the movie draws paints its cells (`movies.channels.*.paint` is `cell`): each of `channels.selected` not switched off, or, when none of them is drawn, each `movies.channels` entry not switched off; `denoising`: `movies.tiff_source` is `crop_stab_denoised` |
 
 A movie that paints cells fills them from lineage's label stack and the cleaned table
 `growth_analysis` writes, so a later run of either makes it stale. An image movie draws only the
@@ -498,6 +512,31 @@ Past five cuts the line names the first five and how many more. It names exactly
 `--json` lists them as `left_out_stale_cuts` (`folder`, `bytes`, `reason`). It does not change the
 exit code: the stage that refused the cut says so in its own row.
 
+#### Splits kept from another FriendChip version
+
+Six stages keep a split whose record says its inputs and settings are unchanged:
+`growth_time_analysis`, `growth_significance`, `single_cell_analysis`, `interaction_model`,
+`growth_movies` and `growth_radius_movies`. The code is not part of that comparison, so a fix in
+a newer FriendChip reaches such a split only under `--force`. Each split's record (each movie's
+entry, for the movie stages) names the FriendChip version, commit and dirty flag that wrote it,
+and `status` names, one line per stage, the results on disk another version wrote, or whose
+record has no version:
+
+    · growth_time_analysis keeps 4 split result(s) made by a FriendChip version other than 1.4.0 (2 by 1.3.0, 2 with no version recorded); `--force` re-runs them, worth it only if the release notes' Upgrading section says this stage's outputs changed. Sample: interface_both_5um/time_analysis/baseline, whole_chamber/time_analysis/baseline, whole_chamber/time_analysis/starved and 1 more.
+
+**The line is a reminder, not an order to re-run.** It compares version numbers only and cannot
+tell whether a stage's code changed between them, so after an upgrade it names every kept split
+of these stages, on every analysed experiment, until the stage is re-run with `--force`. Check
+the release notes (the changelog's *Upgrading* section) before forcing anything: re-run a stage
+only when they say its outputs changed.
+
+Each line names the first three results by path under `Growth_rates_analysis/` and how many more.
+Results written at the running version by another commit are not named, since a development
+checkout moves far more often than an experiment is re-analysed (the commit is recorded for the
+record's own sake). A test run's records (under `Verifications/`) are not read. Recording the
+stamp changes no decision: a split kept before is kept after. `--json` lists them as
+`splits_from_other_code`. It does not change the exit code.
+
 #### A tracking folder written without its `+`
 
 A per-split tracking from an older FriendChip dropped a `+` from a split's folder name (split
@@ -559,16 +598,6 @@ names each table left out, until a newer run compares its position:
 
 `--json` lists them as `reporter_background_not_rechecked` (`position`, `table`, `reason`; empty
 when none). It does not change the exit code.
-
-#### Movies waiting for Telegram
-
-When the experiment's notification outbox holds movies not yet sent (a `movies` run queues them;
-[[Command notify]] → *`notify send`*), `status` lists each queued album and how to send it:
-
-    · 18 of 20 raw movie(s) queued for Telegram and not yet sent (20261115T154523496742Z_movies). Send them with `friendchip notify send --config <experiment>/friendchip_config.json`.
-
-`--json` carries the same as `notify_outbox_pending`. It does not change the exit code: the stage
-succeeded, only the upload is waiting.
 
 #### A newer FriendChip release
 
@@ -674,10 +703,10 @@ raised while the verdicts are read goes to stderr (as with `montage-review --jso
 
 | Field | Content |
 |---|---|
-| `schema` | `friendchip.status/1` — bumped only when a field is renamed, removed or changes meaning |
+| `schema` | `friendchip.status/2` — bumped only when a field is renamed, removed or changes meaning |
 | `config` | the path of the config that was read |
 | `exit_code` | the command's exit code (`1` with every stage `not run` when no stage has a report) |
-| `stages` | the pipeline stages (`not run` included; the optical-flow stages only while enabled) and any other stage that has a report: `stage`, `status`, `return_code`, `checkpoint`, `updated_at` (when the report was written), `ran_at` (when the stage last ran over its outputs; a `verify` keeps the run's, whatever its outcome), `outputs_changed_at` (when its outputs last changed), `message`, `pid`, `host`, `hosts`, `shards`, `manifest` / `pixi_env` / `friendchip_version` (the checkout that ran the stage, which a `verify` keeps; `""` on an older report, or after a verify with no one producer on record), `positions_ok` / `positions_not_ok` / `positions_silent`, `tasks_silent` / `tasks_silent_unnamed` (a task-keyed array's tasks that wrote no report: their numbers, else how many) |
+| `stages` | the pipeline stages (`not run` included; the optical-flow stages only while enabled) and any other stage that has a report: `stage`, `status`, `return_code`, `checkpoint`, `updated_at` (when the report was written), `ran_at` (when the stage last ran over its outputs; a `verify` keeps the run's, whatever its outcome), `outputs_changed_at` (when its outputs last changed; `""` when not known: a run refused before it wrote, with nothing on record before it), `message`, `pid`, `host`, `hosts`, `shards`, `manifest` / `pixi_env` / `friendchip_version` (the checkout that ran the stage, which a `verify` keeps; `""` on an older report, or after a verify with no one producer on record), `positions_ok` / `positions_not_ok` / `positions_silent`, `tasks_silent` / `tasks_silent_unnamed` (a task-keyed array's tasks that wrote no report: their numbers, else how many) |
 | `running` | stages whose writer is alive right now |
 | `never_finished` | killed or crashed before writing a result |
 | `unknown` | `{stage, host}`: started, never wrote a result, liveness not checkable from here |
@@ -694,11 +723,11 @@ raised while the verdicts are read goes to stderr (as with `montage-review --jso
 | `reporter_exclusions` | `{position, reason}` for each `acquisition.reporter_excluded_positions` entry, when the experiment has reporters |
 | `reporter_exclusion_stale` | `{stage, ran_under}`: a reporter stage that reports success but ran under another reporter-only set |
 | `montage_review` | `{state, n_strips, reviewer, reviewed_at, counts, changed, record, sheet}` once `data_quality` has succeeded, else `null`; `state` is `not_reviewed`, `stale`, `reviewed`, `checked` (drawn before the record existed) or `no_montage` |
-| `notify_outbox_pending` | `{key, kind, items, pending}` per queued album not yet sent (`items` is the album's movie count, `pending` the list of movies still to go); empty when none |
 | `tracking_folders_without_sign` | `{where, folder, rename_to}` per split folder written without its `+`; empty when none |
 | `tracking_layout` | `{whole_movie, per_split}`: the `PosNN/<Channel>` tracked over the whole movie and those still tracked per split; both empty when no split is declared |
 | `superseded_tracking_folders` | `{folder, bytes}` per per-split tracking folder (`PosNN/<Channel>/<split>`, under `Tracking/`) beside a channel whose whole-movie tracking and lineage are built: what `friendchip cleanup --config` removes with `--apply`; empty when none; advisory, never the exit code |
 | `left_out_stale_cuts` | `{folder, bytes, reason}` per stale split cut (`PosNN/<Channel>/lineage/splits/<split>`, under `Tracking/`) of a split `growth_analysis.selected_splits` leaves out, `reason` the stages' refusal of it: what `friendchip cleanup --config` removes with `--apply`; empty when none; advisory, never the exit code |
+| `splits_from_other_code` | `{stage, this_version, n, other_versions, unrecorded, sample}` per stage that keeps a split by its record, for the kept results on disk that another FriendChip version wrote or whose record names none: `this_version` the running version, `other_versions` `{version: count}`, `unrecorded` the count whose record predates the stamp, `sample` the first three by path under `Growth_rates_analysis/` (a movie stage's result is one movie); a stage with none is left out; advisory, never the exit code |
 | `chambered_image_outputs` | `{image, chambers, outputs}` per image cut into chambers that still holds outputs under its own name: `chambers` by name (`PosNN-kk`), `outputs` the folders (relative paths) and the `PosNN_*` analysis files counted per folder; empty when none; advisory, never the exit code |
 | `distance_name_collisions` | `{bundle, measured_um, unmeasured_um}` per radius bundle name that the configured `growth_radius_analysis.distances_microns` share (the first listed is measured, the others get no bundle); read from the config, not a report; empty when none |
 | `reporter_background_raised` | `{position, reporter, outside_background, floor, excess, typical_signal, declared}` per position named with an outside-chamber reporter background over the experiment's floor by more than the typical cell signal (`details.reporter_background_raised` of the newest lineage report, whole-stage or `--positions`, whose check for that reporter compared it); `declared` when `acquisition.reporter_excluded_positions` already leaves its reporter readout out; empty when none; advisory, never the exit code |

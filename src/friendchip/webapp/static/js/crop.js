@@ -638,14 +638,49 @@ async function importCropRects() {
   status.scrollIntoView({ block: "nearest" });
 }
 
+/** Whether a position holds a pair the save accepts. */
+function pairIsSavable(pos) {
+  const rects = cropState[pos?.name]?.rects;
+  return !!(rects?.crop && rects.stabilization) && !rectsOverlap(rects.crop, rects.stabilization)
+    && !overlappedSibling(pos, rects.crop);
+}
+
+/** Give every chamber of `pos`'s image that has no stabilisation rectangle the one
+ * `pos` holds, on the page: the chambers of one image share the strip, whichever
+ * was drawn first, the strip or the chambers. Never replaces one.
+ * Returns the chambers it filled. */
+function shareStabilisation(pos) {
+  const strip = cropState[pos?.name]?.rects?.stabilization;
+  if (!strip) return [];
+  return siblingChambers(pos).filter(p => {
+    if (cropState[p.name]?.rects?.stabilization) return false;
+    setCropRect(p, "stabilization", [...strip]);
+    return true;
+  });
+}
+
 async function saveCurrentCropPosition() {
   const pos = currentCropPosition();
   if (!pos) return false;
-  const rects = currentRects();
-  if (!rects.crop || !rects.stabilization || rectsOverlap(rects.crop, rects.stabilization)
-      || overlappedSibling(pos, rects.crop)) {
-    updateCropPanel(); return false;
+  if (!pairIsSavable(pos)) { updateCropPanel(); return false; }
+  if (!await saveCropPair(pos)) return false;
+  // A chamber whose crop was drawn before any strip is complete now: saved here,
+  // since the autosave only ever sends the position on screen.
+  const also = [];
+  for (const chamber of shareStabilisation(pos)) {
+    if (!pairIsSavable(chamber)) continue;
+    if (!await saveCropPair(chamber)) return false;
+    also.push(shownName(chamber));
   }
+  if (also.length) {
+    document.getElementById("cropStatus").textContent =
+      `Saved ${shownName(pos)}, and ${also.join(", ")} with the same stabilisation rectangle`;
+  }
+  return true;
+}
+
+async function saveCropPair(pos) {
+  const rects = cropState[pos.name].rects;
   const res = await api("/api/crop/save", { method: "POST", body: { name: pos.name, crop: rects.crop, stabilization: rects.stabilization, frame: pos.imageFrame ?? null } });
   if (res.ok) {
     // The answer carries the saved config: merged as the Crop
@@ -654,6 +689,8 @@ async function saveCurrentCropPosition() {
     if (data.config) state.mergeConfig?.(data.config, "crop");
     cropState[pos.name].saved = true;
     cropState[pos.name].proposed = false;
+    pos.croppingRect = rects.crop;
+    pos.stabilizationRect = rects.stabilization;
     finishWarned = false;
     document.getElementById("cropStatus").textContent = `Saved ${shownName(pos)}`;
     // autoSwitch=false: saving must never navigate. Saving the LAST position
@@ -755,22 +792,23 @@ async function addChamber() {
   const pos = currentCropPosition();
   if (!pos) return;
   const image = pos.source || pos.name;
-  // What the image holds and the server has not got: a proposal is not accepted
-  // by cutting the image (only Save & Continue or an edit accepts one), and a
-  // half-drawn pair cannot be saved, so both are refused here, never dropped.
+  // A proposal is not accepted by cutting the image (only Save & Continue or an
+  // edit accepts one), so it is refused here, never dropped.
   const onImage = cropPositions.filter(p => (p.source || p.name) === image);
   const proposed = onImage.find(p => cropState[p.name]?.proposed);
   if (proposed) {
     chamberOutcome(`${shownName(proposed)} holds a proposal that is not saved: Save & Continue or adjust it first, then Add chamber.`);
     return;
   }
-  const partial = onImage.find(p => {
-    const c = cropState[p.name];
-    return c && c.saved === false && !!(c.rects.crop || c.rects.stabilization)
-      && !(c.rects.crop && c.rects.stabilization);
-  });
-  if (partial && partial.chamber == null) {
-    chamberOutcome(`${shownName(partial)} has a rectangle drawn but not saved: finish both rectangles or clear them first, then Add chamber.`);
+  // One rectangle drawn without the other cannot be saved, so the server has not
+  // got it: it goes to chamber 1 on the page, below. Not when the server
+  // holds a pair one of whose rectangles was cleared here: the cut would bring the
+  // cleared one back, so that is asked first.
+  const held = pos.chamber == null ? cropState[pos.name] : null;
+  const half = held && held.saved === false
+    && !!held.rects.crop !== !!held.rects.stabilization ? { ...held.rects } : null;
+  if (half && pos.croppingRect && pos.stabilizationRect) {
+    chamberOutcome(`${shownName(pos)} has a saved pair with one rectangle cleared since: draw it again first, then Add chamber.`);
     return;
   }
   // A finished pair still waiting for its autosave goes out first, so the
@@ -783,8 +821,22 @@ async function addChamber() {
     if (!res.ok) { chamberOutcome("Add chamber refused: " + (data.error || res.status)); return; }
     if (data.config) state.mergeConfig?.(data.config, "crop");
     await refreshCropPositions({ select: data.current });
+    const added = (data.added || []).map(n => cropPositions.find(p => p.name === n)).filter(Boolean);
+    let note = "";
+    if (half && added.length > 1) {
+      const first = added[0];
+      cropState[first.name] = { rects: half, saved: false, proposed: false };
+      shareStabilisation(first);
+      note = ` The ${half.crop ? "crop" : "stabilisation rectangle"} of ${shownName(first)} is on this page only: `
+        + `it is saved once its ${half.crop ? "stabilisation rectangle" : "crop"} is drawn.`;
+    } else {
+      // A later chamber takes a strip drawn on this page and not saved yet.
+      const strip = added.length && siblingChambers(added[0]).find(p => cropState[p.name]?.rects?.stabilization);
+      if (strip) shareStabilisation(strip);
+    }
+    updateCropPanel(); drawCropCanvas();
     await refreshCropProgress();
-    chamberOutcome(data.message || "");
+    chamberOutcome((data.message || "") + note);
   } catch (err) {
     chamberOutcome("Add chamber failed: " + err);
   }
@@ -803,7 +855,17 @@ async function removeChamber() {
     // The save may rename or drop a chamber in positions.selected:
     // Pipeline Settings repaints from it, or its next save would undo that.
     if (data.config) state.mergeConfig?.(data.config, "crop");
+    // The chamber folded back into its image takes what is drawn on this page and
+    // not saved with it.
+    const [folded, image] = Object.entries(data.renamed || {})[0] || [];
+    const held = folded ? cropState[folded] : null;
+    const unsaved = held && held.saved === false && !held.proposed
+      && (held.rects.crop || held.rects.stabilization) ? { ...held.rects } : null;
     await refreshCropPositions({ select: data.current });
+    if (unsaved && cropState[image]) {
+      cropState[image] = { rects: unsaved, saved: false, proposed: false };
+      updateCropPanel(); drawCropCanvas();
+    }
     await refreshCropProgress();
     chamberOutcome(data.message || "");
   } catch (err) {

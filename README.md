@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://doi.org/10.5281/zenodo.24727731"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24727731-blue" alt="DOI"></a>
-  <a href="https://github.com/cxen/FriendChip/releases"><img src="https://img.shields.io/badge/version-1.3.0-informational" alt="version"></a>
+  <a href="https://github.com/cxen/FriendChip/releases"><img src="https://img.shields.io/badge/version-1.4.0-informational" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://www.python.org"><img src="https://img.shields.io/badge/python-3.11%2B-blue?logo=python&logoColor=white" alt="Python 3.11+"></a>
   <a href="#the-three-environments"><img src="https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey" alt="Platform: linux | macOS"></a>
@@ -77,9 +77,12 @@ each: `bash install.sh --shared <dir>`
 
 For the interactive notebooks too, add `--with-notebooks`. The installer then sets up
 [uv](https://docs.astral.sh/uv/) and [marimo](https://marimo.io) as a global tool, and if you
-already keep your own marimo, the installer leaves it alone. The installer and
-`friendchip self-update` ask whether to update pixi, and uv and marimo when the installer
-installed them (recommended: Enter means yes).
+already keep your own marimo, the installer leaves it alone. Without the flag, on a terminal with
+no marimo found, it asks whether to install one (Enter means no). A marimo the installer installed
+is checked against what the notebooks import: `--with-notebooks` adds what it lacks and keeps its
+own packages; otherwise the installer prints the one `uv tool install` command that does. The
+installer and `friendchip self-update` ask whether to update pixi, and uv and marimo when the
+installer installed them (recommended: Enter means yes).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cxen/FriendChip/main/install.sh | bash -s -- --with-notebooks
@@ -180,7 +183,7 @@ what it computes, what it writes and how to read its figures.
 | [Interaction model](wiki/Analysis-Interaction-Model.md) | A screened-diffusion model that fits a screening length from the field each donor cell casts |
 | [Chamber depth](wiki/Analysis-Chamber-Depth.md) | Growth against distance from the chamber opening, and depth × time maps |
 | [Statistics](wiki/Analysis-Growth-Significance.md) | ANOVA, Tukey, compact letters, Dunnett against the zero-dose level, effect sizes, and the non-parametric cross-check |
-| [Single-cell physiology](wiki/Analysis-Single-Cell-Physiology.md) | Filamentation, division checked against the masks, size homeostasis, heritability and lag |
+| [Single-cell physiology](wiki/Analysis-Single-Cell-Physiology.md) | Filamentation, cell circularity per chamber, division checked against the masks, size homeostasis, heritability and lag |
 | [Lineage selection](wiki/Analysis-Lineage-Selection.md) | The Nozoe–Kussell–Wakamoto selection analysis |
 | [Dose response](wiki/Analysis-Growth-Model.md) | The Greulich 2015 fit per channel, with confidence intervals and the MIC |
 | [Optical flow](wiki/Analysis-Optical-Flow.md) | A segmentation-free biomass-flux growth rate |
@@ -192,7 +195,8 @@ cell](wiki/Pipeline-Stage-Commands.md#when-fluorescence-measures-expression).
 Across experiments, `friendchip growth-database` builds a DuckDB warehouse of every output, and
 `friendchip growth-significance-multi` runs a two-way ANOVA with each acquisition as the
 replicate. The webapp also has a tracking viewer and a lineage cladogram, and each stage can send
-a message on Telegram, Discord or email when it finishes ([notifications](wiki/Command-notify.md)).
+a message on Telegram, Discord or email when it finishes, once you choose a service
+([notifications](wiki/Command-notify.md)).
 
 ## What it works with
 
@@ -280,7 +284,7 @@ separate `omnipose` environment and is not shipped with FriendChip.
 If FriendChip contributed to published work, please cite it. GitHub's **"Cite this repository"**
 button reads [`CITATION.cff`](CITATION.cff).
 
-> Xenophontos, C. (2026) *FriendChip* (version 1.3.0) [Computer program]. Zenodo. https://doi.org/10.5281/zenodo.24727731
+> Xenophontos, C. (2026) *FriendChip* (version 1.4.0) [Computer program]. Zenodo. https://doi.org/10.5281/zenodo.24727731
 
 Update the version to match the release you used. The DOI above resolves to the latest
 version; each release also has its own on [Zenodo](https://doi.org/10.5281/zenodo.24727731).

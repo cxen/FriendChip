@@ -3,11 +3,12 @@ FriendChip plot style + DPI, atomic figure save, and the cross-position 95% CI."
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import re
 import tempfile
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +128,9 @@ def _save_figure_atomic(
     dpi = savefig_kwargs.get("dpi")
     if isinstance(dpi, (int, float)) and dpi > cap:  # NaN compares False
         savefig_kwargs["dpi"] = cap
+    # The stamp names the file in its over-budget warning.
+    with contextlib.suppress(AttributeError):
+        fig._friendchip_save_path = path
     _stamp_active_scope(fig)
     # `<name>.<random>.partial`, not `tmpXXXX<suffix>`: an orphan after a SIGKILL
     # must not match `*.png`. The name no longer carries the format,
@@ -528,6 +532,7 @@ def clear_active_axis() -> None:
     """Forget the axis. Called between stages so one cannot leak into the next."""
     _ACTIVE_AXIS.value = None
     _ACTIVE_SCOPE.value = None
+    _ACTIVE_SCOPE_WHOLE.value = None
     _ACTIVE_EXCLUSIONS.value = None
     _ACTIVE_REPORTER_EXCLUSIONS.value = None
     _ACTIVE_FOOTNOTE.value = None
@@ -540,30 +545,83 @@ def clear_active_axis() -> None:
 _ACTIVE_SCOPE = threading.local()
 
 
+#: The label the figures inside an :func:`active_scope` block use for the
+#: channel an ``interface_<R>um`` scope keeps over the whole chamber, per thread
+#: like the scope.
+_ACTIVE_SCOPE_WHOLE = threading.local()
+
+
 @contextlib.contextmanager
-def active_scope(scope: str | None):
+def active_scope(
+    scope: str | None,
+    *,
+    whole: str | None = None,
+    record_dir: Path | None = None,
+    legend: Callable[[str], str] | None = None,
+):
     """Declare the analysis scope for the figures saved inside the block.
 
     Args:
         scope: The analysis scope name (`whole_chamber`, `interface_<R>um`,
             `interface_both_<R>um`); `None` or the whole chamber adds no caption. The
             previous scope is restored on exit.
+        whole: The label the figures give the channel an ``interface_<R>um`` scope
+            keeps over the whole chamber (its legend's name for it), so the caption
+            names it; `None` says "partner", unless *record_dir* names it.
+        record_dir: With *whole* `None`, the ``Growth_rates_analysis/`` directory
+            whose ``growth_scopes.json`` names the channel every position keeps
+            whole (`io.scopes.unselected_channel`); a plate keeping different
+            channels, or no record, leaves "partner" (a caption never fails a
+            stage).
+        legend: How the figures name a channel (`channel_legend` over their
+            palette, say), applied to the channel *record_dir* names; `None`
+            shows the channel name.
     """
+    if whole is None and record_dir is not None:
+        whole = _kept_whole_label(scope, Path(record_dir), legend)
     previous = getattr(_ACTIVE_SCOPE, "value", None)
+    previous_whole = getattr(_ACTIVE_SCOPE_WHOLE, "value", None)
     _ACTIVE_SCOPE.value = scope
+    _ACTIVE_SCOPE_WHOLE.value = whole
     try:
         yield
     finally:
         _ACTIVE_SCOPE.value = previous
+        _ACTIVE_SCOPE_WHOLE.value = previous_whole
 
 
-def scope_caption(scope: str | None) -> str:
-    """``""`` for the whole chamber; the population an interface scope selects —
-    per family, since the default ``interface_<R>um`` keeps the prototroph whole and a caption saying "cells within R" would misdescribe it.
+def _kept_whole_label(
+    scope: str | None, record_dir: Path, legend: Callable[[str], str] | None
+) -> str | None:
+    """The figures' label for the channel *scope* keeps whole at every position,
+    from *record_dir*'s scope record; `None` when the scope keeps none, the
+    positions keep different ones or no record names it."""
+    from friendchip.io.scopes import unselected_channel
+
+    if not scope:
+        return None
+    try:
+        channel = unselected_channel(record_dir, scope)
+    except (ValueError, OSError):
+        return None
+    if not channel:
+        return None
+    return legend(channel) if legend is not None else channel
+
+
+def scope_caption(scope: str | None, whole: str | None = None) -> str:
+    """``""`` for the whole chamber; in a few words, the cells an interface scope
+    shows — per family, since the default ``interface_<R>um`` keeps one channel
+    whole and a caption saying only "cells within R" would
+    misdescribe it. Why an interface scope is not a distance result is the
+    wiki's How to interpret, not the figure's.
 
     Args:
         scope: The analysis scope name; `None`, empty or a non-interface scope gives
             `""`.
+        whole: The figure's label for the channel ``interface_<R>um`` keeps over
+            the whole chamber; `None` calls it "partner". Unused for
+            ``interface_both_<R>um``, which keeps no channel whole.
     """
     from friendchip.io.scopes import (
         interface_distance,
@@ -574,16 +632,11 @@ def scope_caption(scope: str | None) -> str:
     if not scope or not is_interface_scope(scope):
         return ""
     d = f"{interface_distance(scope):g} µm"
-    # A partner-rich SUBSET, never a distance profile: the discs are nested, so a
-    # trend across interface scopes is not a distance effect.
-    # A second line, so the caption still fits a narrow figure.
-    subset = "\na partner-rich subset, not a distance result"
     if selects_both_channels(scope):
-        return f"interface scope, both strains: cells within {d} of the partner{subset}"
-    return (
-        f"interface scope: auxotroph cells within {d} of the prototroph; "
-        f"prototroph over the whole chamber{subset}"
-    )
+        return f"interface scope: cells within {d} of the partner"
+    # The label once: a legend's label can be four words ("GFP (role not
+    # declared)"), and twice it took half the figure's budget.
+    return f"interface scope: cells within {d} of the partner; {whole or 'partner'}: whole chamber"
 
 
 #: The declared exclusions the figures saved inside an
@@ -601,27 +654,55 @@ _ACTIVE_REPORTER_EXCLUSIONS = threading.local()
 #: reference").
 _ACTIVE_FOOTNOTE = threading.local()
 
+#: A stage's own entries on the left-out line, ``((phrase, reason, labels), ...)``,
+#: per thread like the footnote they arrive with.
+_ACTIVE_LEFT_OUT_ENTRIES = threading.local()
+
 
 @contextlib.contextmanager
-def active_footnote(text: str | None):
+def active_footnote(
+    text: str | None,
+    *,
+    left_out: Iterable[tuple[str, str | None, Sequence[str]]] = (),
+):
     """Add *text* to the foot caption of every figure saved inside the block,
     beside the scope and declared-exclusion lines (one door, so the lines never
     overprint). Wrap the figures the note is true of; empty/None is a no-op.
     Blocks nest: a figure's own note inside a run-wide one adds a line below it,
     never replaces it. The caption is not wrapped for you: break a long
-    note into lines that fit the figure's width.
+    note into lines that fit the figure's width (`wrap_footnote`). The notes and
+    the scope line together are held to `FIGURE_NOTE_MAX_WORDS` where the figure
+    is stamped: what was computed, what the marks mean, what was left out; the
+    why belongs on the analysis's wiki page.
 
     Args:
         text: The note to add; leading and trailing whitespace is stripped, and empty or
             `None` adds nothing. The previous note is restored on exit.
+        left_out: What the stage's own rules leave out of the figures (levels a
+            validation refused, say), as ``(phrase, reason, labels)`` entries:
+            ``("left out (refused by division validation)", None, ["GFP at 5"])``.
+            They join the ONE left-out line, after the declared, gate and
+            reporter kinds, fitted by its rule, and are not prose, so the
+            names never count against the budget. A label is shown as given,
+            never folded into a range. Nested blocks add theirs after the outer
+            block's; the previous entries are restored on exit.
     """
     previous = getattr(_ACTIVE_FOOTNOTE, "value", None)
+    previous_entries = getattr(_ACTIVE_LEFT_OUT_ENTRIES, "value", None)
     note = (text or "").strip()
     _ACTIVE_FOOTNOTE.value = "\n".join(t for t in (previous, note) if t) or None
+    entries = tuple(
+        (str(phrase), None if reason is None else str(reason),
+         tuple(str(label) for label in labels))
+        for phrase, reason, labels in left_out or ()
+        if labels
+    )
+    _ACTIVE_LEFT_OUT_ENTRIES.value = (*(previous_entries or ()), *entries) or None
     try:
         yield
     finally:
         _ACTIVE_FOOTNOTE.value = previous
+        _ACTIVE_LEFT_OUT_ENTRIES.value = previous_entries
 
 
 #: Characters of the 8 pt foot caption per inch of figure width (DejaVu Sans).
@@ -688,17 +769,14 @@ def _exclusion_items(
 #: ``(("Pos02", "below 20 cells per frame"), ...)``.
 _ACTIVE_LEFT_OUT = threading.local()
 
-#: Chambers a gate caption names before it says "and N more" (an honest cut, not
-#: a clipped line).
-_LEFT_OUT_NAMED_MAX = 6
-
 
 @contextlib.contextmanager
 def active_exclusions(declared: Any, left_out: Any = ()):
     """Declare the positions the figures saved inside the block leave out by
     the user's declaration: each such figure carries a foot
-    caption naming them WITH the reason — a level mean drawn without Pos02
-    reads exactly like one drawn with it. Wrap the PER-LEVEL draws only: a
+    caption naming them, with the reason where the line has room (every reason
+    is in ``details``) — a level mean drawn without Pos02 reads exactly like
+    one drawn with it. Wrap the PER-LEVEL draws only: a
     per-position figure of the excluded chamber is the proof of the reason,
     and does not leave it out. ``declared``: the stage's ``ReplicateGate``,
     or a ``{position: reason}`` map; empty is a no-op.
@@ -737,8 +815,8 @@ def active_exclusions(declared: Any, left_out: Any = ()):
 def active_reporter_exclusions(excluded: Any, labels: Any = None):
     """Declare the positions whose REPORTER readout the figures saved inside the
     block leave out (``acquisition.reporter_excluded_positions``): each
-    such figure carries a foot line naming them with the reason, beside the
-    declared-exclusion lines. Wrap only the per-level REPORTER draws (expression,
+    such figure names them on its left-out line, with the reason where the line
+    has room, after the declared exclusions. Wrap only the per-level REPORTER draws (expression,
     promoter activity, reporter peaks): a growth figure keeps those positions and
     must not say otherwise. Empty is a no-op; the previous value is restored on
     exit.
@@ -757,71 +835,163 @@ def active_reporter_exclusions(excluded: Any, labels: Any = None):
         _ACTIVE_REPORTER_EXCLUSIONS.value = previous
 
 
+#: The words of prose a figure's foot caption may carry: the scope line and every
+#: `active_footnote` together, about two lines. The line naming the
+#: chambers left out is data and counted apart: it is one line by construction.
+FIGURE_NOTE_MAX_WORDS = 25
+
+#: Set to ``1`` to make a foot caption over `FIGURE_NOTE_MAX_WORDS` raise
+#: `ValueError` where it is stamped; otherwise it logs one warning per figure.
+STRICT_FIGURE_NOTES_ENV = "FRIENDCHIP_STRICT_FIGURE_NOTES"
+
+#: The logger the over-budget warning goes to: its own name, so a stage test that
+#: holds `friendchip.runners` to no warnings is not failed by a note's length.
+FIGURE_NOTE_LOGGER = "friendchip.figure_notes"
+
+#: The three kinds of entry on the left-out line, in the order they are named.
+_DECLARED_ENTRY = "left out (declared exclusion)"
+_GATE_ENTRY = "left out of the level statistics"
+_REPORTER_ENTRY = "reporter readout left out (declared)"
+
+#: One entry of the left-out line: the kind's phrase, its reason (`None`: not
+#: given), the names it lists, in order, and whether those are chambers, whose
+#: consecutive numbers fold into a range (a stage's own names are shown as given).
+_Entry = tuple[str, str | None, list[str], bool]
+
+
+def _named(labels: list[str], ranges: bool = True) -> str:
+    """*labels* as one list; chambers' consecutive numbers as a range
+    (`_collapse_exclusions`) when *ranges*, else as given."""
+    if not ranges:
+        return ", ".join(labels)
+    return ", ".join(w for w, _ in _collapse_exclusions(tuple((x, "") for x in labels)))
+
+
+def _more(n: int) -> str:
+    return f"; and {n} more" if n > 0 else ""
+
+
+def _entry_text(phrase: str, reason: str | None, labels: list[str],
+                ranges: bool = True) -> str:
+    return (f"{_named(labels, ranges)} {phrase}"
+            + (f": {reason}" if reason is not None else ""))
+
+
+def _fit_entries(entries: list[_Entry], limit: int) -> tuple[str, int, bool]:
+    """*entries* joined by "; " while they fit *limit* characters, the rest
+    counted as "; and N more" (N names); a first entry too long on its own
+    is cut with "…". Returns the line, how many names it leaves unnamed and
+    whether it cut an entry."""
+    total = sum(len(labels) for _, _, labels, _ in entries)
+    parts: list[str] = []
+    shown = 0
+    for phrase, reason, labels, ranges in entries:
+        fit = None
+        for k in range(len(labels), 0, -1):
+            entry = _entry_text(phrase, reason, labels[:k], ranges)
+            if len("; ".join([*parts, entry]) + _more(total - shown - k)) <= limit:
+                fit = (k, entry)
+                break
+        if fit is None:
+            break
+        parts.append(fit[1])
+        shown += fit[0]
+        if fit[0] < len(labels):
+            break
+    clipped = not parts and bool(entries)
+    if clipped:
+        phrase, reason, labels, ranges = entries[0]
+        entry = _entry_text(phrase, reason, labels[:1], ranges)
+        room = limit - len(_more(total - 1)) - 1
+        parts, shown = [entry[:room].rstrip() + "…"], 1
+    return "; ".join(parts) + _more(total - shown), total - shown, clipped
+
+
+def _left_out_line(
+    declared: Any = (), left_out: Any = (), reporter: Any = (), width_in: float = 6.4,
+    extra: Any = (),
+) -> str:
+    """The ONE line naming what a figure leaves out: the
+    declared exclusions, then the chambers the split's own gate left out, then
+    the reporter-only exclusions, each as "<positions> left out ...: <reason>",
+    then the stage's own ``extra`` entries (``(phrase, reason, labels)``, from
+    `active_footnote`'s ``left_out``; one kind per phrase, its names as given),
+    joined by "; " and fitted to ``width_in``. The names outlast the words
+    about them: when not every name fits, each kind becomes one entry, keeping
+    its reason only when it has one; then the reasons go; only then does the line
+    end "; and N more" (N names), or a first entry too long even bare is cut
+    with "…". Every reason is in the stage's ``details``. ``""`` when there are
+    none."""
+    limit = max(40, int(width_in * _CAPTION_CHARS_PER_INCH))
+    kinds: list[tuple[str, list[tuple[str, str | None]], bool]] = [
+        (phrase, [(str(label), str(reason)) for label, reason in items or ()], True)
+        for phrase, items in ((_DECLARED_ENTRY, declared), (_GATE_ENTRY, left_out),
+                              (_REPORTER_ENTRY, reporter))]
+    own: dict[str, list[tuple[str, str | None]]] = {}
+    for phrase, reason, labels in extra or ():
+        own.setdefault(str(phrase), []).extend(
+            (str(label), None if reason is None else str(reason)) for label in labels)
+    kinds += [(phrase, items, False) for phrase, items in own.items()]
+    kinds = [kind for kind in kinds if kind[1]]
+    if not kinds:
+        return ""
+    by_reason: list[_Entry] = []
+    per_kind: list[_Entry] = []
+    names_only: list[_Entry] = []
+    for phrase, items, ranges in kinds:
+        groups: dict[str | None, list[str]] = {}
+        for label, reason in items:
+            named = groups.setdefault(reason, [])
+            if label not in named:
+                named.append(label)
+        by_reason += [(phrase, reason, labels, ranges)
+                      for reason, labels in groups.items()]
+        labels = list(dict.fromkeys(label for label, _ in items))
+        per_kind.append((phrase, next(iter(groups)) if len(groups) == 1 else None,
+                         labels, ranges))
+        names_only.append((phrase, None, labels, ranges))
+    line = ""
+    for entries in (by_reason, per_kind, names_only):
+        line, unnamed, clipped = _fit_entries(entries, limit)
+        if not unnamed and not clipped:
+            break
+    return line
+
+
 def reporter_exclusion_caption(items: Any, width_in: float = 6.4) -> str:
-    """The foot lines for reporter-only exclusions ("Pos10, Pos11 reporter readout
-    left out (declared): <reason>"), positions sharing a reason on one line,
-    wrapped to ``width_in``; ``""`` when there are none.
+    """The foot line for reporter-only exclusions ("Pos10, Pos11 reporter readout
+    left out (declared): <reason>"), positions sharing a reason named together,
+    on one line cut to ``width_in`` (`_left_out_line`); ``""`` when there are
+    none.
 
     Args:
         items: ``(label, reason)`` pairs, or anything `active_reporter_exclusions`
             accepts.
-        width_in: Figure width in inches the lines are wrapped to.
+        width_in: Figure width in inches the line is cut to.
     """
-    import textwrap
-
     items = _exclusion_items(items) if not isinstance(items, tuple) else items
-    limit = max(40, int(width_in * _CAPTION_CHARS_PER_INCH))
-    lines: list[str] = []
-    for labels, reason in _collapse_exclusions(items) if items else ():
-        lines.extend(textwrap.wrap(
-            f"{labels} reporter readout left out (declared): {reason}", width=limit,
-            subsequent_indent="  ",
-        ))
-    return "\n".join(lines)
+    return _left_out_line(reporter=items, width_in=width_in)
 
 
 def exclusion_caption(
     items: Any, width_in: float = 6.4, left_out: Any = ()
 ) -> str:
-    """The foot caption for declared exclusions, wrapped to ``width_in``, then
-    the chambers the data's own gate left out, ``left_out`` (each line like "Pos02
-    left out of the level statistics: below 20 cells per frame"; more than
-    ``_LEFT_OUT_NAMED_MAX`` per reason end in "and N more"); ``""``
-    when there are none.
+    """The foot line for declared exclusions, then the chambers the data's own
+    gate left out, ``left_out`` ("Pos02 left out of the level statistics: below
+    20 cells per frame"): ONE line cut to ``width_in``, ending "and
+    N more" past what fits (`_left_out_line`); ``""`` when there
+    are none.
 
     Args:
         items: The declared exclusions: a tuple of `(label, reason)` pairs, used as is,
             or anything else the declared-exclusion reader accepts (a `ReplicateGate`, a
             `{position number: reason}` or `{"PosNN": reason}` map).
-        width_in: Figure width in inches the lines are wrapped to (15 characters per
+        width_in: Figure width in inches the line is cut to (15 characters per
             inch, never under 40).
-        left_out: `(label, reason)` pairs the split's own gate left out; one line per
-            reason, naming at most six chambers.
+        left_out: `(label, reason)` pairs the split's own gate left out.
     """
-    import textwrap
-
     items = _exclusion_items(items) if not isinstance(items, tuple) else items
-    limit = max(40, int(width_in * _CAPTION_CHARS_PER_INCH))
-    lines = []
-    for labels, reason in _collapse_exclusions(items) if items else ():
-        lines.extend(textwrap.wrap(
-            f"{labels} left out (declared exclusion): {reason}", width=limit,
-            subsequent_indent="  ",
-        ))
-    by_reason: dict[str, list[str]] = {}
-    for label, reason in left_out or ():
-        by_reason.setdefault(str(reason), []).append(str(label))
-    for reason, labels in by_reason.items():
-        named = labels[:_LEFT_OUT_NAMED_MAX]
-        more = len(labels) - len(named)
-        who = ", ".join(w for w, _ in _collapse_exclusions(tuple((x, "") for x in named)))
-        if more > 0:
-            who += f" and {more} more"
-        lines.extend(textwrap.wrap(
-            f"{who} left out of the level statistics: {reason}", width=limit,
-            subsequent_indent="  ",
-        ))
-    return "\n".join(lines)
+    return _left_out_line(items, left_out, (), width_in)
 
 
 def _collapse_exclusions(items: tuple[tuple[str, str], ...]) -> list[tuple[str, str]]:
@@ -921,28 +1091,73 @@ def frame_on_values(
     return n_off
 
 
+#: Every over-budget caption stamped under strict mode in this process, as
+#: ``(file name, words, caption prose)``, each once. A figure drawn best-effort
+#: (inside ``except Exception``) swallows the strict raise; the test run reads this
+#: list at its end and fails on what it holds.
+#: Per process: a figure saved inside a spawned job is recorded in the child only.
+_OVER_BUDGET_NOTES: list[tuple[str, int, str]] = []
+_OVER_BUDGET_LOCK = threading.Lock()
+
+
+def _check_note_budget(prose: str, path: Path | str | None) -> None:
+    """Hold a foot caption's prose to `FIGURE_NOTE_MAX_WORDS`: over
+    it, one warning naming the figure and its caption, or, when
+    `STRICT_FIGURE_NOTES_ENV` is ``1`` (read at each call, so a test can set it),
+    an entry in `_OVER_BUDGET_NOTES` and `ValueError`."""
+    words = len(prose.split())
+    if words <= FIGURE_NOTE_MAX_WORDS:
+        return
+    name = Path(path).name if isinstance(path, (str, Path)) else "a figure"
+    flat = " ".join(prose.split())
+    message = (
+        f"figure note on {name} is {words} words (budget "
+        f"{FIGURE_NOTE_MAX_WORDS}): {flat!r}"
+    )
+    if os.environ.get(STRICT_FIGURE_NOTES_ENV, "").strip() == "1":
+        with _OVER_BUDGET_LOCK:
+            if (name, words, flat) not in _OVER_BUDGET_NOTES:
+                _OVER_BUDGET_NOTES.append((name, words, flat))
+        raise ValueError(message)
+    logging.getLogger(FIGURE_NOTE_LOGGER).warning("%s", message)
+
+
 def _stamp_active_scope(fig: Any) -> None:
-    """Write the active interface scope and the active declared exclusions
-    into the figure's bottom-left corner — one door, so every figure saved
-    under a scope says which cells it shows, and every per-level figure which
-    chambers it leaves out by declaration, whatever its title. One text, so
-    the two never overprint. Idempotent (a re-save does not stack captions)."""
+    """Write the active interface scope, the chambers the figure leaves out and
+    the active footnote into the figure's bottom-left corner — one door, so every
+    figure saved under a scope says which cells it shows, and every per-level
+    figure which chambers it leaves out, whatever its title. One text, so the
+    lines never overprint. The prose (scope line + footnote) is held to
+    `FIGURE_NOTE_MAX_WORDS`; the left-out line is one line by construction
+    (`_left_out_line`). Idempotent (a re-save does not stack captions).
+
+    Args:
+        fig: The figure about to be saved; the path `_save_figure_atomic` writes
+            it to is named by the over-budget warning.
+    """
     if getattr(fig, "_friendchip_scope_stamped", False):
         return
     try:
         width_in = float(fig.get_figwidth())
     except (AttributeError, TypeError, ValueError):
         width_in = 6.4
+    scope_line = wrap_footnote(fig, scope_caption(
+        getattr(_ACTIVE_SCOPE, "value", None),
+        getattr(_ACTIVE_SCOPE_WHOLE, "value", None),
+    )) or ""
+    footnote = getattr(_ACTIVE_FOOTNOTE, "value", None) or ""
+    _check_note_budget(
+        f"{scope_line}\n{footnote}", getattr(fig, "_friendchip_save_path", None))
     caption = "\n".join(c for c in (
-        scope_caption(getattr(_ACTIVE_SCOPE, "value", None)),
-        exclusion_caption(
-            getattr(_ACTIVE_EXCLUSIONS, "value", None) or (), width_in,
+        scope_line,
+        _left_out_line(
+            getattr(_ACTIVE_EXCLUSIONS, "value", None) or (),
             getattr(_ACTIVE_LEFT_OUT, "value", None) or (),
+            getattr(_ACTIVE_REPORTER_EXCLUSIONS, "value", None) or (),
+            width_in,
+            getattr(_ACTIVE_LEFT_OUT_ENTRIES, "value", None) or (),
         ),
-        reporter_exclusion_caption(
-            getattr(_ACTIVE_REPORTER_EXCLUSIONS, "value", None) or (), width_in,
-        ),
-        getattr(_ACTIVE_FOOTNOTE, "value", None) or "",
+        footnote,
     ) if c)
     if not caption:
         return

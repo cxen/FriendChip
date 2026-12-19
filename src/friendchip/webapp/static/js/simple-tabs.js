@@ -39,14 +39,12 @@ function _syncNotifBackendVisibility() {
 export function populateNotifications(config) {
   const notif = config.notifications || {};
   const services = notif.backend == null
-    ? ["telegram"]
+    ? []
     : (Array.isArray(notif.backend) ? notif.backend : [notif.backend]);
   const enabled = document.getElementById("notifEnabled");
   const chatId = document.getElementById("notifChatId");
   const tokenEnv = document.getElementById("notifTokenEnv");
   const chatIdEnv = document.getElementById("notifChatIdEnv");
-  const apiIdEnv = document.getElementById("notifApiIdEnv");
-  const apiHashEnv = document.getElementById("notifApiHashEnv");
   const topics = document.getElementById("notifTopics");
   // "none" is a deliberate off switch, so it selects nothing.
   const on = new Set(services.includes("none") ? [] : services);
@@ -58,8 +56,6 @@ export function populateNotifications(config) {
   if (chatId) chatId.value = notif.telegram_chat_id != null ? notif.telegram_chat_id : "";
   if (tokenEnv) tokenEnv.value = notif.telegram_bot_token_env || "FRIENDCHIP_TELEGRAM_TOKEN";
   if (chatIdEnv) chatIdEnv.value = notif.telegram_chat_id_env || "FRIENDCHIP_TELEGRAM_CHAT_ID";
-  if (apiIdEnv) apiIdEnv.value = notif.telegram_api_id_env || "FRIENDCHIP_TELEGRAM_API_ID";
-  if (apiHashEnv) apiHashEnv.value = notif.telegram_api_hash_env || "FRIENDCHIP_TELEGRAM_API_HASH";
   if (topics) topics.checked = storedOn(notif.telegram_topics);
 
   const dEnabled = document.getElementById("notifDiscordEnabled");
@@ -203,8 +199,6 @@ function _buildNotificationsBody() {
     chatId: rawChatId ? parseInt(rawChatId, 10) || rawChatId : null,
     chatIdEnv: document.getElementById("notifChatIdEnv")?.value?.trim() || "FRIENDCHIP_TELEGRAM_CHAT_ID",
     tokenEnv: document.getElementById("notifTokenEnv")?.value?.trim() || "FRIENDCHIP_TELEGRAM_TOKEN",
-    apiIdEnv: document.getElementById("notifApiIdEnv")?.value?.trim() || "FRIENDCHIP_TELEGRAM_API_ID",
-    apiHashEnv: document.getElementById("notifApiHashEnv")?.value?.trim() || "FRIENDCHIP_TELEGRAM_API_HASH",
     telegramTopics: document.getElementById("notifTopics")?.checked ?? false,
     discordEnabled: document.getElementById("notifDiscordEnabled")?.checked ?? false,
     discordThreads: document.getElementById("notifDiscordThreads")?.checked ?? false,

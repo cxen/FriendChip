@@ -47,21 +47,17 @@ MIN_CELLS_PER_BIN = 3
 #: there (or all of the group's positions, when it has fewer).
 MIN_POSITIONS_PER_GROUP_BIN = 2
 
-#: The note every reporter map carries: a reading in a cell also holds the other
-#: fluorophore's leak, and no background is established as right. Each map
-#: shows ONE background; its twins with the others are separate figures.
-BLEED_THROUGH_NOTE = (
-    "no bleed-through correction; the gap, the outside and the local background "
-    "are drawn in separate figures, none is established as right"
-)
+#: The note every reporter figure carries: a reading in a cell also holds the other
+#: fluorophore's leak. Each map shows ONE background, named on its colour bar;
+#: that none is established as right is the wiki's (How to interpret), so the
+#: note stays a few words.
+BLEED_THROUGH_NOTE = "no bleed-through correction"
 
 
 #: Where cells stop growing they stop diluting their fluorescent protein, so a
-#: reporter map there shows protein made earlier, not what is made now.
-STORED_SIGNAL_NOTE = (
-    "brightness is protein the cells hold: where they stopped growing it "
-    "records the past, not current expression"
-)
+#: reporter map there shows protein made earlier, not what is made now. Written on
+#: each reporter map in a few words; the why is the wiki's.
+STORED_SIGNAL_NOTE = "brightness is protein held, not current expression"
 
 #: The growth value's name in the depth x time table and figures.
 MAP_GROWTH = "growth"
@@ -80,25 +76,15 @@ NOT_REPORTER_VALUES = frozenset({MAP_GROWTH, MAP_EXIT_SPEED})
 #: (ln units, per hour) the maps draw.
 GROWTH_RATE_COLUMN = "growth_rate_sliding_window"
 
-#: What a promoter-activity map shows, written on each.
-ACTIVITY_NOTE = (
-    "activity = dc/dt + growth rate x c along each cell's track (c = the cell's "
-    "mean minus the background), counts per hour, a derivative of a noisy reading, "
-    "with no maturation delay modelled"
-)
+#: What a promoter-activity map shows, written on each; c is the
+#: reading minus the background its colour bar names.
+ACTIVITY_NOTE = "activity = dc/dt + growth rate × c along each track"
 
-#: The reporter-onset caveat every promoter-activity map carries: the two
-#: fluorescent proteins mature at different speeds, and how much depends on the
-#: green variant, which a construct may not record (values read from Balleza et
-#: al. 2018, Table 1).
-MATURATION_NOTE = (
-    "Reporter onsets are not directly comparable: red proteins mature slower "
-    "than green ones, by a factor that depends on the green variant (maturation "
-    "t50 in E. coli at 37 C: mCherry-L about 37 min, sfGFP about 14 min, 2.7x, "
-    "GFPmut3 about 4 min, 9x; Balleza et al. 2018, Nat Methods 15:47), so red "
-    "onsets lag green ones by tens of minutes even for simultaneous induction, "
-    "and the matured fraction of each protein also depends on the growth rate."
-)
+#: The reporter-onset caveat every promoter-activity map carries, in a few words:
+#: the two fluorescent proteins mature at different speeds, and how much depends
+#: on the green variant; the published times are on the wiki's How to
+#: interpret.
+MATURATION_NOTE = "no maturation delay modelled"
 
 
 def map_reporter_value(reporter: str, background: str) -> str:

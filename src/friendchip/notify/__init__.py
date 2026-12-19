@@ -56,7 +56,6 @@ from ._common import (
     StageMessage,
     _build_stage_message,
     _dedupe_existing,
-    _experiment_topic_name,
     _notif_section,
     _resolve_source_dir,
     _TopicRouting,
@@ -78,7 +77,9 @@ log = logging.getLogger(__name__)
 #: The selectable backends. ``none`` is a real choice, not an absence: it turns
 #: notifications off without clearing anyone's credentials.
 BACKENDS = ("telegram", "discord", "email", "none")
-DEFAULT_BACKEND = "telegram"
+#: Off unless a config names a service, so a fresh config sends nothing
+#: (user, 2026-12-15).
+DEFAULT_BACKEND = "none"
 
 #: Backends that actually send, in a fixed order so a run's messages arrive in a
 #: predictable sequence rather than dict order.
@@ -527,7 +528,6 @@ def notify_stage_result(
         _warn_unconfigured(config)
         message = _build_stage_message(config, result)
         plots = _dedupe_existing(plot_paths)
-        details = result.details if isinstance(result.details, Mapping) else {}
 
         senders = {
             _telegram.NAME: _notify_telegram,
@@ -543,14 +543,7 @@ def notify_stage_result(
         with _experiment_creation_lock(config):
             for name in backends:
                 try:
-                    if name == _telegram.NAME:
-                        _notify_telegram(
-                            config, notif, message, plots,
-                            stage_name=str(result.stage),
-                            message_details=details,
-                        )
-                    else:
-                        senders[name](config, notif, message, plots)
+                    senders[name](config, notif, message, plots)
                 except Exception as exc:
                     # The REASON goes in the line itself: the traceback alone says
                     # "HTTP Error 400: Bad Request", while the vendor's body names
@@ -603,49 +596,17 @@ def _warn_unconfigured(config: Mapping[str, Any]) -> None:
         )
 
 
-def _queued_movies(details: Mapping[str, Any]) -> list[Path]:
-    """The movies a result names for the Telegram outbox (``notification_movies``).
-
-    Only the movies side tool names any, and only outside test mode: its raw
-    ``Movies/PosNN_<range>.mp4``, the one kind sent automatically (user,
-    2026-11-15). Existing files only, de-duplicated like the figures.
-    """
-    raw = details.get("notification_movies") if isinstance(details, Mapping) else None
-    if not isinstance(raw, (list, tuple)):
-        return []
-    return _dedupe_existing([Path(p) for p in raw if isinstance(p, (str, Path))])
-
-
 def _notify_telegram(
     config: Mapping[str, Any],
     notif: Mapping[str, Any],
     message: StageMessage,
     plots: list[Path],
-    *,
-    stage_name: str = "",
-    message_details: Mapping[str, Any] | None = None,
 ) -> None:
     token, chat_id = _telegram.credentials(notif)
     if not chat_id:
         return
     if not token:
         log.debug("Telegram token not configured; skipping notification.")
-        return
-    movies = _queued_movies(message_details or {})
-    if movies:
-        # A stage that names movies (the movies side tool) is QUEUED, never sent
-        # from here: no network call at all, the record lands in milliseconds and
-        # `friendchip notify send` uploads it. The stage's text rides
-        # in the record, ahead of the album.
-        from . import outbox
-
-        outbox.enqueue(
-            config,
-            stage=stage_name,
-            title=_experiment_topic_name(config),
-            text_html=_telegram.render_stage(message),
-            movies=movies,
-        )
         return
     thread_id, routing = _telegram.resolve_topic_routing(config, notif, token, chat_id)
     if routing is _TopicRouting.SKIP:

@@ -151,7 +151,6 @@ from __future__ import annotations
 
 import logging
 import math
-import textwrap
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -182,6 +181,7 @@ from friendchip.io.splits import (
 from friendchip.runners._helpers import (
     ANALYSIS_DIR_NAME,
     ANY_CHANNEL,
+    BLEED_THROUGH_NOTE,
     CHANNEL_SPLIT_EXCLUDES,
     DIVISION_COUNT_COLUMNS,
     DIVISION_LINEAGE_COLUMNS,
@@ -229,6 +229,7 @@ from friendchip.runners._helpers import (
     group_map_or_pooled,
     growth_channels,
     is_numeric_map,
+    job_manifest_path,
     left_out_items,
     level_colours,
     level_coverage,
@@ -330,12 +331,9 @@ _PHENOTYPES: tuple[tuple[str, str], ...] = (
     ("intensity", "Mean fluorescence intensity (a.u.)"),
 )
 
-#: Said on the face of every figure that shows an expression phenotype: no
-#: background is established as right, and no bleed-through correction exists.
-_NO_BLEED_THROUGH_NOTE = (
-    "no bleed-through correction; the gap, outside and local backgrounds are all "
-    "shown, none is established as right"
-)
+#: What a level whose division links were refused is, as the figures' left-out
+#: line names it.
+_REFUSED_PHRASE = "left out (division links refused)"
 
 
 def _is_expression(pheno: str) -> bool:
@@ -740,8 +738,9 @@ def _analyse_channel_csv(
 ) -> pd.DataFrame:
     """Per-track forest + weights for one channel CSV (empty on missing columns).
 
-    ``position_label`` names the position in a warning (``PosNN-kk`` for a
-    chamber); `None` names it ``PosNN``."""
+    A table that cannot be read raises, so the run names its position as a
+    failed read. ``position_label`` names the position in a warning
+    (``PosNN-kk`` for a chamber); `None` names it ``PosNN``."""
     shown = position_label or display_position_number(None, position)
     df = read_lineage_csv(
         csv,
@@ -758,6 +757,9 @@ def _analyse_channel_csv(
             *(c for name in reporters for c in reporter_columns(name)),
         ),
         required=(_COL_TRACK, _COL_FRAME),
+        # A table that cannot be read fails this position, by name, never "no
+        # forest".
+        raise_unreadable=True,
     )
     if df is None:
         return pd.DataFrame()
@@ -935,19 +937,20 @@ def _load_forests(
     split_token: str = ROOT_SPLIT_TOKEN,
     frame_minutes: Mapping[int, Mapping[int, float]] | None = None,
     reporters: tuple[str, ...] = (),
-) -> pd.DataFrame:
-    """Gather both channels' per-track forests across positions, for one split.
+) -> tuple[pd.DataFrame, list[int]]:
+    """Gather both channels' per-track forests across positions, for one split,
+    and the positions that could not be read (the run fails on one).
 
     The positions are `analysis_positions`': ``positions.selected`` narrows the
     tracked tree."""
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
-        return pd.DataFrame()
+        return pd.DataFrame(), []
     pos_entries = analysis_positions(config, tracking_root).entries
     if max_positions is not None:
         pos_entries = pos_entries[:max_positions]
     if not pos_entries:
-        return pd.DataFrame()
+        return pd.DataFrame(), []
 
     results, failures = run_jobs_parallel(
         pos_entries,
@@ -971,7 +974,8 @@ def _load_forests(
         logger.warning("Lineage-selection read failed for %s: %s", display_position_number(config, job[0]), exc)
 
     frames = [r for r in results if isinstance(r, pd.DataFrame) and not r.empty]
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    forest = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    return forest, sorted({int(job[0]) for job, _exc in failures})
 
 
 # ---------------------------------------------------------------------------
@@ -1567,24 +1571,19 @@ def _plot_scalar_vs_cm(
             and set(summary.loc[~applicable, "na_reason"].dropna().astype(str))
             == {_NA_REASON_BY_MODE["unchecked"]}
         )
+        # What was refused, in a line each; why the method does not apply is the
+        # wiki's How to interpret.
         whys: list[str] = []
         if (~applicable).any():
             whys.append(
-                "Boundary not tested: no crop rectangle (or boundary_margin_um <= 0), so "
-                "nothing shows the\ncolony had an interior period, and NKW selection "
-                "(S_KL / Δ⟨s⟩) is not reported."
+                "Boundary not tested: no crop rectangle, or boundary_margin_um ≤ 0."
                 if unchecked_only else
-                "FOV-filling (family-machine) chamber: continuous edge turnover means a "
-                "lineage's absence at the\nwindow end cannot be separated from emigration, "
-                "so NKW selection (S_KL / Δ⟨s⟩) is not\nidentifiable here."
+                "Cells fill the field of view: a lineage leaving\n"
+                "cannot be told from one dying."
             )
         if (applicable & refused).any():
-            whys.append(
-                "Division links refused: validation rejects far more of the recorded "
-                "divisions than at the\nreference level, so the lineage trees rest on "
-                "tracker artefacts (division_status_reason)."
-            )
-        why = "\n\n".join(whys)
+            whys.append("Division links refused.")
+        why = "\n".join(whys)
         columns = ", ".join(
             name for name, present in (
                 ("applicable=False, na_reason", bool((~applicable).any())),
@@ -1596,8 +1595,8 @@ def _plot_scalar_vs_cm(
         ax.axis("off")
         ax.text(
             0.5, 0.5,
-            "Not applicable for this experiment\n\n" + why + " See "
-            f"lineage_selection_summary.csv ({columns}).",
+            "Not applicable for this experiment\n\n" + why
+            + f"\nSee lineage_selection_summary.csv ({columns}).",
             ha="center", va="center", fontsize=10, wrap=True,
         )
         ax.set_title(_fit_title(ax, title), fontsize=13)
@@ -1631,7 +1630,7 @@ def _plot_scalar_vs_cm(
         ax.legend(fontsize=9)
     fig.tight_layout()
     # The note joins the stamped foot caption, never a text of its own over it.
-    with active_footnote(wrap_footnote(fig, _NO_BLEED_THROUGH_NOTE)
+    with active_footnote(wrap_footnote(fig, BLEED_THROUGH_NOTE)
                          if any(_is_expression(p) for p in phenos) else None):
         _save_figure_atomic(fig, out / fname, dpi=PLOT_DPI)
     plt.close(fig)
@@ -1678,7 +1677,7 @@ def _plot_fitness_landscape(
             ax.legend(fontsize=8)
             fig.tight_layout()
             fname = f"lineage_fitness_landscape_{ch}_{pheno}{suffix}.png"
-            with active_footnote(wrap_footnote(fig, _NO_BLEED_THROUGH_NOTE)
+            with active_footnote(wrap_footnote(fig, BLEED_THROUGH_NOTE)
                                  if _is_expression(pheno) else None):
                 _save_figure_atomic(fig, out / fname, dpi=PLOT_DPI)
             plt.close(fig)
@@ -1725,7 +1724,7 @@ def _plot_distributions(
             ax.legend(fontsize=7)
             fig.tight_layout()
             fname = f"lineage_selection_distributions_{ch}_{pheno}{suffix}.png"
-            with active_footnote(wrap_footnote(fig, _NO_BLEED_THROUGH_NOTE)
+            with active_footnote(wrap_footnote(fig, BLEED_THROUGH_NOTE)
                                  if _is_expression(pheno) else None):
                 _save_figure_atomic(fig, out / fname, dpi=PLOT_DPI)
             plt.close(fig)
@@ -1888,29 +1887,26 @@ def _in_split(split: str, name: str) -> str:
     return name if split == "root" else f"{split} {name}"
 
 
-def _division_refusal_note(summary: pd.DataFrame, axis: GroupAxis | None) -> str | None:
-    """The foot caption of a split's figures naming the levels refused.
+def _division_refused_entries(
+    summary: pd.DataFrame, axis: GroupAxis | None
+) -> list[tuple[str, None, list[str]]]:
+    """The levels refused as one entry of a split's figures' left-out
+    line (`active_footnote`'s ``left_out``), ``[]`` for none.
 
     Only a level the refusal kept off the figures: one already not applicable
     for its geometry is missing from them for that reason, and is named by the
-    summary and the details, not here.
+    summary and the details, not here. Why each was refused is the summary's
+    ``division_status_reason`` and the wiki's.
     """
     if "division_metrics_status" not in summary.columns or summary.empty:
-        return None
+        return []
     shown = summary[summary["applicable"].astype(bool)
                     & summary["division_metrics_status"].eq("refused")]
     names = list(dict.fromkeys(
         f"{ch} {level_text(lvl, axis)}"
         for ch, lvl in zip(shown["channel"], shown["level"], strict=True)
     ))
-    if not names:
-        return None
-    return "\n".join(textwrap.wrap(
-        "Not drawn, division links refused (validation rejects far more recorded "
-        "divisions than at the reference): " + ", ".join(names)
-        + "; see division_status_reason in the summary.",
-        width=110,
-    ))
+    return [(_REFUSED_PHRASE, None, names)] if names else []
 
 
 def _split_order(
@@ -1948,6 +1944,10 @@ def run(
     declares splits, a lineage folder of a split it does not declare (a renamed
     split) and the unsplit root (from before splits were added) are named in the
     message and `details["stale_split_folders"]`, not analysed.
+
+    A position whose lineage table could not be read is named per split in
+    `details["failed_positions_by_split"]` and the message, its split keeps no
+    record, and the run returns rc=1.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); reads the
@@ -2113,6 +2113,9 @@ def run(
     any_summary = False
     #: The positions whose lineage tables gave a forest in any split.
     positions_with_data: set[int] = set()
+    #: {split: positions whose lineage tables could not be read}.
+    failed_by_split: dict[str, list[int]] = {}
+    failed_words: list[str] = []
     for split_token in split_order:
         split_label = (
             split_label_or_none(split_token)
@@ -2124,12 +2127,24 @@ def run(
         suffix = _SCOPE_SUFFIX + split_file_suffix(split_token)
         if split_label:
             _emit(progress_callback, f"── lineage-selection split '{split_label}' ──")
-        forest = _load_forests(
+        forest, read_failures = _load_forests(
             source_dir, cm_map, channels, pixel_size_um, dt_h, crop_dims,
             boundary_margin_um, analysis_end_frame, config, progress_callback,
             max_positions=max_positions, split_token=split_token,
             frame_minutes=frame_minutes, reporters=reporters,
         )
+        if read_failures:
+            # Missing from this split's estimates, never "no forest".
+            failed_by_split[split_label or "root"] = read_failures
+            failed_words.append(
+                f"{split_log_phrase(split_label)}: "
+                + display_position_list(config, read_failures))
+            logger.error(
+                "Lineage selection, %s: %d position(s) could not be read: %s. "
+                "They are missing from this split's estimates.",
+                split_log_phrase(split_label), len(read_failures),
+                display_position_list(config, read_failures),
+            )
         if forest.empty:
             continue
         any_forest = True
@@ -2229,7 +2244,7 @@ def run(
         # ones.
         with active_exclusions(gate, left_out_items(sparse, gate)), \
                 active_reporter_exclusions(reporter_out, gate.labels), \
-                active_footnote(_division_refusal_note(summary, axis)):
+                active_footnote(None, left_out=_division_refused_entries(summary, axis)):
             # Dose-response plots need a DOSE. With a categorical axis the x has no
             # order and no zero; the per-level CSVs above stand either way.
             if not is_numeric_map(cm_map):
@@ -2267,20 +2282,25 @@ def run(
         # The record THIS run wrote, beside what it describes: the
         # verifier could only ask whether the summary exists, which an earlier
         # run with other settings answers just as well. `owns_dir=False`: the
-        # landscape and distribution plots are conditional.
-        write_job_manifest(
-            out_dir,
-            stage="lineage_selection",
-            job=split_token,
-            outputs=[out_dir / f for f in written],
-            # The tables this split read, by the verifier's door,
-            # and the mask stacks the division validation read.
-            inputs=split_input_files(
-                pos_entries[:max_positions], channels, split_token, masks=True
-            ),
-            params=settings,
-            extra={"provenance": PROVENANCE_SCOPE},
-        )
+        # landscape and distribution plots are conditional. None over a position
+        # that could not be read, as it would vouch for estimates that lack
+        # it.
+        if read_failures:
+            job_manifest_path(out_dir).unlink(missing_ok=True)
+        else:
+            write_job_manifest(
+                out_dir,
+                stage="lineage_selection",
+                job=split_token,
+                outputs=[out_dir / f for f in written],
+                # The tables this split read, by the verifier's door,
+                # and the mask stacks the division validation read.
+                inputs=split_input_files(
+                    pos_entries[:max_positions], channels, split_token, masks=True
+                ),
+                params=settings,
+                extra={"provenance": PROVENANCE_SCOPE},
+            )
         total_groups += int(len(summary))
         prefix = f"{split_label}/" if split_label else ""
         all_written += [prefix + f for f in written]
@@ -2288,18 +2308,28 @@ def run(
 
     # A position asked for that gave no forest in any split is named, and a
     # narrowed run says so, on every path out.
+    # A position that could not be read is said as a failed read below, not
+    # also as one that gave no data.
     positions_missing = report_positions_without_data(
         selection.requested(test=test, analysed=analysed),
-        positions_with_data, callback=progress_callback, config=config,
+        positions_with_data | {p for ps in failed_by_split.values() for p in ps},
+        callback=progress_callback, config=config,
     )
     selection_details = {
         **selection.record(), "positions_without_data": positions_missing,
+        # Always present; empty when every table read.
+        "failed_positions_by_split": failed_by_split,
     }
+    failed_note = (
+        " Lineage tables that could not be read, so these positions are missing "
+        "from the estimates: " + "; ".join(failed_words) + "."
+    ) if failed_words else ""
     if not any_forest:
         return StageResult(
             "lineage_selection", 1,
-            "No usable lineage forests found in lineage CSVs "
-            f"(looked under {tracking_root}). Run lineage first."
+            (failed_note.lstrip() if failed_words else
+             "No usable lineage forests found in lineage CSVs "
+             f"(looked under {tracking_root}). Run lineage first.")
             + selection.note() + stale_note,
             {"stale_split_folders": stale_folders, **selection_details},
         )
@@ -2309,7 +2339,7 @@ def run(
             "No (channel, level, phenotype) group had enough colonies/tracks to "
             f"estimate selection. Need ≥{min_positions} positions per level with "
             "surviving lineages."
-            + selection.note() + stale_note,
+            + failed_note + selection.note() + stale_note,
             {"stale_split_folders": stale_folders, **selection_details},
         )
 
@@ -2318,7 +2348,7 @@ def run(
         f"Lineage selection complete: {total_groups} (channel, level, phenotype) group(s), "
         f"{len(all_written)} file(s) in {base_out}."
     )
-    msg += selection.note()
+    msg += failed_note + selection.note()
     if positions_missing:
         msg += (
             f" {len(positions_missing)} position(s) produced no data: "
@@ -2361,7 +2391,9 @@ def run(
     _emit(progress_callback, msg)
     return StageResult(
         "lineage_selection",
-        0,
+        # A position whose table could not be read is missing from the estimates:
+        # the run says so and fails.
+        1 if failed_by_split else 0,
         msg,
         {
             "out_dir": str(base_out),

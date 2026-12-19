@@ -1036,6 +1036,13 @@ def _percent_done(done: int, total: int) -> int:
     return percent if done >= total else min(percent, 99)
 
 
+#: What the export page says once every expected TIFF is there. It speaks of the
+#: files, never of a run: an export refused before it wrote a frame leaves the
+#: TIFFs as they were and its report failed, and "extraction complete" then
+#: stood beside the sidebar's failed export.
+_TIFFS_ON_DISK = "Every expected TIFF is on disk."
+
+
 def _bio2tiff_progress(config: Mapping[str, Any]) -> dict[str, Any]:
     tiff_root = _tiff_root(config)
     # Export progress counts ACQUIRED positions: a chamber's export is its source
@@ -1097,9 +1104,7 @@ def _bio2tiff_progress(config: Mapping[str, Any]) -> dict[str, Any]:
                 # says so — the fast path must not be quieter about the same tree.
                 "channelsNotExported": covered,
                 "tiffDirectory": str(tiff_root),
-                "message": (
-                    "TIFF extraction complete." + _not_exported_note(covered)
-                ),
+                "message": _TIFFS_ON_DISK + _not_exported_note(covered),
             }
 
     frame_counts = _selected_position_frame_counts(config, selected_positions)
@@ -1173,7 +1178,7 @@ def _bio2tiff_progress(config: Mapping[str, Any]) -> dict[str, Any]:
         "channelsNotExported": channels_not_exported,
         "tiffDirectory": str(tiff_root),
         "message": (
-            ("TIFF extraction complete." + _not_exported_note(channels_not_exported))
+            (_TIFFS_ON_DISK + _not_exported_note(channels_not_exported))
             if ready
             else (
                 f"{completed_images} of {expected_images} expected TIFF image(s) found "
@@ -1637,17 +1642,8 @@ def _movies_worker(
             )
         if not isinstance(result, StageResult):
             result = StageResult("movies", int(result))
-        from friendchip.notify import notify_stage_result, outbox
+        from friendchip.notify import notify_stage_result
         notify_stage_result(config, result)
-        # The movies are QUEUED for Telegram, not sent: say so, and
-        # how they go out, or the queue is a silent drop.
-        _queued = outbox.pending_count(config)
-        if _queued:
-            _append_movies_run_log(
-                state,
-                f"{_queued} movie(s) queued for Telegram. Send them with "
-                "`friendchip notify send --config <experiment>/friendchip_config.json`.",
-            )
         run_state = "succeeded" if result.return_code == 0 else "failed"
         if result.message:
             _append_movies_run_log(

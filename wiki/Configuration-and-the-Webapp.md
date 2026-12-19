@@ -125,8 +125,10 @@ How it is checked:
   never waits for it; the notice appears once the answer is in. The request sends the FriendChip
   version as its `User-Agent` and nothing else.
 - The answer is kept per user in `~/.cache/friendchip/update_check.json` and reused for
-  `CACHE_TTL_S`; a request that fails (no network, the repository not reachable, GitHub's rate
-  limit) is silent and is not repeated within that time either. A request gives up after
+  `CACHE_TTL_S`, unless it names a release older than the installed version and was kept before
+  that version was installed, which is asked again; a request that fails (no network, the
+  repository not reachable, GitHub's rate limit) is silent and is not repeated within that time
+  either. A request gives up after
   `CHECK_TIMEOUT_S`.
 - The notice shows at most `MAX_HIGHLIGHTS` highlights.
 - The command line says it too: `friendchip status` ends with one line from the kept answer
@@ -421,8 +423,10 @@ and analysed as a position of its own.
   image's box is ticked exactly when every one of its chambers is, which the save stores as the
   image's name (so a chamber added later is selected too). The Movies tab's position boxes work the
   same way, except that an empty `movies.positions` (the pipeline's selection) draws nothing ticked,
-  and a multipanel grid slot offers an image's chambers in place of the image, which is never drawn
-  itself; the first Add chamber gives a slot naming the image to chamber 1. An image holds at most `MAX_CHAMBERS_PER_IMAGE` chambers, and only an image numbered
+  and a multipanel grid slot offers an image's chambers in place of the image. A movie shows a
+  chamber only under a source that applies the crop; under `raw` or `lif_no_crop_stab` the image's
+  chambers give one movie of the whole image (see [[Command movies and single-track-movie]]). The
+  first Add chamber gives a slot naming the image to chamber 1. An image holds at most `MAX_CHAMBERS_PER_IMAGE` chambers, and only an image numbered
   below `CHAMBER_NUMBER_BASE` can have them; a press past that is refused.
 - **Remove chamber** removes the chamber on screen. The other chambers keep their numbers (they name
   output folders), and the next Add takes the number after the highest. When one chamber is left,
@@ -468,9 +472,13 @@ and analysed as a position of its own.
 - **Seed** neither learns from chambers nor proposes for them (its template places one crop per
   image), and lists an undrawn chamber as skipped; **Import** does not propose a file's rectangles
   for an image that has chambers. Draw chambers by hand.
+- **The order is free.** Add chamber works before anything is drawn, after the crop alone, after the
+  stabilisation rectangle alone, or after both. A rectangle drawn on its own stays with the first
+  chamber, on the page until its partner is drawn, since only a pair can be saved. A stabilisation
+  rectangle drawn on one chamber is given to every chamber of the image that has none, and each
+  chamber whose crop is already drawn is saved with it. A chamber that has one keeps its own.
 - Add chamber is refused while the image or one of its chambers holds an unsaved Seed or Import
-  proposal, or while an image not yet cut holds one rectangle drawn without the other; save or
-  clear it first.
+  proposal, or while one rectangle of an image's saved pair has been cleared and not redrawn.
 
 In the config a chamber is an ordinary `crop_stabilisation.positions` entry under its own name,
 with `source` naming the image (`"Pos02-02": {"cropping_rect": …, "stabilization_rect": …,

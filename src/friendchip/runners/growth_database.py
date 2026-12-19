@@ -1233,8 +1233,10 @@ def _kept_split_tokens(
     config: Mapping[str, Any], analysis: str
 ) -> tuple[frozenset[str], bool] | None:
     """``(tokens, root_kept)``: the split folders one analysis directory is read
-    from, and whether its root (an unsplit run's flat files) is; ``None`` when
-    ``splits.split_ranges`` declares no split, so every file is read.
+    from, and whether its root (an unsplit run's flat files) is: never, once a
+    split is declared, a selection naming the root included;
+    ``None`` when ``splits.split_ranges`` declares no split, so every file is
+    read.
 
     The one rule, `kept_split_tokens`, the aggregate's time course
     (`growth_time_files`) also reads, on the section whose
@@ -1275,7 +1277,6 @@ def _spec_files(
     the freshness fingerprint names exactly what the build reads.
     """
     from friendchip.io.splits import sanitize_split_label
-    from friendchip.runners._helpers import DISTANCE_DIR
 
     base, files = scoped_glob(analysis_root, spec.rel, scope)
     rule = (
@@ -1284,16 +1285,12 @@ def _spec_files(
     )
     if rule is None:
         return base, files, set()
-    tokens, root_kept = rule
+    tokens = rule[0]
     kept: list[Path] = []
     stale: set[str] = set()
     for f in files:
         inner = f.relative_to(base).parts[1:-1]  # below the analysis directory
-        if any(sanitize_split_label(p) in tokens for p in inner) or (
-            # The unsplit layout a root selection names: flat, or the radius
-            # sweep's `distance/<condition>/` straight under it.
-            root_kept and (not inner or inner[0] == DISTANCE_DIR)
-        ):
+        if any(sanitize_split_label(p) in tokens for p in inner):
             kept.append(f)
         else:
             stale.add(f.parent.relative_to(analysis_root).as_posix())

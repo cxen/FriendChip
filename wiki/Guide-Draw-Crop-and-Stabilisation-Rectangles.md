@@ -34,7 +34,9 @@ The crop is the region whose cells are segmented, tracked and measured. Draw it:
   it, so the cells against the wall are not lost at the crop's edge: every depth is anchored on the
   wall, which each depth stage measures from the images (*Anchoring to the back wall* in
   [[Analysis Chamber Depth]]). A crop that stops short of the wall places its cells too deep by the
-  gap.
+  gap. What segmentation finds in the margin past a wall (wall texture, debris) is left out of
+  every analysis ([[Analysis Growth Analysis]] → *Rows outside the chamber*), so a margin past the
+  end wall or a side wall costs no accuracy.
 - **the same way on every position.** Keep the same margins from the side walls and the opening,
   so the positions measure the same part of the chamber.
 
@@ -105,7 +107,9 @@ position the file turns by another angle than this experiment is skipped, naming
 
 When one image holds two or more chambers side by side, press **Add chamber** under *Chambers*.
 The first press makes two chambers: the first keeps the rectangles already drawn, the second shares
-the stabilisation rectangle and needs its own crop. Each chamber is then a position of its own,
+the stabilisation rectangle and needs its own crop. The order is free: you can add the chambers
+first and draw one stabilisation rectangle afterwards, and it is saved for each chamber whose crop
+is drawn. Each chamber is then a position of its own,
 named `PosNN-kk` (Pos02's second chamber is `Pos02-02`) in every folder, file and figure. Two
 chambers' crops may not overlap. Seed and Import do not propose for chambers: draw them by hand.
 

@@ -108,6 +108,7 @@ from friendchip.runners._helpers import (
     with_figure_colours,
 )
 from friendchip.stages.base import ResumePreview, StageResult
+from friendchip.stages.reports import CODE_STAMP_KEY, code_stamp
 
 logger = logging.getLogger("friendchip.growth_movies")
 
@@ -137,9 +138,16 @@ LIGHT_GRAY = (0.75, 0.75, 0.75)
 #: LIGHT_GRAY). One grey for both channels made identity invisible exactly where a
 #: viewer judges segmentation by channel: on one experiment the grey cells in a corner
 #: of a chamber were read as "uncoloured GFP cells" and were mCherry cells beyond 15 um
-#: of any partner. Faint on purpose - the growth ramp on interface cells must
+#: of any partner. Greyed on purpose - the growth ramp on interface cells must
 #: stay the only saturated colour in the frame.
-NONINTERFACE_TINT_MIX = 0.35
+NONINTERFACE_TINT_MIX = 0.5
+#: The CIE lightness L* (0 black, 100 white) every NON-INTERFACE cell is drawn at,
+#: whatever its strain's colour and the brightness scale. The tint used to keep
+#: LIGHT_GRAY's lightness, so under an absolute window, where slow interface cells
+#: draw dark, the cells the caption calls faint were the lightest in the frame
+#: of the movie. 20 sits above `GHOST_UNMEASURED` (about 10) and below
+#: the middle of a bright strain colour's growth ramp.
+NONINTERFACE_LIGHTNESS = 20.0
 #: A cell with NO growth measurement at this frame — distinct from both the
 #: background (black) and the interface grey, and darker than any measured cell.
 GHOST_UNMEASURED = (0.10, 0.10, 0.11)
@@ -547,12 +555,25 @@ def slot_ramp_colour(
     return ramp_colour(_slot_base_colour(slot, expt_config), growth, lo, hi)
 
 
+def _srgb_to_linear(v: float) -> float:
+    """One sRGB-encoded channel value in [0, 1] as linear light."""
+    return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+
+def _linear_to_srgb(v: float) -> float:
+    """One linear-light channel value in [0, 1], sRGB-encoded."""
+    return 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
+
+
 def noninterface_tint(slot: str, expt_config: str | None) -> tuple[float, float, float]:
     """The faint strain tint of a cell OUTSIDE the interaction radius.
 
     LIGHT_GRAY carrying ``NONINTERFACE_TINT_MIX`` of the slot's base colour, so
     a non-interface cell still says which strain it is without competing with
-    the growth ramp drawn on the interface cells.
+    the growth ramp drawn on the interface cells, then scaled in linear light
+    to the lightness ``NONINTERFACE_LIGHTNESS`` (the hue kept). Every far cell is
+    drawn equally dark whatever the strain's colour and the brightness window,
+    below the middle of a bright strain colour's growth ramp.
 
     Args:
         slot: The renderer slot (`A` or `B`) whose base colour tints the grey.
@@ -562,7 +583,16 @@ def noninterface_tint(slot: str, expt_config: str | None) -> tuple[float, float,
     """
     base = _slot_base_colour(slot, expt_config)
     m = NONINTERFACE_TINT_MIX
-    r, g, b = (float((1 - m) * grey + m * col) for grey, col in zip(LIGHT_GRAY, base, strict=True))
+    linear = [
+        _srgb_to_linear((1 - m) * grey + m * col)
+        for grey, col in zip(LIGHT_GRAY, base, strict=True)
+    ]
+    # Relative luminance (sRGB primaries); never 0, the grey share alone is lit.
+    luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+    target = ((NONINTERFACE_LIGHTNESS + 16.0) / 116.0) ** 3
+    r, g, b = (
+        float(min(1.0, _linear_to_srgb(v * target / luminance))) for v in linear
+    )
     return (r, g, b)
 
 
@@ -1797,8 +1827,13 @@ class MovieRecords:
         self._save()
 
     def finish(self, name: str) -> None:
-        """``name`` was rendered from what `item_is_complete` was asked about, and is on disk."""
-        self.items[name] = self._asked[name]
+        """``name`` was rendered from what `item_is_complete` was asked about, and is on disk.
+
+        Its entry also names the code that drew it (`code_stamp`), outside the
+        comparison: a movie kept later keeps the entry it was drawn under, and
+        `friendchip status` names one another version drew.
+        """
+        self.items[name] = {**self._asked[name], CODE_STAMP_KEY: code_stamp()}
         self._save()
 
     def drop(self, *names: str) -> list[str]:
@@ -2058,7 +2093,7 @@ def _drop_movie_records(
     """Drop the records of an in-scope position's movies this run did not reach.
 
     A position this run had in scope but did not render in a split (its tracking
-    directory gone, no label stack loaded) keeps no claim on the movie it rendered
+    directory gone, no lineage output) keeps no claim on the movie it rendered
     there before, so verify names the old MP4 stale instead of certifying it. A directory whose record names neither movie is not written.
 
     Args:
@@ -2502,20 +2537,15 @@ def run(
                         labels, sw, frames, _stitched_split_starts(loaded),
                         _stitched_segment_breaks(loaded),
                     )
-                if not roles:
-                    logger.warning("%s: no label stack loaded — no movie", split_note)
-                    movie_skips.append(f"{split_note}: no label stack loaded")
-                    skip_reason_by_pos.setdefault(pos, []).append(
-                        f"{token}: no label stack loaded" if token
-                        else "no label stack loaded"
-                    )
-                    continue
-
                 # One timeline for both channels before anything pairs them by
                 # index — see `_align_channel_stacks` for the policy.
                 # A channel that has a lineage output and lost its stack is refused
                 # too: the other strain alone is not this split's movie, and only a
-                # channel with no output at all is a monoculture.
+                # channel with no output at all is a monoculture. So
+                # are both channels' stacks lost: a split here has at least one
+                # lineage output, so `roles` empty means every stack failed, and
+                # that is the same refusal, never a skip. A split
+                # with no lineage output never reaches this loop.
                 alignment = (
                     ChannelAlignment({}, {}, {}, "; ".join(unloaded)) if unloaded
                     else _align_channel_stacks(roles)

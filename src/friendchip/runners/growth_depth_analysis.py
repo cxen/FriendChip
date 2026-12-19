@@ -754,13 +754,44 @@ SPEED_TABLE_STEM = "depth_exit_speed"
 #: The speed column of the table, in µm per hour, positive toward the exit.
 EXIT_SPEED_COLUMN = "exit_speed_um_per_h"
 
-#: What a speed figure shows, written on each so it reads without the wiki.
+#: What a speed figure computes and what its lines mean, in two lines at most;
+#: the clock and the reading are the wiki's.
 EXIT_SPEED_NOTE = (
-    "speed = −d(depth)/dt of each cell's centroid along its track, on the "
-    "position's clock (+ = toward the exit); one split; thin: a position's median "
-    "per depth bin (dotted: the gate left it out); bold: a group's median over its "
-    "positions"
+    "speed: −d(depth)/dt along each track; thin: a position's median per depth bin "
+    "(dotted: left out by the gate); bold: a group's median"
 )
+#: The speed figure's y axis and title. The code's word for the chamber's one
+#: way out is "the opening", the depth axis's zero ("Depth from the opening"),
+#: never the lab's "exit"; the table's names keep ``exit``.
+EXIT_SPEED_AXIS_LABEL = "Speed toward the opening (µm h⁻¹, + = toward it)"
+EXIT_SPEED_TITLE = "speed toward the opening vs chamber depth"
+#: A level-key legend beside the panel: its labels' wrap width in inches. A
+#: level name can run to 45 characters and more; wrapped, it makes the legend
+#: taller, never the figure much wider.
+LEGEND_LABEL_WIDTH_IN = 2.4
+
+
+def _legend_beside_the_panel(ax: Any, title: str) -> None:
+    """*ax*'s level legend outside the panel, at its right, top-aligned, its
+    labels wrapped to `LEGEND_LABEL_WIDTH_IN`.
+
+    Inside, a two-column legend of long level names sat on the curves and ran
+    past the figure's right edge. Call it after ``tight_layout``, which then
+    keeps the panel's size, and save with ``bbox_inches="tight"`` so the saved
+    figure widens to hold the legend. Draws nothing when nothing is labelled.
+
+    Args:
+        ax: The panel whose labelled lines the legend keys.
+        title: The legend's title (the grouping axis's name).
+    """
+    handles, labels = ax.get_legend_handles_labels()
+    if not handles:
+        return
+    ax.legend(
+        handles, [_wrap(label, LEGEND_LABEL_WIDTH_IN, 8.0) for label in labels],
+        fontsize=8, title=title, title_fontsize=8, alignment="left",
+        loc="upper left", bbox_to_anchor=(1.02, 1.0), borderaxespad=0.0,
+    )
 
 
 def _position_hours(
@@ -903,8 +934,10 @@ def _measure_lineage_table(
 ) -> dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
     """``{scope: (association rows, profile rows)}`` from ONE read of *csv*.
 
-    An unreadable table, or one without ``y`` or the growth column, gives ``{}``
-    — no scope at all. ``whole_chamber`` takes every cell-frame with both a
+    A table without ``y`` or the growth column, or with no rows, gives ``{}`` —
+    no scope at all. A table that cannot be read raises (`read_lineage_csv`'s
+    ``raise_unreadable``), so the worker fails and the run names the position
+    and split as a failed read. ``whole_chamber`` takes every cell-frame with both a
     centroid row and a growth rate. Each ``(scope, R, unselected)`` of
     *interface* adds a scope: the whole table for the channel the scope keeps
     whole, otherwise the cell-frames the proximity table puts at
@@ -936,6 +969,9 @@ def _measure_lineage_table(
             _COL_SEGMENT,
         ),
         required=(_COL_Y, _COL_GROWTH),
+        # A table that cannot be read fails this position's read of the split,
+        # by name, never "no rows".
+        raise_unreadable=True,
     )
     if table is None:
         return {}
@@ -1386,10 +1422,9 @@ def _draw_depth_profile_figures(
             # so.
             xlabel=depth_axis_label(chamber_depth_um),
             ylabel="Mean per-window growth (h⁻¹, signed)",
-            title=f"{channel_legend(palette, channel)} growth vs chamber depth (deep edge = closed end)",
+            title=f"{channel_legend(palette, channel)} growth vs chamber depth",
             y_from_zero=True,
         )
-        ax.legend(fontsize=8, title=axis_label(axis), ncol=2)
         if thin:
             ax.text(
                 0.01, 0.01,
@@ -1398,8 +1433,9 @@ def _draw_depth_profile_figures(
                 transform=ax.transAxes, fontsize=7, color="#666666",
             )
         fig.tight_layout()
+        _legend_beside_the_panel(ax, axis_label(axis))
         name = f"depth_profile_{channel}{suffix}.png"
-        _save_figure_atomic(fig, out / name, dpi=PLOT_DPI)
+        _save_figure_atomic(fig, out / name, dpi=PLOT_DPI, bbox_inches="tight")
         plt.close(fig)
         names.append(name)
     return names
@@ -1545,19 +1581,17 @@ def _write_exit_speed(
         _apply_plot_style(
             ax,
             xlabel=depth_axis_label(chamber_depth_um),
-            ylabel="Speed toward the exit (µm h⁻¹, + = toward the exit)",
-            title=f"{channel_legend(palette, channel)} speed toward the exit vs "
-            "chamber depth",
+            ylabel=EXIT_SPEED_AXIS_LABEL,
+            title=f"{channel_legend(palette, channel)} {EXIT_SPEED_TITLE}",
             y_from_zero=True,
         )
-        if ax.get_legend_handles_labels()[0]:
-            ax.legend(fontsize=8, title=axis_label(axis), ncol=2)
         fig.tight_layout()
+        _legend_beside_the_panel(ax, axis_label(axis))
         name = f"{SPEED_TABLE_STEM}_{channel}{suffix}.png"
         with active_exclusions(gate, left_out), active_footnote(
             _wrap(EXIT_SPEED_NOTE, 7.3, 8.0)
         ):
-            _save_figure_atomic(fig, out / name, dpi=PLOT_DPI)
+            _save_figure_atomic(fig, out / name, dpi=PLOT_DPI, bbox_inches="tight")
         plt.close(fig)
         names.append(name)
     return names
@@ -1586,13 +1620,12 @@ _STATUS_COLOURS = {
 }
 
 
-#: What the bar above a panel means, written on every figure that draws one, so
-#: the figure reads without the wiki. Every kind in `_STATUS_COLOURS` is named
-#: (`TheFigureKeysAreExplainedTests`).
+#: What the bar above a panel means, a one-line key on every figure that draws
+#: one. Every kind in `_STATUS_COLOURS` is named (`TheFigureKeysAreExplainedTests`);
+#: where the record comes from is the wiki's.
 STATUS_LEGEND = (
-    "bar above each panel (data_quality's steady-state record): black = steady, "
-    "orange = settling or transition, purple = drifting or disturbance; "
-    "dashed line = where a steady stretch begins or ends into a drift"
+    "top bar: black steady, orange settling/transition, purple drifting/disturbance; "
+    "dashed: a steady stretch's edge"
 )
 
 
@@ -1639,11 +1672,26 @@ def _segments(
     return [first, *sorted(set(starts))]
 
 
+#: The depth x time maps' time axis restarts at each segment's first frame: a
+#: condition's start frame in ``movies.timelapse_labels`` when it is set, each
+#: split's first frame otherwise (`_segments`). The axis names which, in the
+#: timeline's own word: a condition need not be a medium.
+MAP_TIME_SINCE_CONDITION = "each condition began"
+MAP_TIME_SINCE_SPLIT = "each split began"
 #: A depth x time map's label for a stretch no lineage table holds.
 GAP_NOT_TRACKED = "not tracked"
 #: ... and for a stretch a whole-movie tracking holds outside every declared
 #: split: tracked, but growth is fitted per split, so it has no value.
 GAP_IN_NO_SPLIT = "in no split"
+#: ... and for a stretch inside a position's table that holds no cell: the
+#: chamber emptied and refilled, tracked throughout.
+GAP_NO_CELLS = "no cells"
+#: ... and for a split of a position whose table could not be read (the run
+#: fails by name).
+GAP_READ_FAILED = "read failed"
+#: ... and, in a group panel, for a stretch only a position the replicate gate
+#: left out of the group's median holds: tracked, not in the median.
+GAP_GATED_OUT = "gated out"
 
 
 def _whole_movie_spans(
@@ -1715,8 +1763,9 @@ def _panel_tracked_frames(
     its own panel, never blank.
 
     The positions are `_panel_positions`'. Every row of a member counts, one the
-    gate left out in a split included: its table holds the frame, and the
-    figure's footnote names the exclusion.
+    gate left out in a split included: its table holds the frame, so it is
+    never "not tracked". The map's caller takes out the frames only such rows
+    hold (`_panel_gated_only_frames`), which then read their gap word.
     """
     rows = table[table["channel"].astype(str) == channel]
     frames_of = {
@@ -1728,6 +1777,134 @@ def _panel_tracked_frames(
         for title, members in _panel_positions(
             table, channel, built, groups, axis, pooled=pooled, value=value
         ).items()
+    }
+
+
+def _panel_tables(
+    table: pd.DataFrame,
+    channel: str,
+    built: Sequence[tuple[str, str, Any]],
+    groups: Mapping[int, Any],
+    axis: GroupAxis | None,
+    *,
+    pooled: bool,
+    value: str,
+) -> list[tuple[str, bool, set[int], set[int]]]:
+    """``[(panel title, counted, held, rows' frames)]``, one per lineage table
+    of *channel* (a position's rows in one split) whose panel is drawn.
+
+    *counted*: the panel's median of *value* rests on the table, by the same
+    test as the panel's membership (`_panel_positions`), one table at a time,
+    since the gate is per split; a pooled panel is its position,
+    whatever the gate. *held*: its frames from its first to its last, so the
+    frames between two splits stay out (no table holds them).
+    """
+    rows = table[table["channel"].astype(str) == channel]
+    titles = {key: title for key, title, _rows in built}
+    split = (rows["split"].astype(str) if "split" in rows.columns
+             else pd.Series("", index=rows.index))
+    out: list[tuple[str, bool, set[int], set[int]]] = []
+    for (pos, _split), part in rows.groupby(
+        [rows["position"].astype(int), split], sort=True
+    ):
+        pos = int(pos)
+        if pooled:
+            title, counted = titles.get(position_name(pos)), True
+        elif pos in groups:
+            title = titles.get(level_text(groups[pos], axis))
+            counted = bool(panel_position_counts(
+                part, value, {pos: groups[pos]}, channel=channel, axis=axis
+            ))
+        else:
+            continue
+        if title is None:
+            continue
+        frames = part["frame"].astype(int)
+        out.append((title, counted,
+                    set(range(int(frames.min()), int(frames.max()) + 1)),
+                    set(frames)))
+    return out
+
+
+def _panel_gated_only_frames(
+    table: pd.DataFrame,
+    channel: str,
+    built: Sequence[tuple[str, str, Any]],
+    groups: Mapping[int, Any],
+    axis: GroupAxis | None,
+    *,
+    pooled: bool,
+    value: str,
+) -> dict[str, set[int]]:
+    """``{panel title: frames}`` only tables the panel's median does not rest on
+    hold a row on (`_panel_tables`), which the map's caller takes out of the
+    panel's tracked frames (`_panel_tracked_frames`): a member the gate left out
+    of one split holds them, but they are not what the median rests on, so they
+    read their gap word ("gated out", or "no cells" inside a counted table),
+    never tracked-and-blank."""
+    counted: dict[str, set[int]] = {}
+    gated: dict[str, set[int]] = {}
+    for title, kept, _held, frames in _panel_tables(
+        table, channel, built, groups, axis, pooled=pooled, value=value
+    ):
+        (counted if kept else gated).setdefault(title, set()).update(frames)
+    return {title: frames - counted.get(title, set())
+            for title, frames in gated.items()}
+
+
+def _panel_gap_frames(
+    table: pd.DataFrame,
+    channel: str,
+    built: Sequence[tuple[str, str, Any]],
+    groups: Mapping[int, Any],
+    axis: GroupAxis | None,
+    *,
+    pooled: bool,
+    value: str,
+    failed: Mapping[int, set[int]] | None = None,
+) -> dict[str, dict[str, set[int]]]:
+    """``{panel title: {gap word: frames}}``: why a panel holds no row there,
+    where it is not "not tracked" (`_draw_depth_time_figure`), in order of
+    precedence.
+
+    `GAP_READ_FAILED`: the frames *failed* gives a position of the panel (by
+    its level when grouped), whose table there could not be read: the run
+    failed by name, and the panel says so where it shows nothing.
+    `GAP_NO_CELLS`: inside one of its positions' tables (from its first to its
+    last frame, per split) but on a frame that table holds no cell on, an
+    emptied chamber that refilled, which was tracked.
+    `GAP_GATED_OUT` (grouped only): inside a table of a position of the panel's
+    level that the replicate gate (or, for a reporter value, the reporter-only
+    exclusions) left out of the median, and in no table the median rests on: a
+    lineage table holds the frames but the median does not rest on it. The gate
+    is per split, so a member left out of one split reads it there; the caller takes the frames only such tables hold out of the
+    panel's tracked frames (`_panel_gated_only_frames`), or no word could show
+    over a member's own rows.
+    """
+    titles = {key: title for key, title, _rows in built}
+    unread: dict[str, set[int]] = {}
+    for pos, lost in (failed or {}).items():
+        if pooled:
+            key = position_name(pos)
+        elif pos in groups:
+            key = level_text(groups[pos], axis)
+        else:
+            continue
+        if key in titles:
+            unread.setdefault(titles[key], set()).update(lost)
+    kept: dict[str, set[int]] = {}
+    gated: dict[str, set[int]] = {}
+    for title, counted, held, _frames in _panel_tables(
+        table, channel, built, groups, axis, pooled=pooled, value=value
+    ):
+        (kept if counted else gated).setdefault(title, set()).update(held)
+    return {
+        title: {
+            GAP_READ_FAILED: unread.get(title, set()),
+            GAP_NO_CELLS: kept.get(title, set()),
+            GAP_GATED_OUT: gated.get(title, set()) - kept.get(title, set()),
+        }
+        for title in titles.values()
     }
 
 
@@ -2012,6 +2189,7 @@ def _draw_depth_time_figure(
     centre_zero: bool = False,
     span_frames: Mapping[str, set[int]] | None = None,
     declared_frames: set[int] | None = None,
+    gap_frames: Mapping[str, Mapping[str, set[int]]] | None = None,
 ) -> bool:
     """One depth x time figure: one column of panels (a grid of positions when
     *grid*), a continuous time axis, the split brackets and switch lines, time
@@ -2032,7 +2210,9 @@ def _draw_depth_time_figure(
     tracked per split beside one tracked over the whole movie still reads
     `GAP_NOT_TRACKED` there. A declared split's tracked frames with
     no table (not cut, or left out of growth_analysis) are drawn blank with no
-    label.
+    label. *gap_frames* are, by panel label, ``{word: frames}`` of a
+    gap whose reason is known (`_panel_gap_frames`, in order of precedence): a
+    stretch of them with no value reads that word, never `GAP_NOT_TRACKED`.
 
     *note* is the footer: a string is split into lines at each ``"; "``, a
     sequence is one item per line, each wrapped to the figure's width (for a
@@ -2118,9 +2298,16 @@ def _draw_depth_time_figure(
             np.isin(frames, sorted(tracked_frames.get(label, ())))
             if tracked_frames is not None else np.isfinite(matrix).any(axis=0)
         )
+        # A gap with a known reason reads that reason, never "not tracked".
+        named = np.zeros(frames.shape, dtype=bool)
+        reasons: list[tuple[np.ndarray, str]] = []
+        for word, held in (gap_frames or {}).get(label, {}).items():
+            mine = np.isin(frames, sorted(held)) & ~present & ~named
+            named |= mine
+            reasons.append((~mine, word))
         in_span = np.isin(frames, sorted((span_frames or {}).get(label, ())))
-        in_no_split = in_span & ~present & ~declared
-        for mask, word in ((present | in_span, GAP_NOT_TRACKED),
+        in_no_split = in_span & ~present & ~declared & ~named
+        for mask, word in (*reasons, (present | in_span | named, GAP_NOT_TRACKED),
                            (~in_no_split, GAP_IN_NO_SPLIT)):
             for first, last in _untracked_runs(mask, frames):
                 mid = (hour_of[first] + hour_of[last]) / 2.0
@@ -2173,7 +2360,11 @@ def _draw_depth_time_figure(
     for ax in axes[-1]:
         ax.set_xticks(ticks, labels)
     if len(starts) > 1:
-        origin = "each medium switch" if timeline_named else "each split began"
+        # A timeline whose every condition starts at or before the first frame
+        # leaves `_segments` restarting at the splits: name what the ticks did.
+        from_timeline = timeline_named and any(
+            int(frames[0]) < f <= int(frames[-1]) for f in switches)
+        origin = MAP_TIME_SINCE_CONDITION if from_timeline else MAP_TIME_SINCE_SPLIT
         xlabel = f"hours since {origin}"
     else:
         xlabel = "hours"
@@ -2190,13 +2381,14 @@ def _draw_depth_time_figure(
     # foot caption.
     bar_in = colour_bar.ax.get_position().height * fig.get_figheight()
     colour_bar.set_label(_wrap(value_label, bar_in, 9.0), fontsize=9)
-    # A string footer is split at each "; "; a sequence (a sentence holding a
-    # semicolon of its own) is one item per line. `_wrap` fits both to the width.
+    # One paragraph, its parts joined by "; " and wrapped to the width: a line
+    # per part made a short note four lines tall.
     lines = (
         [part for part in note.split("; ") if part] if isinstance(note, str)
         else [part for part in note if part]
     )
     lines.append(STATUS_LEGEND if intervals else "steady state: not assessed")
+    lines = ["; ".join(lines)]
     fig.suptitle(title, fontsize=10, y=1.0 - 0.12 / height)
     # Through the shared foot caption, stacked with the scope and exclusion
     # captions and given its own room below the axes: placed by hand it was
@@ -2282,19 +2474,12 @@ EDGES_STEADY_STEM = "depth_time_edges_steady_state"
 #: ``<reporter value>_peak``.
 EDGE_MEASURE = "growth_edge"
 
-#: The edge figures' background note: unlike the maps, one figure draws every
-#: background's peak, one line style each (`_PEAK_STYLES`).
-EDGES_BACKGROUND_NOTE = (
-    "no bleed-through correction; wide pale line = minus the gap background, "
-    "dashed = minus the outside background, dotted = minus the local background, "
-    "dash-dot = minus the band background, none is established as right"
-)
-
-#: What the edge figures draw, written on each so it reads without the wiki.
+#: What the edge figures draw, in a few words on each; the mouth band's
+#: rule is the wiki's. A reporter peak's line style per background (`_PEAK_STYLES`)
+#: is keyed in the figure's legend.
 EDGES_NOTE = (
-    "growth edge: the depth where the per-window growth rate falls to half its "
-    "rate in the mouth band (the first {band:g} µm of populated depth); "
-    "a triangle at the bottom = never falls to half within the measured depth"
+    "growth edge: where growth falls to half the first {band:g} µm's rate; "
+    "triangle: never does"
 )
 
 
@@ -2338,6 +2523,31 @@ class _EdgePanel:
     edges: pd.DataFrame
     members: list[tuple[int, pd.DataFrame]]
     steady: list[dict[str, Any]]
+
+
+def _whose_cells(
+    table: pd.DataFrame, channel: Any, palette: Mapping[str, str] | None
+) -> str:
+    """The closing words of a depth x time title: ``cells tracked in GFP``.
+
+    On a plate mixing orientations *channel* is a (channel, cell type) group
+    (``GFP-Auxotroph``, `experiment_cell_groups`), which is not a channel: the
+    title names its cell type, from the group's label in *palette*
+    (``Auxotroph (GFP)``), and the channel its rows were tracked in
+    (``fluor_channel``): ``Auxotroph cells tracked in GFP``.
+    """
+    rows = table[table["channel"].astype(str) == str(channel)]
+    tracked = (
+        sorted(set(rows["fluor_channel"].dropna().astype(str)))
+        if "fluor_channel" in rows.columns else []
+    )
+    if len(tracked) != 1 or tracked[0] == str(channel):
+        return f"cells tracked in {channel_legend(None, channel)}"
+    label = channel_legend(palette, channel)
+    cell_type = label.removesuffix(f" ({tracked[0]})")
+    if cell_type == label or not cell_type.strip():
+        return f"cells tracked in {tracked[0]}"
+    return f"{cell_type} cells tracked in {tracked[0]}"
 
 
 def _draw_edges_figure(
@@ -2490,7 +2700,8 @@ def _draw_edges_figure(
     fig.legend(handles=handles, loc="upper center", fontsize=7, frameon=False,
                ncol=3, bbox_to_anchor=(0.5, 1.0 - 0.45 / height))
     fig.suptitle(title, fontsize=10, y=1.0 - 0.12 / height)
-    footer = "\n".join(part for part in note.split("; ") if part)
+    # One paragraph wrapped to the width, never a line per part.
+    footer = "; ".join(part for part in note.split("; ") if part)
     # Through the shared foot caption (room added below the axes, stacked with
     # the exclusion caption), never placed by hand over the x label.
     with active_footnote(_wrap(footer, width - 0.2, 8.0) if footer else None):
@@ -2537,6 +2748,7 @@ def _write_depth_time_edges(
     gate: ReplicateGate,
     left_out: tuple[tuple[str, str], ...],
     reporter_excluded: Mapping[int, str] | None = None,
+    palette: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Write the edge tables and figures; returns their names.
 
@@ -2696,21 +2908,17 @@ def _write_depth_time_edges(
         name = f"{EDGES_TABLE_STEM}_{ch}{suffix}.png"
         note_parts = [EDGES_NOTE.format(band=MOUTH_BAND_UM)]
         if reporters:
-            note_parts += [
-                "peak: the depth bin of a reporter's largest value", STORED_SIGNAL_NOTE,
-                EDGES_BACKGROUND_NOTE,
-            ]
-        note_parts.append(
-            "bar: a split's steady-state depth, the median over data_quality's "
-            "recorded steady frames" if steady else "steady state: not assessed"
-        )
+            note_parts += ["peak: brightest bin", BLEED_THROUGH_NOTE]
+        # The steady-state bar is keyed in the legend; without a record, say so.
+        if not steady:
+            note_parts.append("steady state: not assessed")
         draw = partial(
             _draw_edges_figure, panels, hour_of=hour_of, split_spans=split_spans,
             switches=switches, reporters=reporters, chamber_depth_um=chamber_depth_um,
             grid=pooled,
             title="Growth edge" + (" and reporter peak depths" if reporters else "")
             + " over time" + ("" if pooled else f", by {axis_label(axis)}")
-            + f" (cells tracked in {channel_legend(None, ch)})",
+            + f" ({_whose_cells(table, ch, palette)})",
             note="; ".join(note_parts), out_path=out / name,
         )
         if pooled:
@@ -2764,12 +2972,18 @@ def _write_depth_time_maps(
     left_out: tuple[tuple[str, str], ...],
     reporter_excluded: Mapping[int, str] | None = None,
     span_frames: Mapping[tuple[int, str], set[int]] | None = None,
+    failed_reads: Sequence[tuple[int, str]] = (),
+    palette: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Write the whole-movie depth x time table and figures; returns their names.
 
     *span_frames*: ``{(position, tracked channel): frames}`` a whole-movie
     tracking holds, for each panel's gap labels beside the declared splits'
-    frames (`_panel_spans`, `_draw_depth_time_figure`).
+    frames (`_panel_spans`, `_draw_depth_time_figure`). *failed_reads*:
+    ``(position, split token)`` whose tables could not be read; that split's
+    declared frames (every frame, unsplit) read `GAP_READ_FAILED` on the
+    position's panel. *palette* (`channel_color_map`) names a
+    mixed plate's (channel, cell type) group in the titles (`_whose_cells`).
 
     ``depth_time_map<suffix>.csv`` holds every position's bins (left-out rows
     flagged, never dropped). One figure per (channel, value): the growth rate,
@@ -2794,6 +3008,15 @@ def _write_depth_time_maps(
     names.append(table_name)
 
     frames, hours = _frame_hours_axis(table, source_dir, config)
+    declared_ranges = {
+        sanitize_split_label(n): set(range(first, last + 1))
+        for n, first, last in _resolve_split_ranges(config)
+    }
+    failed_frames: dict[int, set[int]] = {}
+    for pos, token in failed_reads:
+        failed_frames.setdefault(int(pos), set()).update(
+            declared_ranges.get(sanitize_split_label(token), set(frames.tolist()))
+        )
     timeline = condition_timeline(config)
     switches = sorted({f for _n, f in timeline})
     if not switches:
@@ -2817,8 +3040,7 @@ def _write_depth_time_maps(
             if f"{map_reporter_value(reporter, bg)}_median" in table.columns
         ]
         # Promoter activity: what the cells make, not what they
-        # hold; it can be negative, so a diverging scale centred on zero. The
-        # maturation caveat holds a semicolon, so the footer is given as lines.
+        # hold; it can be negative, so a diverging scale centred on zero.
         activity_note = (ACTIVITY_NOTE, MATURATION_NOTE, BLEED_THROUGH_NOTE)
         values += [
             (map_activity_value(reporter, bg),
@@ -2844,6 +3066,22 @@ def _write_depth_time_maps(
                 title: recorded[key] for key, title, _rows in built if key in recorded
             }
             name = f"{MAP_TABLE_STEM}_{channel}_{value}{suffix}.png"
+            gap_frames = _panel_gap_frames(
+                table, str(channel), built, cm_map, axis, pooled=pooled,
+                value=value, failed=failed_frames,
+            )
+            # A member's split the gate left out is not what the median rests
+            # on: its frames read their gap word, never blank.
+            gated_only = _panel_gated_only_frames(
+                table, str(channel), built, cm_map, axis, pooled=pooled, value=value,
+            )
+            tracked_frames = {
+                title: frames - gated_only.get(title, set())
+                for title, frames in _panel_tracked_frames(
+                    table, str(channel), built, cm_map, axis, pooled=pooled,
+                    value=value,
+                ).items()
+            }
             draw = partial(
                 _draw_depth_time_figure, panels, frames=frames, hours=hours,
                 split_spans=split_spans, switches=switches,
@@ -2854,12 +3092,9 @@ def _write_depth_time_maps(
                 # name is a proper name), the tracked channel says whose cells.
                 title=f"{value_label.split(' (')[0]} over chamber depth and time"
                 + ("" if pooled else f", by {axis_label(axis)}")
-                + f" (cells tracked in {channel_legend(None, channel)})",
+                + f" ({_whose_cells(table, channel, palette)})",
                 note=note, grid=pooled, out_path=out / name,
-                tracked_frames=_panel_tracked_frames(
-                    table, str(channel), built, cm_map, axis, pooled=pooled,
-                    value=value,
-                ),
+                tracked_frames=tracked_frames,
                 intervals=intervals or None, centre_zero=centre_zero,
                 span_frames=_panel_spans(
                     table, str(channel), built, span_frames or {}, cm_map, axis,
@@ -2869,6 +3104,7 @@ def _write_depth_time_maps(
                     f for _n, first, last in _resolve_split_ranges(config)
                     for f in range(first, last + 1)
                 },
+                gap_frames=gap_frames,
             )
             if pooled:
                 drawn = draw()
@@ -2890,7 +3126,7 @@ def _write_depth_time_maps(
         axis=axis, cm_map=cm_map, reporters=reporters, steady=steady,
         split_spans=split_spans, switches=switches,
         chamber_depth_um=chamber_depth_um, gate=gate, left_out=left_out,
-        reporter_excluded=reporter_excluded,
+        reporter_excluded=reporter_excluded, palette=palette,
     )
     return names
 
@@ -3216,6 +3452,8 @@ def run(
     reporter_excluded = log_reporter_exclusions(reporter_out, "growth_depth_analysis")
     map_parts: list[pd.DataFrame] = []
     map_left_out: set[tuple[str, str]] = set()
+    #: (position, split token) reads that failed, for the maps' gap words.
+    map_failed: list[tuple[int, str]] = []
     #: (analysis scope, split) folders this run read in full and found nothing to
     #: write into: cleared once the run is known to have data.
     emptied: list[tuple[str, str]] = []
@@ -3252,6 +3490,8 @@ def run(
                 split_where, len(split_failed), label,
             )
             failed_by_split[split_label or _UNSPLIT_KEY] = split_failed
+            # The maps name the read on these positions' panels.
+            map_failed += [(int(p), split_token) for p in split_failed]
         split_skipped = list(data.get("skipped") or [])
         if split_skipped:
             by_scope: dict[tuple[str, str], list[str]] = {}
@@ -3315,7 +3555,11 @@ def run(
         else:
             split_speed = pd.DataFrame()
         for analysis_scope in scopes:
-            with active_scope(analysis_scope):  # stamped on its figures
+            # Stamped on its figures, naming the channel kept whole as the
+            # legends do.
+            with active_scope(analysis_scope,
+                              record_dir=source_dir / ANALYSIS_DIR_NAME,
+                              legend=partial(channel_legend, color_map)):
                 written = _write_split_scope(
                     data["scopes"].get(analysis_scope) or {},
                     out=split_output_dir(base_outs[analysis_scope], split_token),
@@ -3474,6 +3718,10 @@ def run(
                 # holds, so a gap between two splits reads as in no split
                 # on that position's panel only.
                 span_frames=_whole_movie_spans(positions, scope.channels),
+                failed_reads=tuple(map_failed),
+                # A mixed plate's groups are named by cell type and channel
+                # in the titles.
+                palette=color_map,
             )
         all_written += [f"{WHOLE_CHAMBER}/{f}" for f in maps_written]
         key_plots += [str(base_out / f) for f in maps_written if f.endswith(".png")]

@@ -39,12 +39,29 @@ a numeric axis (*Categorical grouping axes*, under Reference).
 | `strain_overlay_vs_<axis>_<metric>_<scope>[_<split>].png` | Every channel's mean ± 95% CI on one axis; numeric axis only | The two strains' responses side by side |
 | `strain_paired_scatter_<metric>_<scope>[_<split>].png` | Each position's growth of the two strains, the prototroph on x and the auxotroph on y, with the y=x line, coloured by level | Points off the line show one strain consistently out-growing the other. On a categorical axis the colour is the level's rank |
 | `percell_growth_distribution_<channel>_<scope>[_<split>].png` | Violin plots of the per-cell signed growth across dose, per channel | A bimodal violin is a growing and a stalled population that the mean hides |
+| `percell_growth_violins_<channel>_<scope>.png` | Every split side by side, not one per split folder: the spread of the growth rates at each level. The whole chamber's figure sets the whole chamber (grey) beside each interface distance; an interface scope's shows its own cells | The outline is the spread of the windows with each chamber counted once; a dot is one chamber's median and `n=` the chambers. See *The violins across scopes* |
 | `percell_dormant_fraction_vs_<axis>_<scope>[_<split>].png` | The share of sliding-window observations with \|growth\| below `dormant_threshold`, against dose | The stalled subpopulation read directly: a rising share says a falling mean is more cells stalling |
 | `percell_mixed_effects_fit_vs_<axis>_<scope>[_<split>].png` | The mixed-effects fit of growth against dose, with its CI band | The slope is the change in growth per unit of dose with position as the replicate; read `random_intercept_degenerate` before its CI (*How to interpret* 4) |
 
 On an axis with a zero level, the same tables and figures, the per-cell family excepted, go to
 `normalized/` with each channel's values divided by its own level-0 mean: their axes are a ratio to
 the baseline, not h⁻¹.
+
+### The violins across scopes
+
+`percell_growth_violins_<channel>_<scope>.png` lies in each scope's `significance/` folder itself,
+beside the split folders, because it holds all the splits.
+
+- **In `whole_chamber/`** each level has one violin for the whole chamber, in grey, and one per
+  interface distance, from the farthest (palest) to the nearest. A line joins the medians of one
+  chamber, so it shows whether that chamber's cells grow differently near the partner.
+- **In an interface scope's folder** only that scope's cells are drawn, and the line joins the
+  median of the chambers from level to level. In the default interface scope the prototroph is kept
+  over the whole chamber, so its figure is grey and says "whole chamber".
+- **Each split has its own growth axis**, the same in every scope's folder: compare a split across
+  folders by eye, but read the axis before comparing two splits.
+- **"later Cm"** under a split means the drug is not there yet: the levels are the doses those
+  chambers get afterwards, so a difference between them is chamber-to-chamber variation.
 
 ## How to interpret
 
@@ -71,6 +88,11 @@ the baseline, not h⁻¹.
    `position_intercept_var` / `position_icc`, and SE/CI/p that are not MLEs.
 5. **Compare metrics.** If significance appears in signed but not positive-only (or vice versa), that's
    the stalled-fraction story again.
+6. **A normalised figure footed "Level-0 baseline also counted at …"** has a level-0 baseline
+   that moves when the sparse gate is raised to `SENSITIVITY_MIN_CELLS` cells per frame. The
+   figure is drawn at the stage's own threshold; the normalised `significance_summary`'s
+   `*_min_cells_40` columns give the baseline and each level's mean at that count (*What it
+   computes*, under Reference).
 
 ## Next step
 
@@ -322,6 +344,24 @@ The sensitivity count is a module constant, checked against the code:
 > and equals `n_windows`. The mixed-effects summary counts `n_windows`, not cells, for the same
 > reason.
 
+- **Violins across splits and scopes** (`percell_growth_violins_<channel>_<scope>.png`) — drawn
+  once per channel and scope, after every split's tests. The interface cells are those whose
+  partner fraction within R µm reaches the scope's cut-off
+  (`growth_radius_analysis.interface_threshold`; see [[Analysis Growth Analysis]]), in every
+  chamber with a `proximity_strack.csv`; a chamber without one is named in the log and in
+  `details.violin_notes`. Every window is counted into bins of the step the rate is stored at, the
+  shares are averaged over the chambers, so a full chamber weighs no more than a sparse one, and
+  the outline is lightly smoothed. It is drawn over the middle share of the values given under
+  *Constants*; the median of every chamber uses them all. A chamber with too few windows in a
+  selection is left out of that violin and of its `n`, and named. The gates leave out the same
+  chambers as in the tests. Nothing is tested on these figures, and a failure to draw them is
+  reported (`details.violin_failures`) without failing the stage.
+- The numbers behind them, for every channel, split and selection of cells, are in two tables in
+  `whole_chamber/significance/`: `percell_growth_violins_chambers_whole_chamber.csv`, one row per
+  chamber (`cells` names the scope whose cells it counts, then `n_windows`, `median`, `mean`, and
+  `drawn`, false below the minimum), and `percell_growth_violins_bins_whole_chamber.csv`, the
+  count of windows (`n_windows`) at each `growth_rate`.
+
 > **These views describe the same population as the tests above.** A position × channel excluded
 > by `growth_analysis.min_cells_per_frame` is excluded here too, even though the per-cell read
 > walks the lineage tree directly; otherwise the dormant fraction and the hierarchical fit would
@@ -382,6 +422,9 @@ two levels in that channel; the per-cell family drops the metric token.
 | `strain_paired_scatter_<metric>_<scope>[_<split>].png` | Per-position scatter of the two strains with the y=x line (*Strain views*); exactly two strain (non-Phase) channels, any axis |
 | `percell_growth_distribution_<channel>_<scope>[_<split>].png`, `percell_distribution_summary_<scope>[_<split>].csv`, `percell_dormant_fraction_vs_<axis>_<scope>[_<split>].png`, `percell_mixed_effects_summary_<scope>[_<split>].csv`, `percell_mixed_effects_fit_vs_<axis>_<scope>[_<split>].png` | The per-cell family (sections 3 and 4), whole chamber only |
 
+| `percell_growth_violins_<channel>_<scope>.png` | The violins across splits and scopes (section 3), in the scope's `significance/` folder itself, for every scope |
+| `percell_growth_violins_chambers_whole_chamber.csv`, `percell_growth_violins_bins_whole_chamber.csv` | What those violins are drawn from, whole-chamber folder only |
+
 The same tables and figures (not the per-cell family), values divided by each channel's level-0 mean, go
 to `normalized/` beside them, their
 `<metric>` spelled as the normalised column (`growth_rate_normalised`,
@@ -395,16 +438,23 @@ wrote (`growth_scopes.json`): `whole_chamber/significance/` over every cell, and
 scope's `growth_data.csv`, and every filename carries the scope after the metric
 (`significance_summary_positive_only_interface_5um_starveddrug.csv`). Scopes are never pooled, like
 splits. Every figure saved for an interface scope also says so on its face — a bottom-left caption,
-"interface scope: auxotroph cells within 5 µm of the prototroph; prototroph over the whole
-chamber" (or "interface scope, both strains: cells within 5 µm of the partner") — so one copied
+"interface scope: cells within 5 µm of the partner; partner: whole chamber" (with the
+figure's own label for the channel kept whole in place of the second "partner" when every
+position keeps the same one; or "interface scope:
+cells within 5 µm of the partner" for `interface_both_<R>um`) — so one copied
 out of its folder cannot pass
 for the whole chamber's (the same applies to the growth-model, summary-plot and depth figures).
 
 The whole chamber alone decides whether the stage succeeds. An interface scope that cannot be
 analysed does not fail the stage (it still exits 0): the message adds
 "Interface scopes: k/n analysed. Not analysed: `<scope>`: `<reason>`", and
-`details.scopes[<scope>].return_code` is non-zero for it. Read the message, not only the exit code. The per-cell family (`percell_*`) reads the lineage tables directly and is drawn for the
-whole chamber only. Its notification carries no figures (see [[Command notify]]). An experiment analysed
+`details.scopes[<scope>].return_code` is non-zero for it. Read the message, not only the exit code.
+A growth table older than a re-track is refused before anything is written: when a lineage table
+`growth_scopes.json` says the tables were pooled from has been rebuilt since, the stage exits 1
+with "growth_data.csv is older than k lineage table(s) it was pooled from, rebuilt since (…):
+re-run growth_analysis", and `verify` says the same. The per-cell family (`percell_*`) reads the lineage tables directly and is drawn for the
+whole chamber only, except the violins across splits (`percell_growth_violins_*`), drawn in every
+scope. Its notification carries no figures (see [[Command notify]]). An experiment analysed
 by an older FriendChip version, before scopes, has `significance/` at the `Growth_rates_analysis/`
 root. The stages, the warehouse and the `explore` notebook never read it: re-run `growth_analysis`
 and this stage.
@@ -447,6 +497,15 @@ drug-only split — which carries the dose-response conclusions — was unaffect
 ×0.99, ordering unchanged). Check before quoting a switch split's comparisons:
 [[Analysis Growth Over Time]] → *Reading a split that follows a medium switch*.
 
+
+### Constants
+
+| Constant | Value |
+|---|---|
+| `friendchip.runners._helpers.violins.VIOLIN_MIN_OBSERVATIONS` | 200 (the fewest windows a chamber joins a violin with) |
+| `friendchip.runners._helpers.violins.VIOLIN_SPAN` | 0.99 (the middle share of the values an outline covers) |
+| `friendchip.runners._helpers.violins.VIOLIN_SMOOTHING_BINS` | 1.5 (the outline's Gaussian smoothing, in bins) |
+| `friendchip.runners.growth_significance.VIOLIN_RATE_BIN` | 0.01 (h⁻¹, the bin width: the step the rate is stored at) |
 
 ### Narrowing to some positions (`--positions`)
 
@@ -498,6 +557,11 @@ is redone when any of this differs, or when a file the record lists is gone:
 A split is also redone when a test, a fit or a figure of it could not be made last time, and once
 after an upgrade from a FriendChip version that kept no such record. `--test` and `--force` redo
 every split. Use `--force` after changing the code that writes these files.
+
+The violins across splits hold every split, so they have one record per scope, `_violins_job.json`
+in its `significance/` folder, and are redrawn when any split's lineage or proximity table, the
+interface distances or cut-offs, the gates, the levels or the look changes; the splits' own files
+are left as they are.
 
 `verify` asks the same question of each split's record, so it calls stale exactly the splits whose
 record no longer matches. A split with no record is judged by `_significance_run.json` (above).

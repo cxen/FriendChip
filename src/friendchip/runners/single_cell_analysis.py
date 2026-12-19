@@ -30,16 +30,25 @@ ending ``_whole_chamber[_<split>]`` before its extension:
                                                position's median / p95 length, long-cell fraction, median / p95 area and
                                                median width, gated positions left out
   singlecell_size_over_time.png              — that table: two rows per channel (length; area and width), a curve per level
+  singlecell_circularity_positions.csv       — per (channel, position, window: whole split and each third): circularity
+                                               (4pi * area / perimeter^2) median, quartiles, p05/p95, share above 1, and
+                                               solidity median / p05, from lineage's perimeter and solidity
+  singlecell_circularity_ridges.png          — one smoothed circularity distribution per chamber, a panel per channel
+  singlecell_circularity_ridges_over_time.png — the same per third of the split
   singlecell_division_summary.csv            — per (channel, Cm): split- and interdivision-based division rate, generation time
+                                               (one Kaplan-Meier median over the level's cells, pooled over its
+                                               positions, with the validated births followed, the validated cycles
+                                               completed and generation_time_status/_reason)
                                                (n_divisions/rate_split are NaN, not 0, where the lineage CSV carried no
                                                `split` column and no division could be observed), RAW and VALIDATED
                                                division counts side by side, the keep fraction, and
                                                division_metrics_status/_reason: the division rates are blank where refused
   singlecell_division_validation.csv         — per (channel, Cm, position): every division count, raw and validated rates
                                                and growth per division, with the (channel, Cm) status — the refusal's evidence
-  singlecell_division_rate_vs_<axis>.png     — both division-rate estimates overlaid (the interdivision line on a
-                                               numeric axis only); in balanced growth rate_split ≈ ln2 × rate_interdiv
-  singlecell_generation_time_vs_<axis>.png   — median generation time vs the axis
+  singlecell_division_rate_vs_<axis>.png     — both division-rate estimates overlaid (the interdivision line, pooled
+                                               per level with the positions as dots, on a numeric axis only)
+  singlecell_generation_time_vs_<axis>.png   — Kaplan-Meier median generation time vs the axis, pooled per level with
+                                               the positions as dots
   singlecell_decoupling_summary.csv          — elongation rate, division rate, elongation÷division ratio per (channel, Cm)
   singlecell_elongation_division_decoupling.png
   singlecell_cycle_validation.csv            — per (channel, level): recorded vs VALIDATED full cycles, births and
@@ -106,6 +115,16 @@ Phase D — physiology extensions (all best-effort, metric-independent):
   filamented fraction, which needs a level-0 threshold on a numeric axis, and the
   division-rate figure's interdivision line, drawn on a numeric axis only.
 
+Generation time: the Kaplan-Meier median time from a validated birth to a
+validated division. Every other track end (lost, exited, the window's end, a division
+that failed validation or could not be checked) is censored at its last observed frame,
+so a cell that had not divided counts for as long as it was followed. The median over
+completed cycles alone kept the short ones wherever a window was shorter than the cycle.
+``rate_interdiv`` is 1 ÷ that median; both are blank, with the reason in
+``generation_time_reason``, where the median is not reached, fewer than
+``_CYCLE_MIN_UNITS`` validated cycles completed, divisions could not be validated, or the
+level's division metrics are refused.
+
 Validated cycles: heritability (+ mixed effects), D1 decay, D2, cycle
 completion and the lag read only cycles whose birth AND end divisions passed the
 division validation — a daughter's birth verdict is its mother's — carry
@@ -150,11 +169,13 @@ so it weighed 1/5 of each.
 # drug split, mCherry Cm 0; the 2-cell chamber was Pos02.
 from __future__ import annotations
 
+import contextlib
 import itertools
 import logging
 import textwrap
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -175,7 +196,17 @@ from friendchip.config.store import (
     DEFAULT_TIME_BETWEEN_IMAGES_MIN,
 )
 from friendchip.io.frame_times import frame_hours, load_frame_minutes
-from friendchip.io.scopes import WHOLE_CHAMBER, analysis_output_dir, scope_file_suffix
+from friendchip.io.scopes import (
+    NOT_IN_SCOPE,
+    WHOLE_CHAMBER,
+    analysis_output_dir,
+    interface_distance,
+    is_interface_scope,
+    resolve_unselected,
+    scope_file_suffix,
+    scopes_available,
+    unselected_by_position,
+)
 from friendchip.io.splits import (
     ROOT_SPLIT_TOKEN,
     VERIFICATIONS_DIR_NAME,
@@ -189,6 +220,7 @@ from friendchip.io.splits import (
 )
 from friendchip.runners._helpers import (
     ANALYSIS_DIR_NAME,
+    BLEED_THROUGH_NOTE,
     CELL_NUMBER_METRIC,
     CHANNEL_SPLIT_EXCLUDES,
     CLOCK_PARAM,
@@ -198,7 +230,6 @@ from friendchip.runners._helpers import (
     DIVISION_LINEAGE_COLUMNS,
     DIVISION_MASK_FILE,
     LARGE_DAUGHTER_MIN_SHARE,
-    MATURATION_NOTE,
     PLOT_DPI,
     REPORTER_BACKGROUNDS,
     SMALL_DAUGHTER_MAX_SHARE,
@@ -229,6 +260,7 @@ from friendchip.runners._helpers import (
     active_exclusions,
     active_footnote,
     active_reporter_exclusions,
+    active_scope,
     along_track_rate,
     analysis_positions,
     axis_is_numeric,
@@ -262,6 +294,8 @@ from friendchip.runners._helpers import (
     group_axis,
     group_map_or_pooled,
     growth_channels,
+    interface_thresholds,
+    interface_verdicts,
     job_manifest_path,
     kept_warnings,
     left_out_items,
@@ -284,6 +318,7 @@ from friendchip.runners._helpers import (
     position_selection_record,
     read_job_manifest,
     read_lineage_csv,
+    rekey_by_source_track,
     replicate_gate,
     replicate_gate_record,
     report_coupled,
@@ -382,7 +417,8 @@ _DEFAULT_TIME_BETWEEN_MIN = DEFAULT_TIME_BETWEEN_IMAGES_MIN
 # The buckets every read returns (any may be empty when a column/CSV is absent).
 _DATA_KEYS: tuple[str, ...] = (
     "cells", "tracks", "pairs", "intensity", "autocorr", "population",
-    "tree_areas", "reporter", "size_frames", "reporter_total",
+    "tree_areas", "reporter", "size_frames", "reporter_total", "circularity_frames",
+    "circularity_interface_frames", "circularity_interface_skips",
 )
 #: Divisions per tracked cell-hour ÷ the cell-number growth rate: both
 #: estimate d ln N/dt, one by counting divisions and one without a single division
@@ -491,10 +527,11 @@ _COL_LENGTH = "major_axis_length"
 _COL_WIDTH = "minor_axis_length"
 _COL_SPLIT = "split"
 _COL_MOTHER = "trackID_mother"
-_COL_FIRST = "first_frame"
 _COL_GROWTH = "growth_rate_sliding_window"
 _COL_INTENSITY = "intensity_mean"
 _COL_AREA = "area"
+_COL_PERIMETER = "perimeter"
+_COL_SOLIDITY = "solidity"
 _COL_Y = "y"
 # Written by growth_analysis: 0 = the segment before the first area jump, and the
 # pre-split trackID the genealogy columns still name. Both are needed — the
@@ -630,6 +667,12 @@ def _first_observed_frame(track: pd.DataFrame) -> float:
     """The track's first observed frame — independent of any growth estimate."""
     fr = pd.to_numeric(track[_COL_FRAME], errors="coerce").dropna()
     return float(fr.min()) if not fr.empty else _NAN
+
+
+def _last_observed_frame(track: pd.DataFrame) -> float:
+    """The track's last observed frame; frames it is missing from do not move it."""
+    fr = pd.to_numeric(track[_COL_FRAME], errors="coerce").dropna()
+    return float(fr.max()) if not fr.empty else _NAN
 
 
 def _track_lag_time(
@@ -802,16 +845,12 @@ _DIV_REFUSED_METRICS: tuple[str, ...] = (
     "rate_split_validated", "elong_div_balance", "elong_div_balance_validated",
     "k_div_pooled", "k_div_validated_pooled",
 )
-#: Travels with every output that shows a validated division rate. It cites the
-#: tuning sweep (median 0.91 for the drug-treated prototroph) and the
-#: border deletion without naming either, because every experiment's
-#: outputs carry it.
+#: The division-coupling figure's key to its coloured marks. Why they are a lower
+#: bound (a merged mother passes validation; the tuning sweep; the
+#: crop-border deletion) is on the wiki page's How to interpret, not
+#: on the figure.
 DIVISION_VALIDATION_CAVEAT = (
-    "validated division rates are a lower bound on artefact removal, not a "
-    "calibrated rate: at treated levels they stayed well short of the balanced-growth "
-    "1/ln2 in the tuning sweep (median 0.91), a mother that is two merged "
-    "cells passes validation, and masks within 3 px of the crop border are deleted "
-    "by segmentation"
+    "validated divisions are a lower bound on artefact removal, not a calibrated rate"
 )
 
 
@@ -828,20 +867,28 @@ def _analyse_channel_csv(
     chamber_depth_um: float = DEFAULT_CHAMBER_DEPTH_UM,
     reporters: tuple[str, ...] = (),
     long_cell_threshold_um: float = _DEFAULTS["long_cell_threshold_um"],
+    interface_maps: Mapping[float, Mapping[tuple[int, int], bool]] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Compute the per-cell / per-track / per-division frames for one CSV.
 
+    ``interface_maps`` is ``{distance µm: {(trackID, frame): at the interface}}``,
+    keyed by THIS table's ids (`rekey_by_source_track`); each distance adds the
+    circularity of the cell-frames at the interface.
+
     Reads only the columns each view needs (intersection with the file header),
     so an older CSV missing a column degrades that view to empty rather than
-    raising. Returns ``{"cells", "tracks", "pairs", "intensity"}`` (any may be
-    empty).
+    raising. A table that cannot be read raises, so the run names its position
+    as a failed read. Returns ``{"cells", "tracks", "pairs",
+    "intensity"}`` (any may be empty).
     """
     empty = _empty_data()
     df = read_lineage_csv(
         csv,
         wanted=(
             _COL_TRACK, _COL_FRAME, _COL_LENGTH, _COL_WIDTH, _COL_SPLIT,
-            _COL_MOTHER, _COL_FIRST, _COL_GROWTH, _COL_INTENSITY, _COL_AREA,
+            _COL_MOTHER, _COL_GROWTH, _COL_INTENSITY, _COL_AREA,
+            # The outline: absent from a table lineage built before it.
+            _COL_PERIMETER, _COL_SOLIDITY,
             # Both provenance columns, or the restoration below is a NO-OP: the
             # reader hands this list to pandas as `usecols`, and
             # restore_track_identity returns the frame unchanged when
@@ -855,6 +902,9 @@ def _analyse_channel_csv(
             *(c for name in reporters for c in reporter_columns(name)),
         ),
         required=(_COL_TRACK,),
+        # A table that cannot be read fails this position, by name, never "no
+        # rows".
+        raise_unreadable=True,
     )
     if df is None:
         return empty
@@ -905,6 +955,16 @@ def _analyse_channel_csv(
     size_frames = _size_frame_rows(
         df, channel=channel, position=position, cm=cm,
         pixel_size_um=pixel_size_um, long_cell_threshold_um=long_cell_threshold_um)
+    # Circularity per frame, on the table AS READ for the same reason.
+    circularity_frames = _circularity_frame_rows(
+        df, channel=channel, position=position, cm=cm)
+    # The same per frame for the cell-frames at the interface at each distance,
+    # every frame of the chamber kept, so a frame with none there counts as such.
+    interface_frames = (
+        _interface_circularity_rows(
+            df, interface_maps, channel=channel, position=position, cm=cm)
+        if interface_maps and circularity_frames is not None else None
+    )
     df = restore_track_identity(df, pre_jump_only=True)
     if df.empty:
         return empty
@@ -919,6 +979,10 @@ def _analyse_channel_csv(
         out["reporter_total"] = reporter_total
     if size_frames is not None:
         out["size_frames"] = size_frames
+    if circularity_frames is not None:
+        out["circularity_frames"] = circularity_frames
+    if interface_frames is not None:
+        out["circularity_interface_frames"] = interface_frames
 
     # (1) Per-cell length (filamentation / shape), paired with the signed
     # per-window growth at the cell-frame level so growth-vs-length can be
@@ -973,7 +1037,6 @@ def _analyse_channel_csv(
     mother_by_track: dict[int, int] = {}
     px2 = pixel_size_um * pixel_size_um
     has_split = _COL_SPLIT in df.columns
-    has_first = _COL_FIRST in df.columns
     has_mother = _COL_MOTHER in df.columns
     has_growth = _COL_GROWTH in df.columns
     has_area = _COL_AREA in df.columns
@@ -995,7 +1058,6 @@ def _analyse_channel_csv(
         neg_window_frac = _negative_window_fraction(track) if has_growth else float("nan")
         divided = False
         split_frame_no: float | None = None
-        gen_time_h = float("nan")
         # The daughters this track's division names (original trackIDs), so a
         # daughter's birth verdict is taken only from the division that named it.
         named: dict[str, float] = {"trackID_d1": _NAN, "trackID_d2": _NAN}
@@ -1019,15 +1081,6 @@ def _analyse_channel_csv(
             if not m.empty:
                 mother_id = int(m.iloc[0])
                 mother_by_track[tid_int] = mother_id
-        # Generation time: born from a division (has a mother) AND divides itself
-        # → full mother-to-division span. Founder tracks have an unknown birth
-        # (movie start), so they carry no generation time.
-        if divided and has_first and mother_id and split_frame_no is not None:
-            first_f = pd.to_numeric(track[_COL_FIRST], errors="coerce").dropna()
-            if not first_f.empty:
-                span = split_frame_no - float(first_f.iloc[0])
-                if span > 0:
-                    gen_time_h = span * dt_h
         # (D2) Size homeostasis — only for a fully-observed cell cycle (born from a
         # division AND divides), so birth + division size are both real, not the
         # movie boundary. Founders (no mother) and never-dividing tracks → NaN.
@@ -1128,10 +1181,11 @@ def _analyse_channel_csv(
             # then asks whether both of its divisions are VALID.
             "birth_frame": birth_frame,
             "division_frame": split_frame_no if split_frame_no is not None else _NAN,
+            # Where a track that did not divide is censored (`_generation_time`).
+            "last_frame": _last_observed_frame(track),
             "full_cycle": full_cycle,
             "one_frame_cycle": one_frame_cycle,
             **named,
-            "gen_time_h": gen_time_h,
             "r_squared": r_squared,
             "neg_window_frac": neg_window_frac,
             "birth_size_um2": birth_um2,
@@ -1548,6 +1602,154 @@ def _size_frame_rows(
     return out
 
 
+#: Circularity is 4 pi area / perimeter^2 of a cell's mask outline: 1 is a
+#: disc and it falls toward 0 as a cell lengthens (about 0.69 for a capped rod three
+#: times as long as wide, 0.28 at ten). Both are lineage's columns, in pixels, so
+#: the ratio needs no pixel size. A worker bins each frame's values at this width,
+#: so the driver holds one histogram per (channel, position, frame), not a row per
+#: cell-frame; the table's quantiles are read off it, good to this width.
+CIRCULARITY_BIN_WIDTH = 0.005
+#: The binned range. A pixel outline measures a small cell's perimeter short, so a
+#: few values pass 1; those above the top are counted apart (``n_above_range``).
+CIRCULARITY_MAX = 1.2
+#: The ridges' smoothing: a Gaussian of this standard deviation, in circularity.
+CIRCULARITY_RIDGE_BANDWIDTH = 0.025
+#: The fewest cell-frames a ridge is drawn from. Each ridge is scaled to its own
+#: area, so a few dozen cell-frames would draw as tall as a few hundred thousand;
+#: a chamber below it is named on its baseline instead.
+CIRCULARITY_MIN_CELL_FRAMES = 100
+#: The over-time figure cuts a split's frames into this many equal windows,
+#: because shape can drift through a split and a ridge pooled over it mixes
+#: early and late cells; on a co-culture experiment of 2026-12-16 one chamber's
+#: median moved by about a quarter of the range within one split.
+CIRCULARITY_TIME_WINDOWS = 3
+_CIRC_BINS = np.linspace(
+    0.0, CIRCULARITY_MAX, round(CIRCULARITY_MAX / CIRCULARITY_BIN_WIDTH) + 1
+)
+_SOLIDITY_BINS = np.linspace(0.0, 1.0, round(1.0 / CIRCULARITY_BIN_WIDTH) + 1)
+#: The per-(channel, position, window) table's window names, whole split first.
+_CIRC_WINDOW_NAMES = ("whole_split", "first_third", "middle_third", "last_third")
+
+
+def _circularity_frame_rows(
+    df: pd.DataFrame,
+    *,
+    channel: str,
+    position: int,
+    cm: Any,
+    selected: pd.Series | None = None,
+) -> pd.DataFrame | None:
+    """One position x channel's circularity and solidity, binned per frame.
+
+    ``selected`` (a boolean Series on ``df``'s index) counts and bins only its
+    True cell-frames while keeping a row for every frame the table holds, with
+    zero counts where none is selected (an interface subset).
+
+    ``None`` when the table carries no ``perimeter`` (lineage built it before the
+    outline was measured). Every cell-frame of the table as read, every jump-gate
+    segment, like the size time course: a distribution of the cells present. A
+    cell-frame with no positive perimeter (a one-pixel object) is counted in
+    ``n_unmeasured`` and binned nowhere. Each row carries ``circularity_counts``
+    and ``solidity_counts``, integer histograms over ``_CIRC_BINS`` and
+    ``_SOLIDITY_BINS``.
+    """
+    if _COL_PERIMETER not in df.columns or _COL_FRAME not in df.columns:
+        return None
+    if _COL_AREA not in df.columns:
+        return None
+    frame = pd.to_numeric(df[_COL_FRAME], errors="coerce")
+    area = pd.to_numeric(df[_COL_AREA], errors="coerce")
+    perimeter = pd.to_numeric(df[_COL_PERIMETER], errors="coerce")
+    solidity = (pd.to_numeric(df[_COL_SOLIDITY], errors="coerce")
+                if _COL_SOLIDITY in df.columns else pd.Series(np.nan, index=df.index))
+    present = frame.notna() & area.notna() & (area > 0)
+    if not present.any():
+        return None
+    measured = present & perimeter.notna() & (perimeter > 0)
+    circ = 4.0 * np.pi * area / perimeter.where(measured) ** 2
+    chosen = (pd.Series(True, index=df.index) if selected is None
+              else selected.reindex(df.index, fill_value=False).astype(bool))
+    rows = []
+    for fr, idx in frame[present].groupby(frame[present]).groups.items():
+        pick = chosen.loc[idx]
+        sel = measured.loc[idx] & pick
+        c = circ.loc[idx][sel].to_numpy(dtype=float)
+        sol = solidity.loc[idx][sel].to_numpy(dtype=float)
+        sol = sol[np.isfinite(sol)]
+        rows.append({
+            "frame": int(fr),
+            "n_cells": int(pick.sum()),
+            "n_unmeasured": int((pick & ~measured.loc[idx]).sum()),
+            "n_above_range": int((c > CIRCULARITY_MAX).sum()),
+            "circularity_counts": np.histogram(
+                c[c <= CIRCULARITY_MAX], bins=_CIRC_BINS)[0].astype(np.int32),
+            "solidity_counts": np.histogram(
+                np.clip(sol, 0.0, 1.0), bins=_SOLIDITY_BINS)[0].astype(np.int32),
+        })
+    out = pd.DataFrame(rows)
+    out.insert(0, "level", cm)
+    out.insert(0, "position", position)
+    out.insert(0, "channel", channel)
+    return out
+
+
+def _interface_circularity_rows(
+    df: pd.DataFrame,
+    interface_maps: Mapping[float, Mapping[tuple[int, int], bool]],
+    *,
+    channel: str,
+    position: int,
+    cm: Any,
+) -> pd.DataFrame | None:
+    """`_circularity_frame_rows` of the cell-frames at the interface, one block
+    per distance with its ``distance_um``.
+
+    A cell-frame is selected when its ``(trackID, frame)`` is True in that
+    distance's map; one the proximity table never measured is not, as in
+    `interface_verdicts`. The keys must be this table's own ids: the caller
+    passes the verdicts through `rekey_by_source_track`.
+    """
+    if _COL_TRACK not in df.columns or _COL_FRAME not in df.columns:
+        return None
+    track = pd.to_numeric(df[_COL_TRACK], errors="coerce")
+    frame = pd.to_numeric(df[_COL_FRAME], errors="coerce")
+    ok = track.notna() & frame.notna()
+    keys = list(zip(track[ok].astype(int).tolist(), frame[ok].astype(int).tolist(),
+                    strict=True))
+    blocks = []
+    for distance in sorted(interface_maps):
+        verdict = interface_maps[distance]
+        selected = pd.Series(False, index=df.index)
+        selected.loc[ok] = [bool(verdict.get(k, False)) for k in keys]
+        rows = _circularity_frame_rows(
+            df, channel=channel, position=position, cm=cm, selected=selected)
+        if rows is None:
+            continue
+        rows.insert(3, "distance_um", float(distance))
+        blocks.append(rows)
+    return pd.concat(blocks, ignore_index=True) if blocks else None
+
+
+def _binned_quantiles(
+    counts: np.ndarray, edges: np.ndarray, qs: Sequence[float]
+) -> list[float]:
+    """Quantiles of binned values, by linear interpolation within the bin."""
+    total = float(counts.sum())
+    if total <= 0:
+        return [float("nan")] * len(qs)
+    cum = np.concatenate([[0.0], np.cumsum(counts, dtype=float)]) / total
+    out = []
+    for q in qs:
+        # The first edge the cumulative share reaches q at; the bin before it
+        # holds the q-th value (a run of empty bins never does).
+        side = "left" if q > 0 else "right"  # q = 0: the first non-empty bin
+        i = int(np.clip(np.searchsorted(cum, q, side=side), 1, len(cum) - 1))
+        lo, hi = cum[i - 1], cum[i]
+        frac = 0.0 if hi <= lo else (q - lo) / (hi - lo)
+        out.append(float(edges[i - 1] + frac * (edges[i] - edges[i - 1])))
+    return out
+
+
 def _population_row(
     df: pd.DataFrame,
     *,
@@ -1609,8 +1811,14 @@ def _single_cell_analysis_job(
     chamber_depth_um: float = DEFAULT_CHAMBER_DEPTH_UM,
     reporters: tuple[str, ...] = (),
     long_cell_threshold_um: float = _DEFAULTS["long_cell_threshold_um"],
+    interface_cuts: Mapping[float, float] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Module-level (picklable) worker: analyse one position×split.
+
+    ``interface_cuts`` (``{distance µm: partner-fraction cut}``, the scopes
+    growth_analysis wrote) judges each channel's cell-frames through
+    `interface_verdicts` for the interface circularity; a channel with
+    no proximity table is named in ``circularity_interface_skips``.
 
     ``split_token`` restricts each channel's lineage to a single split (``rich`` /
     ``poor`` / … or ``ROOT_SPLIT_TOKEN`` for an unsplit experiment) so a multi-split
@@ -1629,10 +1837,27 @@ def _single_cell_analysis_job(
     reporter_rows: list[pd.DataFrame] = []
     reporter_total: list[pd.DataFrame] = []
     size_frames: list[pd.DataFrame] = []
+    circularity_frames: list[pd.DataFrame] = []
+    interface_frames: list[pd.DataFrame] = []
+    interface_skips: list[dict[str, Any]] = []
     for ch in channels:
         lin = split_lineage(pos_dir, ch, split_token, log=logger)
         if lin is None or not lin.updated_csv.exists():
             continue
+        maps: dict[float, Mapping[tuple[int, int], bool]] | None = None
+        if interface_cuts:
+            # The one interface rule, judged on this split's cell-frames (a cut
+            # of a whole movie: its window only), keyed by the label stack's ids;
+            # re-keyed onto the rate table's segments for lookup.
+            verdicts = interface_verdicts(
+                lin, sorted(interface_cuts), dict(interface_cuts))
+            if verdicts is None:
+                interface_skips.append({
+                    "channel": ch, "position": pos_num,
+                    "reason": "no_proximity_table"})
+            else:
+                maps = {d: rekey_by_source_track(m, lin.updated_csv)
+                        for d, m in verdicts.items()}
         parts = _analyse_channel_csv(
             lin.updated_csv, channel=ch, position=pos_num, cm=cm,
             pixel_size_um=pixel_size_um, dt_h=dt_h,
@@ -1641,6 +1866,7 @@ def _single_cell_analysis_job(
             chamber_depth_um=chamber_depth_um,
             reporters=reporters,
             long_cell_threshold_um=long_cell_threshold_um,
+            interface_maps=maps,
         )
         for bucket, frame in (
             (cells, "cells"), (tracks, "tracks"),
@@ -1648,6 +1874,8 @@ def _single_cell_analysis_job(
             (autocorr, "autocorr"), (population, "population"),
             (tree_areas, "tree_areas"), (reporter_rows, "reporter"),
             (size_frames, "size_frames"), (reporter_total, "reporter_total"),
+            (circularity_frames, "circularity_frames"),
+            (interface_frames, "circularity_interface_frames"),
         ):
             if not parts[frame].empty:
                 bucket.append(parts[frame])
@@ -1666,6 +1894,9 @@ def _single_cell_analysis_job(
         "reporter": _cat(reporter_rows),
         "size_frames": _cat(size_frames),
         "reporter_total": _cat(reporter_total),
+        "circularity_frames": _cat(circularity_frames),
+        "circularity_interface_frames": _cat(interface_frames),
+        "circularity_interface_skips": pd.DataFrame(interface_skips),
     }
 
 
@@ -1683,23 +1914,24 @@ def _load_single_cell_data(
     frame_minutes: Mapping[int, Mapping[int, float]] | None = None,
     reporters: tuple[str, ...] = (),
     long_cell_threshold_um: float = _DEFAULTS["long_cell_threshold_um"],
-) -> tuple[dict[str, pd.DataFrame], int]:
+    interface_cuts: Mapping[float, float] | None = None,
+) -> tuple[dict[str, pd.DataFrame], list[int]]:
     """Gather per-cell / per-track / per-division data across positions.
 
     Position-parallel via ``run_jobs_parallel``. Returns merged frames keyed
     ``cells`` / ``tracks`` / ``pairs`` (any may be empty when no lineage CSVs or
-    no relevant columns are present), and how many positions could not be read:
-    a split that lost one leaves no record to resume from. The positions are
+    no relevant columns are present), and the positions that could not be read:
+    a split that lost one leaves no record to resume from, and the run fails. The positions are
     `analysis_positions`': ``positions.selected`` narrows the tracked tree.
     """
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
-        return _empty_data(), 0
+        return _empty_data(), []
     pos_entries = analysis_positions(config, tracking_root).entries
     if max_positions is not None:
         pos_entries = pos_entries[:max_positions]
     if not pos_entries:
-        return _empty_data(), 0
+        return _empty_data(), []
 
     results, failures = run_jobs_parallel(
         pos_entries,
@@ -1711,6 +1943,7 @@ def _load_single_cell_data(
             frame_minutes=frame_minutes,
             reporters=reporters,
             long_cell_threshold_um=long_cell_threshold_um,
+            interface_cuts=dict(interface_cuts or {}),
             # Resolved once on the main thread: it needs the config's crop/stab
             # rects, which the workers don't carry.
             chamber_depth_um=_chamber_depth_um(config),
@@ -1740,7 +1973,7 @@ def _load_single_cell_data(
             and not r[key].empty
         ]
         merged[key] = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-    return merged, len(failures)
+    return merged, sorted({int(job[0]) for job, _exc in failures})
 
 
 # ---------------------------------------------------------------------------
@@ -2052,17 +2285,18 @@ _LONG_CELL_SENSITIVITY_MULTIPLES: tuple[float, ...] = (2.0, 3.0)
 _FILAMENT_LENGTH_BINS: tuple[float, ...] = (0, 2, 3, 4, 5, 6, 8, 10, 15, 25, np.inf)
 #: A (channel, level, bin) cell with fewer windows is tabulated but not drawn.
 _FILAMENT_MIN_BIN_WINDOWS = 20
-# In the long-mask hand-check the pair was a drug-sensitive prototroph
+# In the long-mask check the pair was a drug-sensitive prototroph
 # and an auxotroph, under Cm.
-#: Measured on hand-scored masks: under the drug about 30% of one
-#: prototroph's long masks were two cells merged, while its auxotroph partner's
-#: were single cells. Travels with
-#: every output of the section, because it changes how a fraction is read; the
+#: Measured on masks an AI agent scored blind, by eye: under the drug
+#: 8 of 28 scorable long masks of one prototroph were two cells merged, against 2
+#: of 45 of its auxotroph partner's. Travels with
+#: every summary row of the section, because it changes how a fraction is read; the
 #: text names no strain or drug, because every user's outputs carry it.
+#: The figures leave it to the wiki's How to interpret.
 FILAMENT_MERGE_CAVEAT = (
-    "a long mask may be two cells merged: in hand-scored masks of one drug-treated "
+    "a long mask may be two cells merged: in the scored masks of one drug-treated "
     "prototroph/auxotroph pair, ~30% of the prototroph's long masks were merges "
-    "and none of the auxotroph's, so a prototroph's long-cell fraction can be "
+    "and ~4% of the auxotroph's, so a prototroph's long-cell fraction can be "
     "overstated; check the long masks in the montage"
 )
 
@@ -2181,12 +2415,14 @@ def _plot_filamentation_section(
         title=f"Long-cell biomass fraction{axis_vs_phrase(axis)}",
     )
     ax.legend(fontsize=9)
-    with active_footnote(_foot_note(fig, f"Caveat: {FILAMENT_MERGE_CAVEAT}.")):
-        _save_if_drawn(
-            fig, ax,
-            out / f"singlecell_filamentation_long_cell_biomass_vs_{axis_slug(axis)}{suffix}.png",
-            written,
-        )
+    # No note under the figure-note rule: the merge caveat rides the
+    # summary's `caveat` column and the wiki, and the threshold is on the y label.
+    fig.tight_layout()
+    _save_if_drawn(
+        fig, ax,
+        out / f"singlecell_filamentation_long_cell_biomass_vs_{axis_slug(axis)}{suffix}.png",
+        written,
+    )
 
     # ---- Biomass-weighted length distribution, one panel per channel
     channels = sorted(df["channel"].unique())
@@ -2348,17 +2584,23 @@ def _draw_growth_per_division(
     top: float,
     *,
     hollow_levels: frozenset[Any] = frozenset(),
+    marker: str = "o",
+    linestyle: str = "-",
+    alpha: float = 1.0,
 ) -> list[str]:
-    """One growth-per-division series: the POOLED value per level, positions as dots.
+    """One pooled series (growth per division, the generation time, the interdivision
+    rate): the POOLED value per level, positions as dots.
 
-    The pooled value (``_division_tables``) is the level's ratio; each position's
-    own ratio is a small dot beside it — the spread, shown rather than summarised,
+    The pooled value (``_division_tables``) is the level's own; each position's
+    value is a small dot beside it — the spread, shown rather than summarised,
     because a t-based CI over two or three position ratios is ~9× their SD. A
     level in ``hollow_levels`` (refused) is an open marker with no dots and no
     line through it, so it cannot read as a measurement; a line joins only
     neighbouring filled levels, and only on a numeric axis (a line between named
     levels claims an order they do not have). A value above ``top`` is a triangle
-    at the edge. Returns "level: label value" for each pooled value off the axis.
+    at the edge (``top=inf``: no edge). ``marker``, ``linestyle`` and ``alpha`` style
+    the pooled series, for a figure that overlays two. Returns "level: label value"
+    for each pooled value off the axis.
     """
     numeric = axis_is_numeric(pooled_ch) if not pooled_ch.empty else False
     pooled_by = dict(zip(pooled_ch["level"], pooled_ch[col], strict=True))
@@ -2388,15 +2630,16 @@ def _draw_growth_per_division(
         over = v > top
         if over:
             off.append(f"{level_label(lvl, prefix='')}: {label} {v:.1f}")
-        ax.plot([_x(lvl)], [min(v, top)], marker="^" if over else "o", ms=7,
+        ax.plot([_x(lvl)], [min(v, top)], marker="^" if over else marker, ms=7,
                 color=colour, mfc="none" if hollow else colour, mew=1.4, ls="none",
-                zorder=3, clip_on=False)
+                alpha=alpha, zorder=3, clip_on=False)
         filled.append(None if (hollow or over) else (_x(lvl), v))
     if numeric:
         for a, b in zip(filled, filled[1:], strict=False):
             if a is not None and b is not None:
-                ax.plot([a[0], b[0]], [a[1], b[1]], "-", color=colour, lw=1.4, zorder=2)
-    ax.plot([], [], "o-", color=colour, label=label)
+                ax.plot([a[0], b[0]], [a[1], b[1]], linestyle, color=colour, lw=1.4,
+                        alpha=alpha, zorder=2)
+    ax.plot([], [], marker=marker, ls=linestyle, color=colour, alpha=alpha, label=label)
     if not numeric:
         ax.set_xticks(range(len(levels)))
         ax.set_xticklabels([str(v) for v in levels])
@@ -2449,9 +2692,10 @@ def _plot_division_coupling(
     it — it is the evidence for the refusal — as an OPEN marker labelled
     "refused", with no per-position dots and no line through it. A level that
     does not grow (λ below ``_LAG_GROWTH_THRESHOLD``) has no ratio and is marked
-    "no growth". Every validated rate carries ``DIVISION_VALIDATION_CAVEAT``: they
-    are not calibrated at treated levels. Values: ``singlecell_division_summary``
-    (pooled, unblanked here) and ``singlecell_division_validation`` (positions).
+    "no growth". The foot note keys the validated marks with
+    ``DIVISION_VALIDATION_CAVEAT``: they are not calibrated at treated levels.
+    Values: ``singlecell_division_summary`` (pooled, unblanked here) and
+    ``singlecell_division_validation`` (positions).
 
     With ``population`` a second row calibrates the counts: divisions
     per cell-hour ÷ the cell-number growth rate, recorded and validated, against 1
@@ -2459,7 +2703,7 @@ def _plot_division_coupling(
     Every level is drawn filled there, refused ones included: it is the check.
 
     In a split that follows a media switch the footnote also says the ratio
-    includes the post-switch transient (``_SwitchWindow.growth_per_division_note``).
+    includes the post-switch transient (``_SwitchWindow.transient_span``).
     """
     per_pos, pooled = _division_tables(tracks, dt_h, quiet=True, blank=False,
                                        population=population)
@@ -2517,7 +2761,7 @@ def _plot_division_coupling(
         _apply_plot_style(
             ax, xlabel=axis_label(axis),
             ylabel="Growth per division, λ ÷ (ln2 · k_div)",
-            title=f"{channel_legend(color_map, ch)} — growth per division, recorded vs validated",
+            title=f"{channel_legend(color_map, ch)} — growth per division",
         )
         ax.legend(fontsize=7.5, loc="best")
     if calibrate:
@@ -2525,11 +2769,13 @@ def _plot_division_coupling(
             _draw_division_calibration(ax, pooled, per_pos, ch, levels, numeric,
                                        channel_colour(color_map, ch), axis,
                                        title_label=channel_legend(color_map, ch))
-    switch_note = switch.growth_per_division_note() if switch is not None else None
-    note = _foot_note(fig, f"Caveat: {DIVISION_VALIDATION_CAVEAT}."
-                      + (f" Also, {switch_note}." if switch_note else ""))
+    span = switch.transient_span() if switch is not None else None
+    note = " ".join(t for t in (
+        _sentence(DIVISION_VALIDATION_CAVEAT),
+        f"Ratios include {span}." if span else None,
+    ) if t)
     fname = f"singlecell_filamentation_division_coupling_vs_{axis_slug(axis)}{suffix}.png"
-    with active_footnote(note):
+    with _foot_note(fig, note):
         _save_figure_atomic(fig, out / fname, dpi=PLOT_DPI)
     plt.close(fig)
     return [fname]
@@ -2576,7 +2822,7 @@ def _draw_division_calibration(
     _apply_plot_style(
         ax, xlabel=axis_label(axis),
         ylabel="Divisions per cell-hour ÷ cell-number growth rate",
-        title=f"{title_label or ch} — division counts against the cell-number growth rate",
+        title=f"{title_label or ch} — divisions vs cell-number growth",
     )
     ax.legend(fontsize=7.5, loc="best")
 
@@ -2609,14 +2855,130 @@ def _small_daughter_note(pooled: pd.DataFrame) -> str | None:
     )
     if pd.isna(n_rec) or n_rec <= 0 or pd.isna(n_small):
         return None
-    text = (
-        f"Recorded divisions with a small daughter (under {SMALL_DAUGHTER_MAX_SHARE:.0%} "
-        f"of the mother's area, the other {LARGE_DAUGHTER_MIN_SHARE:.0%} or more): "
-        f"{int(n_small)} of {int(n_rec)} ({n_small / n_rec:.1%})"
-    )
+    # The other daughter's share (LARGE_DAUGHTER_MIN_SHARE) and the percentages
+    # are the tables'.
+    text = (f"Divisions with a daughter <{SMALL_DAUGHTER_MAX_SHARE:.0%} of mother, "
+            f"counted: {int(n_small)}/{int(n_rec)}")
     if pd.notna(n_val) and n_val > 0 and pd.notna(n_small_val):
-        text += f"; {int(n_small_val)} of {int(n_val)} validated ({n_small_val / n_val:.1%})"
-    return text + ". Counted, not removed."
+        text += f" ({int(n_small_val)}/{int(n_val)} validated)"
+    return text + "."
+
+
+#: How the generation time is estimated. Recorded in ``_job.json``: a table built by
+#: another rule (the median over recorded divisions) reads stale.
+GENERATION_TIME_METHOD = "kaplan_meier_validated_cycles_pooled_per_level"
+
+#: What `_generation_time` reads of a track; without them nothing is estimated.
+_GENERATION_TIME_COLUMNS = (
+    "birth_division_valid", "cycle_validated", "division_check", "divided",
+    "birth_frame", "division_frame", "last_frame",
+)
+
+#: Why a level has no generation time, as a figure's left-out line says it, by
+#: ``generation_time_status`` (``refused`` has its own entry, `_refused_entries`).
+_NO_GENERATION_TIME_WHY = {
+    "median_not_reached": "median not reached",
+    "insufficient": "too few validated cycles",
+    "unvalidated": "divisions not validated",
+}
+
+
+def _km_median(durations: np.ndarray, events: np.ndarray) -> float:
+    """The Kaplan-Meier median: the first event time at which the estimated share
+    still undivided is 0.5 or less; NaN where it never falls that far.
+
+    A track censored at an event's time is still at risk there. The running
+    product is an exact fraction: in floats a share of exactly one half can read
+    just above 0.5 and move the median on to the next event.
+    """
+    surviving = Fraction(1)
+    for t in np.unique(durations[events]):
+        at_risk = int((durations >= t).sum())
+        divided = int((events & (durations == t)).sum())
+        surviving *= Fraction(at_risk - divided, at_risk)
+        if 2 * surviving <= 1:
+            return float(t)
+    return _NAN
+
+
+def _generation_time(tracks: pd.DataFrame, dt_h: float) -> dict[str, Any]:
+    """The generation time of one group of tracks, with what it rests on.
+
+    The Kaplan-Meier median time from birth to division. At risk: every track
+    born from a validated division. Event: its own validated division
+    (``cycle_validated``). Every other end is censored: at the division's frame
+    where the track ends in one that failed validation or could not be checked,
+    else at its last observed frame. Nothing is cut on span, size or rate.
+
+    Returns the two estimates, the validated births followed, the validated
+    cycles completed among them, and a status with its reason: ``ok``,
+    ``median_not_reached``, ``insufficient`` (fewer than ``_CYCLE_MIN_UNITS``
+    cycles) or ``unvalidated`` (no division could be checked, or the frame does
+    not say). A blank never falls back to the recorded divisions.
+    """
+    def row(status: str, reason: str, median_h: float = _NAN,
+            births: float = _NAN, cycles: float = _NAN) -> dict[str, Any]:
+        return {
+            "rate_interdiv": 1.0 / median_h if median_h > 0 else _NAN,
+            "median_generation_time_h": median_h,
+            "n_validated_births_followed": births,
+            "n_validated_cycles_completed": cycles,
+            "generation_time_status": status,
+            "generation_time_reason": reason,
+        }
+
+    if not set(_GENERATION_TIME_COLUMNS) <= set(tracks.columns):
+        return row("unvalidated", "the track table does not say which births and "
+                                  "divisions were validated")
+    if ("division_observable" in tracks.columns
+            and not tracks["division_observable"].astype(bool).any()):
+        return row("unvalidated", "no division could be observed (the lineage table "
+                                  "has no split column)")
+    born = tracks[tracks["birth_division_valid"].astype(bool)]
+    event = born["cycle_validated"].astype(bool).to_numpy()
+    end = born["division_frame"].where(born["divided"].astype(bool), born["last_frame"])
+    duration = (end - born["birth_frame"]).to_numpy(dtype=float)
+    known = np.isfinite(duration)
+    duration, event = duration[known], event[known]
+    births, cycles = len(duration), int(event.sum())
+    checks = tracks["division_check"]
+    if not (checks == "checked").any() and (checks == "unvalidated").any():
+        return row("unvalidated", (
+            f"divisions could not be validated: no {DIVISION_MASK_FILE} mask stack, "
+            "or no labelID/bounding-box columns, beside the lineage table"),
+            births=births, cycles=cycles)
+    counts = f"{cycles} validated cycles completed of {births} validated births followed"
+    if cycles < _CYCLE_MIN_UNITS:
+        return row("insufficient", f"fewer than {_CYCLE_MIN_UNITS} validated cycles: {counts}",
+                   births=births, cycles=cycles)
+    median = _km_median(duration, event)
+    if not np.isfinite(median):
+        return row("median_not_reached", (
+            "the estimated share of cells still undivided stays above one half as "
+            f"long as they were followed: {counts}"), births=births, cycles=cycles)
+    return row("ok", counts, median * dt_h, births, cycles)
+
+
+def _no_tracks_generation_time() -> dict[str, Any]:
+    """`_generation_time`'s columns, for a pooled table with no row."""
+    return _generation_time(pd.DataFrame(), 1.0)
+
+
+def _pooled_generation_times(
+    tracks: pd.DataFrame, poolable: pd.DataFrame, dt_h: float,
+) -> pd.DataFrame:
+    """One `_generation_time` per (channel, level) over the cells of ``poolable``'s
+    positions together. Never a mean of the positions' medians: a
+    position whose median is not reached has none, so the mean would keep the fast
+    ones."""
+    keep = set(zip(poolable["channel"], poolable["position"], strict=True))
+    channel = tracks["channel"].astype(str)
+    sel = [(c, int(p)) in keep for c, p in zip(channel, tracks["position"], strict=True)]
+    rows = []
+    for key, grp in tracks[sel].groupby([channel[sel], "level"], sort=False):
+        ch, level = cast(tuple[Any, Any], key)
+        rows.append({"channel": ch, "level": level, **_generation_time(grp, dt_h)})
+    return pd.DataFrame(rows)
 
 
 def _division_summary(tracks: pd.DataFrame, dt_h: float) -> pd.DataFrame:
@@ -2625,7 +2987,8 @@ def _division_summary(tracks: pd.DataFrame, dt_h: float) -> pd.DataFrame:
     Two division-rate estimates are computed for cross-validation (the review
     found the split-based GFP rate non-monotonic, a likely tracking-fragmentation
     artifact): ``rate_split`` = divisions ÷ observed cell-hours; ``rate_interdiv``
-    = 1 ÷ median generation time. Elongation rate is the mean per-track signed
+    = 1 ÷ median generation time (`_generation_time`, this position's own cells,
+    over the whole of each track). Elongation rate is the mean per-track signed
     growth.
 
     Divisions, cell-hours and the validation counts are taken from the split's
@@ -2668,11 +3031,6 @@ def _division_summary(tracks: pd.DataFrame, dt_h: float) -> pd.DataFrame:
         n_div = int(obs[div_col].sum()) if n_obs else _NAN
         cell_hours = float(obs[frames_col].sum()) * dt_h if n_obs else 0.0
         rate_split = n_div / cell_hours if (n_obs and cell_hours > 0) else float("nan")
-        gen_times = pd.to_numeric(grp["gen_time_h"], errors="coerce").dropna()
-        median_gen = float(gen_times.median()) if not gen_times.empty else float("nan")
-        rate_interdiv = (
-            1.0 / median_gen if median_gen and median_gen > 0 else float("nan")
-        )
         elong = pd.to_numeric(grp["growth_rate"], errors="coerce").dropna()
         g_sum, g_n = _cell_frame_growth(obs if n_obs else grp)
         if n_obs:
@@ -2694,8 +3052,7 @@ def _division_summary(tracks: pd.DataFrame, dt_h: float) -> pd.DataFrame:
             "division_keep_fraction": keep,
             "rate_split": rate_split,
             "rate_split_validated": rate_split * keep,
-            "rate_interdiv": rate_interdiv,
-            "median_generation_time_h": median_gen,
+            **_generation_time(grp, dt_h),
             "elongation_rate": float(elong.mean()) if not elong.empty else float("nan"),
             "growth_rate_cell_frames": g_sum / g_n if g_n > 0 else _NAN,
             # The pooling terms of growth per division (`_division_tables`): a
@@ -2740,6 +3097,10 @@ def _division_tables(
     data) and carries the pooled status of its (channel, level); ``pooled``
     blanks ``_DIV_REFUSED_METRICS`` wherever the status is ``refused`` (unless
     ``blank=False``, for the figure that shows the refusal's evidence).
+
+    **The generation time is POOLED per level too**: one Kaplan-Meier fit over
+    the cells of the level's poolable positions (`_pooled_generation_times`), while ``per_pos`` keeps each position's own. A refused level's
+    pooled row says so in ``generation_time_status``.
 
     **Growth per division is POOLED per level**, never averaged over positions:
     λ = the level's summed per-window growth ÷ its window count, k_div = its
@@ -2787,14 +3148,17 @@ def _division_tables(
             **{c: (c, _sum) for c in DIVISION_COUNT_COLUMNS},
             rate_split=("rate_split", "mean"),
             rate_split_validated=("rate_split_validated", "mean"),
-            rate_interdiv=("rate_interdiv", "mean"),
-            median_generation_time_h=("median_generation_time_h", "mean"),
             elongation_rate=("elongation_rate", "mean"),
         )
         .reset_index()
         .sort_values(["channel", "level"])
         .reset_index(drop=True)
     )
+    if pooled.empty:  # every position left out: the columns, no row
+        pooled = pooled.assign(**_no_tracks_generation_time())
+    else:
+        pooled = pooled.merge(_pooled_generation_times(tracks, poolable, dt_h),
+                              on=["channel", "level"], how="left")
     terms = poolable.assign(
         _val_div=poolable["n_divisions"] * poolable["division_keep_fraction"],
         _val_hours=poolable["cell_hours"].where(poolable["division_keep_fraction"].notna()),
@@ -2848,6 +3212,10 @@ def _division_tables(
     if blank:
         for col in _DIV_REFUSED_METRICS:
             pooled.loc[refused, col] = _NAN
+        # Its births and cycles stay, with the other counts, as the evidence.
+        pooled.loc[refused, "generation_time_status"] = "refused"
+        pooled.loc[refused, "generation_time_reason"] = pooled.loc[
+            refused, "division_status_reason"]
     if not quiet:
         for _, row in pooled[refused].iterrows():
             logger.warning(
@@ -2878,39 +3246,39 @@ def _merge_population(per_pos: pd.DataFrame, population: pd.DataFrame | None) ->
     return out
 
 
-def _refused_note(per_pos: pd.DataFrame) -> str | None:
-    """One line naming the (channel, level) pairs a division figure leaves out."""
+def _refused_levels_left_out(
+    per_pos: pd.DataFrame, palette: Mapping[str, str] | None = None,
+) -> list[_LeftOut]:
+    """The (channel, level) pairs a division figure leaves out as refused, each
+    channel named as *palette*'s legend names it; the reason is each row's
+    ``division_status_reason``."""
     if "division_metrics_status" not in per_pos.columns:
-        return None
+        return []
     ref = per_pos[per_pos["division_metrics_status"] == "refused"]
-    if ref.empty:
-        return None
-    parts = [
-        f"{ch} at {', '.join(level_label(v, prefix='') for v in _shared_levels(g))}"
-        for ch, g in ref.groupby(ref["channel"].astype(str))
-    ]
-    return ("Not drawn — division metrics refused by division validation (the "
-            "reason is in division_status_reason): " + "; ".join(parts) + ".")
+    return _refused_entries({
+        ch: _shared_levels(g) for ch, g in ref.groupby(ref["channel"].astype(str))
+    }, palette)
 
 
-#: The division-rate figure's note where both lines are drawn (a note,
-#: no rescale of either rate). In balanced growth divisions per
-#: cell-hour equal λ and the doubling time is ln2 / λ, so the split line reads
-#: ln2 x the interdivision line with no artefact; completed cycles favour short
-#: ones, pulling it lower still.
-_DIVISION_RATE_LN2_NOTE = (
-    "The two rates differ by construction: in balanced growth the split rate "
-    "(divisions ÷ tracked cell-hours) equals λ and the interdivision rate "
-    "(1 ÷ median generation time) about λ/ln2, so the split line reads about "
-    "ln2 ≈ 0.69 × the interdivision line, lower still since completed cycles "
-    "favour short ones. Compare trends, not values."
+#: The division-rate figure's note where both lines are drawn: what each line
+#: is (a note, no rescale of either rate). It used to say the split
+#: rate is ln2 x the interdivision one "by construction", which holds only in
+#: balanced growth with every cycle completed: a level whose few completed
+#: cycles were short read far from it (a co-culture experiment's real-data walk).
+#: How the two relate is the wiki's.
+_DIVISION_RATE_NOTE = (
+    "Split: divisions ÷ tracked cell-hours; "
+    "interdivision: 1 ÷ Kaplan-Meier median generation time."
+)
+
+#: The generation-time figure's note.
+_GENERATION_TIME_NOTE = (
+    "Kaplan-Meier median from validated birth to validated division; "
+    "cells pooled per level."
 )
 
 #: The same figure's note on a categorical axis, where only the split rate is drawn.
-_INTERDIV_NOT_DRAWN_NOTE = (
-    "Interdivision rate not drawn: the axis is categorical; the split rate alone "
-    "is shown."
-)
+_INTERDIV_NOT_DRAWN_NOTE = "Interdivision rate not drawn: the axis is categorical."
 
 
 def _plot_division_and_decoupling(
@@ -2932,9 +3300,11 @@ def _plot_division_and_decoupling(
     while the summaries and every figure leave them out (
     ``_division_tables``).
 
-    Writes the per (channel, Cm) summary CSVs and the vs-Cm plots (mean ± 95% CI
-    across positions; growth per division is pooled per level with the positions
-    as dots, see ``_division_tables``). A (channel, level) whose division metrics are REFUSED
+    Writes the per (channel, Cm) summary CSVs and the vs-Cm plots (the split rate
+    as mean ± 95% CI across positions; the interdivision rate, the generation time
+    and growth per division pooled per level with the positions as dots, see
+    ``_division_tables``). A level without a generation time is named in the two
+    figures' left-out line with the reason. A (channel, level) whose division metrics are REFUSED
     (``division_refusal``) is blank in the summaries and left out of
     the figures, which say so; ``singlecell_division_validation.csv`` keeps every
     per-position value beside the status, as the evidence.
@@ -2958,25 +3328,25 @@ def _plot_division_and_decoupling(
         index=False,
     )
     written.append(name)
-    note = _refused_note(per_pos)
+    refused = _refused_levels_left_out(per_pos, color_map)
     drawable = per_pos[(per_pos["division_metrics_status"] != "refused")
                        & ~per_pos["sparse_excluded"].astype(bool)
+                       & ~per_pos["declared_excluded"].astype(bool)
                        & ~per_pos["coupled_excluded"].astype(bool)]
     no_growth = pooled[pooled["growth_per_division_note"].notna()
                        & (pooled["division_metrics_status"] != "refused")]
-    growth_note: str | None = None
-    if not no_growth.empty:
-        growth_note = "Growth per division not drawn (no growth, λ below {:g} h⁻¹): {}.".format(
-            _LAG_GROWTH_THRESHOLD,
-            "; ".join(f"{ch} at {level_label(lv, prefix='')}"
-                      for ch, lv in zip(no_growth["channel"], no_growth["level"],
-                                        strict=True)))
+    no_growth_out: list[_LeftOut] = [(
+        f"left out (no growth, λ below {_LAG_GROWTH_THRESHOLD:g} h⁻¹)", None,
+        [_level_name(ch, lv, color_map)
+         for ch, lv in zip(no_growth["channel"], no_growth["level"], strict=True)],
+    )] if len(no_growth) else []
 
     all_levels = _shared_levels(per_pos)
     numeric_axis = axis_is_numeric(per_pos)
     small_note = _small_daughter_note(pooled)
 
-    def _footer(fig: plt.Figure, extra: str | None = None) -> str | None:
+    def _footer(fig: plt.Figure, extra: str | None = None,
+                more: Sequence[_LeftOut] = ()) -> contextlib.AbstractContextManager:
         # A refused level is left out, but the axis still spans every level: an
         # autoscaled axis around the one level left (say level 0 alone) reads as
         # an experiment that had no other levels.
@@ -2985,7 +3355,8 @@ def _plot_division_and_decoupling(
             pad = 0.05 * (hi - lo)
             for ax_ in fig.axes:
                 ax_.set_xlim(lo - pad, hi + pad)
-        return _foot_note(fig, " ".join(t for t in (note, extra, small_note) if t))
+        return _foot_note(fig, " ".join(t for t in (extra, small_note) if t),
+                          left_out=[*refused, *more])
 
     # Division rate: split vs interdivision, overlaid (validation).
     fig, ax = plt.subplots(figsize=(7, 5))
@@ -2998,16 +3369,19 @@ def _plot_division_and_decoupling(
         if not axis_is_numeric(sub):
             interdiv_skipped = True
             continue
-        # Interdivision drawn dashed in a desaturated tone to distinguish methods.
-        grp = sub.groupby("level")["rate_interdiv"]
-        cms = np.array(sorted(sub["level"].unique()), dtype=float)
-        means = grp.mean().reindex(cms).to_numpy(dtype=float)
-        # No completed cycle at any level draws no point: no note about the line.
-        interdiv_drawn |= bool(np.isfinite(means).any())
-        ax.plot(
-            cms, means, "s--", color=colour, alpha=0.55,
-            label=f"{channel_legend(color_map, ch)} (interdivision)",
-        )
+        pch = pooled[pooled["channel"].astype(str) == ch]
+        # No generation time at any level draws no point: no note about the line.
+        if not pch["rate_interdiv"].notna().any():
+            continue
+        interdiv_drawn = True
+        # Dashed squares in a lighter tone to distinguish the two methods.
+        _draw_growth_per_division(
+            ax, pch, sub, "rate_interdiv",
+            f"{channel_legend(color_map, ch)} (interdivision)", colour, levels,
+            float("inf"), marker="s", linestyle="--", alpha=0.55)
+    if interdiv_drawn:
+        ax.scatter([], [], s=12, color="0.45", alpha=0.45, linewidths=0,
+                   label="one position (interdivision)")
     _apply_plot_style(
         ax, xlabel=axis_label(axis), ylabel="Division rate (h⁻¹)",
         y_from_zero=True,
@@ -3015,34 +3389,37 @@ def _plot_division_and_decoupling(
     )
     ax.legend(fontsize=8)
     rate_note = " ".join(t for t in (
-        _DIVISION_RATE_LN2_NOTE if interdiv_drawn else None,
+        _DIVISION_RATE_NOTE if interdiv_drawn else None,
         _INTERDIV_NOT_DRAWN_NOTE if interdiv_skipped else None,
     ) if t) or None
-    with active_footnote(_footer(fig, rate_note)):
+    # On a categorical axis no level has the line, which the note already says.
+    with _footer(fig, rate_note, more=() if interdiv_skipped else
+                 _no_generation_time_entries(pooled, color_map, "interdivision: ")):
         _save_if_drawn(fig, ax, out / f"singlecell_division_rate_vs_{axis_slug(axis)}{suffix}.png", written)
 
     # Generation time vs Cm.
-    if drawable["median_generation_time_h"].notna().any():
+    gen_eligible = pooled.dropna(subset=["median_generation_time_h"])
+    if not gen_eligible.empty:
         fig, ax = plt.subplots(figsize=(7, 5))
-        # Union over the rows THIS figure can draw, not over `per_pos`: each
-        # channel drops its own NaN generation times, so equal coverage in the
-        # summary can still diverge here.
-        gen_eligible = drawable.dropna(subset=["median_generation_time_h"])
+        # Union over the levels THIS figure can draw: a channel can lack a
+        # generation time at a level the other has one at.
         gen_levels = _shared_levels(gen_eligible)
         for ch in sorted(gen_eligible["channel"].astype(str).unique()):
-            sub = gen_eligible[gen_eligible["channel"].astype(str) == ch]
-            if sub.empty:
-                continue
-            _ci_line(
-                ax, sub, "median_generation_time_h", channel_legend(color_map, ch),
-                channel_colour(color_map, ch), gen_levels,
+            _draw_growth_per_division(
+                ax, gen_eligible[gen_eligible["channel"].astype(str) == ch],
+                drawable[drawable["channel"].astype(str) == ch],
+                "median_generation_time_h", channel_legend(color_map, ch),
+                channel_colour(color_map, ch), gen_levels, float("inf"),
             )
+        ax.scatter([], [], s=12, color="0.45", alpha=0.45, linewidths=0,
+                   label="one position")
         _apply_plot_style(
             ax, xlabel=axis_label(axis), ylabel="Median generation time (h)",
             title=f"Generation time{axis_vs_phrase(axis)}",
         )
         ax.legend(fontsize=9)
-        with active_footnote(_footer(fig)):
+        with _footer(fig, _GENERATION_TIME_NOTE,
+                     more=_no_generation_time_entries(pooled, color_map)):
             _save_if_drawn(fig, ax, out / f"singlecell_generation_time_vs_{axis_slug(axis)}{suffix}.png", written)
 
     # Elongation ÷ division decoupling, as growth per recorded division:
@@ -3069,7 +3446,8 @@ def _plot_division_and_decoupling(
                 continue
             off += _draw_growth_per_division(
                 ax, pch, drawable[drawable["channel"].astype(str) == ch],
-                "elong_div_balance", ch, channel_colour(color_map, ch), all_levels, top,
+                "elong_div_balance", channel_legend(color_map, ch),
+                channel_colour(color_map, ch), all_levels, top,
             )
         ax.set_ylim(0.0, top)
         if off:
@@ -3088,10 +3466,10 @@ def _plot_division_and_decoupling(
             title=f"Elongation–division decoupling{axis_vs_phrase(axis)}",
         )
         ax.legend(fontsize=8)
-        with active_footnote(_footer(fig, " ".join(t for t in (
-            growth_note,
-            (switch_note[0].upper() + switch_note[1:] + ".") if switch_note else None,
-        ) if t) or None)):
+        span = switch.transient_span() if switch is not None else None
+        with _footer(
+                fig, f"Ratio includes {span}." if span else None,
+                more=no_growth_out):
             _save_figure_atomic(
                 fig, out / f"singlecell_elongation_division_decoupling{suffix}.png",
                 dpi=PLOT_DPI,
@@ -3105,7 +3483,9 @@ def _plot_division_and_decoupling(
         "n_divisions", *DIVISION_COUNT_COLUMNS, "division_keep_fraction",
         "small_daughter_share", "small_daughter_share_validated",
         "rate_split", "rate_split_validated", "rate_interdiv",
-        "median_generation_time_h", "elongation_rate", "growth_rate_cell_frames",
+        "median_generation_time_h", "n_validated_births_followed",
+        "n_validated_cycles_completed", "generation_time_status",
+        "generation_time_reason", "elongation_rate", "growth_rate_cell_frames",
         "k_div_pooled", "k_div_validated_pooled",
         *[c for c in (CELL_NUMBER_METRIC, *DIVISION_CALIBRATION_COLUMNS)
           if c in pooled.columns],
@@ -3252,6 +3632,16 @@ class _SwitchWindow:
             "cells can divide while shrinking for hours): read it "
             "as a mixed value, or the split as a trajectory"
         )
+
+    def transient_span(self) -> str | None:
+        """The transient as a figure note names it, ``the 3 h transient (frames
+        30-65)``, or ``None`` without a switch. The figures say which frames, the
+        wiki's How to interpret why; the table keeps the full
+        sentence (``growth_per_division_note``)."""
+        if self.switch_frame is None or self.end_frame is None:
+            return None
+        return (f"the {_SWITCH_TRANSIENT_H:g} h transient "
+                f"(frames {self.switch_frame}-{self.end_frame - 1})")
 
 
 _NO_SWITCH = _SwitchWindow(None, None, "unsplit timelapse: no media switch")
@@ -3450,8 +3840,7 @@ def _division_status(tracks: pd.DataFrame, dt_h: float) -> pd.DataFrame:
     rates are refused by. Empty when the tracks cannot express a division at all.
     """
     cols = ["channel", "level", "division_metrics_status", "division_status_reason"]
-    need = {"channel", "level", "position", "divided", "n_frames", "gen_time_h",
-            "growth_rate"}
+    need = {"channel", "level", "position", "divided", "n_frames", "growth_rate"}
     if tracks.empty or not need <= set(tracks.columns):
         return pd.DataFrame(columns=cols)
     _per_pos, pooled = _division_tables(tracks, dt_h, quiet=True, blank=False)
@@ -3540,21 +3929,23 @@ def _keep(n_valid: float, n_recorded: float) -> float:
 
 
 # The share of the level span one character of a "refused" block needs between
-# two labelled levels for the blocks to sit side by side on one tier: an
-# 8-character block ("refused:", "mCherry") is ~30 pt at 7 pt type, an edge
-# block, aligned inward, needs 1.5 widths of room, and the 7-inch figure has
-# ~400 pt of axes, so 8 characters need a fifth of the span.
+# two labelled levels for the blocks to sit side by side on one tier. At 7 pt type
+# a character is ~3.8 pt wide and an edge block, aligned inward, needs 1.5 widths
+# of room; the 7-inch figure has ~400 pt of axes, so one character needs ~1.5% of
+# the span, and the constant leaves room above that. A legend name of 19 characters
+# ("Auxotroph (mCherry)") so needs almost half the span, and closer levels take tiers.
 _REFUSED_LABEL_SPAN_PER_CHAR = 0.025
 _REFUSED_LABEL_MAX_TIERS = 4
 
 
 def _mark_refused(ax: plt.Axes, levels: list[Any],
-                  refused_by_channel: dict[str, list[Any]], *, numeric: bool) -> None:
+                  refused_by_channel: dict[str, list[Any]], *, numeric: bool,
+                  palette: Mapping[str, str] | None) -> None:
     """Label each level whose division metrics are refused.
 
     One block per level: "refused:" over the names of the channels refused
-    there, one per line, so a level is labelled once however many channels it
-    refuses. Where labelled levels sit closer than the widest block needs
+    there, as the figure's legend names them, one per line, so a level
+    is labelled once however many channels it refuses. Where labelled levels sit closer than the widest block needs
     (``_REFUSED_LABEL_SPAN_PER_CHAR`` of the span per character), neighbouring
     blocks drop to alternate tiers, a whole block apart, so they do not
     overprint. The rule reads the levels and names only, never the
@@ -3563,16 +3954,19 @@ def _mark_refused(ax: plt.Axes, levels: list[Any],
     Args:
         ax: The axes to label.
         levels: Every level on the axis, in axis order.
-        refused_by_channel: Each channel's refused levels.
+        refused_by_channel: Each channel's refused levels, keyed by the channel.
         numeric: Whether the axis is numeric (a level's x is its value) or
             categorical (a level's x is its index in ``levels``).
+        palette: The figure's palette, whose legend names the label shows
+            (`channel_legend`); a plain mapping or ``None`` shows the channel.
     """
     marked = [lvl for lvl in levels
               if any(lvl in refused for refused in refused_by_channel.values())]
     if not marked:
         return
     blocks = {lvl: "\n".join(["refused:"] + [
-        ch for ch, refused in refused_by_channel.items() if lvl in refused])
+        channel_legend(palette, ch)
+        for ch, refused in refused_by_channel.items() if lvl in refused])
         for lvl in marked}
     tiers = 1
 
@@ -3593,25 +3987,80 @@ def _mark_refused(ax: plt.Axes, levels: list[Any],
                      numeric=numeric, row=(i % tiers) * block_lines)
 
 
-def _cycle_footnote(refused_by_channel: dict[str, list[Any]], *extra: str | None) -> str:
-    """One footnote: the basis, the refused levels left out, and any extra note."""
-    parts = [CYCLE_VALIDATION_NOTE[0].upper() + CYCLE_VALIDATION_NOTE[1:] + "."]
-    refused = [f"{ch} at {_levels_text(lv)}" for ch, lv in refused_by_channel.items() if lv]
-    if refused:
-        parts.append("Left out — division metrics refused by division validation: "
-                     + "; ".join(refused) + ".")
+#: What a refused level is, as a figure's left-out line names it.
+_REFUSED_PHRASE = "left out (refused by division validation)"
+
+#: One entry of a figure's left-out line, for `active_footnote`'s ``left_out``:
+#: (phrase, reason or None, the names it lists, as shown).
+_LeftOut = tuple[str, str | None, list[str]]
+
+
+def _level_name(
+    channel: Any, level: Any, palette: Mapping[str, str] | None = None,
+) -> str:
+    """A (channel, level) pair as a left-out line names it, the channel as the
+    figure's legend does (`channel_legend` of *palette*): ``Prototroph (GFP) at
+    5``; a plain mapping or none gives ``GFP at 5``."""
+    return f"{channel_legend(palette, channel)} at {level_label(level, prefix='')}"
+
+
+def _refused_entries(
+    refused_by_channel: Mapping[str, Sequence[Any]],
+    palette: Mapping[str, str] | None = None,
+) -> list[_LeftOut]:
+    """The refused (channel, level) pairs as one left-out entry, in order."""
+    names = [_level_name(ch, v, palette) for ch, levels in refused_by_channel.items()
+             for v in levels]
+    return [(_REFUSED_PHRASE, None, names)] if names else []
+
+
+def _no_generation_time_entries(
+    pooled: pd.DataFrame, palette: Mapping[str, str] | None, series: str = "",
+) -> list[_LeftOut]:
+    """The levels without a pooled generation time, one left-out entry per reason. ``series`` goes in front of the reason where the figure draws
+    another series at those levels. A refused level is `_refused_entries`'."""
+    out: list[_LeftOut] = []
+    for status, why in _NO_GENERATION_TIME_WHY.items():
+        rows = pooled[(pooled["generation_time_status"] == status)
+                      & (pooled["division_metrics_status"] != "refused")]
+        if len(rows):
+            out.append((f"left out ({series}{why})", None, [
+                _level_name(ch, lv, palette)
+                for ch, lv in zip(rows["channel"], rows["level"], strict=True)]))
+    return out
+
+
+def _cycle_footnote(
+    refused_by_channel: dict[str, list[Any]], *extra: str | None,
+    basis: bool = True, palette: Mapping[str, str] | None = None,
+) -> tuple[str, list[_LeftOut]]:
+    """One footnote's prose (the basis, then any extra note) and the refused
+    levels it leaves out, for `_foot_note`, named as *palette*'s legend names
+    them. ``basis=False`` leaves the validated-cycle basis out, for a view
+    resting on something else."""
+    parts = [_sentence(CYCLE_VALIDATION_NOTE)] if basis else []
     parts += [e for e in extra if e]
-    return " ".join(parts)
+    return " ".join(parts), _refused_entries(refused_by_channel, palette)
 
 
-def _foot_note(fig: plt.Figure, text: str | None) -> str | None:
-    """Lay *fig* out and return *text* broken into lines that fit its width, for
-    `active_footnote` around the save. The stamped caption is the one text at the
-    figure's foot, so the note joins the line naming a chamber the gate left out
-    instead of printing over it; the caption takes its own room below
-    the axes when the figure is saved."""
+def _sentence(text: str) -> str:
+    """*text* as a sentence: its first letter upper case, a full stop at its end."""
+    text = text.strip()
+    return f"{text[:1].upper()}{text[1:]}" + ("" if text.endswith(".") else ".")
+
+
+@contextlib.contextmanager
+def _foot_note(
+    fig: plt.Figure, text: str | None, left_out: Sequence[_LeftOut] = (),
+):
+    """Lay *fig* out and, around the save, add *text* broken into lines that fit
+    its width to the stamped caption, and what the figure leaves out to the
+    caption's ONE left-out line (`active_footnote`'s ``left_out``, beside the
+    chambers a gate or the user left out). The stamped caption is
+    the one text at the figure's foot, so nothing prints over anything; it takes its own room below the axes when the figure is saved."""
     fig.tight_layout()
-    return wrap_footnote(fig, text)
+    with active_footnote(wrap_footnote(fig, text), left_out=left_out):
+        yield
 
 
 def _write_cycle_validation(
@@ -3810,7 +4259,7 @@ def _plot_heritability(
                    f"{_pearson_caption(pr, x.size)}; keep {gate['pair_keep_fraction']:.2f}"),
         )
         fname = f"singlecell_heritability_{ch}{suffix}.png"
-        with active_footnote(_foot_note(fig, _cycle_footnote({ch: refused}))):
+        with _foot_note(fig, *_cycle_footnote({ch: refused}, palette=color_map)):
             _save_figure_atomic(fig, out / fname, dpi=PLOT_DPI)
         plt.close(fig)
         written.append(fname)
@@ -3840,7 +4289,7 @@ def _heritability_degenerate_note(*, boundary: bool, at_start: bool) -> str:
         at_start: Every optimiser returned its starting variance.
     """
     if at_start:
-        return "\nrandom-intercept variance not estimated: SE/CI not MLEs"
+        return "\nintercept variance not estimated: SE/CI not MLEs"
     if boundary:
         return "\nrandom intercept degenerate: CI is OLS"
     return ""
@@ -4043,7 +4492,7 @@ def _fit_heritability_mixed_effects(
             ),
         )
         fname = f"singlecell_heritability_mixed_effects_{ch}{suffix}.png"
-        with active_footnote(_foot_note(fig, _cycle_footnote({ch: refused}))):
+        with _foot_note(fig, *_cycle_footnote({ch: refused}, palette=color_map)):
             _save_figure_atomic(fig, out / fname, dpi=PLOT_DPI)
         plt.close(fig)
         written.append(fname)
@@ -4168,14 +4617,6 @@ def _plot_intensity_physiology(
     return written
 
 
-#: Said on the face of every reporter figure and in the summary's
-#: ``bleed_through_correction`` column: a reporter's reading in a cell also carries
-#: the other reporter's light and the chamber's, and no correction for the first
-#: exists. No background is chosen, so each is drawn.
-_NO_BLEED_THROUGH_NOTE = (
-    "no bleed-through correction; the panels use different backgrounds, "
-    "none is established as right"
-)
 _BACKGROUND_PANELS: dict[str, str] = {
     bg: f"minus the {bg} background" for bg in REPORTER_BACKGROUNDS
 }
@@ -4365,6 +4806,27 @@ def _pooled_reporter_rows(
 
 #: The split record's key for the reporter files that split owes.
 _REPORTER_VIEWS_KEY = "reporter_views"
+#: The split record's key saying the split owes the circularity files: its
+#: lineage tables carried a perimeter. A record without it owes none.
+_CIRCULARITY_VIEW_KEY = "circularity_view"
+#: ``{interface scope: True | why none}`` in the whole chamber's split record:
+#: which scope's circularity files the split owes.
+_CIRCULARITY_SCOPES_KEY = "circularity_scopes"
+#: The files a split owes when its record says so (verify).
+_CIRCULARITY_FILES = (
+    "singlecell_circularity_positions.csv",
+    "singlecell_circularity_ridges.png",
+    "singlecell_circularity_ridges_over_time.png",
+)
+
+
+def _circularity_owed(data: Mapping[str, pd.DataFrame]) -> bool:
+    """Does this split owe the circularity files: has some row with a level a
+    binned outline? From the split's own rows, never from what was written."""
+    rows = data.get("circularity_frames", pd.DataFrame())
+    return bool(
+        not rows.empty and "level" in rows.columns and rows["level"].notna().any()
+    )
 
 
 def _reporter_views_owed(
@@ -4439,8 +4901,9 @@ def _plot_reporter_expression(
     if df.empty:
         return []
     # The bleed-through note rides the foot caption's one door, so it never
-    # overprints the exclusion lines beside it.
-    with active_footnote(_NO_BLEED_THROUGH_NOTE):
+    # overprints the exclusion lines beside it. It is the shared note, said on
+    # the face of every reporter figure (one text).
+    with active_footnote(BLEED_THROUGH_NOTE):
         return _draw_reporter_expression(
             df, axis, out, color_map, suffix=suffix, frame_minutes=frame_minutes,
             dt_h=dt_h, reporter_excluded=reporter_excluded,
@@ -4633,15 +5096,10 @@ def _draw_reporter_expression(
 
 
 #: What the total-fluorescence figure shows, on its foot caption with the
-#: bleed-through and maturation notes.
-_TOTAL_FLUORESCENCE_NOTE = (
-    "total = (cell mean - background) x mask area (counts µm²); a lineage's sum is "
-    "over its descendants still tracked on their pre-jump segment, so it drops when "
-    "a branch leaves through the exit, is lost or is jump-gated (bottom row: the "
-    "founders still summed, and the untracked share of their branches, a lost "
-    "branch counted once); the rate is d(total)/dt along each cell's track, never "
-    "across a division, a derivative of a noisy reading"
-)
+#: bleed-through note. The y labels say the lineage sum and the
+#: along-track rate; why a sum drops, and the maturation caveat, are the wiki's
+#: How to interpret.
+_TOTAL_FLUORESCENCE_NOTE = "total = (cell mean − background) × mask area"
 #: Characters per line of the total-fluorescence figure's wrapped foot caption.
 _TOTAL_NOTE_WIDTH = 170
 #: The two rows of the total-fluorescence figure: (column stem, y label).
@@ -4721,8 +5179,8 @@ def _plot_reporter_total(
 
     Both are per-level statistics over positions, so a position in
     ``reporter_excluded`` leaves them, counted per level in
-    ``n_positions_reporter_excluded``. The foot caption carries what total means,
-    the bleed-through note and the maturation note.
+    ``n_positions_reporter_excluded``. The foot caption carries what total means
+    and the bleed-through note.
     """
     if bucket.empty or "reporter" not in bucket.columns:
         return []
@@ -4731,7 +5189,7 @@ def _plot_reporter_total(
         return []
     note = "\n".join(
         line
-        for text in (_TOTAL_FLUORESCENCE_NOTE, _NO_BLEED_THROUGH_NOTE, MATURATION_NOTE)
+        for text in (f"{_TOTAL_FLUORESCENCE_NOTE}; {BLEED_THROUGH_NOTE.rstrip('.')}.",)
         for line in textwrap.wrap(text, _TOTAL_NOTE_WIDTH)
     )
     written: list[str] = []
@@ -4854,11 +5312,6 @@ _SIZE_TIME_PRE_JUMP: tuple[str, ...] = (
     "median_length_um_pre_jump", "p95_length_um_pre_jump",
     "long_cell_fraction_pre_jump", "median_area_um2_pre_jump",
     "p95_area_um2_pre_jump",
-)
-_SIZE_TIME_ROWS_NOTE = (
-    "every cell-frame of the lineage table (all jump-gate segments), so a level's "
-    "values can differ from singlecell_shape_summary, which reads the pre-jump "
-    "segment only"
 )
 
 
@@ -5042,17 +5495,330 @@ def _plot_size_over_time(
     # Through the one caption door, so the note and the left-out-chambers line
     # are one text: a fig.text of its own printed on top of that line wherever
     # the gate left a chamber out (seen on a 2026-10-22 experiment's starvedDrug, Pos13).
+    # Which rows it reads (every jump-gate segment, unlike the shape summary) and
+    # why a post-jump mask may be two cells are the wiki's.
     note = wrap_footnote(
         fig,
-        f"Mean ± 95% CI across positions of each position's per-frame value; "
-        f"dashed: the same from cell-frames before their track's first area jump "
-        f"only (a post-jump mask can be two cells merged); "
-        f"long cell > {long_cell_threshold_um:g} µm; {_SIZE_TIME_ROWS_NOTE}. "
-        f"{FILAMENT_MERGE_CAVEAT[:1].upper()}{FILAMENT_MERGE_CAVEAT[1:]}.",
+        f"Mean ± 95% CI across positions; dashed = before each track's first area "
+        f"jump; long cell > {long_cell_threshold_um:g} µm.",
     )
     with active_footnote(note):
         _save_if_drawn(fig, axes[0][0], out / f"singlecell_size_over_time{suffix}.png",
                        written)
+    return written
+
+
+
+
+def _scope_circularity_rows(
+    whole: pd.DataFrame,
+    interface: pd.DataFrame,
+    *,
+    distance_um: float,
+    unselected: str | Mapping[int, str] | None,
+) -> pd.DataFrame:
+    """One interface scope's per-frame circularity rows, ``subset``
+    naming which.
+
+    Each (channel, position) of the whole chamber's rows: the channel the scope
+    keeps whole at that position (``interface_<R>um``'s prototroph,
+    `resolve_unselected`) keeps its whole-chamber rows; every other channel takes
+    its interface rows at ``distance_um``; a position the scope does not cover
+    (`NOT_IN_SCOPE`) gets none, as in growth_time_analysis. The channel compared
+    is the fluorophore (``fluor_channel`` on a plate mixing orientations).
+    """
+    if whole.empty:
+        return pd.DataFrame()
+    at_distance = (
+        interface[np.isclose(interface["distance_um"].astype(float), distance_um)]
+        if not interface.empty and "distance_um" in interface.columns
+        else pd.DataFrame()
+    )
+    parts: list[pd.DataFrame] = []
+    for key, g in whole.groupby(["channel", "position"], sort=True):
+        ch, pos = cast(tuple[Any, Any], key)
+        kept = resolve_unselected(unselected, int(pos))
+        if kept == NOT_IN_SCOPE:
+            continue
+        fluor = str(g["fluor_channel"].iloc[0]) if "fluor_channel" in g.columns else str(ch)
+        if kept is not None and fluor == kept:
+            parts.append(g.assign(subset=WHOLE_CHAMBER))
+            continue
+        if at_distance.empty:
+            continue
+        sub = at_distance[(at_distance["channel"] == ch)
+                          & (at_distance["position"] == pos)]
+        if not sub.empty:
+            parts.append(sub.drop(columns="distance_um").assign(subset="interface"))
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
+def _circularity_windows(rows: pd.DataFrame) -> list[tuple[str, int, int]]:
+    """The split's whole span and its ``CIRCULARITY_TIME_WINDOWS`` equal windows,
+    as ``(name, first frame, last frame)``, over the frames any row holds."""
+    lo, hi = int(rows["frame"].min()), int(rows["frame"].max())
+    edges = np.linspace(lo, hi + 1, CIRCULARITY_TIME_WINDOWS + 1).astype(int)
+    windows = [(_CIRC_WINDOW_NAMES[0], lo, hi)]
+    for k in range(CIRCULARITY_TIME_WINDOWS):
+        windows.append((_CIRC_WINDOW_NAMES[1 + k], int(edges[k]), int(edges[k + 1]) - 1))
+    return windows
+
+
+def _circularity_density(counts: np.ndarray) -> np.ndarray:
+    """A histogram smoothed by ``CIRCULARITY_RIDGE_BANDWIDTH``, as a density."""
+    sigma = CIRCULARITY_RIDGE_BANDWIDTH / CIRCULARITY_BIN_WIDTH
+    half = int(np.ceil(4 * sigma))
+    x = np.arange(-half, half + 1)
+    kernel = np.exp(-0.5 * (x / sigma) ** 2)
+    smooth = np.convolve(counts.astype(float), kernel / kernel.sum(), mode="same")
+    total = smooth.sum() * CIRCULARITY_BIN_WIDTH
+    return smooth / total if total > 0 else smooth
+
+
+def _plot_circularity(
+    axis: GroupAxis | None,
+    rows: pd.DataFrame,
+    out: Path,
+    color_map: dict[str, str],
+    *,
+    suffix: str = "",
+    sparse_pairs: SparsePairs = frozenset(),
+    scope: str = WHOLE_CHAMBER,
+    reference: pd.DataFrame | None = None,
+) -> list[str]:
+    """Cell circularity per chamber: a table and two ridge figures.
+
+    In an interface ``scope`` ``rows`` carry ``subset``: ``interface``
+    for the cell-frames at the interface, ``whole_chamber`` for a channel the
+    scope keeps whole; ``reference`` is the whole chamber's rows, drawn dashed
+    behind each interface ridge, the distribution the subset is read against.
+
+    ``singlecell_circularity_positions`` is per (channel, position, window): the
+    whole split and each of its ``CIRCULARITY_TIME_WINDOWS`` equal windows, with
+    the cell-frame count, circularity's median, quartiles and 5th / 95th
+    percentiles, the share above 1, and solidity's median and 5th percentile;
+    every position, flagged by the gate (``_flag_excluded_rows``), as no row
+    pools positions. ``singlecell_circularity_ridges`` draws each chamber's
+    distribution over the whole split, one ridge per chamber coloured by its
+    level, a panel per channel; ``singlecell_circularity_ridges_over_time`` draws
+    the windows as outlines on the same ridges. ``rows`` is the UNGATED bucket.
+    """
+    if rows.empty or "circularity_counts" not in rows.columns:
+        logger.info(
+            "Cell circularity not drawn: the lineage tables carry no perimeter "
+            "column; re-run lineage to measure it"
+        )
+        return []
+    rows = rows.dropna(subset=["level"])
+    if rows.empty:
+        return []
+    if "subset" not in rows.columns:
+        rows = rows.assign(subset=WHOLE_CHAMBER)
+    written: list[str] = []
+    windows = _circularity_windows(rows)
+    sums: dict[tuple[str, int, str], dict[str, Any]] = {}
+    table = []
+    for key, g in rows.groupby(["channel", "position"], sort=True):
+        ch, pos = cast(tuple[Any, Any], key)
+        level = g["level"].iloc[0]
+        subset = str(g["subset"].iloc[0])
+        for name, first, last in windows:
+            w = g[(g["frame"] >= first) & (g["frame"] <= last)]
+            circ = (np.sum(np.stack(w["circularity_counts"].to_numpy()), axis=0)
+                    if not w.empty else np.zeros(len(_CIRC_BINS) - 1, dtype=np.int64))
+            sol = (np.sum(np.stack(w["solidity_counts"].to_numpy()), axis=0)
+                   if not w.empty else np.zeros(len(_SOLIDITY_BINS) - 1, dtype=np.int64))
+            n_binned = int(circ.sum())
+            n_above = int(w["n_above_range"].sum())
+            q05, q25, q50, q75, q95 = _binned_quantiles(
+                circ, _CIRC_BINS, (0.05, 0.25, 0.5, 0.75, 0.95))
+            s05, s50 = _binned_quantiles(sol, _SOLIDITY_BINS, (0.05, 0.5))
+            above_one = circ[_CIRC_BINS[1:] > 1.0 + 1e-9].sum() + n_above
+            table.append({
+                "channel": ch, "position": int(pos), "level": level,
+                "subset": subset, "window": name, "first_frame": first, "last_frame": last,
+                "n_cell_frames": int(w["n_cells"].sum()),
+                # Over the frames the position has rows in: a cell-frame count
+                # over a whole split reads as cells x frames, not as a size.
+                "mean_cells_per_frame": (float(w["n_cells"].sum()) / len(w)
+                                         if len(w) else float("nan")),
+                "n_unmeasured": int(w["n_unmeasured"].sum()),
+                "circularity_median": q50, "circularity_q25": q25,
+                "circularity_q75": q75, "circularity_p05": q05,
+                "circularity_p95": q95,
+                "share_above_1": (float(above_one) / (n_binned + n_above)
+                                  if n_binned + n_above else float("nan")),
+                "solidity_median": s50, "solidity_p05": s05,
+            })
+            sums[(str(ch), int(pos), name)] = {
+                "counts": circ, "median": q50, "subset": subset,
+                "n": n_binned + n_above,
+                "per_frame": table[-1]["mean_cells_per_frame"]}
+    per_pos = pd.DataFrame(table)
+    per_pos["circularity_bin_width"] = CIRCULARITY_BIN_WIDTH
+    per_pos["rows_read"] = "every_segment"
+    _flag_excluded_rows(per_pos, sparse_pairs)
+    pos_name = f"singlecell_circularity_positions{suffix}.csv"
+    save_csv_atomic(out / pos_name, name_axis_columns(per_pos, axis), index=False)
+    written.append(pos_name)
+
+    channels = sorted(per_pos["channel"].astype(str).unique())
+    levels = _shared_levels(per_pos)
+    colours = level_colours(levels)
+    rank = {lvl: i for i, lvl in enumerate(levels)}
+    chambers = sorted(
+        per_pos[["position", "level"]].drop_duplicates().itertuples(index=False),
+        key=lambda r: (rank.get(r.level, len(levels)), r.position),
+    )
+    order = [int(r.position) for r in chambers]
+    level_of = {int(r.position): r.level for r in chambers}
+    # The whole chamber's split-long distribution per (channel, position), drawn
+    # dashed behind an interface ridge.
+    ref_counts: dict[tuple[str, int], np.ndarray] = {}
+    if reference is not None and not reference.empty:
+        for key, g in reference.groupby(["channel", "position"], sort=True):
+            ch, pos = cast(tuple[Any, Any], key)
+            ref_counts[(str(ch), int(pos))] = np.sum(
+                np.stack(g["circularity_counts"].to_numpy()), axis=0)
+    kept_whole = {
+        str(ch) for ch, sub in per_pos.groupby("channel")["subset"]
+        if scope != WHOLE_CHAMBER and set(sub) == {WHOLE_CHAMBER}
+    }
+    density_x = (_CIRC_BINS[:-1] + _CIRC_BINS[1:]) / 2
+    # Greys, so no window reads as a level of the viridis ramp.
+    window_colours = [plt.get_cmap("Greys")(v)
+                      for v in np.linspace(0.4, 0.95, CIRCULARITY_TIME_WINDOWS)]
+    step, height = 1.0, 2.0
+    # Margins in inches, so a figure of four chambers and one of sixty keep the
+    # same title, legend and label room around ridges of the same height.
+    top_in, bottom_in, left_in, right_in = 1.35, 0.75, 1.05, 0.3
+    plot_h = max(2.4, 0.45 * (len(order) - 1 + height))
+    fig_h = plot_h + top_in + bottom_in
+
+    def _panel_frame(ax: plt.Axes, ch: str) -> None:
+        ax.set_yticks([i * step for i in range(len(order))])
+        ax.set_yticklabels([position_name(p) for p in order[::-1]])
+        ax.tick_params(axis="y", length=0)
+        ax.set_xlim(0.0, 1.1)
+        ax.set_ylim(-0.15, (len(order) - 1) * step + height + 0.15)
+        title = channel_legend(color_map, ch)
+        if ch in kept_whole:
+            title += ", whole chamber"
+        _apply_plot_style(
+            ax, xlabel="Circularity (0 = elongated, 1 = circle)",
+            title=title, y_from_zero=False,
+        )
+        ax.spines["left"].set_visible(False)
+
+    def _figure(kind: str) -> None:
+        fig_w = 6.0 * len(channels)
+        fig, axes = plt.subplots(1, len(channels), figsize=(fig_w, fig_h),
+                                 squeeze=False, sharey=True)
+        fig.subplots_adjust(left=left_in / fig_w, right=1 - right_in / fig_w,
+                            bottom=bottom_in / fig_h, top=1 - top_in / fig_h,
+                            wspace=0.12)
+        for ax, ch in zip(axes[0], channels, strict=True):
+            curves: dict[tuple[int, str], np.ndarray] = {}
+            refs: dict[int, np.ndarray] = {}
+            for pos in order:
+                for name, _first, _last in windows:
+                    got = sums.get((ch, pos, name))
+                    if got and got["counts"].sum() >= CIRCULARITY_MIN_CELL_FRAMES:
+                        curves[(pos, name)] = _circularity_density(got["counts"])
+                whole_got = sums.get((ch, pos, windows[0][0]))
+                ref = ref_counts.get((ch, pos))
+                if (kind == "whole" and ref is not None and whole_got
+                        and whole_got["subset"] != WHOLE_CHAMBER
+                        and ref.sum() >= CIRCULARITY_MIN_CELL_FRAMES):
+                    refs[pos] = _circularity_density(ref)
+            if not curves and not any(
+                    sums.get((ch, pos, windows[0][0])) for pos in order):
+                ax.set_axis_off()
+                continue
+            top = max([c.max() for c in curves.values()]
+                      + [c.max() for c in refs.values()] + [1e-9])
+            for i, pos in enumerate(order[::-1]):
+                y0, z = i * step, 3 * (len(order) - i)
+                colour = colours[level_of[pos]]
+                whole = curves.get((pos, windows[0][0]))
+                got = sums.get((ch, pos, windows[0][0]))
+                if got and whole is None:
+                    # Too few cell-frames for a ridge: said on its baseline.
+                    ax.plot([0.0, 1.1], [y0, y0], color="0.6", linewidth=0.7, zorder=z)
+                    ax.text(0.02, y0 + 0.08,
+                            f"{got['n']:,} cell-frames: too few to draw",
+                            fontsize=6.5, color="0.3", ha="left", va="bottom",
+                            zorder=1000)
+                    continue
+                if kind == "whole":
+                    if whole is None:
+                        continue
+                    if pos in refs:
+                        ax.plot(density_x, y0 + refs[pos] / top * height,
+                                color="0.25", linewidth=0.9, linestyle=(0, (3, 2)),
+                                zorder=z - 0.5)
+                    y = y0 + whole / top * height
+                    ax.fill_between(density_x, y0, y, color=colour, alpha=0.8,
+                                    linewidth=0, zorder=z)
+                    ax.plot(density_x, y, color="0.1", linewidth=0.7, zorder=z + 0.5)
+                    med = sums[(ch, pos, windows[0][0])]["median"]
+                    ax.plot([med, med],
+                            [y0, y0 + np.interp(med, density_x, whole) / top * height],
+                            color="0.1", linewidth=0.9, zorder=z + 0.6)
+                    per_frame = sums[(ch, pos, windows[0][0])]["per_frame"]
+                    ax.text(1.1, y0 + 0.08, f"{per_frame:,.0f} cells/frame",
+                            fontsize=6.5, color="0.3", ha="right", va="bottom",
+                            # above every ridge: a lower chamber's ridge can reach
+                            # this corner and would print over it
+                            zorder=1000,
+                            bbox={"facecolor": "white", "edgecolor": "none",
+                                  "alpha": 0.85, "pad": 1.0})
+                else:
+                    ax.plot([0.0, 1.1], [y0, y0], color=colour, linewidth=2.2, zorder=z)
+                    for k, (name, _f, _l) in enumerate(windows[1:]):
+                        curve = curves.get((pos, name))
+                        if curve is not None:
+                            ax.plot(density_x, y0 + curve / top * height,
+                                    color=window_colours[k], linewidth=1.2,
+                                    zorder=z + 0.1 * (k + 1))
+            _panel_frame(ax, ch)
+        handles: list[Any] = [plt.Rectangle((0, 0), 1, 1, color=colours[lvl], alpha=0.8)
+                   for lvl in levels]
+        names = [level_text(lvl, axis) for lvl in levels]
+        where = ("" if scope == WHOLE_CHAMBER
+                 else f" at the interface ({interface_distance(scope):g} µm)")
+        if kind == "whole":
+            handles.append(plt.Line2D([], [], color="0.1", linewidth=0.9))
+            names.append("median")
+            if any(sums.get((c, p, windows[0][0]), {}).get("subset") != WHOLE_CHAMBER
+                   and (c, p) in ref_counts for c in channels for p in order):
+                handles.append(plt.Line2D([], [], color="0.25", linewidth=0.9,
+                                          linestyle=(0, (3, 2))))
+                names.append("whole chamber")
+            title = f"Cell circularity per chamber{where}"
+            file = f"singlecell_circularity_ridges{suffix}.png"
+            # The definition (4π · area / perimeter²), that a cell counts once per
+            # frame it is in view, and the floor below which a ridge is not drawn
+            # are the wiki's; the legend keys the dashed whole-chamber
+            # ridge and each baseline says when it had too few cell-frames.
+            note = (f"Cell-frames per chamber, smoothed (bandwidth "
+                    f"{CIRCULARITY_RIDGE_BANDWIDTH:g}); right: mean cells/frame.")
+        else:
+            handles += [plt.Line2D([], [], color=c, linewidth=1.4) for c in window_colours]
+            names += [f"frames {f}-{last}" for _n, f, last in windows[1:]]
+            title = f"Cell circularity per chamber over time{where}"
+            file = f"singlecell_circularity_ridges_over_time{suffix}.png"
+            note = (f"Cell-frames per chamber in {CIRCULARITY_TIME_WINDOWS} equal "
+                    f"windows (bandwidth {CIRCULARITY_RIDGE_BANDWIDTH:g}).")
+        fig.legend(handles, names, loc="upper center", ncol=min(len(handles), 8),
+                   frameon=False, fontsize=8, title=axis_title_suffix(axis),
+                   title_fontsize=8, bbox_to_anchor=(0.5, 1.0 - 0.38 / fig_h))
+        fig.suptitle(title, fontsize=11, y=1.0 - 0.08 / fig_h, va="top")
+        with active_footnote(wrap_footnote(fig, note)):
+            _save_if_drawn(fig, axes[0][0], out / file, written)
+
+    _figure("whole")
+    _figure("over_time")
     return written
 
 
@@ -5401,7 +6167,7 @@ def _plot_heritability_decay(
             title="Multi-generation growth heritability decay",
         )
         ax.legend(fontsize=9)
-        with active_footnote(_foot_note(fig, _cycle_footnote(refused_by_channel))):
+        with _foot_note(fig, *_cycle_footnote(refused_by_channel, palette=color_map)):
             _save_figure_atomic(
                 fig, out / f"singlecell_heritability_decay{suffix}.png", dpi=PLOT_DPI
             )
@@ -5724,13 +6490,13 @@ def _plot_size_homeostasis(
             title="Cell-size homeostasis (added vs birth size)",
         )
         ax.legend(fontsize=9)
-        transient_note = (
-            f"Cycles born in the first {_SWITCH_TRANSIENT_H:g} h after the media "
-            f"switch at frame {switch.switch_frame} are left out (not steady "
-            "state)." if switch.switch_frame is not None else None)
-        with active_footnote(_foot_note(fig, _cycle_footnote(
-                refused_by_channel, transient_note,
-                SIZE_COMPLETION_CAVEAT[0].upper() + SIZE_COMPLETION_CAVEAT[1:] + "."))):
+        # Why the transient is left out, and that the sizes are means over
+        # completed cycles (`size_caveat`), is the wiki's.
+        span = switch.transient_span()
+        with _foot_note(fig, *_cycle_footnote(
+                refused_by_channel,
+                f"Cycles born in {span} are left out." if span else None,
+                palette=color_map)):
             _save_figure_atomic(
                 fig, out / f"singlecell_size_homeostasis{suffix}.png", dpi=PLOT_DPI
             )
@@ -5866,7 +6632,7 @@ def _plot_cycle_completion(
                 continue
             _draw_growth_per_division(ax, sub, sub.iloc[0:0], col, label, c, levels, 1.0)
             drew = True
-    _mark_refused(ax, levels, refused_by_channel, numeric=numeric)
+    _mark_refused(ax, levels, refused_by_channel, numeric=numeric, palette=color_map)
     if drew:
         ax.set_ylim(0, 1)
         if numeric and len(levels) > 1:
@@ -5877,10 +6643,11 @@ def _plot_cycle_completion(
             title="Completed cell cycles per level (D2 subset selectivity)",
         )
         ax.legend(fontsize=8)
-        with active_footnote(_foot_note(fig, _cycle_footnote(
+        with _foot_note(fig, *_cycle_footnote(
                 refused_by_channel,
-                "Validated: of the cells born from a validated division, the share that "
-                "end in one. Recorded: recorded full cycles over all observable cells."))):
+                "Validated: of the cells born from a validated division, the share "
+                "ending in one. Recorded: full cycles over observable cells.",
+                basis=False, palette=color_map)):
             _save_figure_atomic(
                 fig, out / f"singlecell_cycle_completion{suffix}.png", dpi=PLOT_DPI)
         written.append(f"singlecell_cycle_completion{suffix}.png")
@@ -6173,7 +6940,7 @@ def _plot_lineage_trees(
                 if g.empty:
                     if mode == "validated" and not pooled[
                             (pooled["channel"] == ch) & (pooled["level"] == lvl)].empty:
-                        left_out.append(f"{ch} {level_label(lvl, prefix='')}")
+                        left_out.append(_level_name(ch, lvl, palette))
                     continue
                 label = (f"{level_label(lvl, prefix='')} ({mode})")
                 ax.errorbar(g["T_h"], g["mean_size_log_change"],
@@ -6188,15 +6955,14 @@ def _plot_lineage_trees(
             title=f"{channel_legend(palette, ch)} — mean cell size in complete lineage trees",
         )
         ax.legend(fontsize=7, title=axis_title_suffix(axis), title_fontsize=7)
-    note = ("Founders on the split's first frame; complete trees only (every branch "
-            "tracked to T, pre-jump), which favours lineages with fewer divisions "
-            "and biases S upward. Mean across positions ± 95% CI.")
-    if left_out:
-        note += (" Validated trees left out (division metrics refused or "
-                 "unvalidated): " + ", ".join(left_out) + ".")
-    note = _foot_note(fig, note)
+    # That complete trees favour lineages that divided less, biasing S upward, is
+    # the wiki's How to interpret.
+    note = _foot_note(fig, "Mean ± 95% CI across positions; founders on the split's "
+                      "first frame, complete trees only (every branch tracked to T).",
+                      left_out=[("validated trees left out (refused or unvalidated)",
+                                 None, left_out)] if left_out else [])
     if drew:
-        with active_footnote(note):
+        with note:
             _save_figure_atomic(fig, out / f"singlecell_lineage_trees{suffix}.png",
                                 dpi=PLOT_DPI)
         written.append(f"singlecell_lineage_trees{suffix}.png")
@@ -6259,8 +7025,8 @@ def _plot_lag_time(
     written: list[str] = []
     channels = sorted(refused_by_channel)
     footnote = _cycle_footnote(
-        refused_by_channel,
-        "Lags of cells born from a validated division (founders have no birth).")
+        refused_by_channel, "Lags of cells born from a validated division only.",
+        basis=False, palette=color_map)
 
     # (a) Lag-time distribution histogram per channel.
     fig, ax = plt.subplots(figsize=(7, 5.5))
@@ -6285,7 +7051,7 @@ def _plot_lag_time(
             title="Growth-resumption lag-time distribution",
         )
         ax.legend(fontsize=9)
-        with active_footnote(_foot_note(fig, footnote)):
+        with _foot_note(fig, *footnote):
             _save_figure_atomic(
                 fig, out / f"singlecell_lag_time_distribution{suffix}.png", dpi=PLOT_DPI
             )
@@ -6310,7 +7076,8 @@ def _plot_lag_time(
         if numeric and len(all_levels) > 1:
             lo, hi = float(all_levels[0]), float(all_levels[-1])
             ax.set_xlim(lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo))
-        _mark_refused(ax, all_levels, refused_by_channel, numeric=numeric)
+        _mark_refused(ax, all_levels, refused_by_channel, numeric=numeric,
+                      palette=color_map)
         _apply_plot_style(
             ax, xlabel=axis_label(axis), ylabel="Median growth-resumption lag (h)",
             title=f"Growth-resumption lag{axis_vs_phrase(axis)}",
@@ -6319,7 +7086,7 @@ def _plot_lag_time(
         # A lag that is zero for every track is a line at zero: true, and nothing
         # a reader can act on — kept on disk, left out of the notification.
         no_lag = bool((pd.to_numeric(df["lag_time_h"], errors="coerce").fillna(0) <= 0).all())
-        with active_footnote(_foot_note(fig, footnote)):
+        with _foot_note(fig, *footnote):
             _save_if_drawn(
                 fig, ax, out / f"singlecell_lag_time_vs_{axis_slug(axis)}{suffix}.png",
                 written,
@@ -6439,6 +7206,75 @@ def _safe_view(
         not_drawn.append(label)
 
 
+def _render_interface_circularity(
+    data: Mapping[str, pd.DataFrame],
+    job: _SplitJob,
+    run_inputs: _RunInputs,
+    split_token: str,
+    color_map: dict[str, str],
+    axis: GroupAxis | None,
+    *,
+    sparse_pairs: SparsePairs,
+    gate: ReplicateGate,
+    left_out: Any,
+    record: bool,
+    split_where: str,
+) -> dict[str, list[str] | str]:
+    """Each interface scope's circularity for one split, into
+    ``<scope>/single_cell/[<split>/]``: ``{scope: files written | why none}``.
+
+    The scope directory is cleared first and gets its own record of what it
+    holds ([INV-21]); ``record`` False (a position could not be read) writes
+    none, so the next run redoes it, as for the whole chamber.
+    """
+    whole = data.get("circularity_frames", pd.DataFrame())
+    interface = data.get("circularity_interface_frames", pd.DataFrame())
+    skips = data.get("circularity_interface_skips", pd.DataFrame())
+    if not skips.empty:
+        logger.info(
+            "%s: no interface circularity for %s: no proximity table (run "
+            "proximity)", split_where,
+            ", ".join(f"{position_name(int(pos))} {ch}"
+                      for pos, ch in zip(skips["position"], skips["channel"],
+                                         strict=True)),
+        )
+    status: dict[str, list[str] | str] = {}
+    for scope, distance, kept in run_inputs.interface:
+        out = job.scope_dirs[scope]
+        out.mkdir(parents=True, exist_ok=True)
+        job_manifest_path(out).unlink(missing_ok=True)
+        _clear_stale_outputs(out, _OUTPUT_GLOBS)
+        if whole.empty:
+            status[scope] = "no perimeter in the lineage tables"
+            continue
+        rows = _scope_circularity_rows(
+            whole, interface, distance_um=distance, unselected=kept)
+        # Interface rows keep every frame of the chamber, so a scope none of
+        # whose cell-frames passes the cut has rows, all of them empty.
+        if rows.empty or rows.loc[rows["subset"] == "interface", "n_cells"].sum() == 0:
+            status[scope] = "no interface cell-frames"
+            logger.info("%s: no interface circularity in %s", split_where, scope)
+            continue
+        suffix = scope_file_suffix(scope) + split_file_suffix(split_token)
+        # The channel kept whole is named as the legends name it.
+        with active_scope(scope, record_dir=run_inputs.analysis_dir,
+                          legend=lambda ch: channel_legend(color_map, ch)), \
+                active_exclusions(gate, left_out):
+            written = _plot_circularity(
+                axis, rows, out, color_map, suffix=suffix,
+                sparse_pairs=sparse_pairs, scope=scope, reference=whole,
+            )
+        status[scope] = written if written else "nothing drawn"
+        if written and record:
+            write_job_manifest(
+                out, stage="single_cell_analysis", job=split_token, stamp_code=True,
+                outputs=[out / f for f in written],
+                inputs=job.inputs, params=job.params,
+                extra={"provenance": PROVENANCE_SCOPE, "scope": scope},
+            )
+    return status
+
+
 def _render_single_cell_outputs(
     data: dict[str, pd.DataFrame],
     out: Path,
@@ -6517,6 +7353,11 @@ def _render_single_cell_outputs(
                every.get("size_frames", pd.DataFrame()), out, color_map,
                sparse_pairs=sparse_pairs, frame_minutes=frame_minutes, dt_h=dt_h,
                clock=clock, long_cell_threshold_um=long_cell_threshold_um)
+    _emit(progress_callback, "Cell circularity")
+    # The ungated bucket too: every chamber is drawn and tabled, flagged.
+    view("circularity", _plot_circularity, axis,
+               every.get("circularity_frames", pd.DataFrame()), out, color_map,
+               sparse_pairs=sparse_pairs)
     _emit(progress_callback, "Division rate + elongation/division decoupling")
     view("division rate + decoupling", _plot_division_and_decoupling, axis,
                every["tracks"], out, dt_h, color_map, population=every.get("population"),
@@ -6640,6 +7481,10 @@ def run(
     files stay untouched; `details["splits_reused"]` names it, and every
     other entry of `details` covers it as if it had run. ``--force`` and test mode
     skip nothing.
+
+    A position whose lineage table could not be read is named per split in
+    `details["failed_positions_by_split"]` and the message, its split keeps no
+    record, and the run returns rc=1.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); reads the
@@ -6807,6 +7652,9 @@ def run(
     splits_reused: list[str] = []
     #: The positions whose lineage tables gave single-cell rows in any split.
     positions_with_data: set[int] = set()
+    #: {split: positions whose lineage tables could not be read}.
+    failed_by_split: dict[str, list[int]] = {}
+    failed_words: list[str] = []
     for split_token in split_order:
         split_label = (
             split_label_or_none(split_token)
@@ -6824,7 +7672,7 @@ def run(
         log_resume_decision(f"single-cell analysis, {split_text}", decision)
         out, sparse = job.output_dir, job.sparse
         data: dict[str, pd.DataFrame] = {}
-        read_failures = 0
+        read_failures: list[int] = []
         with_data: set[int] = set()
         record: Mapping[str, Any] = {}
         if decision.complete:
@@ -6839,7 +7687,18 @@ def run(
                 config, progress_callback, max_positions=max_positions,
                 split_token=split_token, frame_minutes=frame_minutes,
                 reporters=reporters, long_cell_threshold_um=long_cell_threshold_um,
+                interface_cuts=run_inputs.interface_cuts,
             )
+            if read_failures:
+                # Missing from this split's tables, never "no data".
+                failed_by_split[split_key] = read_failures
+                failed_words.append(
+                    f"{split_text}: {display_position_list(config, read_failures)}")
+                logger.error(
+                    "%s: %d position(s) could not be read: %s. They are missing "
+                    "from this split's tables.", split_where, len(read_failures),
+                    display_position_list(config, read_failures),
+                )
             for df in data.values():
                 if "position" in df.columns:
                     with_data.update(
@@ -6916,6 +7775,16 @@ def run(
                     reporter_excluded=reporter_out, labels=gate.labels,
                     not_drawn=not_drawn,
                 )
+            scope_status = _render_interface_circularity(
+                data, job, run_inputs, split_token, color_map, axis,
+                sparse_pairs=sparse.pairs, gate=gate,
+                left_out=left_out_items(sparse, gate),
+                record=not read_failures, split_where=split_where,
+            )
+            key_plots += [
+                str(job.scope_dirs[s] / f) for s, files in scope_status.items()
+                if isinstance(files, list) for f in files if f.endswith(".png")
+            ]
             # What this split's reporter view owes, from its own rows:
             # a split whose every row is declared out or sparse-gated draws none.
             owed = (
@@ -6941,6 +7810,7 @@ def run(
                     out,
                     stage="single_cell_analysis",
                     job=split_token,
+                    stamp_code=True,
                     outputs=[out / f for f in written],
                     inputs=job.inputs,
                     params=job.params,
@@ -6952,6 +7822,11 @@ def run(
                         _WARNINGS: warned,
                         _NOT_DRAWN: not_drawn,
                         **({_REPORTER_VIEWS_KEY: owed} if owed is not None else {}),
+                        _CIRCULARITY_VIEW_KEY: _circularity_owed(data),
+                        _CIRCULARITY_SCOPES_KEY: {
+                            s: (True if isinstance(v, list) else v)
+                            for s, v in scope_status.items()
+                        },
                     },
                 )
         prefix = f"{split_label}/" if split_label else ""
@@ -6962,18 +7837,28 @@ def run(
 
     # A position asked for that gave no row in any split is named, and a
     # narrowed run says so, on every path out.
+    # A position that could not be read is said as a failed read below, not
+    # also as one that gave no data.
     positions_missing = report_positions_without_data(
         selection.requested(test=test, analysed=discovered[:max_positions]),
-        positions_with_data, callback=progress_callback, config=config,
+        positions_with_data | {p for ps in failed_by_split.values() for p in ps},
+        callback=progress_callback, config=config,
     )
     selection_details = {
         **selection.record(), "positions_without_data": positions_missing,
+        # Always present; empty when every table read.
+        "failed_positions_by_split": failed_by_split,
     }
+    failed_note = (
+        " Lineage tables that could not be read, so these positions are missing "
+        "from the outputs: " + "; ".join(failed_words) + "."
+    ) if failed_words else ""
     if not any_data:
         return StageResult(
             "single_cell_analysis", 1,
-            "No single-cell data found in lineage CSVs "
-            f"(looked under {tracking_root}). Run lineage first."
+            (failed_note.lstrip() if failed_words else
+             "No single-cell data found in lineage CSVs "
+             f"(looked under {tracking_root}). Run lineage first.")
             + selection.note() + stale_note,
             {"stale_split_folders": stale_folders, **selection_details},
         )
@@ -6982,7 +7867,7 @@ def run(
             "single_cell_analysis", 1,
             "Lineage CSVs were read but no analysable columns were present "
             "(major_axis_length / split / trackID_mother / growth_rate_sliding_window)."
-            + selection.note() + stale_note,
+            + failed_note + selection.note() + stale_note,
             {"stale_split_folders": stale_folders, **selection_details},
         )
 
@@ -6998,7 +7883,7 @@ def run(
             f" {len(splits_reused)} of {len(split_order)} split(s) unchanged since "
             "the last run, outputs kept."
         )
-    msg += selection.note()
+    msg += failed_note + selection.note()
     if positions_missing:
         msg += (
             f" {len(positions_missing)} position(s) produced no data: "
@@ -7025,7 +7910,9 @@ def run(
 
     return StageResult(
         "single_cell_analysis",
-        0,
+        # A position whose table could not be read is missing from the pooled
+        # views: the run says so and fails.
+        1 if failed_by_split else 0,
         msg,
         {
             "out_dir": str(sc_dir),
@@ -7108,6 +7995,9 @@ def _measurement_params(
         # The name of a column of the size-homeostasis summary: a record
         # from before the rename reads stale, since its table holds the old name.
         "homeostasis_completion_column": HOMEOSTASIS_COMPLETION_COLUMN,
+        # How the generation time was estimated: a record from the
+        # median over recorded divisions reads stale, for run and verify alike.
+        "generation_time_method": GENERATION_TIME_METHOD,
         # The positions read, only when positions.selected leaves a tracked one
         # out: a record from another selection reads stale, and an
         # all-positions selection moves no existing record.
@@ -7141,6 +8031,11 @@ class _RunInputs(NamedTuple):
     gate: ReplicateGate
     clock: Mapping[str, Any]
     analysis_dir: Path
+    #: The interface scopes growth_analysis wrote (its record, never the config),
+    #: as ``(scope, distance µm, channel kept whole)``.
+    interface: tuple[tuple[str, float, str | Mapping[int, str] | None], ...] = ()
+    #: ``{distance µm: partner-fraction cut}`` for those scopes.
+    interface_cuts: Mapping[float, float] = {}
 
 
 class _SplitJob(NamedTuple):
@@ -7153,6 +8048,8 @@ class _SplitJob(NamedTuple):
     sparse: SparseChannelPairs
     #: False when no analysed position holds a rate table for the split.
     has_tables: bool
+    #: Each interface scope's split directory, where its circularity goes.
+    scope_dirs: Mapping[str, Path] = {}
 
 
 def _run_inputs(
@@ -7168,6 +8065,15 @@ def _run_inputs(
 ) -> _RunInputs:
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
     identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
+    # Lineages cross the interface, so every view but circularity stays whole
+    # chamber; circularity is per cell-frame and is also read
+    # in each interface scope growth_analysis wrote. The REAL tree's
+    # record in test mode too: the inputs are the real lineage tables.
+    interface = tuple(
+        (scope, interface_distance(scope), unselected_by_position(analysis_dir, scope))
+        for scope in scopes_available(analysis_dir) if is_interface_scope(scope)
+    )
+    cuts = interface_thresholds(config, sorted({d for _s, d, _u in interface}))
     return _RunInputs(
         entries=selection.entries[: _TEST_MAX_POSITIONS if test else None],
         channels=tuple(growth_channels(config)),
@@ -7185,7 +8091,36 @@ def _run_inputs(
         # ``Tiff/_frame_times.json`` does not.
         clock=clock_record(source_dir, config, selection.numbers),
         analysis_dir=analysis_dir,
+        interface=interface,
+        interface_cuts=cuts,
     )
+
+
+def _scope_split_dir(sc_dir: Path, scope: str, split_token: str) -> Path:
+    """An interface scope's split directory beside the whole chamber's:
+    ``<analysis root>/<scope>/single_cell/[<split>/]``, the root being whatever
+    ``sc_dir`` (``<root>/whole_chamber/single_cell``) sits in, the real tree or
+    ``Verifications/``."""
+    root = sc_dir.parent.parent
+    return split_output_dir(
+        analysis_output_dir(root, scope, SINGLE_CELL_DIR_NAME), split_token
+    )
+
+
+def _interface_params(run_inputs: _RunInputs) -> dict[str, Any]:
+    """What the interface circularity resolves to, for the split record: the
+    scopes, each distance's cut and each position's channel kept whole."""
+    if not run_inputs.interface:
+        return {}
+    numbers = [pos for pos, _ in run_inputs.entries]
+    return {"interface_circularity": {
+        "scopes": [s for s, _d, _u in run_inputs.interface],
+        "cuts": {f"{d:g}": c for d, c in sorted(run_inputs.interface_cuts.items())},
+        "kept_whole": {
+            s: {str(pos): resolve_unselected(u, pos) for pos in numbers}
+            for s, _d, u in run_inputs.interface
+        },
+    }}
 
 
 def _split_job(
@@ -7215,6 +8150,7 @@ def _split_job(
     params = {
         **settings,
         "output_definition": _OUTPUT_DEFINITION,
+        **_interface_params(run_inputs),
         CLOCK_PARAM: dict(run_inputs.clock),
         **split_view_params(
             config, entries=entries, channels=channels, handles=handles,
@@ -7236,12 +8172,17 @@ def _split_job(
         # The rate tables and, for the division validation, the mask stack beside
         # each with the track stack its frame numbers come from.
         [
-            *split_input_files(entries, channels, split_token, masks=True),
+            # With an interface scope, each table's proximity table too: it
+            # decides which cell-frames are at the interface.
+            *split_input_files(entries, channels, split_token, masks=True,
+                               proximity=bool(run_inputs.interface)),
             *(lin.tracks_h5 for lin in handles.values()),
         ],
         params,
         sparse,
         bool(handles),
+        {s: _scope_split_dir(sc_dir, s, split_token)
+         for s, _d, _u in run_inputs.interface},
     )
 
 
@@ -7249,10 +8190,34 @@ def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
     """May this split be skipped? The one decision `run` and `preview_resume`
     take; the verifier asks the same of the record. A split some view of which
     raised is redone even so: the failure may have been the machine's."""
-    return split_record_decision(
+    decision = split_record_decision(
         job.output_dir, job.inputs, job.params, force=force,
         unmade_key=_NOT_DRAWN, unmade_phrase="not drawn last time",
     )
+    if not decision.complete or not job.scope_dirs:
+        return decision
+    reason = _scope_records_reason(job)
+    return ResumeDecision(False, reason) if reason else decision
+
+
+def _scope_records_reason(job: _SplitJob) -> str | None:
+    """Why the interface circularity a split's record says it wrote is not on
+    disk as written, or None: each owed scope directory must hold its
+    own record, written with this split's settings, and every file it names."""
+    owed = (read_job_manifest(job.output_dir) or {}).get(_CIRCULARITY_SCOPES_KEY)
+    if not isinstance(owed, Mapping):
+        return "its record predates the interface circularity"
+    for scope, out in job.scope_dirs.items():
+        if scope not in owed:
+            return f"{scope}: not in its record"
+        if owed[scope] is not True:
+            continue
+        reason = manifest_contradicts_disk(
+            out, params=job.params, require_params=True, require_manifest=True,
+        )
+        if reason:
+            return f"{scope}: {reason}"
+    return None
 
 
 def preview_resume(
@@ -7535,6 +8500,12 @@ def verify_single_cell_analysis_outputs(
                 ("singlecell_expression_positions.csv",)
                 if owed["positions_table"] else ()
             ),
+            # The outline views, where the split's tables carried a perimeter,
+            # as run() recorded.
+            *(
+                _CIRCULARITY_FILES
+                if (record or {}).get(_CIRCULARITY_VIEW_KEY) is True else ()
+            ),
             *(
                 [f"singlecell_filament_fraction_vs_{axis_slug(axis)}.png"]
                 if _filament_baseline_recorded(
@@ -7568,6 +8539,34 @@ def verify_single_cell_analysis_outputs(
         )
         if reason:
             stale.append(f"{split_log_phrase(token, capital=True)}: {reason}")
+        # Each interface scope's circularity, where the split's record says it
+        # was written; its own record held to its files.
+        owed_scopes = (record or {}).get(_CIRCULARITY_SCOPES_KEY) or {}
+        for scope, done in owed_scopes.items():
+            if done is not True:
+                continue
+            scope_dir = _scope_split_dir(out_dir, scope, token)
+            scope_suffix = scope_file_suffix(scope) + (
+                "" if sd == out_dir else split_file_suffix(sd.name)
+            )
+            for name in _CIRCULARITY_FILES:
+                stem, _, ext = name.rpartition(".")
+                p = scope_dir / f"{stem}{scope_suffix}.{ext}"
+                if p.exists() and p.stat().st_size > 0:
+                    found.append(str(p.relative_to(source_dir)))
+                else:
+                    missing.append(str(p.relative_to(source_dir)))
+            scope_reason = manifest_contradicts_disk(
+                scope_dir, params=job.params if job is not None else None,
+                require_params=job is not None, require_manifest=True,
+            )
+            if scope_reason:
+                stale.append(
+                    f"{split_log_phrase(token, capital=True)}, {scope}: {scope_reason}")
+        if job is not None and job.scope_dirs and not isinstance(
+                (record or {}).get(_CIRCULARITY_SCOPES_KEY), Mapping):
+            stale.append(f"{split_log_phrase(token, capital=True)}: its record "
+                         "predates the interface circularity")
     return {
         "ok": bool(found) and not missing and not stale,
         "found": found,

@@ -718,8 +718,9 @@ function _updateMultipanelVisibility(layout) {
 let _moviesImageChambers = {};
 
 /* What a grid slot can show: each exported image, an image cut into chambers
- * replaced by its chambers, since the renderer draws a chamber, never the image
- * it is cut from (a slot naming that image was a blank panel). */
+ * replaced by its chambers: a slot naming that image was a blank panel
+ *. A source that applies no crop draws a chamber's slot as its whole
+ * image, once per grid, and the run says so (`_movie_slots`). */
 function gridPositions(config) {
   const chambers = chambersByImage(config);
   return availablePositions(config).flatMap(p => chambers[p] || [p]);

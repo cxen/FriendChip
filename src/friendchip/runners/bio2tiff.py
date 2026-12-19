@@ -2174,6 +2174,21 @@ def _process_position_for_export(
     return result
 
 
+def _refused(message: str, details: Mapping[str, Any] | None = None) -> StageResult:
+    """The export refused before it wrote, removed or moved anything.
+
+    Its details say so (`REFUSED_BEFORE_WRITING`, and ``outputs_changed:
+    False``), so the stage report keeps the time the TIFFs last changed and
+    ``friendchip status`` does not call the stages that read them built on
+    missing input.
+    """
+    from friendchip.stages.reports import REFUSED_BEFORE_WRITING
+
+    return StageResult("bio2tiff", 1, message, {
+        **(details or {}), "outputs_changed": False, REFUSED_BEFORE_WRITING: True,
+    })
+
+
 def run_bio2tiff_export(
     config: Mapping[str, Any],
     *,
@@ -2217,7 +2232,7 @@ def run_bio2tiff_export(
 
     source_dir_text = source_directory(config)
     if not source_dir_text:
-        return StageResult("bio2tiff", 1, "Config is missing paths.source_directory.")
+        return _refused("Config is missing paths.source_directory.")
 
     source_dir = Path(source_dir_text).expanduser()
     # Input and output part company only under "Work locally" staging: the raw
@@ -2226,24 +2241,16 @@ def run_bio2tiff_export(
     # `source_dir`. Without staging `image_dir == source_dir`, as before.
     image_dir = Path(image_source_directory(config)).expanduser()
     if not image_dir.exists():
-        return StageResult(
-            "bio2tiff",
-            1,
-            f"Source directory does not exist: {image_dir}",
-        )
+        return _refused(f"Source directory does not exist: {image_dir}")
     # Refused before the first directory is made.
     try:
         digitizer_bits, apply_contrast = export_settings(config)
     except ValueError as exc:
-        return StageResult("bio2tiff", 1, str(exc))
+        return _refused(str(exc))
     source_dir.mkdir(parents=True, exist_ok=True)
 
     if digitizer_bits not in {"8", "12", "16"}:
-        return StageResult(
-            "bio2tiff",
-            1,
-            "acquisition.digitizer_bits must be one of 8, 12, or 16.",
-        )
+        return _refused("acquisition.digitizer_bits must be one of 8, 12, or 16.")
     # Read ONCE here and threaded down, rather than consulted at the per-frame
     # decision: that decision runs inside a worker thread per frame, and it must
     # ask the same question the run announced (see the log line below).
@@ -2259,11 +2266,7 @@ def run_bio2tiff_export(
     if test:
         microscopy_files = microscopy_files[:1]
     if not microscopy_files:
-        return StageResult(
-            "bio2tiff",
-            1,
-            no_raw_files_message(image_dir),
-        )
+        return _refused(no_raw_files_message(image_dir))
 
     # Output names carry the source STEM only (the Tiff/ schema is immutable,
     # [INV-04]), so `sample.lif` and `sample.nd2` would write the same TIFFs and
@@ -2277,9 +2280,7 @@ def run_bio2tiff_export(
         detail = "; ".join(
             f"{', '.join(names)} -> '{stem}'" for stem, names in sorted(clashes.items())
         )
-        return StageResult(
-            "bio2tiff",
-            1,
+        return _refused(
             "Two source files would export to the same TIFF names "
             f"({detail}). Rename or move one of them out of {image_dir}.",
             {"source_conflicts": clashes},

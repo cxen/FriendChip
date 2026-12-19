@@ -18,6 +18,8 @@ growth fit, the partner-fraction radius sweep, momentum tracking and the Greulic
 
 ## Start here: what do you want to do?
 
+Just the commands, from the raw recording to growth rates: **[[Quick Start]]**.
+
 Each guide walks through one task, in order, and says how to tell each step worked:
 
 | I want to… | Guide |

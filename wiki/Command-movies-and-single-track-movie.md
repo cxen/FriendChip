@@ -25,9 +25,6 @@ Two side tools for producing video output. Neither is a pipeline stage — they'
    pixi run -e bioio friendchip movies --config <exp>/friendchip_config.json
    ```
 
-4. With Telegram notifications on, the run queues the movies instead of uploading them: send them
-   with `friendchip notify send --config <exp>/friendchip_config.json`.
-
 **One cell's growth (`single-track-movie`):**
 
 1. Give `--track-id` when you have a particular cell in mind (find IDs in the webapp's Tracking
@@ -55,8 +52,7 @@ Two side tools for producing video output. Neither is a pipeline stage — they'
 
 ## Next step
 
-Send the queued movies with [[Command notify]] → *`notify send`*. For movies coloured by growth
-rate, run the `growth_movies` and `growth_radius_movies` stages ([[Analysis Stage Commands]]).
+For movies coloured by growth rate, run the `growth_movies` and `growth_radius_movies` stages ([[Analysis Stage Commands]]).
 
 ## Reference
 
@@ -74,7 +70,7 @@ tab, which can also start the render.
 |---|---|---|
 | `--config <path>` | path | The experiment's `friendchip_config.json`. Without it the config is read from `<source-dir>/friendchip_config.json`, else from `friendchip_config.json` in the directory `friendchip` runs in (under `pixi run`, the FriendChip checkout: [[CLI Common Flags]]). |
 | `--source-dir <path>` | path | Experiment directory. It also overrides `paths.source_directory` for this run only; the config file is not changed. |
-| `--test` | flag | Reduced run for a quick check: the first position only and the first `movies._TEST_FRAMES` frames of its timeline, written to `Movies/Verifications/` instead of `Movies/`. Nothing is queued for Telegram and no stage report is recorded, so a test run never replaces the record of a full one. |
+| `--test` | flag | Reduced run for a quick check: the first position only and the first `movies._TEST_FRAMES` frames of its timeline, written to `Movies/Verifications/` instead of `Movies/`. No stage report is recorded, so a test run never replaces the record of a full one. |
 
 The `--test` frame count is a module constant:
 
@@ -82,12 +78,8 @@ The `--test` frame count is a module constant:
 |---|---|
 | `friendchip.runners.movies._TEST_FRAMES` | 20 (frames of a `movies --test` run, from the start of its timeline) |
 
-**Telegram.** With Telegram notifications on, a full run (not `--test`) queues the movies it wrote
-for Telegram rather than uploading them. It then says how many movies are waiting in the outbox
-in total, earlier runs' unsent movies included (nothing when the outbox is empty). Send them with
-`friendchip notify send --config <experiment>/friendchip_config.json` (`--watch` keeps a sender
-running in its own tab). They arrive as albums whose still-frame placeholders turn into the movies
-as each upload finishes. See [[Command notify]] → *`notify send`*.
+**Notifications.** A run's notification, when a service is on, carries its summary only; the
+movies stay on disk ([[Command notify]]).
 
 #### `tiff_source` modes
 
@@ -102,6 +94,14 @@ either can have crop + stabilisation applied. Denoising is a TIFF-only option. T
 | `crop_stab_denoised` | crop/stab + the configured denoised set (TIFF only) |
 | `lif_no_crop_stab` | straight from the `.lif`/`.nd2`, untransformed (not turned either) |
 | `lif` | from the `.lif`/`.nd2` with crop + stabilisation applied |
+
+**An image cut into chambers** ([[Configuration and the Webapp]], *Several chambers in one image*)
+gives one movie per chamber under the sources that apply the crop. Under `raw` and
+`lif_no_crop_stab` the frame is the whole image, so it gives one movie, `PosNN_…mp4`, whichever of
+its chambers are selected. That movie draws every channel any of its chambers holds and names the
+strains in its header only when all its chambers hold the same ones. Movies already in `Movies/`
+under a chamber's name are left, and the run names them (`details.chamber_named_movies`): one an
+earlier version drew from an uncropped source is a copy of the whole image and can be deleted.
 
 An older config may still hold `lif_crop_stab_denoised`: `friendchip migrate` rewrites it to
 `lif`, and an unmigrated config renders as `lif`.
@@ -523,7 +523,7 @@ All on the webapp's Movies page, or in the `movies` section of the config file:
 
 | Key | Default | Effect |
 |---|---|---|
-| `movies.positions` | `[]` | The positions this tool renders, its own selection; blank = the pipeline's position selection. Both empty stops the run. An image cut into chambers renders as its chambers; the Movies tab draws a box for each chamber after its image's, and every chamber ticked is saved as the image's name (see [[Configuration and the Webapp]], *Several chambers in one image*) |
+| `movies.positions` | `[]` | The positions this tool renders, its own selection; blank = the pipeline's position selection. Both empty stops the run. An image cut into chambers renders as its chambers under a `tiff_source` that applies the crop (`crop_stab`, `crop_stab_denoised`, `lif`), and as one movie of the whole image, under the image's name, under one that does not (`raw`, `lif_no_crop_stab`); the Movies tab draws a box for each chamber after its image's, and every chamber ticked is saved as the image's name (see [[Configuration and the Webapp]], *Several chambers in one image*) |
 | `movies.layout` | `single` | `single`: one movie per position. `multipanel`: every position tiled into one movie. Any other value renders as `single` |
 | `movies.fps` | `30` | Playback frames per second of this command's movies; blank or 0 reads as 30 |
 | `movies.boost_factor` | `1.4` | Brightness multiplier for every channel not set to `natural`; 1.0 = none. A hand-set 0 is honoured |
@@ -534,7 +534,7 @@ All on the webapp's Movies page, or in the `movies` section of the config file:
 | `movies.lif_frame_range` | `null` | `[start, end]`, the frames read from the raw `.lif`/`.nd2` in the two raw-file `tiff_source` modes; an `end` of `0` runs to the last frame (the webapp saves a blank end so, and a blank start as `1`); blank = every frame. The webapp refuses to save, or preview, a range that starts below 1, ends below its start or holds a value that is not a whole frame number, and says which. The TIFF modes use `frame_range` instead |
 | `movies.multipanel_rows` | `null` | Rows of the grid when `movies.layout` is `multipanel`; blank = chosen from the number of panels (so is 0 in the config file; the webapp saves a typed 0 as 1 and says so) |
 | `movies.multipanel_cols` | `null` | Columns of that grid; blank = chosen from the number of panels (0 as for rows) |
-| `movies.multipanel_assignments` | `null` | Which position fills each grid slot, a list in row-major order (`["Pos01", "", "Pos03", …]`); an empty entry is a panel in the band's colour (`movies.dark_background`). Blank = the selected positions in order. A slot naming an image since cut into chambers keeps drawing that image whole, uncut, as before the cut, until you name its chambers in the slots; no panel is added for the chambers no slot names, and the run says which image it drew uncut. The Movies tab offers the chambers in the image's place, and the image's first Add chamber gives a slot naming it to chamber 1. A run whose movie draws a slot blank (a position with no frames, none in the movie's range, or one outside the movie's positions) still writes the movie, and warns once naming the slot and the position in the log, the progress messages, the summary and `details.multipanel_blank_slots` (`slot`, `position`, `chambers`, `message`); with this key blank, a slot is a grid panel in order, and a selected position with no frames, left out of the grid, is named the same way with `slot` empty (`null`). A `--test` run draws a cut image only where it kept one of its chambers, and names none of the slots of the positions it leaves out |
+| `movies.multipanel_assignments` | `null` | Which position fills each grid slot, a list in row-major order (`["Pos01", "", "Pos03", …]`); an empty entry is a panel in the band's colour (`movies.dark_background`). Blank = the selected positions in order. A slot naming an image since cut into chambers keeps drawing that image whole, uncut, as before the cut, until you name its chambers in the slots; no panel is added for the chambers no slot names, and the run says which image it drew uncut. The Movies tab offers the chambers in the image's place, and the image's first Add chamber gives a slot naming it to chamber 1. Under `raw`, which applies no crop, a slot naming a chamber draws its whole image, and a second slot of the same image is left empty; the run says both. A run whose movie draws a slot blank (a position with no frames, none in the movie's range, or one outside the movie's positions) still writes the movie, and warns once naming the slot and the position in the log, the progress messages, the summary and `details.multipanel_blank_slots` (`slot`, `position`, `chambers`, `message`); with this key blank, a slot is a grid panel in order, and a selected position with no frames, left out of the grid, is named the same way with `slot` empty (`null`). A `--test` run draws a cut image only where it kept one of its chambers, and names none of the slots of the positions it leaves out |
 
 The multipanel layout is a TIFF-mode feature: the two raw-file modes always write one movie per
 position.
@@ -557,6 +557,14 @@ the other panels are drawn; a slot naming it is drawn blank, saying why. The mes
 (`multipanel` when the grid's own render failed), and the skip count includes those failures. From the command line a
 full run records a stage report, which `friendchip batch movies` reads as its done signal;
 `--test` records none.
+
+A selected channel a written movie has no frames for is drawn without, and named: the run warns
+once in the log and the progress messages, adds *GFP not drawn at Pos01: …* with why to the
+summary, and lists it in `details.channels_not_drawn` (position → channels). The exit code stays
+0. On `crop_stab_denoised` the usual cause is a reporter under
+`acquisition.fluorescence_is_expression`, which denoising never reaches; `crop_stab` draws it from
+the exported TIFFs. On a raw-file source it is a channel the file does not hold. A channel the
+sample sheet declares absent at a position is left out on purpose and not named.
 
 ### `single-track-movie`
 

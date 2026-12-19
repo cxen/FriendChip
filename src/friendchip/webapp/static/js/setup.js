@@ -51,7 +51,10 @@ export function applyBio2TiffProgress(data, autoSwitch = false) {
   const dot = document.getElementById("nav-dot-setup");
   if (dot) dot.className = "nav-dot" + (state.bio2tiffReady ? " done" : "");
   const sub = document.getElementById("nav-sub-setup");
-  if (sub) sub.textContent = data.ready ? "Complete" : (data.percent ? data.percent + "%" : "");
+  // The TIFFs' readiness, not the last run's outcome: after an export refused
+  // over TIFFs already there, "Complete" stood beside the sidebar's failed
+  // export row. That row says how the run went.
+  if (sub) sub.textContent = data.ready ? "TIFFs present" : (data.percent ? data.percent + "%" : "");
   if (state.bio2tiffReady && !wasReady && autoSwitch) state.showTab?.("crop", true);
   return data;
 }

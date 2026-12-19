@@ -65,8 +65,9 @@ base.
 4. **Look at the montage on every new experiment.** The verdict certifies that the tables match
    the segmentation and tracking, not that they match the cells: two unrelated cells merged then
    split again form a valid, mass-conserving "division" that passes every check. Open the lowest-
-   and highest-growth strips of each channel in each split. What the reviews so far found, and
-   what to look for (how many experiments, and how often: *What earlier reviews found*, under
+   and highest-growth strips of each channel in each split. A strip's title gives its fixed
+   window in pixels; each row has one contrast (*How a strip is drawn*, under Reference). What
+   the reviews so far found, and what to look for (how many experiments, and how often: *What earlier reviews found*, under
    Reference):
    - **The negative tail.** Under-segmentation or an identity hop in a packed field reads as
      shrinkage. Sub-cell fragments show up at tiny area.
@@ -472,8 +473,9 @@ code.
   Phase TIFFs means the masks may predate the current registration, which is worth checking in
   itself.
 
-- **A job with no result.** A position × channel job that raised, or whose lineage tables held no
-  row, is in no summary table and no layer of the verdict. The split's `coverage` block names it
+- **A job with no result.** A position × channel job that raised, whose lineage tables held no
+  row, or one of whose two lineage tables is there but cannot be read, is in no summary table and no
+  layer of the verdict. The split's `coverage` block names it
   (below), and so do the log and the stage message, and its split's verdict reads REVIEW NEEDED.
   An empty lineage table counts: a channel whose lineage table exists but holds no row fails the
   verdict just as a job that raised does.
@@ -657,7 +659,10 @@ base verdict as advisory blocks, `medium_switch`, `steady_state` and `shared_dis
 change `trustworthy`, and they never write the config. They are
 there for an experiment whose switch frames are not known, or where the system drifts without
 anyone having declared a split. Every threshold is a constant, listed in the table below and copied
-into each block's `thresholds`.
+into each block's `thresholds`. Every signal is read inside the chamber: a row centred past a
+measured wall, which the growth fit leaves out ([[Analysis Growth Analysis]] → *Rows outside the
+chamber*), is left out here too, so wall texture in a crop's margin neither moves a frame's median
+cell area nor votes for a shared jump.
 
 **A medium switch** leaves two traces:
 
@@ -781,9 +786,20 @@ counted, and a line for each split whose growth windows hold one:
 
 A declared switch whose followed cells could not be measured has no line; its `reason` is in the block.
 
+A lineage table that cannot be read is left out of both searches, never read as a table with no
+cells: the `medium_switch` and `steady_state` blocks list it in `tables_not_read` (`position`,
+`channel`, `split`, null for the whole movie's table, and the `reason`), empty when every table
+read, and the stage message names it ("medium switch and steady state judged without the lineage
+tables that could not be read"). Both blocks stay advisory and are judged over the tables that read;
+`shared_disturbance_windows` then has nothing to compare (`agrees_with_disturbances` null).
+
 `data_quality_medium_switch_whole_chamber.png` draws what the switch detector read: cell size and
 elongation rate per position and over positions, the backgrounds when the tables carry any, with a
-line at each declared switch (black, dashed), disturbance (orange) and growth change (purple).
+line at each declared switch (black, dashed), disturbance (orange) and growth change (purple). Its
+foot lists the candidate frames by kind ("disturbance + growth change", "disturbance", "growth
+change" for `disturbance_and_growth_change`, `disturbance_only`, `growth_change_only`) and the
+declared switches' verdict. A long list ends "and N more"; the status line and the block keep
+every candidate.
 
 These lines, the three blocks and the figure are read from the command line and the files, not the
 webapp: its Pipeline Status row for `data_quality` says only whether the stage ran, and the row
@@ -800,10 +816,13 @@ at least `CROP_CHAMBER_MIN_UM` wide, is a wall. Stretches split by a narrower ba
 wall holds no cells all movie, so a chamber that is sparse for a while does not trip it.
 
 The result is the base verdict's `crop_walls` block (`advisory` true, `gates_verdict` false):
-`min_wall_um`, `min_chamber_um`, `positions_checked`, and `positions`, each flagged position with
-its bands as `from_um`, `to_um`, `width_um` from the crop's left edge. A flagged position is named
+`min_wall_um`, `min_chamber_um`, `positions_checked`, `positions`, each flagged position with
+its bands as `from_um`, `to_um`, `width_um` from the crop's left edge, and `positions_not_read`. A flagged position is named
 in the stage's message ("crop holds more than one chamber ... cut each into chambers with Add chamber") and its
-`details.crop_walls`. Nothing is dropped: cut the image into chambers with **Add chamber** on the
+`details.crop_walls`. A position with a lineage table that could not be read is not checked, since
+the missing table's cells could fill a band the others leave empty: it is listed in
+`positions_not_read`, left out of `positions_checked`, and named in the message ("crop not checked
+for a second chamber, a lineage table could not be read"). Nothing is dropped: cut the image into chambers with **Add chamber** on the
 Crop / Stab page ([[Configuration and the Webapp]]), each analysed as a position of its own, and
 re-run from segmentation.
 

@@ -149,7 +149,10 @@ def outer(notebooks: list[Path], show: list[str]) -> int:
         cmd += ["python", str(Path(__file__).resolve()), "--inner", str(nb)]
         for name in show:
             cmd += ["--show", name]
-        rc = subprocess.run(cmd, env={**os.environ, "PYTHONUNBUFFERED": "1"}).returncode
+        # No bytecode: the notebook may sit in a data directory, which a
+        # verification run leaves as it found it.
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        rc = subprocess.run(cmd, env=env).returncode
         worst = max(worst, rc)
     return worst
 
@@ -338,7 +341,14 @@ def inner(nb: Path, show: list[str]) -> int:
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     sys.modules["nb_under_test"] = mod
-    spec.loader.exec_module(mod)
+    # Importing the notebook would cache its bytecode in a __pycache__ beside it,
+    # inside the experiment or study directory being checked.
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = previous
     kernel = KernelEmulation()
     kernel.install()
     try:

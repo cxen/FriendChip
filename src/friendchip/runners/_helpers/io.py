@@ -1207,8 +1207,9 @@ def growth_time_files(
     (`sanitize_split_label`) no declared split and no
     ``growth_time_analysis.selected_splits`` entry has is an earlier run's (a
     renamed or removed split), and so are the flat files of the unsplit run
-    from before splits were added (named `STALE_ROOT_FOLDER_LABEL`), unless the
-    selection names the root. With nothing declared, every folder is read, as
+    from before splits were added (named `STALE_ROOT_FOLDER_LABEL`), even when
+    the selection names the root, which every stage refuses once splits are
+    declared. With nothing declared, every folder is read, as
     the runner then takes every tracking folder as a split. Two
     declared names sharing a folder are not refused here: the folder is read.
     The rule is `kept_split_tokens`, which the warehouse reads too.

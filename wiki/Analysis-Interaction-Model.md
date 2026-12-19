@@ -38,7 +38,7 @@ axis.
 | `interaction_model_screening_length_vs_<axis>.png` | ℓ_s ± SE against the level, both channels | Faded markers are fits that are not identifiable; a hollow, unconnected point is a weakly identified length (`ell_s_support = weak`). The bar is the precision of the fit only, not the error between chambers |
 | `interaction_model_params_vs_<axis>.png` | The fitted parameters against the level, scaled to the identifiable fits only | A panel with no usable fit draws nothing and says so, with the count of refused points |
 | `interaction_model_monod_<channel>.png` | The binned growth against the field, with the fitted Monod curves | A curve drawn dashed and faded, `(fit not identifiable)` in the legend, is not a measurement; the binned data points stay readable |
-| `interaction_model_emission_scaling_vs_<axis>.png` | `E_c`, donor emission at each level relative to the reference level, each line labelled with the strain that receives it | A channel is drawn as evidence only when `joint_identifiable` is 1 and the row is not confounded |
+| `interaction_model_emission_scaling_vs_<axis>.png` | `E_c`, donor emission at each level relative to the reference level, each line labelled with the strain that receives it | A channel is drawn as evidence only when `joint_identifiable` is 1 and the row is not confounded. The dashed line is E = 1, the reference level; with every fit refused it is all the panel draws |
 | `interaction_model_length_cross_check.png` | ℓ_s against the peak radius of [[Analysis Radius Correlation]] on a 1:1 plot | A description of the arrangement, not a check: agreement does not validate ℓ_s. A hollow point has nothing to compare |
 
 What a refused fit leaves off a figure's axis is counted on the figure, never dropped silently.
@@ -68,11 +68,20 @@ What a refused fit leaves off a figure's axis is counted on the figure, never dr
    not a verdict. `ell_s_support = weak` says the profile of the fit over ℓ_s is nearly flat, so the fit cannot
    tell that length from a field that is flat across the chamber: read it as weakly identified, not as a
    screening length.
+   A panel's "no usable value" names each cause its points have: `not identifiable`, or
+   `A, K_m not separable` (the Monod fit is linear or degenerate, so amplitude and half-saturation
+   trade off). The ℓ_s error bar is the fit's precision with cell-frames taken as independent; the
+   spread between chambers is much larger (*What the standard error of ℓ_s covers*).
+   The emission-scaling figure is one joint fit across the levels, sharing ℓ_s, A and K_m, with
+   each level's emission `E_c` its own.
 2. **ℓ_s = mechanistic interaction range.** A small ℓ_s means the metabolite is consumed quickly
    (short range); a large ℓ_s means it spreads far. The comparison against the model-free lengths
    from [[Analysis Radius Correlation]] is **done for you** — see *The length cross-check* below.
 3. **A vs g0.** A large A relative to g0 means cross-feeding is a big contributor to growth; A ≈ 0 means
-   no detectable benefit.
+   no detectable benefit. A is the most growth the field can add: the Monod curve rises from g0
+   towards g0 + A (the *Amplitude A* panel of `interaction_model_params_vs_<axis>.png`). The
+   Monod figure's x-axis, *Field Σ K₀(d/ℓ_s)*, is the field the model predicts at each receiver,
+   summed over its donors, in arbitrary units.
 4. **Per (channel, dose).** You're asking which strain is the *receiver* and how the interaction changes
    with drug dose.
 
@@ -257,8 +266,8 @@ independent. Measured on 8 experiments, it matches the spread between random sub
 over SE, median 0.89), but it does not cover differences between chambers: leaving one chamber out
 at a time gave an error about 10 times larger (median 9.6; 16 of 17 groups above 2), about the size
 of the scatter across dates. Read it as the fit's precision, not as the error of ℓ_s. The
-ℓ_s-vs-level and ℓ_s cross-check figures say so on their foot: "Error bars: precision of the fit
-only, not the error between chambers."
+ℓ_s-vs-level and ℓ_s cross-check figures say so on their foot: "Error bars: fit precision only,
+not chamber-to-chamber spread."
 
 **Every donor in range counts.** The field sums every donor within
 `r_max` (`_NEIGHBOUR_DISTANCE_FACTOR` × the largest ℓ_s scanned) in the receiver's position and
@@ -554,6 +563,12 @@ redone when a position or the interaction-range table could not be read in it la
 after an upgrade from a FriendChip version that recorded less. A split with nothing to fit (one
 strain alone, or too few cells) leaves no record, so it is read again every time. `--test` and
 `--force` redo every split. Use `--force` after changing the code that writes these files.
+
+**A position whose lineage table cannot be read is reported, never dropped quietly.** It is
+missing from that split's fits; the log and the stage message name it,
+`details.failed_positions_by_split` lists it per split, the split writes no `_job.json`, and the
+stage returns rc=1, never the "no co-cultured position" skip. It is not also listed in
+`details.positions_without_data`.
 
 `verify` asks the same question of each split's record, so it calls stale exactly the splits a
 re-run would redo, and output from an older FriendChip version until the stage has run once.

@@ -434,6 +434,75 @@ def window_outside_span(
     return first > last or span is None or first < span[0] or last > span[1]
 
 
+#: ``growth_scopes.json``'s key naming lineage's own tables the run's
+#: ``growth_data.csv`` tables were pooled from, each with its fingerprint, so that
+#: a reader of a pooled table refuses it once one is rebuilt.
+POOLED_LINEAGE_KEY = "lineage_tables"
+
+
+def pooled_lineage_record(source_dir: Path, tables: Iterable[Path]) -> dict[str, str]:
+    """``{path under source_dir: fingerprint}`` of the lineage tables a run pooled,
+    for ``growth_scopes.json``'s `POOLED_LINEAGE_KEY`.
+
+    Args:
+        source_dir: The experiment's source directory, the paths' root.
+        tables: Lineage's own tables the run read (`SplitLineage.movie_csv`); a
+            missing one is left out.
+    """
+    from .resume import fingerprint_inputs  # resume imports scope, which imports us
+
+    out: dict[str, str] = {}
+    for table in sorted({Path(t) for t in tables}):
+        if not table.is_file():
+            continue
+        try:
+            key = table.relative_to(source_dir).as_posix()
+        except ValueError:
+            key = table.as_posix()
+        out[key] = fingerprint_inputs([table])
+    return out
+
+
+def pooled_table_refusal(analysis_dir: Path, source_dir: Path) -> str | None:
+    """Why a scope's ``growth_data.csv`` may not be read: a lineage table it was
+    pooled from was rebuilt since (a re-track, growth_analysis not run again), so
+    its rows are another tracking's; ``None`` otherwise.
+
+    Read from the run's ``growth_scopes.json`` (`POOLED_LINEAGE_KEY`). A record
+    without that key (a tree analysed before it existed), an unreadable one, and
+    a table no longer on disk (a study member or a copy without its
+    ``Tracking/`` tree) say nothing: the table is read as before.
+
+    Args:
+        analysis_dir: The experiment's ``Growth_rates_analysis/`` directory, where
+            the run's record is.
+        source_dir: The experiment's source directory, the record's paths' root.
+    """
+    from friendchip.io.scopes import SCOPE_RECORD_NAME
+
+    from .resume import fingerprint_inputs
+
+    try:
+        record = json.loads((analysis_dir / SCOPE_RECORD_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    tables = record.get(POOLED_LINEAGE_KEY) if isinstance(record, dict) else None
+    if not isinstance(tables, dict):
+        return None
+    changed = []
+    for rel, recorded in sorted(tables.items()):
+        path = Path(rel) if Path(rel).is_absolute() else source_dir / rel
+        if path.is_file() and fingerprint_inputs([path]) != recorded:
+            changed.append(rel)
+    if not changed:
+        return None
+    shown = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
+    return (
+        f"growth_data.csv is older than {len(changed)} lineage table(s) it was "
+        f"pooled from, rebuilt since ({shown}): {RECUT_ADVICE}"
+    )
+
+
 def stale_cut_reason(
     files: SplitLineage,
     declared: tuple[int, int] | None,
@@ -523,21 +592,40 @@ def cut_split_rows(table: Any, window: tuple[int, int]) -> Any:
 
     a, b = int(window[0]), int(window[1])
     c = table[(table["frame"] >= a) & (table["frame"] <= b)].copy()
-    present = set(c["trackID"].unique())
     alive_before = c["first_frame"] < a
     c.loc[alive_before, "first_frame"] = a
-    orphan = c["trackID_mother"].notna() & ~c["trackID_mother"].isin(present)
-    c.loc[orphan | alive_before, "trackID_mother"] = np.nan
+    c.loc[alive_before, "trackID_mother"] = np.nan
     c.loc[c["last_frame"] > b, "last_frame"] = b
+    return blank_absent_links(c)
+
+
+def blank_absent_links(table: Any) -> Any:
+    """A lineage table whose links name only tracks it still has rows of, in place.
+
+    The ONE rule for a table some rows were taken out of (a split's cut, rows
+    outside the chamber): a track whose mother has no row
+    is a founder (``trackID_mother`` blanked); a division none of whose
+    daughters has a row is no division (``split`` 0, both daughter ids blanked).
+    Returns ``table``.
+
+    Args:
+        table: A lineage table as a pandas DataFrame with ``trackID``,
+            ``trackID_mother``, ``trackID_d1``, ``trackID_d2`` and ``split``.
+    """
+    import numpy as np
+
+    present = set(table["trackID"].unique())
+    orphan = table["trackID_mother"].notna() & ~table["trackID_mother"].isin(present)
+    table.loc[orphan, "trackID_mother"] = np.nan
     # The lineage stage names a mother's daughters on EVERY row of it and sets
-    # ``split`` on its last row only, which may lie after ``b``: the ids are
-    # blanked on each row, never only on the division row, or the rows inside the
-    # window keep daughters the cut has no row of.
-    daughters_in = c["trackID_d1"].isin(present) | c["trackID_d2"].isin(present)
+    # ``split`` on its last row only, which may lie outside the rows kept: the ids
+    # are blanked on each row, never only on the division row, or the rows kept
+    # name daughters the table has no row of.
+    daughters_in = table["trackID_d1"].isin(present) | table["trackID_d2"].isin(present)
     lost = ~daughters_in
-    c.loc[lost & (c["split"] == 1), "split"] = 0
-    c.loc[lost, ["trackID_d1", "trackID_d2"]] = np.nan
-    return c
+    table.loc[lost & (table["split"] == 1), "split"] = 0
+    table.loc[lost, ["trackID_d1", "trackID_d2"]] = np.nan
+    return table
 
 
 def window_planes(files: SplitLineage, frames: Sequence[int]) -> list[int]:
@@ -667,9 +755,11 @@ def _cut_handle(
 #: (`split_input_files` with ``proximity``). A record without it fingerprints
 #: the lineage tables alone and is read against them, so a processed experiment
 #: does not turn stale on the upgrade. The whole chamber reads no proximity table
-#: and never carries it. Both runners that record an interface scope read this
-#: one spelling: growth_time_analysis and
-#: growth_depth_analysis.
+#: and never carries it. Both runners that record an interface scope write this
+#: one spelling, growth_time_analysis and
+#: growth_depth_analysis; only growth_depth_analysis reads it, to decide which
+#: inputs an older record is held to. growth_time_analysis resumes on its own
+#: split decision and no longer reads it.
 PROXIMITY_FINGERPRINTED = "proximity_fingerprinted"
 
 

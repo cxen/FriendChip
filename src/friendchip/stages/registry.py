@@ -26,6 +26,7 @@ from friendchip.stages.base import (
     not_counted_note,
 )
 from friendchip.stages.reports import (
+    refused_before_writing_details,
     write_stage_checkpoint,
     write_stage_result,
     write_verification_result,
@@ -266,7 +267,7 @@ STAGES: dict[str, StageDefinition] = {
         "single_cell_analysis",
         "friendchip.runners.single_cell_analysis",
         upstream_path="Tracking",
-        output_root="Growth_rates_analysis/whole_chamber/single_cell/[<split>/]",
+        output_root="Growth_rates_analysis/<scope>/single_cell/[<split>/]",
         env="bioio",
     ),
     "growth_depth_analysis": StageDefinition(
@@ -666,10 +667,16 @@ def run_stage(
     stage = get_stage(stage_name)
     issues = validate_stage(config, stage.name)
     if issues:
+        # Refused before the runner is imported: nothing was written, removed or
+        # moved. The report says so unless that would hide an earlier failure,
+        # so `friendchip status` neither calls the readers built on missing
+        # input nor dates the outputs at the refusal, as for the export's own
+        # refusals.
         result = StageResult(
             stage.name,
             1,
             "\n".join(issue.message for issue in issues),
+            {} if test else refused_before_writing_details(config, stage.name),
         )
         if not test:
             write_stage_result(config, result, checkpoint="failed")

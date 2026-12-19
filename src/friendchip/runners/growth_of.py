@@ -664,7 +664,7 @@ def _save_roi_visualization(
                 color="#b38600", fontsize=9, weight="bold", ha="center",
                 va="bottom" if side == "bottom" else "top", zorder=6,
             )
-            subtitle = f"flux counted across the {'/'.join(open_sides)} edge only"
+            subtitle = f"flux across the {'/'.join(open_sides)} edge only"
 
             if depth_frac > 0.0:
                 row = _flux_line_row(rois[chamber_index], side, depth_frac)
@@ -686,9 +686,7 @@ def _save_roi_visualization(
                 # wherever the text goes it prints across a rectangle — left it hit
                 # `band N`, right it hit the band's edge. The subtitle already names
                 # the thing the shading marks, which is enough.
-                subtitle += (
-                    f"; control volume (shaded) closed at {depth_frac:.0%} depth"
-                )
+                subtitle += f"; control volume (shaded) to {depth_frac:.0%} depth"
 
         ax.set_title(_fit_title(ax, f"{title}\n{subtitle}"), fontsize=10)
         ax.axis("off")

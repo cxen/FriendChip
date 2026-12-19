@@ -53,10 +53,12 @@ from friendchip.runners._helpers import (
     job_manifest_path,
     manifest_contradicts_disk,
     method_directory_name,
+    name_list,
     phase_frame_numbers,
     raw_tiffs_refusal,
     read_job_manifest,
     report_job_progress,
+    reporter_channels,
     resolve_denoise_channels,
     resolve_denoising_method,
     restore_export_contrast,
@@ -430,6 +432,10 @@ def _channel_work(
     ``first_fn`` is the first frame of the UNFILTERED listing: stab shifts are
     keyed by absolute frame number from there (``_shift_for_frame``), and a
     frame-range filter must not move it.
+
+    An empty ``selected_channels`` is no selection at all and reads every
+    folder; a selection reporter mode emptied never gets here
+    (`_reporters_only_selection`).
     """
     candidate_dirs = sorted(
         d for d in pos_dir.iterdir()
@@ -461,6 +467,75 @@ def _resolve_denoise_config(config: Mapping[str, Any]) -> tuple[str, dict[str, A
     return method, denoising_params(config, method), resolve_denoise_channels(config)
 
 
+_REPORTER_LEFT_OUT = (
+    "a reporter under acquisition.fluorescence_is_expression, measured "
+    "from the exported TIFFs and never denoised"
+)
+
+
+def _reporters_only_selection(config: Mapping[str, Any]) -> list[str]:
+    """The reporters of a ``channels.selected`` that holds nothing else, or ``[]``.
+
+    Under ``acquisition.fluorescence_is_expression`` `_resolve_channels` drops
+    every reporter, so a selection of reporters only leaves the stage no channel:
+    it denoises nothing (user 2026-12-17). Kept apart from no selection
+    at all, which reads every channel folder (`_channel_work`): an empty list
+    there cannot say which of the two it is, so `run()`, the verifier and
+    `config_refusal` ask here first.
+    """
+    if _resolve_channels(config):
+        return []
+    return reporter_channels(config)
+
+
+def _channels_left_out(config: Mapping[str, Any]) -> dict[str, str]:
+    """The channels ``denoising.channels`` asks for that the stage never reaches,
+    each with why.
+
+    ``"*"`` asks for every selected channel. A reporter under
+    ``acquisition.fluorescence_is_expression`` is measured, never worked on as a
+    channel (`_resolve_channels` drops it), and a listed name the experiment does
+    not select has no frames to read: both are left out, neither written nor
+    mirrored, so a ``crop_stab_denoised`` movie has nothing to draw for them.
+    Matched as the stage matches, by exact name. Empty when every asked channel
+    is worked on.
+    """
+    worked_on = set(_resolve_channels(config))
+    emptied = _reporters_only_selection(config)
+    if not worked_on and not emptied:
+        # No channel selection reads every channel folder (`_channel_work`), so
+        # nothing asked for is left out by name.
+        return {}
+    wanted = resolve_denoise_channels(config)
+    selected = name_list(_section(config, "channels").get("selected"))
+    asked = selected if wanted == "*" else wanted
+    # A selection reporter mode emptied runs nothing, so every reporter in it is
+    # left out, asked for by name or not.
+    asked = [*emptied, *asked]
+    reporters = {c.lower() for c in reporter_channels(config)}
+    left_out: dict[str, str] = {}
+    for channel in asked:
+        if channel in worked_on or channel in left_out:
+            continue
+        if channel.lower() in reporters:
+            left_out[channel] = _REPORTER_LEFT_OUT
+        else:
+            left_out[channel] = (
+                "not among channels.selected: "
+                f"{', '.join(selected) if selected else 'none'}"
+            )
+    return left_out
+
+
+def _left_out_note(left_out: Mapping[str, str]) -> str:
+    """One sentence naming each left-out channel and why, or ``""``."""
+    if not left_out:
+        return ""
+    return " Left out, not written: " + "; ".join(
+        f"{channel} ({why})" for channel, why in left_out.items()
+    ) + "."
+
+
 def config_refusal(config: Mapping[str, Any]) -> str | None:
     """Why the stage would refuse this config's parameters, or ``None``.
 
@@ -473,6 +548,8 @@ def config_refusal(config: Mapping[str, Any]) -> str | None:
     """
     method, params, denoise_channels = _resolve_denoise_config(config)
     if isinstance(denoise_channels, list) and not denoise_channels:
+        return None
+    if _reporters_only_selection(config):
         return None
     return denoising_param_refusal(method, params)
 
@@ -612,6 +689,25 @@ def run(
         _emit(progress_callback, msg)
         return StageResult("denoising", 0, msg, {"skipped": True, "reason": "no_channels"})
 
+    # A selection of reporters only leaves no channel to work on: it
+    # denoises nothing, before a parameter is read or a directory made or
+    # removed. A denoised folder an earlier run wrote is left where it is.
+    reporters_only = _reporters_only_selection(config)
+    if reporters_only:
+        left_out = _channels_left_out(config)
+        msg = (
+            "channels.selected holds only reporters under "
+            f"acquisition.fluorescence_is_expression ({', '.join(reporters_only)}): "
+            "nothing to denoise, skipping the stage (no Denoised_images/ written)."
+            + _left_out_note(left_out)
+        )
+        logger.warning(msg)
+        _emit(progress_callback, msg)
+        return StageResult(
+            "denoising", 0, msg,
+            {"skipped": True, "reason": "reporters_only", "channels_left_out": left_out},
+        )
+
     # A hand-edited parameter the webapp's save would have refused:
     # refused here, by name and value, before a frame is read or a directory made.
     refusal = denoising_param_refusal(method, params)
@@ -678,6 +774,12 @@ def run(
     if quantification_warning:
         logger.warning(quantification_warning)
         _emit(progress_callback, f"WARNING: {quantification_warning}")
+    # A channel asked for and never reached is said, once, with why.
+    left_out = _channels_left_out(config)
+    left_out_note = _left_out_note(left_out)
+    if left_out_note:
+        logger.warning(left_out_note.strip())
+        _emit(progress_callback, f"WARNING: {left_out_note.strip()}")
 
     results: list[dict[str, Any]] = []
     result_list, exec_failures = run_jobs_parallel(
@@ -768,7 +870,7 @@ def run(
             )
         rc = 0
 
-    msg += mislabelled_note
+    msg += left_out_note + mislabelled_note
     verification = verify_denoising_outputs(config, test=test)
 
     _emit(progress_callback, msg)
@@ -787,6 +889,7 @@ def run(
             "results": results,
             "verification": verification,
             **({"quantification_warning": quantification_warning} if quantification_warning else {}),
+            **({"channels_left_out": left_out} if left_out else {}),
             **({"mislabelled_folder": mislabelled} if mislabelled else {}),
         },
     )
@@ -824,6 +927,9 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
     _method, _params, denoise_channels = _resolve_denoise_config(config)
     if isinstance(denoise_channels, list) and not denoise_channels:
         return {"ok": True, "skipped": True, "reason": "no_channels", "expected": 0}
+    # Mirror run()'s skip of a selection of reporters only: nothing owed.
+    if _reporters_only_selection(config):
+        return {"ok": True, "skipped": True, "reason": "reporters_only", "expected": 0}
     refusal = config_refusal(config)
     if refusal is not None:
         raise ConfigRefusedError(refusal)

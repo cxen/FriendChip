@@ -69,7 +69,9 @@ out, and the levels refused for their division links.
    still rests on unvalidated links: the refusal only removes the levels where the artefacts are
    far worse than at the reference, so a residual artefact share at an `ok` level biases its
    numbers the same way, more weakly. `division_keep_fraction` beside each row says how large that
-   share is.
+   share is. A figure whose left-out line names levels "left out (division links refused)" leaves them off
+   (validation rejected far more of their recorded divisions than at the reference); each one's
+   `division_status_reason` says by how much.
 6. **`applicable = False` is not "no selection".** It says the method could not be applied:
    the chamber was filled to its edges, where a cell absent at the end may have left the field
    rather than left no descendants, or its boundary could not be tested (`na_reason`). On a
@@ -398,6 +400,11 @@ only. `verify` checks the outputs against it. Output from an older FriendChip ve
 stale until the stage is re-run; so does output written before the current `output_definition`
 (an empty landscape bin written as a number, 1.96 × SEM half-widths, coupled colonies counted
 as sparse, or no division refusal).
+
+**A position whose lineage table cannot be read is reported, never dropped quietly.** It is
+missing from that split's estimates; the log and the stage message name it,
+`details.failed_positions_by_split` lists it per split, the split writes no `_job.json`, and the
+stage returns rc=1. It is not also listed in `details.positions_without_data`.
 
 **So:** the analysis stays valid and runs normally for **agar-pad geometry** (`window_mode` = `full`
 or `boundary`), but on a family-machine / FOV-filling chamber treat an `applicable=False` result as

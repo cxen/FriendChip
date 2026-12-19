@@ -315,6 +315,7 @@ def _status_verdicts(config: dict[str, Any]) -> dict[str, Any]:
         report_hosts,
         reporter_background_not_rechecked,
         reporter_background_status,
+        splits_from_other_code,
         stale_downstream,
         suspect_downstream,
     )
@@ -358,9 +359,6 @@ def _status_verdicts(config: dict[str, Any]) -> dict[str, Any]:
         # result that make it so. Not a problem for the exit code:
         # the stage ran, and like `montage_review` it asks for a look.
         "data_quality_verdict": data_quality_status(config, rows),
-        # Movies queued for Telegram and not yet sent. Not a problem
-        # for the exit code: the stage succeeded, only the upload is waiting.
-        "notify_outbox_pending": _outbox_pending(config),
         # Tracking folders an older tracking spelt without a split's "+", which
         # the analyses misread. Not a problem for the exit code: like
         # `stale`, it says which outputs would be misread.
@@ -378,6 +376,11 @@ def _status_verdicts(config: dict[str, Any]) -> dict[str, Any]:
         # `friendchip cleanup` removes them. Not a problem for the exit code:
         # the refusing stage's own report says so.
         "left_out_stale_cuts": _left_out_stale_cuts(config),
+        # Splits a stage keeps by their record whose outputs another FriendChip
+        # version wrote, or a record from before records named the code, as
+        # `--force` would redo. Not a problem for the exit code: the
+        # outputs are what that code made.
+        "splits_from_other_code": splits_from_other_code(config),
         # An image cut into chambers still holding outputs under its own name
         #: named, never deleted. Advisory, not a problem for the exit
         # code: nothing reads them once the image has chambers.
@@ -578,20 +581,9 @@ def _left_out_stale_cuts(config: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _outbox_pending(config: Mapping[str, Any]) -> list[dict[str, Any]]:
-    from friendchip.notify import outbox
-
-    return [
-        {"key": a.record.key, "kind": a.record.kind, "items": len(a.record.items),
-         "pending": a.pending_labels}
-        for a in outbox.pending(config)
-    ]
-
-
-
 #: Bumped when a field of `friendchip status --json` is renamed, removed or
 #: changes meaning; adding a field does not bump it.
-STATUS_JSON_SCHEMA = "friendchip.status/1"
+STATUS_JSON_SCHEMA = "friendchip.status/2"
 
 #: The per-stage fields `status --json` carries, in this order. `message` is the
 #: report's own prose; every verdict is a structured field beside it.
@@ -687,8 +679,6 @@ def _status_json(path: Path, verdicts: dict[str, Any]) -> dict[str, Any]:
         # `predates_gate` (a verdict that reads trustworthy beside such a gap,
         # written before the gap gated it: re-run data_quality); else null.
         "data_quality_verdict": verdicts.get("data_quality_verdict"),
-        # Movies queued for Telegram, not yet sent: `friendchip notify send`.
-        "notify_outbox_pending": verdicts.get("notify_outbox_pending", []),
         # Split folders an older tracking wrote without the split's "+": no
         # analysis reads one until it is renamed.
         "tracking_folders_without_sign": verdicts.get(
@@ -704,6 +694,10 @@ def _status_json(path: Path, verdicts: dict[str, Any]) -> dict[str, Any]:
         # `{folder, bytes, reason}`, which every stage refuses and `friendchip
         # cleanup` removes.
         "left_out_stale_cuts": verdicts.get("left_out_stale_cuts", []),
+        # Per stage, the kept split results another FriendChip version wrote or
+        # whose record names none: `{stage, this_version, n, other_versions,
+        # unrecorded, sample}`.
+        "splits_from_other_code": verdicts.get("splits_from_other_code", []),
         # Images cut into chambers that still hold outputs under their own name
         #: from before the cut, read by nothing, never deleted.
         "chambered_image_outputs": verdicts.get("chambered_image_outputs", []),
@@ -720,6 +714,38 @@ def _status_json(path: Path, verdicts: dict[str, Any]) -> dict[str, Any]:
             "reporter_background_not_rechecked", []
         ),
     }
+
+
+def _print_splits_from_other_code(entries: list[dict[str, Any]]) -> None:
+    """One line per stage keeping split results another FriendChip version wrote,
+    or whose record names none, with a sample.
+
+    A reminder, not an order to re-run: only the version is compared, so the
+    line names every kept result after an upgrade whether or not the stage's
+    code changed. ``--force`` is worth it only when the release notes say the
+    stage's outputs changed. Advisory: never the exit code.
+
+    Args:
+        entries: The ``splits_from_other_code`` verdicts, one per stage.
+    """
+    for entry in entries:
+        stage = entry["stage"]
+        unit = "movie(s)" if stage in ("growth_movies", "growth_radius_movies") else (
+            "split result(s)")
+        parts = [
+            f"{n} by {version}" for version, n in entry["other_versions"].items()
+        ]
+        if entry["unrecorded"]:
+            parts.append(f"{entry['unrecorded']} with no version recorded")
+        more = entry["n"] - len(entry["sample"])
+        sample = ", ".join(entry["sample"]) + (f" and {more} more" if more else "")
+        print_info("")
+        print_info(
+            f"· {stage} keeps {entry['n']} {unit} made by a FriendChip version "
+            f"other than {entry['this_version']} ({', '.join(parts)}); `--force` "
+            "re-runs them, worth it only if the release notes' Upgrading section "
+            f"says this stage's outputs changed. Sample: {sample}."
+        )
 
 
 def _print_checkouts(checkouts: list[dict[str, Any]]) -> None:
@@ -1008,7 +1034,7 @@ def status(args: argparse.Namespace) -> int:
         args: The parsed ``status`` arguments: ``config`` (the experiment's
             ``friendchip_config.json``, whose location is checked against its
             ``source_directory``), ``all`` (also list stages with no report) and
-            ``json`` (print the ``friendchip.status/1`` document instead of the
+            ``json`` (print the ``friendchip.status/2`` document instead of the
             table, with the same exit code).
     """
     code = _status_report(args)
@@ -1265,6 +1291,7 @@ def _status_report(args: argparse.Namespace) -> int:
             f"`friendchip cleanup --config {path}` lists them; add --apply to "
             "remove them, so the splits are skipped."
         )
+    _print_splits_from_other_code(verdicts.get("splits_from_other_code", []))
     collision_note = radius_bundle_collision_note({
         entry["bundle"]: [entry["measured_um"], *entry["unmeasured_um"]]
         for entry in verdicts.get("distance_name_collisions", [])
@@ -1300,13 +1327,6 @@ def _status_report(args: argparse.Namespace) -> int:
         )
     _print_data_quality_verdict_status(verdicts.get("data_quality_verdict"))
     _print_montage_review(verdicts["montage_review"], path)
-    for album in verdicts.get("notify_outbox_pending", []):
-        print_info("")
-        print_info(
-            f"· {len(album['pending'])} of {album['items']} {album['kind']} movie(s) "
-            f"queued for Telegram and not yet sent ({album['key']}). Send them with "
-            f"`friendchip notify send --config {path}`."
-        )
     running = verdicts["running"]
     if running:
         print_info("")
@@ -2049,25 +2069,7 @@ def run_movies_command(args: argparse.Namespace) -> int:
             print_success(result.message)
         else:
             print_error(result.message)
-    _say_queued_movies(config, path)
     return result.return_code
-
-
-def _say_queued_movies(config: Mapping[str, Any], config_path: Path) -> None:
-    """Name what the run left in the Telegram outbox and how it gets sent.
-
-    A queue nobody is told about is a silent drop: the stage queues,
-    and only `notify send` uploads.
-    """
-    from friendchip.notify import outbox
-
-    n = outbox.pending_count(config)
-    if n:
-        print_info(
-            f"{n} movie(s) queued for Telegram. Send them with "
-            f"`friendchip notify send --config {config_path}` (add --watch to keep "
-            "a sender running in its own tab)."
-        )
 
 
 def run_single_track_movie_command(args: argparse.Namespace) -> int:
@@ -4002,110 +4004,8 @@ def run_notify_command(args: argparse.Namespace) -> int:
         # failure is already in the message it just sent.
         return 0 if not summary.error else 1
 
-    if subcommand == "send":
-        return _run_notify_send(args)
-
     print_error(f"Unknown notify subcommand: {subcommand!r}")
     return 1
-
-
-def _run_notify_send(args: argparse.Namespace) -> int:
-    """``notify send``: upload the experiment's queued movies.
-
-    The stage only queued them (``notify/outbox.py``); this is the separate sender.
-    One pass by default, ``--watch`` to keep going, ``--list`` to only say what
-    is waiting, ``--position`` to queue one position's movies of a kind first.
-    Exit 1 when something is left pending by a failure, so ``batch`` can say so.
-    """
-    import time as _time
-
-    from friendchip.notify import outbox
-    from friendchip.notify._common import _experiment_topic_name
-    from friendchip.notify._telegram_albums import send_pending
-
-    path = _config_path(args.config)
-    if not path.exists():
-        print_error(f"Config not found: {path}")
-        return 1
-    config = load_config(path)
-
-    def _print_pending() -> None:
-        waiting = outbox.pending(config)
-        if not waiting:
-            print_info("Nothing is waiting in the notification outbox.")
-            return
-        for album in waiting:
-            rec = album.record
-            print_info(
-                f"{rec.key}: {len(album.pending_labels)} of {len(rec.items)} "
-                f"{rec.kind} movie(s) pending — {', '.join(album.pending_labels)}"
-            )
-
-    if args.list:
-        _print_pending()
-        return 0
-
-    if args.position:
-        movies = outbox.find_movies(config, args.position, args.kind)
-        if not movies:
-            print_error(f"No {args.kind} movies found for {args.position}.")
-            return 1
-        rec = outbox.enqueue(
-            config,
-            stage=f"{args.kind}-{args.position}",
-            title=f"{_experiment_topic_name(config)} · {args.position}",
-            text_html="",
-            movies=movies,
-            kind=args.kind,
-        )
-        if rec is not None:
-            print_info(f"Queued {len(rec.items)} {args.kind} movie(s) of {args.position}.")
-
-    if "telegram" not in active_backends(config):
-        print_warning(
-            "Telegram notifications are off for this experiment, so nothing is sent; "
-            "the queued movies stay in the outbox."
-        )
-        _print_pending()
-        return 0
-
-    # Low priority: the uploads and any shrink share the box with pipeline stages.
-    with contextlib.suppress(OSError, AttributeError):
-        os.nice(10)
-
-    while True:
-        with outbox.sender_lock(config) as lock:
-            if lock is None:
-                print_warning(
-                    "Another `friendchip notify send` holds this experiment's outbox; "
-                    "leaving it to that one."
-                )
-                return 0
-            report = send_pending(
-                config, say=print_info, on_item=lambda: outbox.touch_lock(lock)
-            )
-        if report.skipped:
-            print_warning(f"Telegram is not configured: {report.skipped}.")
-        for line in report.stopped:
-            print_warning(f"Left pending: {line}")
-        done = report.sent + report.replies + report.path_only + report.missing + report.refused
-        if done or report.albums_done:
-            full = (
-                f" ({report.full_quality} full size over MTProto)"
-                if report.full_quality else ""
-            )
-            print_success(
-                f"{report.sent} movie(s) placed in their album{full}, {report.replies} sent "
-                f"as replies, {report.path_only} too large (path sent), "
-                f"{report.missing} missing, {report.refused} refused; "
-                f"{report.still_pending} still pending."
-            )
-        if not args.watch:
-            return 1 if report.still_pending and (report.stopped or report.skipped) else 0
-        try:
-            _time.sleep(max(5.0, float(args.interval)))
-        except KeyboardInterrupt:
-            return 0
 
 
 def _add_config_arg(
@@ -5034,39 +4934,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_notify_array.add_argument(
         "--job-id", required=True, help="SLURM job id of the array to summarise."
-    )
-
-    p_notify_send = notify_sub.add_parser(
-        "send",
-        help=(
-            "Upload the movies queued in this experiment's notification outbox to "
-            "Telegram, as albums whose placeholders fill as each upload finishes. "
-            "A stage only queues them; this sends them."
-        ),
-    )
-    _add_config_arg(p_notify_send, default=Path(DEFAULT_CONFIG_FILENAME))
-    p_notify_send.add_argument(
-        "--watch", action="store_true",
-        help="Keep running, sending whatever is queued every --interval seconds.",
-    )
-    p_notify_send.add_argument(
-        "--interval", type=float, default=60.0,
-        help="Seconds between passes with --watch (default 60).",
-    )
-    p_notify_send.add_argument(
-        "--list", action="store_true",
-        help="Only list what is waiting in the outbox; send nothing.",
-    )
-    p_notify_send.add_argument(
-        "--position", default=None,
-        help="Queue this position's movies (e.g. Pos03) before sending.",
-    )
-    p_notify_send.add_argument(
-        "--kind", choices=("raw", "growth", "interface"), default="raw",
-        help=(
-            "With --position, which movies: raw (Movies/, the default), growth "
-            "(growth_movies) or interface (growth_radius_movies)."
-        ),
     )
 
     p_notify.set_defaults(func=run_notify_command)

@@ -90,7 +90,7 @@ stage page: [[Pipeline Stage Commands]] → `segmentation`.
 |---|---|---|
 | Small objects | Objects under `OMNIPOSE_MIN_SIZE_PX` px (an area) are dropped, or under `segmentation.omnipose.min_size` on the channels it covers. | Specks and junction slivers are not cells. |
 | Field-sized labels | A label covering more than a quarter of the frame is dropped, in every channel, when masks are saved and again when they are read back. | A confluent chamber holds about 1,000 cells. One label at a quarter of the field is hundreds of merged cells, which only appears when a model masks an empty frame or an empty chamber. On an empty red frame such a label once called every cell red. |
-| Edge cells | A tracked mask with any pixel within `BOUNDARY_THICKNESS_PX` px of the crop edge is removed. | This is Omnipose's own edge cleaning (its `clean_boundary` step), which removes masks touching the image edge because cells touching walls segment badly. The cost is the first few µm at the chamber opening and very long cells that reach the edge. Keeping cells at the opening was measured and changed no growth, dose-response or significance result. |
+| Edge cells | A tracked mask with any pixel within `BOUNDARY_THICKNESS_PX` px of the crop edge is removed. | This is Omnipose's own edge cleaning (its `clean_boundary` step), which removes masks touching the image edge because cells touching walls segment badly. The cost is the first few µm at the chamber opening and very long cells that reach the edge. Keeping cells at the opening was measured and changed no growth, dose-response or significance result. An object inside the crop but centred past a measured wall is kept here and left out later, by the growth fit ([[Analysis Growth Analysis]] → *Rows outside the chamber*). |
 | Near-empty frames | Omnipose's clustering needs at least five candidate points. A frame with fewer is retried on its own with clustering off; its model, smallest object and flow check stay as set. | One near-empty frame must not move the whole position onto other settings. The frames that ran off your configured settings are listed in the channel's `_job.json` (`off_settings_frames`). |
 
 The two sizes are module constants, checked against the code; the first is the default of
@@ -191,7 +191,10 @@ exported folder is empty, no frame in it is in the frame range, or the folder is
 position where the sample sheet declares the strain. That alone is not a failure, so read the
 stage's message: it names the channel, as in "No frames to segment in Pos01/GFP: no masks were made
 there." The log warns once per channel, and `details.channels_without_frames` in the stage report
-gives the folder and which of the three it was. When that channel is the derived one (GFP), nothing
+gives the folder and which of the three it was. When frames are there and none is in the range,
+it also names the range and the frame number read from the first and last file's name (the last
+number in the name: `t001_Phase_ch00.tif` reads as frame 0), or says that a name holds no number,
+as a stack's may. When that channel is the derived one (GFP), nothing
 is derived at that position, so by default the red strain has no tracked masks there either. A
 channel the sample sheet declares absent at the position is not listed. To get the masks, export the
 channel again with `bio2tiff` or correct the frame range, then segment again.

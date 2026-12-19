@@ -265,6 +265,7 @@ def write_job_manifest(
     params: Mapping[str, Any] | None = None,
     extra: Mapping[str, Any] | None = None,
     name: str = JOB_MANIFEST_NAME,
+    stamp_code: bool = False,
 ) -> Path:
     """Record a completed job **beside its outputs**. Call this LAST.
 
@@ -288,6 +289,11 @@ def write_job_manifest(
             standard ones).
         name: The record's file name; default ``_job.json``, another name for a
             second writer in the same directory.
+        stamp_code: Also record the code that wrote the outputs (version,
+            commit, dirty; `friendchip.stages.reports.code_stamp`), for a stage
+            that keeps a split whose record matches: `friendchip status` names
+            the splits another version wrote. Provenance only, outside every
+            comparison.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -301,6 +307,10 @@ def write_job_manifest(
         "inputs_fingerprint": fingerprint_inputs(inputs or []),
         "params_sha256": fingerprint_params(params),
     }
+    if stamp_code:
+        from friendchip.stages.reports import CODE_STAMP_KEY, code_stamp
+
+        payload[CODE_STAMP_KEY] = code_stamp()
     if extra:
         payload.update(dict(extra))
 

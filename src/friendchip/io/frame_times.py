@@ -79,7 +79,9 @@ def build_frame_times(
     the same ``PosNN`` would give one frame number two times. Such a position
     is listed under ``ambiguous`` and left out, and so is a position whose
     timestamps are not strictly increasing (a reader or acquisition fault that
-    no fit should divide by).
+    no fit should divide by). A file the reader calls ``undated`` (valid times,
+    no valid absolute date) keeps its positions' minutes without a ``start``,
+    and is listed under ``undated`` with the reader's reason.
 
     Args:
         microscopy_files: The raw ``.lif`` / ``.nd2`` files to time, each opened
@@ -95,12 +97,16 @@ def build_frame_times(
     positions: dict[str, dict[str, Any]] = {}
     seen_in: dict[str, list[str]] = {}
     errors: list[str] = []
+    undated: list[str] = []
     rejected: dict[str, str] = {}
     for path in microscopy_files:
         path = Path(path)
         stamps = timestamps(path)
         if stamps.get("error"):
             errors.append(f"{path.name}: {stamps['error']}")
+        dated = not stamps.get("undated")
+        if not dated:
+            undated.append(f"{path.name}: {stamps['undated']}")
         for pos in stamps.get("positions") or []:
             times = list(pos.get("times") or [])
             if len(times) < 2:
@@ -112,13 +118,13 @@ def build_frame_times(
             if any(b <= a for a, b in zip(minutes, minutes[1:], strict=False)):
                 rejected[name] = f"{path.name}: timestamps not strictly increasing"
                 continue
-            positions[name] = {
+            entry: dict[str, Any] = {
                 "source": path.name,
                 "scene": str(pos.get("scene") or ""),
-                "start": times[0],
-                "frames": frames,
-                "minutes": minutes,
             }
+            if dated:
+                entry["start"] = times[0]
+            positions[name] = {**entry, "frames": frames, "minutes": minutes}
     ambiguous = {name: files for name, files in seen_in.items() if len(files) > 1}
     for name in ambiguous:
         positions.pop(name, None)
@@ -128,6 +134,7 @@ def build_frame_times(
         "ambiguous": dict(sorted(ambiguous.items())),
         "rejected": dict(sorted(rejected.items())),
         "errors": errors,
+        "undated": undated,
     }
 
 
@@ -157,6 +164,11 @@ def write_frame_times(
         return None
     for err in record["errors"]:
         logger.warning("Frame times: %s", err)
+    for note in record["undated"]:
+        logger.warning(
+            "Frame times: %s — each position's times are kept relative to the "
+            "acquisition start, with no start date", note,
+        )
     for name, files in record["ambiguous"].items():
         logger.warning(
             "Frame times: %s is timed by %d source files (%s) — left out; growth "

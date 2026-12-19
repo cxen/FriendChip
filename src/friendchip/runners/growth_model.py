@@ -51,8 +51,9 @@ import contextlib
 import json
 import logging
 import math
+import re
 import textwrap
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -152,6 +153,7 @@ from friendchip.runners._helpers import (
     note_coupling_by_split,
     note_sparse_by_split,
     plot_growth_rate_boxplot,
+    pooled_table_refusal,
     position_numbers,
     read_csv_keeping_text,
     replicate_gate,
@@ -259,11 +261,22 @@ def _style(expt_config: str | None) -> dict[str, dict]:
     ))
 
     def _look(name: str) -> tuple[str, str, float]:
-        role = str(labels.get(name.lower(), "")).lower()
-        return _ROLE_PLOT_STYLE.get(role) or _CHANNEL_PLOT_STYLE.get(
+        # A mixed plate's group is labelled "<cell type> (<channel>)": its look
+        # is the cell type's, as on every other plate.
+        role = re.sub(r"\s*\([^()]*\)$", "", str(labels.get(name.lower(), "")))
+        return _ROLE_PLOT_STYLE.get(role.lower()) or _CHANNEL_PLOT_STYLE.get(
             name.lower(), ("o", "-", 0.0)
         )
 
+    # A mixed plate's (channel, cell type) groups, keyed as its
+    # tables spell them (``GFP-Auxotroph``): every figure looks a group up by
+    # its table's key, and a lower-cased key alone left the legend, the
+    # parameter boxes and the second panel saying the raw key.
+    groups = tuple(str(g) for g in (getattr(expt_config, "groups", None) or {}))
+    names = tuple(dict.fromkeys((*names, *groups)))
+    # Every other name the style answers for, as it keys it (lower-cased),
+    # looked up case-blind by `_series_look`.
+    names = (*names, *(k for k in labels if k not in {n.lower() for n in names}))
     return {
         "label": {n: labels[n.lower()] for n in names if n.lower() in labels},
         "colour": {n: colours[n.lower()] for n in names if n.lower() in colours},
@@ -761,18 +774,24 @@ def _unconstrained_text(row: Any) -> str:
     the profile interval the figure prints, so an unconstrained fit can sit beside
     a closed, tight-looking CI (a rule its review kept). Printing the
     SE here is what lets a reader of the figure see why."""
+    return "IC50* not constrained: " + _unconstrained_causes(row)
+
+
+def _unconstrained_causes(row: Any) -> str:
+    """The causes `_unconstrained_text` names, without its lead: what a figure
+    that already says "not constrained" adds."""
     import numpy as np
     status = str(row.get("status", ""))
     ic50 = float(row.get("IC50", np.nan))
     se = float(row.get("IC50_se", np.nan))
     causes = []
     if "fit bound" in status:
-        causes.append("IC50* / ρ on a fit bound")
+        causes.append("on a fit bound")
     if np.isfinite(ic50) and not np.isfinite(se):
         causes.append("SE not estimable")
     elif np.isfinite(ic50) and abs(se) >= abs(ic50):
         causes.append(f"SE {se:.2g} ≥ estimate")
-    return "IC50* NOT CONSTRAINED: " + ("; ".join(causes) or status)
+    return "; ".join(causes) or status
 
 
 def _greulich_fold(lambda0_star: float) -> float:
@@ -995,10 +1014,9 @@ def _replicate_baselines(df: Any, metric: str) -> Any:
 #: The two columns beside every Greulich fit (user 2026-11-05: "report the
 #: gain at 40 beside it"): the dose-0 mean the fit's normaliser divided by, and the
 #: same at the sensitivity gate. Blank = no usable baseline there.
-#: The one line on a normalised figure whose drug-free baseline moves at 40 cells.
+#: The one line on a normalised figure whose level-0 baseline moves at 40 cells.
 _BASELINE_FOOTNOTE = (
-    "Drug-free baseline differs at 40 cells per frame: see baseline_level0_min_cells_40 "
-    "in greulich_model_results."
+    "Level-0 baseline differs at 40 cells per frame (baseline_level0_min_cells_40)."
 )
 
 BASELINE_COLUMN = "baseline_level0"
@@ -1569,6 +1587,18 @@ FIT_STATUS_LACK_OF_FIT = "refused: lack of fit"
 #: CV <= 0.10.
 LACK_OF_FIT_ALPHA = 0.05
 
+#: What a lack-of-fit refusal means, ending its ``status`` (the results table and
+#: the notebook's copy keep it); a figure draws the status without it, its
+#: numbers kept (`_status_on_figure`).
+_LACK_OF_FIT_MEANING = "the curve misses the points by more than their SEMs allow"
+
+
+def _status_on_figure(status: str) -> str:
+    """A fit's ``status`` as a figure draws it: a lack-of-fit refusal keeps its
+    numbers and drops the sentence saying what they mean, which the wiki's How
+    to interpret carries."""
+    return str(status).removesuffix(f": {_LACK_OF_FIT_MEANING}")
+
 
 def _lack_of_fit(
     x: Any, y: Any, fitted: Any, sigma: Any, df: int
@@ -1619,8 +1649,8 @@ def _lack_of_fit(
     if p < LACK_OF_FIT_ALPHA:
         reason = (
             f"{FIT_STATUS_LACK_OF_FIT} (chi2/df = {stat:.3g}, "
-            f"F({nu1}, {df}) p = {p:.2g} < {LACK_OF_FIT_ALPHA:g}): the curve misses "
-            "the points by more than their SEMs allow"
+            f"F({nu1}, {df}) p = {p:.2g} < {LACK_OF_FIT_ALPHA:g}): "
+            f"{_LACK_OF_FIT_MEANING}"
         )
     return stat, float(nu1), p, reason
 
@@ -2439,13 +2469,56 @@ def fit_greulich(
 # Plot functions
 # ---------------------------------------------------------------------------
 
+#: The most fitted groups whose parameter boxes are drawn inside the fit
+#: figure's panel, under its top right. More (the dose crossed with another
+#: factor, a box per curve) and the boxes go in a grid under the panels, where
+#: they cannot cover a curve or a point.
+PARAMETER_BOXES_IN_PANEL_MAX = 2
+
+# The fit figure's grey-keyed marks, each as (line style, width, opacity), read
+# by the drawn artist and by its legend swatch alike so the two cannot drift
+# apart. Each has a dash pattern of its own: the MIC marker and the reported
+# rate's curve were both dotted, told apart by opacity alone, and the level-0
+# baseline dotted too, told apart by width alone, so their swatches read as one
+# mark. The half baseline (``--``) and the MIC threshold (``-.``)
+# keep theirs.
+_BASELINE_MARK: dict[str, Any] = {"ls": "-", "lw": 0.8}
+#: The 1.0 line's legend entry on every panel of the fit figure. Named by the
+#: level it divides by, not by a drug: the dose axis may be any numeric
+#: factor.
+_BASELINE_LABEL = "Level-0 baseline (1.0)"
+#: The heads of the fit figure's two refusal lists when it has the second fit's
+#: panel. The figure's one legend hangs beside that panel, so a bare "Not
+#: fitted:" there read as the second fit's while that panel listed its own: each
+#: names its fit. A figure with one fit keeps the bare head.
+NOT_FITTED_REPORTED = "Not fitted, reported rate (left):"
+NOT_FITTED_SECOND = "Not fitted, biomass-weighted rate:"
+_MIC_MARK: dict[str, Any] = {"ls": ":", "lw": 1.2, "alpha": 0.85}
+_MIC_PROVISIONAL_MARK: dict[str, Any] = {"ls": (0, (1, 3)), "lw": 1.2, "alpha": 0.45}
+# Dash-dot-dot: no group's own line style (`_LEVEL_LINESTYLES` and the role
+# styles), so the curve also stands apart from the second fit's own curve of
+# the same colour beside it.
+_REPORTED_FIT_MARK: dict[str, Any] = {
+    "ls": (0, (6, 2, 1, 2, 1, 2)), "lw": 1.2, "alpha": 0.7,
+}
+
+
+def _channel_namer(expt_config: Callable[[], Any]) -> Callable[[str], str]:
+    """How this runner's figures name a channel (`_style`, `_series_look`), for
+    the scope caption's channel kept whole. *expt_config* is called
+    only when a channel is named, so a run with no interface scope reads no
+    sheet for it."""
+    return lambda channel: _series_look(_style(expt_config()), channel)[3]
+
+
 def _series_look(style: dict[str, dict], channel: Any) -> tuple[str, str, str, str, float]:
     """One channel's (marker, line style, colour, label, x-offset) from `_style`."""
     return (
         style["marker"].get(channel, "o"),
         style["ls"].get(channel, "-"),
         channel_colour(style["colour"], channel),
-        style["label"].get(channel, channel),
+        style["label"].get(channel)
+        or style["label"].get(str(channel).lower(), str(channel)),
         style["off"].get(channel, 0),
     )
 
@@ -2491,6 +2564,34 @@ def _draw_dose_series(
         highest = max(highest, (centre + bar).max())
     return float(lowest), float(highest)
 
+
+
+#: A legend line, in characters: a group's label or a refusal reason wider than
+#: this is wrapped, so a legend stays a few inches wide whatever the group
+#: names. Every figure of this runner with a group legend wraps to it.
+_LEGEND_WRAP_CHARS = 60
+
+#: The characters a row of bar labels shares under one axis: each bar's label is
+#: wrapped to its share, never narrower than `_TICK_WRAP_MIN_CHARS`, so the
+#: labels of neighbouring bars do not run into each other.
+_TICK_ROW_CHARS = 48
+_TICK_WRAP_MIN_CHARS = 10
+#: The bar labels' lines the MIC figure's 5 inches hold, and the inches each
+#: further line adds to its height.
+_TICK_LINES_IN_FIGURE = 3
+_TICK_LINE_IN = 0.17
+
+
+def _wrapped(labels: Iterable[str], width: int = _LEGEND_WRAP_CHARS) -> list[str]:
+    """Each label wrapped to ``width`` characters, broken only at spaces: a long
+    group name (a level of 166 characters) makes its legend or tick label
+    taller, never the saved figure inches wider. A word
+    longer than ``width`` (a strain pair, ``A-R``) is kept whole on its line."""
+    return [
+        textwrap.fill(str(label), width, break_long_words=False,
+                      break_on_hyphens=False)
+        for label in labels
+    ]
 
 
 def _plot_greulich(
@@ -2603,6 +2704,7 @@ def _plot_greulich(
 
     # Annotate fit parameters
     param_boxes = None
+    boxes: list[tuple[str, str, bool]] = []
     if not results_df.empty:
         # Include the unconstrained fits: their curve IS drawn (the model
         # fitted; it is the parameter that is not pinned down), so omitting them
@@ -2610,7 +2712,6 @@ def _plot_greulich(
         shown = results_df[
             results_df["status"].astype(str).str.startswith(("fit ok", "unconstrained"))
         ].reset_index(drop=True)
-        boxes: list[tuple[str, str, bool]] = []
         for _, row in shown.iterrows():
             unconstrained = str(row.get("status", "")).startswith("unconstrained")
             ch = row["channel"]
@@ -2655,16 +2756,21 @@ def _plot_greulich(
                 # number that earned the status.
                 text += "\n" + _unconstrained_text(row)
             boxes.append((text, colour, unconstrained))
+    if len(boxes) <= PARAMETER_BOXES_IN_PANEL_MAX:
+        # A few boxes fit under the panel's top right, the range raised clear of
+        # them once laid out. More are hung under the panels then:
+        # five stacked boxes reached down over the curves and the top doses'
+        # points, past where raising the range could clear them.
         param_boxes = _draw_parameter_boxes(fig, ax, boxes)
 
     # Every reference line says what it is. These two were drawn unlabelled while
     # the MIC threshold beside them carried a legend entry, so a reader met three
     # grey horizontals and could identify one (found 2026-08-19 by the user). The
-    # y-axis is NORMALISED growth, so 1.0 is the drug-free baseline every channel
+    # y-axis is NORMALISED growth, so 1.0 is the level-0 baseline every channel
     # is scaled to and 0.5 is the half-baseline level whose crossing is the
     # half-inhibition dose — NOT the fitted IC50*, which is Greulich's
     # concentration scale and crosses 0.5 only when λ0* = 1.
-    ax.axhline(1.0, color="grey", lw=0.8, ls=":", label="Drug-free baseline (1.0)")
+    ax.axhline(1.0, color="grey", **_BASELINE_MARK, label=_BASELINE_LABEL)
     ax.axhline(0.5, color="grey", lw=0.8, ls="--", alpha=0.4,
                label="Half baseline (half-inhibition dose)")
     if split:
@@ -2672,8 +2778,8 @@ def _plot_greulich(
         # and a reader needs it to see that the channel ROSE. The half-baseline
         # and MIC lines are properties of a fit and would be furniture without
         # one, so they stay on the fitted panel.
-        ax_lo.axhline(1.0, color="grey", lw=0.8, ls=":",
-                      label="Drug-free baseline (1.0)")
+        ax_lo.axhline(1.0, color="grey", **_BASELINE_MARK,
+                      label=_BASELINE_LABEL)
 
     # MIC: threshold line + per-channel vertical marker at the model MIC.
     # Markers beyond the plotted x-range (extrapolated MICs) are left off the plot
@@ -2688,6 +2794,7 @@ def _plot_greulich(
     )
     drew_mic_marker = False
     drew_provisional_marker = False
+    mic_marks: list[tuple[Any, str]] = []
     if not results_df.empty and "mic_model" in results_df.columns:
         for _, row in results_df.iterrows():
             # A REFUSED fit's MIC is a diagnostic, not a potency — see the
@@ -2705,8 +2812,7 @@ def _plot_greulich(
             provisional = usability == "provisional"
             ax.axvline(
                 float(mic), color=channel_colour(style["colour"], ch),
-                lw=1.2, ls=(0, (1, 3)) if provisional else ":",
-                alpha=0.45 if provisional else 0.85,
+                **(_MIC_PROVISIONAL_MARK if provisional else _MIC_MARK),
             )
             drew_mic_marker = True
             drew_provisional_marker = drew_provisional_marker or provisional
@@ -2719,19 +2825,19 @@ def _plot_greulich(
         # that is not there is the same lie as a missing one.
         from matplotlib.lines import Line2D
 
-        handles, labels = ax.get_legend_handles_labels()
-        handles.append(Line2D([], [], color="grey", lw=1.2, ls=":", alpha=0.85))
-        labels.append("Model MIC (per channel)")
+        mic_marks.append((
+            Line2D([], [], color="grey", **_MIC_MARK),
+            "Model MIC (per channel)",
+        ))
         if drew_provisional_marker:
             # A provisional MIC comes off a fit whose IC50 error spans zero. It
             # is drawn faintly so it cannot be mistaken for a measured one, and
             # the legend has to say which mark is which or the difference is
             # just an unexplained change of ink.
-            handles.append(
-                Line2D([], [], color="grey", lw=1.2, ls=(0, (1, 3)), alpha=0.45)
-            )
-            labels.append("Model MIC (provisional — IC50 unconstrained)")
-        ax.legend(handles, labels, loc="lower left", fontsize=9)
+            mic_marks.append((
+                Line2D([], [], color="grey", **_MIC_PROVISIONAL_MARK),
+                "Model MIC (provisional — IC50 unconstrained)",
+            ))
 
     _apply_plot_style(
         ax,
@@ -2739,53 +2845,39 @@ def _plot_greulich(
         # between the two panels naming neither.
         xlabel="" if split else axis_label(axis),
         ylabel="Normalised growth rate",
-        title="Greulich et al. (2015) — 2-parameter model fit",
+        title="Two-parameter dose-response fit",
     )
-    # Name the refusal on the panel that shows it. Without this a refused
-    # channel is a set of points with no curve, which reads as a fit that
-    # failed rather than one the model was declined for.
+    # Name each refusal in the legend that keys its points. Without this a
+    # refused channel is a set of points with no curve, which reads as a fit
+    # that failed rather than one the model was declined for.
     reasons = []
     declined = []  # refused outright (no curve), as opposed to provisional
     if not results_df.empty and "status" in results_df.columns:
         for _, row in results_df.iterrows():
             if str(row.get("channel")) in refused and row.get("status"):
                 lbl = style["label"].get(row["channel"], row["channel"])
-                reasons.append(
-                    textwrap.fill(f"{lbl}: {row['status']}", width=60)
-                )
+                reasons.append(textwrap.fill(
+                    f"{lbl}: {_status_on_figure(row['status'])}",
+                    width=_LEGEND_WRAP_CHARS,
+                ))
                 if fit_usability(row.get("status")) == "refused":
                     declined.append(reasons[-1])
-    if not drew_mic_marker:
-        # When NO channel fits there is no lower panel, and the one panel used
-        # to show bare points with nothing saying why — while the second-fit
-        # panel beside it named its refusals (what the sparse gate
-        # leaves of a co-culture experiment, 2026-08-27). The reasons head the legend, as below.
-        ax.legend(
-            loc="lower left", fontsize=9,
-            title=("Not fitted:\n" + "\n".join(declined))
-            if declined and not split else None,
-            title_fontsize=8, alignment="left",
-        )
+    # The reasons head the figure's one legend, as its title, so the two share
+    # one box and cannot overlap. With a lower panel they name its
+    # refused groups, whose points the legend keys (the panel's own
+    # legend sat inside it, over its error bars, and a long group name ran it
+    # onto the next panel). When NO channel fits there is no lower panel, and
+    # the one panel used to show bare points with nothing saying why (
+    # what the sparse gate leaves of a co-culture experiment, 2026-08-27).
+    not_fitted = reasons if split else declined if not drew_mic_marker else []
+    head = NOT_FITTED_REPORTED if ax_bw is not None else "Not fitted:"
+    legend_title = f"{head}\n" + "\n".join(not_fitted) if not_fitted else None
     if split:
         _apply_plot_style(
             ax_lo,
             xlabel=axis_label(axis),
             ylabel="Normalised growth rate",
         )
-        # The reason is the legend's TITLE, so the two share one box and cannot
-        # overlap. As separate artists — the note right-aligned at the top, the
-        # legend upper left — a real-length reason ran under the legend whenever
-        # the second-fit panel narrowed this column.
-        ax_lo.legend(
-            loc="upper left", fontsize=9,
-            title="\n".join(reasons) or None, title_fontsize=8,
-            alignment="left",
-        )
-        # Headroom for the legend, so it does not land on the topmost error bar.
-        # Grown from the drawn envelope, not a fixed number: the panel's scale is
-        # whatever the rebound happens to be.
-        lo_lim, hi_lim = ax_lo.get_ylim()
-        ax_lo.set_ylim(lo_lim, hi_lim + 0.22 * (hi_lim - lo_lim))
     # What the bars are the spread OF — across dates, or across positions within
     # a single date. The two answer different questions and the figure must not
     # leave a reader guessing which one it is showing.
@@ -2794,24 +2886,53 @@ def _plot_greulich(
         seen = sorted({str(b) for b in fit_input["sem_basis"].dropna().unique()})
         if seen:
             basis = f"error bars: SEM {', '.join(seen)}"
-    bw_note = None
+    drew_reported_fit = False
     if ax_bw is not None and biomass_weighted is not None:
-        bw_note = _draw_biomass_weighted_panel(
+        drew_reported_fit = _draw_biomass_weighted_panel(
             ax_bw, *biomass_weighted,
             reported_results=results_df, reported_curve=curve_df,
             style=style, axis=axis, dose_xlim=ax.get_xlim(),
         )
-    if not split:
+    if not split and ax_bw is None:
+        # Not beside the second fit's panel: its grid sets its own spacing,
+        # which `tight_layout` cannot lay out, so it only warned there and
+        # moved nothing.
         fig.tight_layout()
+    # After the layout, which sets the panel sizes the boxes are measured in.
     if param_boxes is not None:
-        # After the layout, which sets the panel height the boxes are measured in.
         _clear_parameter_boxes(fig, ax, param_boxes)
-        _legend_clear_of_boxes(fig, ax, param_boxes, panels=(ax, ax_lo))
-    if bw_note is not None:
-        # The second fit's legend against its own IC50* comparison box: the
-        # same rule, out to the right, the one side that panel has free, as a
-        # six-curve figure showed.
-        _legend_clear_of_boxes(fig, ax_bw, bw_note, panels=(ax_bw,), side="right")
+    elif boxes:
+        _hang_parameter_boxes_below(fig, ax_lo, boxes)
+    # One legend for every panel, outside them all: inside, in a
+    # lower corner, it covered the curves of a fit falling towards zero, and the
+    # second fit's own legend did so in every kind of fit figure. The second
+    # panel draws the same groups in the same colours, markers and line styles,
+    # so the entries name both; only its dash-dot-dot reported-rate curve is its own.
+    # The refused groups' points on the lower panel are keyed here too; its
+    # baseline is the upper panel's, named once.
+    handles, labels = ax.get_legend_handles_labels()
+    if split:
+        for handle, label in zip(*ax_lo.get_legend_handles_labels(), strict=True):
+            if label not in labels:
+                handles.append(handle)
+                labels.append(label)
+    for handle, label in mic_marks:
+        handles.append(handle)
+        labels.append(label)
+    if drew_reported_fit:
+        from matplotlib.lines import Line2D
+
+        handles.append(Line2D([], [], color="grey", **_REPORTED_FIT_MARK))
+        labels.append("Fit to the reported rate (second fit's panel)")
+    # A label wider than the reasons is wrapped to them, so a long group name
+    # (a level of 166 characters) makes the legend taller, never the figure
+    # thousands of pixels wider.
+    ax.legend(
+        handles,
+        _wrapped(labels),
+        fontsize=9, title=legend_title, title_fontsize=8, alignment="left",
+    )
+    _legend_beside_panels(fig, ax, panels=(ax, ax_lo, ax_bw))
     # The basis joins the stamped foot caption (below any run-wide note): a text
     # of its own in the corner ran into the caption once it wrapped.
     with active_footnote(wrap_footnote(fig, basis)):
@@ -2819,30 +2940,20 @@ def _plot_greulich(
     plt.close(fig)
 
 
-def _draw_parameter_boxes(
-    fig: Any, ax: Any, boxes: list[tuple[str, str, bool]]
+def _parameter_box_grid(
+    fig: Any, boxes: list[tuple[str, str, bool]], room: float, *, first_right: bool
 ) -> Any:
-    """The fit figure's per-channel parameter boxes, packed in display units.
+    """The parameter boxes packed into as many columns as ``room`` (display
+    units) holds: one row when it fits, else a grid, the last row short. A
+    box wider than ``room`` on its own has its lines wrapped to it, so no box
+    runs past its panel.
 
-    ``boxes`` is ``(text, colour, provisional)`` per channel, the first drawn
-    rightmost. They were placed at a fixed axes-fraction stride whatever their
-    width, so a wide box (an unconstrained channel's ``IC50* NOT CONSTRAINED``
-    line) covered its neighbour's left half. One packer lays them
-    out from their measured extents instead, side by side under the top-right
-    corner, or stacked in as many columns as the axes' width holds when the
-    row would not fit (a study fitted per level has a box per curve). Each keeps
-    its channel's colour, and a provisional one its dashed edge. Returns the
-    anchored artist, for `_clear_parameter_boxes`, or None when nothing is drawn.
+    ``boxes`` is ``(text, colour, provisional)`` per group. Each keeps its
+    group's colour, and a provisional one its dashed edge. ``first_right``
+    puts the first group at the top right (the boxes inside the panel),
+    else at the top left (the grid under the panels, read left to right).
     """
-    if not boxes:
-        return None
-    from matplotlib.offsetbox import (
-        AnchoredOffsetbox,
-        HPacker,
-        PaddedBox,
-        TextArea,
-        VPacker,
-    )
+    from matplotlib.offsetbox import HPacker, PaddedBox, TextArea, VPacker
 
     def _framed(text: str, colour: str, provisional: bool) -> Any:
         return PaddedBox(
@@ -2855,47 +2966,138 @@ def _draw_parameter_boxes(
                 # text bboxes (0.3 × 8 pt) is converted at the saving dpi.
                 "boxstyle": f"round,pad=0,rounding_size={2.4 * PLOT_DPI / 72:g}",
                 # Dashed edge, so the box reads as provisional at a glance
-                # without disturbing the channel's colour key.
+                # without disturbing the group's colour key.
                 "linestyle": "--" if provisional else "-",
             },
         )
 
-    def _anchored(packer: Any) -> Any:
-        return AnchoredOffsetbox(
-            loc="upper right", child=packer, pad=0.0, borderpad=0.0,
-            frameon=False, bbox_to_anchor=(0.98, 0.97),
-            bbox_transform=ax.transAxes,
-        )
+    def _row(row: list[tuple[str, str, bool]]) -> Any:
+        # HPacker packs left to right, so a row that starts at the right is
+        # reversed.
+        ordered = list(reversed(row)) if first_right else row
+        return HPacker(children=[_framed(*b) for b in ordered],
+                       align="top", pad=0, sep=4)
 
     def _grid(columns: int) -> Any:
-        # Rows of ``columns`` boxes, the first channel top right: HPacker packs
-        # left to right, so each row is reversed.
         rows = [boxes[i:i + columns] for i in range(0, len(boxes), columns)]
-        if len(rows) == 1:
-            packer = HPacker(children=[_framed(*b) for b in reversed(rows[0])],
-                             align="top", pad=0, sep=4)
-        else:
-            packer = VPacker(children=[
-                HPacker(children=[_framed(*b) for b in reversed(row)],
-                        align="top", pad=0, sep=4)
-                for row in rows
-            ], align="right", pad=0, sep=4)
+        packer = _row(rows[0]) if len(rows) == 1 else VPacker(
+            children=[_row(row) for row in rows],
+            align="right" if first_right else "left", pad=0, sep=4,
+        )
         packer.set_figure(fig)  # measured before it is added, so it needs the dpi
         return packer
 
-    # As many columns as the axes' width holds: one row when it fits, else a
-    # stack, filled into a second column and on when a study's per-level
-    # groups give more boxes than one column holds.
     renderer = fig.canvas.get_renderer()
-    room = 0.96 * ax.get_window_extent(renderer).width
+
+    def _width(box: tuple[str, str, bool]) -> float:
+        framed = _framed(*box)
+        framed.set_figure(fig)
+        return float(framed.get_bbox(renderer).width)
+
+    def _within_room(box: tuple[str, str, bool]) -> tuple[str, str, bool]:
+        # A box is as wide as its longest line, and one column is as narrow as
+        # the grid gets, so a box wider than the room ran past its panel: under
+        # the panels, beneath the second fit's dose-axis labels; inside, over
+        # its own y-axis labels. Its lines are wrapped to the room,
+        # narrower until it fits; only the line breaks change.
+        text, colour, provisional = box
+        width = _width(box)
+        if width <= room:
+            return box
+        lines = text.splitlines()
+        chars = max(int(max(map(len, lines)) * room / width), 1)
+        while True:
+            wrapped = "\n".join(
+                line if len(line) <= chars else textwrap.fill(line, chars)
+                for line in lines
+            )
+            if chars <= 12 or _width((wrapped, colour, provisional)) <= room:
+                return wrapped, colour, provisional
+            chars -= max(1, chars // 20)
+
+    boxes = [_within_room(box) for box in boxes]
+    # As many columns as the room holds: one row when it fits, else a grid,
+    # filled into a second column and on when there are more boxes than one
+    # column holds.
     packer = None
     for columns in range(len(boxes), 0, -1):
         packer = _grid(columns)
         if columns == 1 or packer.get_bbox(renderer).width <= room:
             break
-    anchored = _anchored(packer)
+    return packer
+
+
+def _draw_parameter_boxes(
+    fig: Any, ax: Any, boxes: list[tuple[str, str, bool]]
+) -> Any:
+    """The fit figure's per-group parameter boxes, inside the panel.
+
+    ``boxes`` is ``(text, colour, provisional)`` per group, the first drawn
+    rightmost. They were placed at a fixed axes-fraction stride whatever their
+    width, so a wide box (an unconstrained group's ``IC50* not constrained``
+    line) covered its neighbour's left half. They are packed from
+    their measured extents instead (`_parameter_box_grid`), under the panel's
+    top-right corner. Returns the anchored artist, for `_clear_parameter_boxes`,
+    or None when nothing is drawn. Up to `PARAMETER_BOXES_IN_PANEL_MAX` boxes
+    are drawn here; more go under the panels (`_hang_parameter_boxes_below`).
+    """
+    if not boxes:
+        return None
+    from matplotlib.offsetbox import AnchoredOffsetbox
+
+    renderer = fig.canvas.get_renderer()
+    packer = _parameter_box_grid(
+        fig, boxes, 0.96 * ax.get_window_extent(renderer).width, first_right=True
+    )
+    anchored = AnchoredOffsetbox(
+        loc="upper right", child=packer, pad=0.0, borderpad=0.0,
+        frameon=False, bbox_to_anchor=(0.98, 0.97),
+        bbox_transform=ax.transAxes,
+    )
     ax.add_artist(anchored)
     return anchored
+
+
+def _hang_parameter_boxes_below(
+    fig: Any, ax: Any, boxes: list[tuple[str, str, bool]]
+) -> None:
+    """The parameter boxes in a grid under the panel ``ax``, below its dose
+    axis label, as wide as the panel, the first group top left.
+
+    Called once the layout is set, since the boxes hang from the panel's drawn
+    extent. The figure grows at the foot to hold them, every panel keeping its
+    size in inches, so the foot caption stamped at save is placed under them
+    rather than over them.
+    """
+    from matplotlib.offsetbox import AnchoredOffsetbox
+
+    renderer = fig.canvas.get_renderer()
+    packer = _parameter_box_grid(
+        fig, boxes, ax.get_window_extent(renderer).width, first_right=False
+    )
+    below = ax.get_tightbbox(renderer).y0 - 6.0  # under the dose axis label
+    y = ax.transAxes.inverted().transform((0.0, below))[1]
+    anchored = AnchoredOffsetbox(
+        loc="upper left", child=packer, pad=0.0, borderpad=0.0,
+        frameon=False, bbox_to_anchor=(0.0, y), bbox_transform=ax.transAxes,
+    )
+    # Unclipped, so the panel's drawn extent counts the boxes: the foot
+    # caption measures that extent to find its room.
+    anchored.set_clip_on(False)
+    ax.add_artist(anchored)
+    bottom = anchored.get_window_extent(renderer).y0
+    margin = 4.0  # px, at the figure's own dpi
+    if bottom >= margin:
+        return
+    grow = (margin - bottom) / fig.dpi
+    height = float(fig.get_figheight())
+    for panel in fig.axes:
+        pos = panel.get_position(original=True)
+        panel.set_position([
+            pos.x0, (pos.y0 * height + grow) / (height + grow), pos.width,
+            pos.height * height / (height + grow),
+        ])
+    fig.set_figheight(height + grow)
 
 
 def _clear_parameter_boxes(fig: Any, ax: Any, anchored: Any) -> None:
@@ -2939,67 +3141,31 @@ def _clear_parameter_boxes(fig: Any, ax: Any, anchored: Any) -> None:
     ax.set_ylim(lo, lo + (top - lo) / bottom)
 
 
-def _legend_clear_of_boxes(
-    fig: Any, ax: Any, anchored: Any, *, panels: tuple[Any, ...],
-    side: str = "left",
-) -> None:
-    """Move a panel's legend off the panel when it covers a parameter box.
+def _legend_beside_panels(fig: Any, ax: Any, *, panels: tuple[Any, ...]) -> None:
+    """Hang ``ax``'s legend outside every panel, right of the rightmost one's
+    extent (tick labels and notes included), top-aligned with ``ax``.
 
-    The legend grows up from the lower left and the boxes fill columns leftward
-    from the upper right, so with a curve per (channel, level) (six curves: a
-    data and a fit entry each, the reference lines and the MIC marker) the
-    legend covered the boxes' left column. It then goes outside,
-    to the left of the panels' tick labels and axis label, top-aligned with the
-    panel: the one side free in every layout (a lower panel of refused
-    channels below, the second fit's panel to the right). The saved figure is
-    cropped to its artists, so it widens to hold it. A legend clear of the
-    boxes keeps its place.
-
-    The second fit's panel, right of the reported one, has the same clash
-    between its legend and its framed IC50* comparison note with six curves
-    (three entries each); its free side is the right.
+    The right is the one side free in every layout of the fit figure: a lower
+    panel of refused groups below, the second fit's panel to the right, the
+    parameter boxes under the panels when there are many. The saved figure is
+    cropped to its artists, so it widens to hold the legend.
 
     Args:
         fig: The figure.
-        ax: The panel holding the legend and the boxes.
-        anchored: The boxes (`_draw_parameter_boxes`), or a framed text (the
-            second fit's comparison note), measured with its frame.
-        panels: Every panel in the legend's column (the fitted one, and the
-            refused channels' below it when the figure is split).
-        side: ``"left"`` puts a moved legend left of the panels' tick labels,
-            ``"right"`` right of their extent; both top-aligned with ``ax``.
+        ax: The panel holding the legend; the legend's top meets its top.
+        panels: Every panel of the figure (a panel listed twice, or None, is
+            harmless).
     """
     legend = ax.get_legend()
     if legend is None:
         return
     renderer = fig.canvas.get_renderer()
-    if not legend.get_window_extent(renderer).overlaps(
-        _drawn_extent(anchored, renderer)
-    ):
-        return
     legend.set_in_layout(False)  # the panels' own extent, without the legend
-    extents = [p.get_tightbbox(renderer) for p in panels]
+    edge = max(p.get_tightbbox(renderer).x1 for p in panels if p is not None) + 6.0
     legend.set_in_layout(True)
-    if side == "right":
-        edge, loc = max(e.x1 for e in extents) + 6.0, "upper left"
-    else:
-        edge, loc = min(e.x0 for e in extents) - 6.0, "upper right"
     x = ax.transAxes.inverted().transform((edge, 0.0))[0]
-    legend.set_loc(loc)
+    legend.set_loc("upper left")
     legend.set_bbox_to_anchor((x, 1.0), transform=ax.transAxes)
-
-
-def _drawn_extent(artist: Any, renderer: Any) -> Any:
-    """An artist's extent in display units, a framed text's frame included.
-
-    A `Text`'s own extent is its glyphs only, and its frame is placed at draw
-    time, so the frame is positioned here first and measured instead.
-    """
-    patch = getattr(artist, "get_bbox_patch", lambda: None)()
-    if patch is None:
-        return artist.get_window_extent(renderer)
-    artist.update_bbox_position_size(renderer)
-    return patch.get_window_extent(renderer)
 
 
 def _draw_biomass_weighted_panel(
@@ -3013,7 +3179,7 @@ def _draw_biomass_weighted_panel(
     style: dict[str, dict],
     axis: GroupAxis | None,
     dose_xlim: tuple[float, float] | None = None,
-) -> Any:
+) -> bool:
     """The SECOND fit's panel: the Greulich model fitted to the
     biomass-weighted rate, beside the reported one.
 
@@ -3023,19 +3189,21 @@ def _draw_biomass_weighted_panel(
     experiment of 2026-08-27, whole_chamber, its drug split); it borrows the reported panel's range instead.
 
     Only channels the second fit accepted are drawn (points + curve), each with
-    the REPORTED fit's curve dotted in the same colour, so agreement is read off
+    the REPORTED fit's curve dash-dot-dot in the same colour, so agreement is read off
     the overlap. A refused channel is named with its reason instead of drawn:
     a rebound to many times baseline would flatten the fitted curves here the
     same way it did on the main panel before refused channels got their own. Normalised like the main panel, so 1.0 is each channel's
     drug-free baseline.
 
-    Returns the framed IC50* comparison note, which the caller keeps the
-    legend clear of (`_legend_clear_of_boxes`) once the layout is set.
+    It draws no legend: its groups wear the reported panel's colours, markers
+    and line styles, so the figure's one legend names them. Returns
+    whether a reported-rate curve was drawn, for that legend's entry.
     """
     import numpy as np
 
     shown: list[str] = []
     refused: list[str] = []
+    drew_reported = False
     if results_df is not None and not results_df.empty:
         for _, row in results_df.iterrows():
             ch = str(row["channel"])
@@ -3046,7 +3214,7 @@ def _draw_biomass_weighted_panel(
             if status.startswith(("fit ok", "unconstrained")):
                 shown.append(ch)
             else:
-                refused.append(f"{label}: {status or 'not fitted'}")
+                refused.append(f"{label}: {_status_on_figure(status) or 'not fitted'}")
     for ch in shown:
         colour = channel_colour(style["colour"], ch)
         label = style["label"].get(ch, ch)
@@ -3070,16 +3238,17 @@ def _draw_biomass_weighted_panel(
             r = reported_curve[reported_curve["channel"].astype(str) == ch]
             if not r.empty:
                 r = r.sort_values("chloramphenicol_concentration")
-                ax.plot(r["chloramphenicol_concentration"], r["value"], ":",
-                        color=colour, lw=1.2, alpha=0.7,
+                ax.plot(r["chloramphenicol_concentration"], r["value"],
+                        color=colour, **_REPORTED_FIT_MARK,
                         label=f"{label} fit (reported rate)")
-    ax.axhline(1.0, color="grey", lw=0.8, ls=":", label="Drug-free baseline (1.0)")
+                drew_reported = True
+    ax.axhline(1.0, color="grey", **_BASELINE_MARK, label=_BASELINE_LABEL)
     ax.axhline(0.5, color="grey", lw=0.8, ls="--", alpha=0.4,
                label="Half baseline (half-inhibition dose)")
     if not shown and dose_xlim is not None:
         ax.set_xlim(dose_xlim)
 
-    def _ic50(frame: Any, ch: str) -> str:
+    def _ic50(frame: Any, ch: str, *, cause: bool) -> str:
         if frame is None or frame.empty:
             return "—"
         row = frame[frame["channel"].astype(str) == ch]
@@ -3090,26 +3259,29 @@ def _draw_biomass_weighted_panel(
             r.get("IC50_ci95_low", np.nan), r.get("IC50_ci95_high", np.nan)
         )
         if str(r.get("status", "")).startswith("unconstrained"):
-            text += " (" + _unconstrained_text(r) + ")"
+            # The cause once, for this panel's own fit; the reported fit's is in
+            # its parameter box on the left.
+            text += (f", not constrained ({_unconstrained_causes(r)})" if cause
+                     else ", not constrained")
         return text
 
     lines = [
-        f"{style['label'].get(ch, ch)}: IC50* {_ic50(results_df, ch)} "
-        f"(reported {_ic50(reported_results, ch)})"
+        f"{style['label'].get(ch, ch)}: IC50* {_ic50(results_df, ch, cause=True)}; "
+        f"reported {_ic50(reported_results, ch, cause=False)}"
         for ch in shown
     ]
     if refused:
-        lines += ["Not fitted:", *refused]
+        lines += [NOT_FITTED_SECOND, *refused]
     if not shown and not refused:
         lines = ["No channel to fit on the biomass-weighted rate"]
     import textwrap
 
     lines = [w for line in lines for w in textwrap.wrap(line, 58) or [""]]
     # Headroom for the note, grown from the drawn envelope, so it never lands on
-    # the drug-free point at 1.0 (the same fix as the refused panel's).
+    # the drug-free point at 1.0.
     lo_lim, hi_lim = ax.get_ylim()
     ax.set_ylim(lo_lim, hi_lim + (0.08 * len(lines) + 0.05) * (hi_lim - lo_lim))
-    note = ax.text(0.98, 0.97, "\n".join(lines), transform=ax.transAxes,
+    ax.text(0.98, 0.97, "\n".join(lines), transform=ax.transAxes,
                    ha="right", va="top", fontsize=8, color="0.25",
                    bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "0.8",
                          "boxstyle": "round,pad=0.3"})
@@ -3117,8 +3289,7 @@ def _draw_biomass_weighted_panel(
         ax, xlabel=axis_label(axis), ylabel="Normalised growth rate",
         title="Second fit — biomass-weighted rate",
     )
-    ax.legend(loc="lower left", fontsize=8)
-    return note
+    return drew_reported
 
 
 def decorate_output_name(
@@ -3212,7 +3383,9 @@ def _plot_mic_bar(
               for v, hi_i in zip(vals, his, strict=False)]
         return np.array([lo, hi])
 
-    labels = [style["label"].get(r["channel"], r["channel"]) for r in rows]
+    share = max(_TICK_WRAP_MIN_CHARS, _TICK_ROW_CHARS // len(rows))
+    labels = _wrapped(
+        [style["label"].get(r["channel"], r["channel"]) for r in rows], share)
     colours = [channel_colour(style["colour"], r["channel"]) for r in rows]
     x = np.arange(len(rows))
 
@@ -3224,7 +3397,15 @@ def _plot_mic_bar(
     # at a glance; a legend entry alone would not be.
     face = ["none" if p else c for c, p in zip(colours, provisional, strict=True)]
 
-    fig, ax = plt.subplots(figsize=(7, 5))
+    # The figure grows taller by the wrapped labels' extra lines, so they do
+    # not squeeze the bars into a strip, and wider only by a word longer than a
+    # bar's share, so neighbouring labels do not meet.
+    widest = max(len(line) for label in labels for line in label.split("\n"))
+    tallest = max(label.count("\n") + 1 for label in labels)
+    fig, ax = plt.subplots(figsize=(
+        7 * max(1.0, widest / share),
+        5 + _TICK_LINE_IN * max(0, tallest - _TICK_LINES_IN_FIGURE),
+    ))
     if has_data:
         data = [float(r.get("mic_data", np.nan)) for r in rows]
         data_err = _yerr(data,
@@ -3314,8 +3495,12 @@ def _plot_single(
     ymin, ymax = _draw_dose_series(grp, style, ax)
     _fit_y_window(ax, ymin, ymax)
     _apply_plot_style(ax, xlabel=axis_label(axis), ylabel=ylabel)
-    ax.legend(fontsize=9)
     fig.tight_layout()
+    # Beside the panel, as on the fit figure: inside, a long group name's
+    # wrapped legend sat over the points.
+    handles, labels = ax.get_legend_handles_labels()
+    ax.legend(handles, _wrapped(labels), fontsize=9)
+    _legend_beside_panels(fig, ax, panels=(ax,))
     _save_figure_atomic(fig, out_dir / fname, dpi=PLOT_DPI, bbox_inches="tight")
     plt.close(fig)
 
@@ -3618,17 +3803,19 @@ def _plot_multi(
         ymn, ymx = _draw_dose_series(avg, style, ax, suffix=" (avg)")
         ymin, ymax = min(ymin, ymn), max(ymax, ymx)
 
-    # Deduplicate legend entries
-    handles, labels = ax.get_legend_handles_labels()
-    seen: dict[str, Any] = {}
-    for h, lbl in zip(handles, labels, strict=False):
-        seen.setdefault(lbl, h)
-    ax.legend(seen.values(), seen.keys(), fontsize=9)
-
     if ymin < ymax:
         _fit_y_window(ax, ymin, ymax)
     _apply_plot_style(ax, xlabel=axis_label(axis), ylabel=ylabel)
     fig.tight_layout()
+    # Deduplicate legend entries; the legend hangs beside the panel, as on the
+    # fit figure: inside, a long group name's wrapped legend sat over the
+    # points.
+    handles, labels = ax.get_legend_handles_labels()
+    seen: dict[str, Any] = {}
+    for h, lbl in zip(handles, labels, strict=False):
+        seen.setdefault(lbl, h)
+    ax.legend(seen.values(), _wrapped(seen.keys()), fontsize=9)
+    _legend_beside_panels(fig, ax, panels=(ax,))
     _save_figure_atomic(fig, out_dir / fname, dpi=PLOT_DPI, bbox_inches="tight")
     plt.close(fig)
 
@@ -4625,7 +4812,10 @@ def run_from_paths(
         # The output directory stays the caller's.
         inferred = table_scope(data_path)
         if inferred is not None:
-            with active_scope(inferred):
+            # Its figures name the channel the experiment's scope record keeps
+            # whole, as their legends do.
+            with active_scope(inferred, record_dir=data_home,
+                              legend=_channel_namer(lambda: expt_config)):
                 return _run_from_frame(
                     df, data_path, data_home, cm_path, out_dir,
                     expt_config=expt_config, metric=metric,
@@ -5268,10 +5458,18 @@ def run(
         gate = replicate_gate(config)
     except DeclaredExclusionError as exc:
         return StageResult("growth_model", 1, str(exc))
+    # The tables are pooled from lineage tables rebuilt since: another
+    # tracking's rows, refused before anything is written.
+    if refusal := pooled_table_refusal(_input_root(Path(src_str)), Path(src_str)):
+        return StageResult("growth_model", 1, refusal, {"outputs_changed": False})
     results: dict[str, StageResult] = {}
+    # How the figures name a channel, resolved only when a scope keeps one whole.
+    namer = _channel_namer(
+        lambda: resolve_expt_config(config, Path(src_str), "growth_significance"))
     for scope in scopes_available(_input_root(Path(src_str))):
-        # Every figure saved for an interface scope says so on its face.
-        with active_scope(scope):
+        # Every figure saved for an interface scope says so on its face, naming
+        # the channel kept whole as the legends do.
+        with active_scope(scope, record_dir=_input_root(Path(src_str)), legend=namer):
             results[scope] = _run_scope(
                 config, analysis_scope=scope, gate=gate, test=test,
                 progress_callback=progress_callback,
@@ -5928,6 +6126,9 @@ def verify_growth_model_outputs(
         gate = replicate_gate(config, quiet=True)
     except DeclaredExclusionError as exc:
         return {"ok": False, "error": str(exc)}
+    # [INV-11] what run() refuses.
+    if refusal := pooled_table_refusal(_input_root(source_dir), source_dir):
+        return {"ok": False, "error": refusal}
     # [INV-11] the scopes run() fitted: the same call on the same root.
     parts = {
         scope: _verify_scope(config, source_dir, scope, gate=gate, test=test)

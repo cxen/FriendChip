@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import binascii
 import contextlib
+import datetime as dt
 import importlib.metadata
 import math
+import numbers
 import struct
 from collections.abc import Mapping
 from pathlib import Path
@@ -696,8 +698,6 @@ def _read_timestamps_lif(path: Path) -> dict[str, Any]:
 
 
 def _read_timestamps_nd2(path: Path) -> dict[str, Any]:
-    import datetime as dt
-
     import nd2  # type: ignore[import-untyped]
 
     with nd2.ND2File(str(path)) as f:
@@ -736,11 +736,13 @@ def _read_timestamps_nd2(path: Path) -> dict[str, Any]:
             julian = getattr(getattr(first[0], "time", None), "absoluteJulianDayNumber", None)
         except (AttributeError, IndexError, TypeError):
             julian = None
-    base = (
-        dt.datetime(2000, 1, 1) + dt.timedelta(days=julian - 2451544.5)
-        if julian
-        else dt.datetime(2000, 1, 1)
-    )
+    start = _nd2_start_date(julian)
+    # Without a valid date the times are only relative to the acquisition's
+    # start, laid on a placeholder day so every reader still parses them; the
+    # result says so, and the frame-times record then claims no start date.
+    # A bogus day (-0.9999) once overflowed the date and took every position's
+    # times with it.
+    base = start or dt.datetime(2000, 1, 1)
     positions = []
     for p in range(n_p):
         # `times` stays the compacted ISO list every consumer reads, but the
@@ -758,7 +760,27 @@ def _read_timestamps_nd2(path: Path) -> dict[str, Any]:
             ],
             "frame_numbers": [i + 1 for i, _sec in timed],
         })
-    return {"positions": positions, "error": None}
+    result: dict[str, Any] = {"positions": positions, "error": None}
+    if start is None:
+        result["undated"] = (
+            f"no valid absolute acquisition date (Julian day {julian!r})"
+        )
+    return result
+
+
+def _nd2_start_date(julian: object) -> dt.datetime | None:
+    """The acquisition start an ND2's Julian day names, or ``None`` when it names
+    none: missing, not a finite positive number, or outside the dates Python
+    can hold."""
+    if isinstance(julian, bool) or not isinstance(julian, numbers.Real):
+        return None
+    day = float(julian)
+    if not math.isfinite(day) or day <= 0:
+        return None
+    try:
+        return dt.datetime(2000, 1, 1) + dt.timedelta(days=day - 2451544.5)
+    except (OverflowError, ValueError):
+        return None
 
 
 def read_frame_timestamps(path: str | Path) -> dict[str, Any]:
@@ -766,7 +788,10 @@ def read_frame_timestamps(path: str | Path) -> dict[str, Any]:
 
     Returns ``{"positions": [{"index", "scene", "n_frames", "times": [ISO, …]}],
     "error": str | None}``. Never raises; a file the readers cannot time comes
-    back with empty ``times`` and the reason in ``error``.
+    back with empty ``times`` and the reason in ``error``. A file whose times
+    are valid but whose absolute date is not (an ND2 with a bogus Julian day)
+    adds ``"undated": <reason>``: its ``times`` count from the acquisition's
+    start, laid on a placeholder day.
 
     Args:
         path: The raw ``.lif`` or ``.nd2`` file (``~`` is expanded); any other

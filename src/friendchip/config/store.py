@@ -188,6 +188,12 @@ REMOVED_KEYS: frozenset[tuple[str, str]] = frozenset({
     # was drawn (user, 2026-11-23: retire it and its webapp control). No
     # schema bump: a removal the diff can see.
     ("growth_radius_movies", "channels"),
+    # The names of the env vars holding the user's own Telegram api_id / api_hash,
+    # which sent movies over 48 MB full size over MTProto. Movies are
+    # no longer sent at all (user, 2026-12-15: "having videos in a queue
+    # waiting is stupid"). No schema bump: a removal the diff can see.
+    ("notifications", "telegram_api_id_env"),
+    ("notifications", "telegram_api_hash_env"),
 })
 
 
@@ -1510,21 +1516,16 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
         "notifications": {
             # Backend NAME ("telegram" | "discord" | "email" | "none") or a LIST; every
             # listed+enabled backend sends (`resolve_backends` reads both, no migration).
-            # Default telegram keeps existing configs unchanged; each backend keeps its
-            # own *_enabled flag. "none" anywhere in a list means off.
-            "backend": "telegram",
+            # Default "none": nothing sends until a service is chosen (user,
+            # 2026-12-15); each backend keeps its own *_enabled flag. "none"
+            # anywhere in a list means off.
+            "backend": "none",
             "telegram_enabled": True,
             # Resolved from the telegram_chat_id_env var at send time (notify._resolve_chat_id);
             # kept out of the default so no personal chat id ships in the package.
             "telegram_chat_id": None,
             "telegram_chat_id_env": "FRIENDCHIP_TELEGRAM_CHAT_ID",
             "telegram_bot_token_env": "FRIENDCHIP_TELEGRAM_TOKEN",
-            # NAMES of the env vars holding the user's own api_id / api_hash
-            # (my.telegram.org), which turn on full-size movies over MTProto for
-            # `friendchip notify send`. The values are per user and
-            # never written to config; unset = the Bot API's shrunk copies.
-            "telegram_api_id_env": "FRIENDCHIP_TELEGRAM_API_ID",
-            "telegram_api_hash_env": "FRIENDCHIP_TELEGRAM_API_HASH",
             "telegram_topics": True,
             "discord_enabled": False,
             # A webhook URL is a BEARER CREDENTIAL — anyone holding it can post

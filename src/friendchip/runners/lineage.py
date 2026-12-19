@@ -2,7 +2,7 @@
 
 Reads per-frame STRACK tracking tables produced by the tracking stage and builds
 a complete cell lineage with persistent track IDs and parent-daughter relationships.
-Writes MIDAP-compatible HDF5 files and a lineage CSV consumed by the growth
+Writes MIDAP-style HDF5 files and a lineage CSV consumed by the growth
 analysis stages (growth_analysis, growth_time_analysis, growth_radius_analysis).
 
 Per position/channel/split, writes to
@@ -12,13 +12,14 @@ Per position/channel/split, writes to
                                 lineageID, trackID_d1, trackID_d2, split,
                                 trackID_mother, first_frame, last_frame) with
                                 appended regionprops columns (area, bbox, centroid,
-                                intensity, axis lengths)
+                                intensity, axis lengths, perimeter, solidity)
     tracking_strack.h5        — float32 normalised raw images + int32 relabelled
                                 mask stack (datasets "images", "labels")
     segmentations_strack.h5   — int32 original segmentation mask stack ("segmentations")
 
 GPU path for cell properties uses cuCIM + CuPy (tracking env); falls back to
-scikit-image on CPU.
+scikit-image on CPU. Perimeter and solidity are measured with scikit-image on the
+host on either path (`_SHAPE_PROP_NAMES`).
 
 Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): persistent track
 ids assigned by walking the division links, the mask stack relabelled to those ids,
@@ -1168,6 +1169,50 @@ def _regionprops_stack(
     return pd.DataFrame(assembled, index=pd.RangeIndex(int(frame_col.size)))
 
 
+#: The cell outline properties, measured with scikit-image on the HOST whichever
+#: backend measured `_CELL_PROP_NAMES`. On a packed chamber every cell
+#: touches a neighbour, which sends cuCIM's perimeter to its slow fallback, and its
+#: solidity builds the convex hull on the CPU anyway: measured on a co-culture
+#: experiment, 2026-12-16, 40 frames, device 1.6 ms/frame without
+#: them, 47 with perimeter, 64 with solidity, against +5 and +22 ms/frame on the
+#: host. The device and host values agreed (perimeter to 1e-5 px, solidity
+#: exactly), so the host route changes no number. Circularity, 4 pi area /
+#: perimeter^2, is derived from them downstream.
+_SHAPE_PROP_NAMES = ("perimeter", "solidity")
+
+
+def _shape_props_stack(labels: np.ndarray) -> Any:
+    """``_SHAPE_PROP_NAMES`` of every cell of a job's label stack, on the host.
+
+    One row per label present in a stack frame, keyed like the other properties:
+    ``frame`` (the int64 stack index) and ``trackID`` (the label). An empty
+    ``DataFrame()`` when no frame holds a cell.
+
+    Args:
+        labels: The job's relabelled mask stack (frames x rows x columns), the
+            one written to ``tracking_strack.h5``.
+    """
+    import pandas as pd
+    from skimage.measure import regionprops_table
+
+    parts = []
+    for stack_ix in range(int(labels.shape[0])):
+        measured = regionprops_table(
+            np.asarray(labels[stack_ix]), properties=("label", *_SHAPE_PROP_NAMES)
+        )
+        n = len(measured["label"])
+        if not n:
+            continue
+        parts.append(
+            pd.DataFrame({
+                "frame": np.full(n, stack_ix, dtype=np.int64),
+                "trackID": measured["label"],
+                **{name: measured[name] for name in _SHAPE_PROP_NAMES},
+            })
+        )
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
 def _merge_props_into_csv(
     props_df: Any, csv_file: Path, *, buf: _CsvText | None = None
 ) -> None:
@@ -1823,13 +1868,17 @@ def _add_cell_props(
     images: np.ndarray, labels: np.ndarray, csv_file: Path, *,
     use_gpu: bool = True, buf: _CsvText | None = None,
 ) -> None:
-    """Compute and append cell properties to the lineage CSV from in-memory stacks."""
+    """Compute and append cell properties to the lineage CSV from in-memory stacks.
+
+    ``_CELL_PROP_NAMES`` on the device when it is there, else on the host; then
+    ``_SHAPE_PROP_NAMES`` on the host either way.
+    """
     gpu_ok = use_gpu and _ensure_gpu_cell_props()
-    if gpu_ok:
-        if _add_cell_props_device(images, labels, csv_file, buf=buf):
-            return
-        logger.info("GPU cell properties failed; falling back to CPU")
-    _add_cell_props_cpu(images, labels, csv_file, buf=buf)
+    if not (gpu_ok and _add_cell_props_device(images, labels, csv_file, buf=buf)):
+        if gpu_ok:
+            logger.info("GPU cell properties failed; falling back to CPU")
+        _add_cell_props_cpu(images, labels, csv_file, buf=buf)
+    _merge_props_into_csv(_shape_props_stack(labels), csv_file, buf=buf)
 
 
 # ---------------------------------------------------------------------------
@@ -2001,6 +2050,10 @@ def _lineage_job_params(
         "crop_roi": _crop_roi_from_config(config, pos_name),
         "stab_rect": _stab_rect_from_config(config, pos_name),
         **_rotation_record(config, pos_name),
+        # What the cell-property columns are, so a table measured before the
+        # outline properties reads "params changed" and is measured
+        # again: every experiment's, by the user's decision (2026-12-16).
+        "cell_props": [*_CELL_PROP_NAMES, *_SHAPE_PROP_NAMES],
     }
     # Omitted at schema 1, so a legacy record's hash is reproduced EXACTLY —
     # adding a key would make every pre-2026-09-19 record read "params changed".
@@ -2936,7 +2989,7 @@ def run(
     test: bool = False,
     progress_callback: ProgressCallback | None = None,
 ) -> StageResult:
-    """Build cell lineages from STRACK tracking tables and write MIDAP-compatible output.
+    """Build cell lineages from STRACK tracking tables and write MIDAP-style output.
 
     Reads:
       Tracking/PosNN/<Channel>/[<split>/]tracking_output/tracking_table_timeN.csv

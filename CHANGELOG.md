@@ -6,6 +6,384 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-19
+
+### Highlights
+
+- **The generation time now counts cells that had not divided yet.** It used to keep only completed
+  cycles, so a barely growing strain could read as several divisions per hour. Do not compare the
+  new values with older ones.
+- **Objects past a chamber's wall are no longer counted as cells.** A crop drawn with a margin used
+  to bring in wall texture and debris; those experiments are refitted once.
+- **New figures:** growth-rate violins that set the whole chamber beside each interface distance,
+  and cell circularity per chamber and at the interface.
+- **Figures say less, more clearly.** Notes are at most about 25 words, and one line names
+  everything a figure leaves out.
+- **A table that cannot be read now fails by name.** Analyses used to leave that position out and
+  still report success; the quality check could call such an experiment trustworthy.
+- **Chambers can be added before the stabilisation rectangle is drawn**, and one rectangle then
+  serves them all. A movie of an uncropped image is drawn once, not once per chamber.
+- **Notifications are off until you choose a service**, and movies are no longer sent to Telegram.
+
+### Upgrading from 1.3.0
+
+- **What the six stages that keep an unchanged split do after this upgrade** (`friendchip status`
+  names their kept splits):
+
+  | Stage | What changed | What to do |
+  |---|---|---|
+  | `growth_time_analysis` | the notes on its figures | re-run with `--force` for the new notes |
+  | `growth_significance` | the notes on its figures; the new violins | the next run draws the violins; `--force` for the new notes |
+  | `single_cell_analysis` | the generation time, the circularity files, the notes | nothing: the next run redoes every split |
+  | `interaction_model` | figure labels and notes | re-run with `--force` for the new labels |
+  | `growth_movies` | nothing | nothing |
+  | `growth_radius_movies` | cells beyond the radius are drawn dark | nothing: the next run draws every movie again |
+
+  `friendchip reanalyse --config <experiment>/friendchip_config.json --force` does all of them. On a
+  plate that images the pair both ways round, use `--force` for `interaction_model` in any case:
+  its colours and names change too.
+- **The figure notes of the other analysis stages changed too**; they are redrawn at
+  the next run. No table changed and no number moved with the notes. One old note was wrong, not
+  only long: the single-cell division-rate figure's "split rate ≈ ln2 × interdivision rate by
+  construction", which holds only in balanced growth.
+- **An experiment whose crops have a margin past a chamber wall is refitted once** by the next
+  `reanalyse`, and the stages after `growth_analysis` follow. One cropped on its walls
+  keeps its fit.
+- **The next `lineage` run measures every experiment again**, for the circularity
+  columns, and the analyses after it run again. `reanalyse` does not run `lineage`; without it only
+  the circularity files are missing.
+- **`data_quality` checks every experiment again at its next run**. One with a lineage
+  table that cannot be read now reads REVIEW NEEDED, and the commands across experiments leave an
+  experiment with that verdict out. Re-run `lineage` for the position it names.
+- **`single_cell_analysis`, `interaction_model` and `lineage_selection` now exit 1 when a position
+  cannot be loaded**: an unreadable lineage table, or a worker that crashed or ran out
+  of memory. They used to leave that position out of every pooled result with only a warning and
+  report success. The growth stages that run before them already exit 1 in the same case. Because
+  `run_pipeline.sh` stops at the first stage that fails, such a run now stops there: the message
+  names the position and split. Re-run `lineage` for that position, or leave it out of the
+  positions selected for analysis, then run `friendchip reanalyse`; `reanalyse --keep-going` runs
+  the remaining stages past a failed one.
+- **The generation time is estimated another way** (under *Fixed*). Do not compare
+  `rate_interdiv` or `median_generation_time_h` with values an earlier version wrote.
+
+### Added
+
+- **A Quick Start page in the wiki** lists every command of a full run in order, from the install
+  and `configure` through the export, processing, `reanalyse`, `status` and the montage review to
+  the notebooks and the commands across experiments, each linked to its page.
+- **`friendchip status` names the split results a stage keeps that another FriendChip version
+  wrote**. Six stages keep a split whose inputs and settings are unchanged
+  (`growth_time_analysis`, `growth_significance`, `single_cell_analysis`, `interaction_model`,
+  `growth_movies`, `growth_radius_movies`), so a fix in a newer release reached such a split only
+  under `--force`, and nothing said so. Each split's record now also names the FriendChip version,
+  commit and dirty flag that wrote it; recording it reruns nothing. `status` names, one line per
+  stage, the kept results another version wrote or whose record is older than this release
+  (`--json`: `splits_from_other_code`). The line is a reminder, not an order to re-run: it compares
+  version numbers only, not the code, so right after upgrading it names every kept split of these
+  stages on every analysed experiment. Re-run a stage with `--force` only when this changelog's
+  Upgrading section says its outputs changed; the exit code is unchanged.
+- **Cell circularity per chamber**. `lineage` now measures each cell's outline:
+  `perimeter` and `solidity` (area over the convex hull's area) join the lineage table.
+  `single_cell_analysis` reads them as circularity, 4π · area / perimeter², the shape measure
+  TrackMate reports (1 = a disc, falling as a cell lengthens), and writes per split
+  `singlecell_circularity_positions.csv` (per chamber and channel, over the split and each third
+  of it), `singlecell_circularity_ridges.png` (one smoothed distribution per chamber, coloured by
+  level) and `singlecell_circularity_ridges_over_time.png` (the same per third of the split).
+  The record of every existing lineage table now reads "params changed", so the next `lineage`
+  run measures each experiment again, and the stages after it run again too; until then
+  `single_cell_analysis` skips the view and says to re-run lineage.
+- **Cell circularity at the interface**. The same three circularity files are also
+  written for each interface scope `growth_analysis` wrote, into
+  `Growth_rates_analysis/<scope>/single_cell/`, from the cell-frames the scope selects, with the
+  whole chamber's ridge drawn dashed behind each interface ridge. A ridge from fewer than 100
+  cell-frames is no longer drawn; its count is written on its baseline.
+
+- **Growth-rate violins that set the whole chamber beside each interface**.
+  `growth_significance` draws the spread of the single-cell growth rates, one figure per channel
+  with every split side by side: `whole_chamber/significance/percell_growth_violins_<channel>_whole_chamber.png`
+  holds the whole chamber and every interface distance, with each chamber's medians joined, and
+  each interface scope's folder holds its own cells. Each chamber counts once, however many cells
+  it holds. The numbers are in two tables beside the whole chamber's figures, and the
+  `explore` notebook's *Single-Cell Physiology* tab draws the same comparison from them. The next run of the
+  stage draws them; no other file of it changes.
+
+### Removed
+
+- **Movies are no longer sent to Telegram**. A `movies` run queued its movies, and a
+  separate `friendchip notify send` uploaded them; run any other way than `friendchip batch`, the
+  queue only grew. Gone with it: `friendchip notify send`, the queue in
+  `.friendchip/notify_outbox/` (delete the folder if one is left), full-size uploads over
+  Telegram's own protocol with the `notifications.telegram_api_id_env` / `telegram_api_hash_env`
+  settings (`friendchip migrate` drops them from a config), the Telethon and cryptg packages, and
+  `notify_outbox_pending` in `friendchip status --json`, which is now `friendchip.status/2`. A
+  stage's notification still carries its text and `growth_analysis`'s headline figures.
+
+### Changed
+
+- **Notes drawn on figures are short and say only what the figure shows**. A
+  figure's foot caption now holds at most about 25 words: what was computed, what the line styles
+  and marks mean, and what was left out. The reasoning that used to sit on the figures (method
+  derivations, the lab's own measurements, published maturation times, "Caveat:" paragraphs,
+  role and drug wording) is on each analysis page's *How to interpret*. The longest captions fell
+  from up to 176 words to 25 or fewer: the single-cell reporter-total, size-over-time, division
+  and cycle figures; the depth × time maps, edge, speed and growth-over-time figures,
+  where the shared reporter notes now read "no bleed-through correction" and "no maturation delay
+  modelled"; the dose-fit, significance, interaction-model, lineage-selection,
+  data-quality and optical-flow growth figures. The interface-scope line reads
+  "interface scope: cells within 5 µm of the partner; Prototroph: whole chamber", naming the
+  channel kept whole by the figure's own label, now on the growth-over-time curves
+  too, whose shading note gives only the share of positions that defines the band (the band marks
+  the frames). Tables are unchanged. The six
+  stages that keep an unchanged split (`friendchip status` names them) keep that split's old
+  captions until the stage is re-run with `--force`.
+- **A figure names everything it leaves out on one line**. Declared exclusions,
+  chambers the gate left out, reporter-only exclusions, and the levels single-cell analysis and
+  lineage selection leave off (refused by division validation, no growth) share one line fitted
+  to the figure's width: chamber names are kept before their reasons, and the line ends "and N
+  more" past what fits. A declared exclusion's reason is therefore not always on the figure; every
+  reason stays in the stage's `details`. A chamber whose partner left with it reads "below 20
+  cells per frame, with its partner".
+- **Smaller wording changes on figures**. The depth axis reads "Depth
+  from the opening (µm, 60 µm chamber assumed)"; the dose-fit figure's 1.0 line is the "Level-0
+  baseline", since the dose axis need not be a drug, and its title no longer cites a paper; an
+  unconstrained fit's box ends "IC50* not constrained: on a fit bound; SE 30 ≥ estimate" (the
+  explore notebook prints the same); the interaction model's axes read "Amplitude A" and "Field Σ
+  K₀(d/ℓ_s) (a.u.)"; the explore notebooks name interface scopes "interface R µm" and "interface
+  R µm, both strains". The interaction model's legends name every group by its cell type
+  ("Prototroph (GFP), not identifiable", not "GFP (not identifiable)"), and its emission figure
+  keys the dashed line "E = 1 (reference level)", so a panel whose every fit is refused still says
+  what it draws. The output audit no longer reports the ℓ_s cross-check table missing when
+  `growth_radius_analysis` has not run. The medium-switch figure lists its candidate frames by
+  kind and ends "and N more" past what fits; `friendchip status` still lists every candidate.
+- **The depth-profile and speed figures hang their level legend beside the panel**.
+  It sat on the curves and the speed axis's label, and ran off the right edge with long level
+  names; labels now wrap. The speed figure says "toward the opening", the depth axis's own word,
+  and the depth × time maps' time axis reads "hours since each condition began" (or "each split
+  began" with no timeline labels), not "each medium switch". File names and table columns are
+  unchanged.
+- **The division-rate figure no longer says the split rate is ln2 × the interdivision rate "by
+  construction"**. The two relate that way only in balanced growth with every cycle
+  completed, and on real data they often do not; the note now says how each is computed, and the
+  wiki says when they agree. Single-cell figures name a level they leave out as the legend names
+  its strain ("Prototroph (GFP) at 20 left out").
+- **Objects centred past a chamber's wall are no longer counted as cells**. A crop
+  drawn with a margin past the end wall or a side wall holds wall texture, the halo under the last
+  row of cells and debris, which segmentation outlined and every analysis then tracked, fitted and
+  counted. `growth_analysis` now leaves out each row whose centre lies past the measured wall (the
+  walls the depth and density stages already use; a real run measures any position not yet
+  measured), breaks a track where it left a row out, and blanks the links to a track left with no
+  row. Each fitted table's jump-gate record counts them under `outside_chamber`, and the stage
+  report names the rows per position. A position whose crop has no margin past a wall fits exactly
+  as before and keeps its fit; one with a margin is refitted once, and the stages after it run
+  again. In the sampled checks on four experiments from both microscopes, every object left out was
+  wall texture or a fragment, none a whole cell. Results from crops with and without a margin stay
+  comparable. The searches for shared disturbances and medium switches, which read the lineage
+  stage's own table, leave the same rows out; on an experiment with a margin they
+  search once more, and the window labels they set are redrawn with the refit. See the wiki's
+  *Rows outside the chamber*.
+- **Notifications are off until you choose a service**: `notifications.backend` now defaults to
+  `none` instead of `telegram`, so a new config sends nothing and no longer warns that Telegram is
+  not configured on every run. A config that already names a service keeps sending
+  through it; set `backend` to `none` there, or untick every service in the webapp, to stop it.
+
+### Fixed
+
+- **Add chamber works before the stabilisation rectangle is drawn**. It was refused
+  while only one of an image's two rectangles was drawn. The order is now free: a rectangle drawn on
+  its own stays with the first chamber, and a stabilisation rectangle drawn on one chamber is given
+  to, and saved for, every chamber of the image that has none. Removing the second chamber again
+  gives the image back what was drawn.
+- **A movie of an uncropped image is drawn once, not once per chamber**. Under
+  `movies.tiff_source` `raw` (the default) and `lif_no_crop_stab` no crop is applied, so an image cut
+  into chambers gave the same whole-image movie under each chamber's name. It is now one movie under
+  the image's name, and one panel of a multipanel grid; the sources that apply the crop still draw
+  each chamber. Movies an earlier run left under a chamber's name are kept, and the run names them
+  (`details.chamber_named_movies`).
+- **`data_quality` no longer calls an experiment trustworthy when one of its lineage tables cannot be
+  read**. The other table stood in for it, so the fitted table went unchecked. The
+  position and channel are now named under `coverage.jobs_without_result`, with the reason, and the
+  verdict reads REVIEW NEEDED.
+- **The wiki says why the division check rejects some real auxotroph divisions**:
+  segmentation joins the two daughters back into one mask within a few frames. The rule is unchanged,
+  because without it the same division would often be counted again when the mask splits again. The
+  auxotroph's validated division counts therefore stay probably too low.
+- **The wiki says how the division rule was checked**. Its recall (43/43) and precision
+  (0.77) were called "hand-scored": an AI agent scored those events by eye, and the rule's thresholds
+  were tuned on the same events, so both numbers are in-sample. The page now also gives a
+  held-out check: 62 divisions from other experiments, scored blind by one person. Of those the rule
+  kept, 26 of 33 are real. Of those it rejected, none of the prototroph's 14 but 5 of the auxotroph's
+  15 are real, so the auxotroph's validated division counts are probably too low. The rule and its
+  thresholds are unchanged.
+- **The merge caveat in the filamentation table no longer says the auxotroph had no merged masks**: 2 of its 45 scored long masks under the drug were merges, against about 30% of the
+  prototroph's. Only the text of the `caveat` column changes, the next time a split is redone.
+
+- **The generation time and the interdivision rate no longer keep only the short cell cycles**. `single_cell_analysis` took the median over the cycles that were completed, from
+  recorded divisions, so in a split shorter than the cell cycle a barely growing strain read as
+  several divisions per hour. The generation time is now the Kaplan-Meier median from a validated
+  birth to a validated division, which counts a cell that had not divided for as long as it was
+  followed; the interdivision rate is 1 ÷ it. Each level has one estimate over the cells of its
+  positions together, drawn with each position as a dot. Both are blank where the median is not
+  reached, where fewer than 3 validated cycles completed, where the level's divisions are refused,
+  and, new, where divisions could not be validated (no mask stack beside the lineage table): such
+  an experiment no longer gets the generation-time figure or the interdivision line, and keeps its
+  split-based rate. `singlecell_division_summary.csv` and `singlecell_division_validation.csv` say
+  why in `generation_time_status` and `generation_time_reason`, beside the births followed and the
+  cycles completed; the figures name the level.
+- **A position declared excluded is no longer drawn in the division-rate, generation-time and
+  elongation–division decoupling figures**. The summary table already left it out.
+- **Single-cell figures name a channel one way**: the `refused:` label over a level and
+  the decoupling figure's legend give the cell type, as the other legends do, not the bare
+  fluorophore.
+
+- **A lineage table that cannot be read now fails `growth_depth_analysis` by name**.
+  It was skipped with a log line: the run said rc=0 and the depth × time map called the span "not
+  tracked". Now the stage exits 1, `failed_positions_by_split` names the position and split, and
+  the map labels that span "read failed". A table that is readable but lacks a column the stage
+  needs is still not a failure.
+- **A lineage table that cannot be read now fails `single_cell_analysis`, `interaction_model` and
+  `lineage_selection` by name, instead of silently leaving its position out**. A
+  table that is not text, cannot be parsed or opened, or is empty read as a position with no rows:
+  absent from every pooled view and fit, with rc=0 and nothing said. Each stage now names the
+  position per split in its message and in `details.failed_positions_by_split`, keeps no
+  `_job.json` for that split, and exits 1; `interaction_model` no longer reports it as the "no
+  co-cultured position" skip. `data_quality` stays advisory but no longer counts such a position
+  as checked: `crop_walls.positions_not_read` and the medium-switch and steady-state blocks'
+  `tables_not_read` name it, and so does the message. `growth_analysis` makes no search for
+  shared disturbances when a position's table cannot be read: every window reads "not assessed",
+  the position named in the reason.
+- **The dose-fit figure no longer puts a refused group's legend inside its panel, and a long group
+  name no longer makes a growth-model figure thousands of pixels wide**. A refused group's points and the reason it was refused are named in the figure's
+  one legend beside the panels; every growth-model figure wraps a long group label, so it makes
+  the legend or the bar labels taller, not the figure wider. Beside the biomass-weighted panel,
+  each refusal list names its fit: "Not fitted, reported rate (left):" in the legend, "Not
+  fitted, biomass-weighted rate:" in that panel. The dose-summary and
+  replicate-overlay figures hang their legend beside the panel too, off the points, so they are
+  wider.
+- **A plate that images the pair both ways round names each group by its cell type and channel
+  on the dose-fit figure and the depth × time titles**. The fit figure's legend,
+  parameter boxes, second-panel note and MIC bars said the group's raw key ("GFP-Auxotroph fit");
+  they now say "Auxotroph (GFP)", each group in its cell type's marker and line style. The depth ×
+  time map and edge titles read "(Auxotroph cells tracked in GFP)".
+- **`friendchip status` no longer calls every stage that read your TIFFs "built on missing input"
+  after an export refused before it wrote anything** (no raw file beside TIFFs already exported or
+  placed by hand, say), nor older than the export. The failed export is still
+  named, and `status` still exits 1. Any other failed run (tracking with one position's masks
+  missing and every other job resumed, say) and any failed `friendchip verify` still name every
+  stage that reads what they wrote or checked.
+- **`friendchip status` no longer says segmentation, optical flow or the movies read `denoising`
+  when they are set to read the raw frames** (`segmentation.use_denoised` off, no
+  `optical_flow.denoised_method`, a `movies.tiff_source` other than `crop_stab_denoised`). `friendchip describe --json` gives each stage's reads made only under a setting as
+  `reads_when`.
+- **`friendchip status` no longer calls a stage's readers built on missing input when `reanalyse`
+  refused that stage before it started** (a missing setting, ROI or upstream folder). The refused stage is still a failed row and `status` still exits 1; its outputs
+  keep the date they last changed, so a passing `verify` afterwards does not call the readers
+  older either. A refusal that replaces the report of a run that failed or never finished still
+  names those readers.
+- **Denoising names each channel `denoising.channels` asks for that it leaves out** (a reporter
+  under `acquisition.fluorescence_is_expression`, or a name not in `channels.selected`) in its
+  message and `details.channels_left_out`. A movie names each selected channel it has no frames
+  for, with why, in its summary and `details.channels_not_drawn`; it is still written, exit code 0.
+- **Segmentation's "no frame is in the frame range" names the range**, and for the first and last
+  file the frame number read from its name, or that the name holds none.
+- **The derived record no longer lists a red channel that is never read as needing the crop/stab
+  transform**; records written before stay valid and are not re-derived.
+- **`friendchip cleanup` now sweeps the exported TIFFs of an absent channel in an experiment
+  reached through a link whose `paths.tiff_directory` is `"."`**; before, it left them all as
+  reached through a link. Read a dry run first.
+- **`friendchip --version` no longer names an older release as the latest after you update within
+  the day**: an answer kept from before the update is asked again, and when GitHub cannot be reached
+  the line says `unknown` instead of the old number.
+- **A shared install's package cache (`cache/`) is now the owning account's alone** (mode 700); an
+  existing shared install gets this at its next `friendchip self-update`.
+- **A shared install's `friendchip`, started from a folder the account cannot enter, now names
+  that folder and stops** instead of failing with pixi's bare "Permission denied (os error 13)";
+  `friendchip self-update` on a shared install runs from any folder.
+- **The installer, run on a terminal without `--with-notebooks` and finding no marimo, asks
+  whether to install it** (Enter means no). A marimo the installer installed is now checked against
+  uv's record of the tool: when it lacks what the notebooks import, `--with-notebooks` adds the
+  missing packages and keeps its own, and without the flag the installer prints that one
+  `uv tool install` command; before, it was called complete.
+- **The explore notebook names a growth fit older than its tracks in the stages' own words**,
+  with the advice to select a split in `growth_analysis.selected_splits` first when that selection
+  leaves it out.
+- **The explore notebook's Spatial tab keeps its pickers above a notice**, so the colouring mode
+  or cell type the notice names can be changed.
+- **data_quality's medium-switch and steady-state searches leave out every frame of a shared
+  disturbance**, not only its first. Re-run `data_quality` to update the advisory
+  `medium_switch` and `steady_state` blocks.
+- **The depth x time maps say why a panel is blank**:
+  "no cells" where a position's table holds no cell between its first and last frame, "read
+  failed" over a split whose table could not be read, and, in a group panel, "gated out" where
+  only a position the replicate gate left out holds the frames. "Not tracked" now means only that
+  no table holds them. Re-run `growth_depth_analysis` to redraw the maps.
+- **Interface movies: a strain whose label stack cannot be read fails its position by name**
+  (rc=1) instead of being counted as never tracked; a strain never tracked stays a skip. **Growth movies: both strains' stacks unreadable fails the split** as one
+  unreadable stack already did; it was a silent skip.
+- **Interface movies draw the cells beyond the radius dark, at one lightness whatever the
+  brightness scale** (`NONINTERFACE_LIGHTNESS`), so under an absolute window they no longer
+  outshine a bright strain's interface cells. Every interface movie is drawn again once after
+  the upgrade.
+- **Once splits are declared, the aggregate, the warehouse and the explore notebooks no longer read
+  an unsplit run's files, even when a stage's `selected_splits` names the root**;
+  they name them as left out, and a real run of `growth_time_analysis`, `lineage_selection` or
+  `interaction_model` removes them. Every stage already refuses the root in a selection then.
+- **On a plate whose positions swap the fluorophores, every figure names and colours each
+  (channel, cell type) group by its cell type** (growth over time, growth model, depth and the
+  rest), as `growth_analysis`'s figures already did; before, they drew it in the bare channel's
+  look. On a mixed plate already analysed, re-run `single_cell_analysis` and
+  `interaction_model` with `--force`: their split records do not see the change.
+- **`growth_model` and `growth_significance` refuse a `growth_data.csv` older than a re-track**. `growth_analysis` records in `growth_scopes.json` (`lineage_tables`) the
+  lineage tables it pooled; once one is rebuilt, both stages exit 1 with "re-run
+  growth_analysis", in run and verify. Trees analysed before this release are read as before
+  until `growth_analysis` runs again.
+- **`unified_explore.py`'s dose-fit panel no longer stacks the fit text over the chart**: each fit's parameters sit in a box of their own under it, and an unconstrained
+  fit's box is dashed and carries the runner's `IC50* NOT CONSTRAINED` line, as `growth_model`'s
+  figure does.
+- **`unified_explore.py`'s Growth over time names the positions an hours axis leaves off for
+  having no hours** (no recorded frame times and no usable configured interval); the frame axis
+  still draws them. `study_explore.py`'s Growth over time does the same, by
+  acquisition and position, after the sparse and declared gates; a level only such positions carry
+  stays in the level picker.
+- **The dose-fit figure keeps its curves and points clear**. On
+  `greulich_model_fit_*.png`, the parameter boxes go in a grid under the panels when more than
+  `PARAMETER_BOXES_IN_PANEL_MAX` groups are fitted (the dose crossed with a medium, say), and one
+  legend outside the panels serves both the reported and the biomass-weighted fit, so neither covers
+  a curve or a point. A box wider than its panel (a long group name) has its lines wrapped to the
+  panel's width, and every grey mark in the legend has a line pattern of its own: the
+  drug-free baseline is now a thin solid line and the second panel's curve of the fit to the
+  reported rate dash-dot-dot, where three grey dotted marks differed only in width or opacity. Re-run `growth_model` to redraw the figures; the tables do not change.
+- **growth-model no longer prints a matplotlib `tight_layout` warning** beside the biomass-weighted
+  second fit; the figure is unchanged.
+- **The run guard refuses a bare test launch after a command substitution standing as its own
+  word**, and joins a backslash-newline on the command line as the shell does, so a launch word
+  split across two lines is read whole.
+- **The Bio2TIFF button no longer says "Complete" beside a failed export.** With every expected
+  TIFF on disk its line now reads "TIFFs present", and the export page says "Every expected TIFF is
+  on disk.": both describe the files, not the last run. After an export refused before it wrote a
+  frame they had stood beside the sidebar's "Bioimage TIFF Export: failed", which stays as it was.
+- **Denoising no longer denoises a reporter when `channels.selected` holds only reporters.** Under
+  `acquisition.fluorescence_is_expression` such a selection left the stage no channel, and it then
+  read every channel folder, the reporter's included. It now denoises nothing, names each reporter
+  in its message and `details.channels_left_out`, and ends rc=0 with nothing for `verify` to check.
+  A denoised folder an earlier run wrote is not deleted. An empty `channels.selected` still denoises
+  every folder.
+- **An ND2 whose recorded acquisition date is invalid is timed from its own frame times**, not the
+  constant interval. Such a file aborted the frame-times record ("date value out of range"), so
+  every stage fell back to `growth_analysis.time_between_images_min` with one log line. Each
+  position's minutes are now recorded from the file's relative times, without a `start` date; the
+  record lists the file under a new `undated` key, with a warning naming it. A file with no
+  acquisition date at all is treated the same way; before, it was given a made-up start of
+  2000-01-01.
+- **In a grouped depth x time map, a split the replicate gate left a position out of reads "gated
+  out" instead of drawing blank**. A position the gate keeps in some splits stays in
+  its group's panel; where it alone held a stretch of a split the gate left it out of, that stretch
+  had no word. It reads "no cells" inside another counted position's table. The group medians do
+  not change. Re-run `growth_depth_analysis` to redraw the maps.
+- **`friendchip`, installed for one account, names a folder the account cannot enter and stops**,
+  instead of pixi's bare "Permission denied (os error 13)", as a shared install's command already
+  did; `friendchip self-update` runs from any folder. The command is rewritten at the next
+  `friendchip self-update`.
+
 ## [1.3.0] — 2026-12-15
 
 ### Highlights
@@ -766,7 +1144,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/cxen/FriendChip/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/cxen/FriendChip/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/cxen/FriendChip/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/cxen/FriendChip/compare/v1.1.0...v1.1.1

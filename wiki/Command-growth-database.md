@@ -436,7 +436,9 @@ the microscope in the id must be rebuilt**: every `experiment_id` changes.
 > for `depth_analysis/`, `significance/` and `growth_model/` (which take their splits from the
 > growth table), `growth_radius_analysis`'s for `radius_analysis/`). The flat files an
 > unsplit run left at an analysis directory's root before splits were declared, and the folder of
-> a split the config no longer declares (a renamed one), are an earlier run's: they are not rows.
+> a split the config no longer declares (a renamed one), are an earlier run's: they are not rows,
+> even when a `selected_splits` names `Root (no splits)`, since every stage refuses that
+> selection once splits are declared.
 > Read, they landed beside the declared splits, the flat ones with an empty `split`. The build
 > names them in a warning and in `experiments.stale_split_outputs`;
 > delete them. Each scope's `growth_data.csv` (its `split_label` column) and `partner_effect`

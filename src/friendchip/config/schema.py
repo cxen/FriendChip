@@ -175,7 +175,7 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
     "lineage": SectionDefinition(
         "lineage",
         "Lineage",
-        "Build cell lineages from STRACK tracking tables and write MIDAP-compatible HDF5 output.",
+        "Build cell lineages from STRACK tracking tables and write MIDAP-style HDF5 output.",
         (
             FieldDefinition(
                 "skip_cell_props",
@@ -308,7 +308,7 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
             FieldDefinition(
                 "backend",
                 "Notification service",
-                default="telegram",
+                default="none",
                 help_text=(
                     "Which service sends: 'telegram', 'discord', 'email' or 'none', "
                     "or a list of them (each sends; 'none' anywhere turns all off). Each "
@@ -349,25 +349,6 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
                 help_text=(
                     "Name of the environment variable holding the bot API token. "
                     "The token is never stored in config."
-                ),
-            ),
-            FieldDefinition(
-                "telegram_api_id_env",
-                "API ID env var (large movies)",
-                default="FRIENDCHIP_TELEGRAM_API_ID",
-                help_text=(
-                    "Name of the environment variable holding your own Telegram api_id "
-                    "(my.telegram.org). With the api_hash, movies over 48 MB go full "
-                    "size over MTProto instead of shrunk. Never stored in config."
-                ),
-            ),
-            FieldDefinition(
-                "telegram_api_hash_env",
-                "API hash env var (large movies)",
-                default="FRIENDCHIP_TELEGRAM_API_HASH",
-                help_text=(
-                    "Name of the environment variable holding your own Telegram "
-                    "api_hash. A secret: never stored in config, never logged."
                 ),
             ),
             FieldDefinition(

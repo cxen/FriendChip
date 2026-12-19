@@ -2,6 +2,8 @@
 
 **[[Home]]**
 
+**[[Quick Start]]**
+
 **Guides**
 - [[Guide Process a New Experiment]]
 - [[Guide Start from TIFF Files]]

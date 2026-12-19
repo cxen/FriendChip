@@ -348,12 +348,6 @@ def _notifications_settings_patch(
         except (TypeError, ValueError):
             return None, "telegram_chat_id must be a number"
     _token_env_def = _notif_def["telegram_bot_token_env"]
-    _api_id_env_def = _notif_def["telegram_api_id_env"]
-    _api_hash_env_def = _notif_def["telegram_api_hash_env"]
-    api_id_env = str(payload.get("apiIdEnv") or _api_id_env_def).strip() or _api_id_env_def
-    api_hash_env = (
-        str(payload.get("apiHashEnv") or _api_hash_env_def).strip() or _api_hash_env_def
-    )
     _chat_id_env_def = _notif_def["telegram_chat_id_env"]
     token_env = str(payload.get("tokenEnv") or _token_env_def).strip() or _token_env_def
     chat_id_env = str(payload.get("chatIdEnv") or _chat_id_env_def).strip() or _chat_id_env_def
@@ -419,8 +413,6 @@ def _notifications_settings_patch(
             "telegram_chat_id": chat_id,
             "telegram_chat_id_env": chat_id_env,
             "telegram_bot_token_env": token_env,
-            "telegram_api_id_env": api_id_env,
-            "telegram_api_hash_env": api_hash_env,
             "telegram_topics": switch["telegram_topics"],
             "discord_enabled": switch["discord_enabled"],
             "discord_webhook_url": webhook_url,

@@ -2009,9 +2009,9 @@ def _(experiment_path, json, mo, re):
             _parsed.append((bool(_m.group(1)), float(_m.group(2).replace("p", ".")), _s))
     for _both, _r, _s in sorted(_parsed):
         _label = (
-            f"interface, both strains — cells within {_r:g} µm of the partner"
+            f"interface {_r:g} µm, both strains"
             if _both else
-            f"interface — auxotroph within {_r:g} µm, prototroph whole chamber"
+            f"interface {_r:g} µm"
         )
         _scope_options[_label] = _s
     scope_title = f"Analysis scope ({len(_scope_options)} available)"
@@ -3460,7 +3460,7 @@ def _(
     _growth_split = split_note(growth_gated, what="growth table")
     if _growth_split is not None:
         sparse_note = mo.vstack([_growth_split, sparse_note], gap=0.3)
-    return for_split, growth_gated, growth_view, sparse_note, split_note
+    return for_split, growth_gated, growth_view, narrow, sparse_note, split_note
 
 
 @app.cell(hide_code=True)
@@ -4628,9 +4628,9 @@ def _(Path, json, pl, position_name, position_number):
         entry with a two-number range) and ``growth_time_analysis.
         selected_splits``. While ``splits.split_ranges`` declares splits, the
         flat files (the unsplit run from before splits were added, named
-        ``(unsplit)``) unless the selection names the root, and a folder no
-        declared or selected split has, are an earlier run's, never drawn as a
-        split. With nothing declared, every folder is read.
+        ``(unsplit)``), even when the selection names the root, and
+        a folder no declared or selected split has, are an earlier run's, never
+        drawn as a split. With nothing declared, every folder is read.
         """
         import re as _folder_re
 
@@ -4676,13 +4676,12 @@ def _(Path, json, pl, position_name, position_number):
         selection = [
             t for t in (str(v).strip() for v in _sel if v is not None) if t
         ] if isinstance(_sel, (list, tuple)) else []
-        root_selected = any(t in _root_names for t in selection)
         kept = declared | {
             t for t in (_token(v) for v in selection if v not in _root_names) if t
         }
         files, stale = [], []
         root_files = sorted(base.glob("all_positions_*.csv"))
-        if declared and root_files and not root_selected:
+        if declared and root_files:
             stale.append("(unsplit)")
         elif root_files:
             files += [("", f) for f in root_files]
@@ -4763,8 +4762,7 @@ def _(Path, json, pl, position_name, position_number):
         (split "") so they never move the splits' clock: the tab shows them
         under ``(unsplit)``, as `for_split` shows every other table's flat
         copy, and never stitches them with the splits. Empty when
-        none was left out (nothing declared, or the selection names the root:
-        the main read has them).
+        none was left out (nothing declared).
         """
         if experiment_path is None:
             return pl.DataFrame()
@@ -6822,7 +6820,7 @@ def _(pl, position_name, position_number, re):
             )
         return cut_dir, ""
 
-    def stale_fit_reason(lineage_dir):
+    def stale_fit_reason(lineage_dir, experiment_path=None):
         """Why the fitted table in ``lineage_dir`` is not a fit of the lineage
         table beside it, or "" when it may be read.
 
@@ -6837,6 +6835,11 @@ def _(pl, position_name, position_number, re):
         `friendchip.runners._helpers.lineage_outputs.SplitLineage.stale_fit_reason`
         (a template cannot import FriendChip), held to its decision by
         `test_notebook_templates`.
+
+        Said in the words of the stages' refusal (`stale_cut_refusal`):
+        the folder, why, and what to re-run; a split folder that
+        growth_analysis.selected_splits in the experiment's config leaves out is
+        told to select it first, since growth_analysis does not fit it again.
         """
         import hashlib
         import json
@@ -6886,15 +6889,53 @@ def _(pl, position_name, position_number, re):
         )
         record = _record("_growth_fit_job.json")
         if record is None:
-            stale = whole_movie
+            why = (
+                "no readable _growth_fit_job.json beside it, on a channel tracked "
+                "over the whole movie since"
+            ) if whole_movie else ""
         else:
-            stale = not _is(str(record.get("inputs_fingerprint") or ""), raw) and (
+            why = (
+                f"{raw.name} is not the table it was fitted from"
+            ) if not _is(str(record.get("inputs_fingerprint") or ""), raw) and (
                 whole_movie or _is(str(record.get("table_fingerprint") or ""), fitted)
-            )
+            ) else ""
+        if not why:
+            return ""
+        # `_fit_place`: `PosNN/<Channel>` for a channel's root, with the split
+        # folder after it for a split's own.
+        folder = lineage_dir.parent
+        above = [folder.name, folder.parent.name, folder.parent.parent.name]
+        split = None
+        label = f"{above[1]}/{above[0]}"
+        if above[2].lower().startswith("pos") and position_number(above[2]) is not None:
+            split, label = above[0], f"{above[2]}/{above[1]}/{above[0]}"
+        # `split_left_uncut`: growth_analysis.selected_splits leaves the folder out.
+        left_out = False
+        if split is not None and experiment_path is not None:
+            try:
+                cfg = json.loads(
+                    (experiment_path / "friendchip_config.json").read_text("utf-8")
+                )
+            except (OSError, ValueError):
+                cfg = {}
+            stage = cfg.get("growth_analysis") if isinstance(cfg, dict) else None
+            chosen = stage.get("selected_splits") if isinstance(stage, dict) else None
+
+            def _token(name):
+                return re.sub(r"[^0-9a-z+-]+", "", str(name).strip().lower())
+
+            picked = {
+                _token(v) for v in chosen if v is not None and str(v).strip()
+            } if isinstance(chosen, (list, tuple)) else set()
+            left_out = bool(picked) and _token(split) not in picked
+        advice = (
+            "growth_analysis.selected_splits leaves it out, so growth_analysis "
+            "does not fit it again: select it there and re-run growth_analysis"
+        ) if left_out else "re-run growth_analysis"
         return (
-            f"`{fitted.name}` holds the growth rates of an earlier tracking, not of "
-            f"the `{raw.name}` beside it: re-run growth_analysis"
-        ) if stale else ""
+            "growth table(s) of an earlier lineage run not readable: "
+            f"{label}: {why}; {advice}"
+        )
 
     def mask_frame_number(path):
         """Absolute 1-based frame number off a `…_NNN_cp_masks.tif` name.
@@ -7064,18 +7105,19 @@ def _(
         "mean over positive windows; there is no per-cell column of it."
         if _cell_column == "growth_rate_perHour" else ""
     )
+    spatial_fit_refusal = ""
     if spatial_mode_sel.value == "growth" and _cell_column is not None:
         # An earlier tracking's rates would paint this one's cells.
-        spatial_lineage_refusal = (
-            spatial_lineage_refusal or stale_fit_reason(spatial_lineage_dir)
-        )
         if not spatial_lineage_refusal:
+            spatial_fit_refusal = stale_fit_reason(spatial_lineage_dir, experiment_path)
+        if not (spatial_lineage_refusal or spatial_fit_refusal):
             spatial_growth, spatial_growth_frames = load_cell_growth(
                 spatial_lineage_dir, _cell_column,
             )
     return (
-        spatial_growth, spatial_growth_frames, spatial_lineage_dir,
-        spatial_lineage_refusal, spatial_metric_note, spatial_metric_refusal,
+        spatial_fit_refusal, spatial_growth, spatial_growth_frames,
+        spatial_lineage_dir, spatial_lineage_refusal, spatial_metric_note,
+        spatial_metric_refusal,
     )
 
 
@@ -7099,6 +7141,7 @@ def _(
     mo,
     spatial_ch_sel,
     spatial_error,
+    spatial_fit_refusal,
     spatial_growth,
     spatial_growth_frames,
     spatial_lineage_dir,
@@ -7149,7 +7192,8 @@ def _(
             # would go grey behind a colour bar that says nothing.
             _where = (
                 f"this split's lineage table is not readable: {spatial_lineage_refusal}"
-                if spatial_lineage_refusal else
+                if spatial_lineage_refusal else spatial_fit_refusal
+                if spatial_fit_refusal else
                 "expected `track_output_strack_updated.csv` under "
                 f"`{spatial_lineage_dir}`. Run `friendchip lineage` "
                 "and `friendchip growth_analysis` for this split"
@@ -7196,6 +7240,7 @@ def _(
     mo,
     np,
     spatial_ch_sel,
+    spatial_error,
     spatial_frames,
     spatial_growth,
     spatial_metric_note,
@@ -7207,10 +7252,19 @@ def _(
     tifffile,
 ):
     def _spatial_tab():
+        # The pickers stay above any notice: a notice may say to change one (the
+        # colouring mode, the cell type), and a tab of the notice alone left
+        # nothing to change. Only with no position to pick, which
+        # spatial_error says, are there no pickers to show.
+        controls = [] if spatial_error is not None else [mo.hstack(
+            [spatial_pos_sel, spatial_ch_sel, spatial_mode_sel], align="start",
+        )]
         if spatial_notice is not None:
-            return spatial_notice
+            return mo.vstack([*controls, spatial_notice])
         if spatial_player is None or not spatial_frames:
-            return mo.callout(mo.md("No frames to show."), kind="warn")
+            return mo.vstack(
+                [*controls, mo.callout(mo.md("No frames to show."), kind="warn")]
+            )
 
         def _frame_view():
             import io
@@ -7303,10 +7357,7 @@ def _(
                 mo.image(buf.read(), alt=f"{pos} {ch} frame {frame_number}"),
             ])
 
-        return mo.vstack([
-            mo.hstack([spatial_pos_sel, spatial_ch_sel, spatial_mode_sel], align="start"),
-            _frame_view(),
-        ])
+        return mo.vstack([*controls, _frame_view()])
 
     tab4_content = _spatial_tab()
     return (tab4_content,)
@@ -7361,7 +7412,7 @@ def _(
     )
     # A fitted table of an earlier tracking is passed over for the lineage table
     # beside it, and the tab says so.
-    track_stale_fit = stale_fit_reason(_lineage_dir)
+    track_stale_fit = stale_fit_reason(_lineage_dir, experiment_path)
     if _lineage_dir is not None:
         # lineage-door-exempt: template copy (cannot import FriendChip)
         for _name in ("track_output_strack_updated.csv", "track_output_strack.csv")[
@@ -7550,6 +7601,9 @@ def _(
         # track was always blank. The curve above is the track; its
         # per-window rates are in the lineage CSV it is drawn from.
 
+        # The stages' words name files bare (`_growth_fit_job.json`), whose
+        # underscores would end the italics: escaped, they stay text.
+        stale_said = track_stale_fit.replace("_", "\\_")
         return mo.vstack([
             mo.hstack(
                 [track_ch_sel, track_pos_sel, track_id_input,
@@ -7558,7 +7612,7 @@ def _(
             ),
             plot_section,
             mo.md(
-                f"_{track_stale_fit}. The track is drawn from the lineage table, "
+                f"_{stale_said}. The track is drawn from the lineage table, "
                 "before the jump gate._" if track_stale_fit else ""
             ),
         ])
@@ -8498,6 +8552,9 @@ def _(analysis_subdir, pl, read_tables, with_level):
                     "singlecell_distribution_summary.csv",  # back-compat: pre-2026-08-19
                 ),
             ),
+            # One file each over every split: what the growth violins are drawn from.
+            "spread": (sig_dir, ("percell_growth_violins_chambers.csv",)),
+            "spread_bins": (sig_dir, ("percell_growth_violins_bins.csv",)),
         }
         result: dict = {}
         for key, (directory, filenames) in sources.items():
@@ -8518,12 +8575,31 @@ def _(analysis_subdir, pl, read_tables, with_level):
 
 
 @app.cell(hide_code=True)
-def _(axis, experiment_path, for_split, load_single_cell, mo, split_note):
+def _(
+    axis, experiment_path, for_split, load_single_cell, mo, narrow, pl,
+    position_name, position_number, split_note,
+):
+    def narrow_named(df):
+        """`narrow` for a table that names its positions (`Pos01`): the sidebar holds
+        them as the numbers growth_data.csv writes, as text."""
+        number = {p: str(position_number(p)) for p in df["position"].unique().to_list()}
+        out = narrow(df.with_columns(
+            pl.col("position").replace_strict(number, return_dtype=pl.String)))
+        return out.with_columns(pl.col("position").map_elements(
+            lambda n: position_name(n), return_dtype=pl.String))
+
     _tables = load_single_cell(experiment_path, axis)
     single_cell_data = {
         k: v for k, v in ((k, for_split(v)) for k, v in _tables.items())
         if not v.is_empty()
     }
+    # The growth violins' two tables hold a row per chamber: the sidebar's positions.
+    for _k in ("spread", "spread_bins"):
+        if _k in single_cell_data and (_rows := narrow_named(single_cell_data[_k])).height:
+            single_cell_data[_k] = _rows
+        else:
+            single_cell_data.pop(_k, None)
+    _tables.pop("spread_bins", None)  # the `spread` view's second table, no view itself
     #: The View picker's labels, by table: the picker's and the notes' one
     #: spelling.
     single_cell_views = {
@@ -8532,6 +8608,7 @@ def _(axis, experiment_path, for_split, load_single_cell, mo, split_note):
         "Elongation–division decoupling": "decoupling",
         "Growth heritability": "heritability",
         "Distribution (CV / dormancy)": "distribution",
+        "Growth spread: whole chamber vs interface": "spread",
     }
     _view_of = {v: k for k, v in single_cell_views.items()}
     # One note per view `for_split` emptied, naming the View it leaves out of
@@ -8556,11 +8633,139 @@ def _(mo, single_cell_data, single_cell_views):
         value=next(iter(sc_available)) if sc_available else None,
         label="View",
     )
-    return sc_available, sc_view_sel
+    # The selections of cells the growth violins can set side by side: the whole
+    # chamber, then the interfaces from the farthest to the nearest.
+    _held = (
+        [str(c) for c in single_cell_data["spread"]["cells"].unique().to_list()]
+        if "spread" in single_cell_data else []
+    )
+
+    def _far(name):
+        digits = "".join(c for c in name if c.isdigit() or c == ".")
+        return float(digits) if digits else float("inf")
+
+    _cells = {
+        (f"interface {_far(c):g} µm" if _far(c) != float("inf") else "whole chamber"): c
+        for c in sorted(_held, key=_far, reverse=True)
+    }
+    sc_cells_sel = mo.ui.multiselect(
+        options=_cells, value=list(_cells), label="Cells")
+    return sc_available, sc_cells_sel, sc_view_sel
+
+
+@app.cell(hide_code=True)
+def _(alt, json, np, pl):
+    # figure-door: built here, shown through `figure` by the single-cell tab.
+    def chamber_outline(chambers, width):
+        """``(at, density)`` of one violin, each chamber counted once: a copy of the
+        runner's `chamber_violin` (its smoothing, 1.5 bins, and the middle 99% it
+        draws), held to it by a parity test. ``chambers`` is a list of
+        ``(bin numbers, counts)``."""
+        from scipy.ndimage import gaussian_filter1d
+
+        pad = 7
+        low = min(int(min(i)) for i, _n in chambers) - pad
+        high = max(int(max(i)) for i, _n in chambers) + 1 + pad
+        mean = np.zeros(high - low)
+        for index, counts in chambers:
+            counts = np.asarray(counts, dtype=float)
+            mean[np.asarray(index, dtype=int) - low] += counts / counts.sum() / width
+        density = gaussian_filter1d(mean / len(chambers), 1.5, mode="constant")
+        share = np.cumsum(density) / density.sum()
+        ends = slice(
+            int(np.searchsorted(share, 0.005)), int(np.searchsorted(share, 0.995)) + 1)
+        return (np.arange(low, high) * width)[ends], density[ends]
+
+    def spread_frames(chambers, bins, cells, levels, width=0.01):
+        """``(outlines, medians)`` of one cell group's growth violins.
+
+        ``chambers`` and ``bins`` are the stage's two tables, narrowed to the group
+        and one split; ``cells`` maps a shown name to a selection, in drawing order;
+        ``levels`` orders the levels. A violin's ``left`` / ``right`` and a median's
+        ``x`` are in levels, the first at 0. Only the chambers the stage drew count.
+        """
+        step = 0.9 / max(len(cells), 1)
+        half = 0.3 if len(cells) == 1 else 0.47 * step
+        shown = chambers.filter(
+            pl.col("drawn").cast(pl.String).str.to_lowercase() == "true")
+        outlines, medians = [], []
+        for n, level in enumerate(levels):
+            for m, (name, selection) in enumerate(cells.items()):
+                held = shown.filter(
+                    (pl.col("cells") == selection) & (pl.col("level") == level))
+                if held.is_empty():
+                    continue
+                x = n + (m - (len(cells) - 1) / 2) * step
+                binned = bins.filter(
+                    (pl.col("cells") == selection)
+                    & pl.col("position").is_in(held["position"].to_list()))
+                at, density = chamber_outline([
+                    ((one["growth_rate"] / width).round().cast(pl.Int64).to_numpy(),
+                     one["n_windows"].to_numpy())
+                    for one in binned.partition_by("position")
+                ], width)
+                wide = density / density.max() * half
+                outlines.append(pl.DataFrame({
+                    "violin": f"{n}/{m}", "cells": name, "growth_rate": at,
+                    "left": x - wide, "right": x + wide,
+                }))
+                medians.append(held.select(
+                    "position", pl.lit(name).alias("cells"),
+                    pl.lit(x).alias("x"), pl.col("median").cast(pl.Float64),
+                    pl.col("n_windows"),
+                    pl.lit(str(level)).alias("level"),
+                ))
+        if not outlines:
+            return pl.DataFrame(), pl.DataFrame()
+        return pl.concat(outlines), pl.concat(medians)
+
+    def spread_chart(outlines, medians, cells, labels, colour, title, x_title):
+        """The violins of one cell group: the whole chamber grey, the interfaces in
+        the group's colour, palest farthest; a line joins one chamber's medians."""
+        names = list(cells)
+        near = [c for c in names if c != "whole chamber"]
+        rgb = [int(colour.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+
+        def _tint(rank):
+            strength = 1.0 if len(near) == 1 else 0.35 + 0.65 * rank / (len(near) - 1)
+            return "#" + "".join(
+                f"{round(255 - (255 - c) * strength):02x}" for c in rgb)
+
+        fills = ["#8a8a8a" if c == "whole chamber" else _tint(near.index(c))
+                 for c in names]
+        x_axis = alt.X(
+            "left:Q", title=x_title,
+            scale=alt.Scale(domain=[-0.55, len(labels) - 0.45], nice=False),
+            axis=alt.Axis(
+                values=list(range(len(labels))), grid=False,
+                labelExpr=f"{json.dumps(labels)}[datum.value]"),
+        )
+        y = alt.Y("growth_rate:Q", title="Growth rate (h⁻¹)")
+        violins = alt.Chart(outlines).mark_area(
+            orient="horizontal", stroke="black", strokeWidth=0.8, opacity=1,
+        ).encode(
+            x=x_axis, x2="right:Q", y=y, detail="violin:N",
+            color=alt.Color(
+                "cells:N", scale=alt.Scale(domain=names, range=fills),
+                legend=alt.Legend(title="Cells")),
+        )
+        lines = alt.Chart(medians).mark_line(color="#222222", strokeWidth=0.8).encode(
+            x="x:Q", y="median:Q", detail="position:N", order="x:Q")
+        dots = alt.Chart(medians).mark_point(
+            filled=True, fill="white", stroke="#222222", strokeWidth=1, size=36, opacity=1,
+        ).encode(
+            x="x:Q", y="median:Q",
+            tooltip=["position:N", "cells:N", "level:N",
+                     alt.Tooltip("median:Q", format=".3f"), "n_windows:Q"])
+        return alt.layer(violins, lines, dots).properties(
+            width=max(420, 170 * len(labels)), height=340, title=title)
+
+    return spread_chart, spread_frames
 
 
 @app.cell(hide_code=True)
 def _(
+    AXIS_LABEL,
     AXIS_NUMERIC,
     AXIS_SHORT,
     CHANNEL_COLORS,
@@ -8576,9 +8781,13 @@ def _(
     level_x,
     mo,
     pl,
+    axis,
     sc_available,
+    sc_cells_sel,
     sc_view_sel,
     single_cell_font,
+    spread_chart,
+    spread_frames,
     cell_type_header,
     cell_type_legend,
     colour_preset,
@@ -8597,19 +8806,19 @@ def _(
     # A pinned copy of the single-cell stage's division-rate figure note
     #: the notebook overlays the same two rates, so it says what
     # the figure says. Held to the stage's text by the maintainers' test suite.
-    _DIVISION_RATE_LN2_NOTE = (
-        "The two rates differ by construction: in balanced growth the split rate "
-        "(divisions ÷ tracked cell-hours) equals λ and the interdivision rate "
-        "(1 ÷ median generation time) about λ/ln2, so the split line reads about "
-        "ln2 ≈ 0.69 × the interdivision line, lower still since completed cycles "
-        "favour short ones. Compare trends, not values."
+    _DIVISION_RATE_NOTE = (
+        "Split: divisions ÷ tracked cell-hours; "
+        "interdivision: 1 ÷ Kaplan-Meier median generation time."
+    )
+    # back-compat: 2026-12-18 a table without `generation_time_status` holds the
+    # median over completed, recorded cycles, which favours short ones.
+    _OLD_DIVISION_RATE_NOTE = (
+        "Split: divisions ÷ tracked cell-hours; interdivision: 1 ÷ the median completed "
+        "cycle, which favours short ones. Re-run `friendchip single_cell_analysis`."
     )
     # The same figure's note on a categorical axis, where it draws the split rate
     # alone; held to the stage's text by the same tests.
-    _INTERDIV_NOT_DRAWN_NOTE = (
-        "Interdivision rate not drawn: the axis is categorical; the split rate alone "
-        "is shown."
-    )
+    _INTERDIV_NOT_DRAWN_NOTE = "Interdivision rate not drawn: the axis is categorical."
 
     def _single_cell_tab():
         if not single_cell_data:
@@ -8724,7 +8933,10 @@ def _(
                 if not AXIS_NUMERIC:
                     rate_note = _INTERDIV_NOT_DRAWN_NOTE
                 elif (rate_long.get_column("estimate") == "interdivision").any():
-                    rate_note = _DIVISION_RATE_LN2_NOTE
+                    rate_note = (
+                        _DIVISION_RATE_NOTE if "generation_time_status" in df.columns
+                        else _OLD_DIVISION_RATE_NOTE
+                    )
             gen = (
                 df.with_columns(pl.col("median_generation_time_h")
                                 .cast(pl.Float64, strict=False))
@@ -8761,6 +8973,36 @@ def _(
             right = _vs_level(df, "dormant_fraction", "Dormant fraction",
                               f"Dormant fraction vs {AXIS_SHORT}")
             chart = alt.hconcat(left, right)
+        elif key == "spread":
+            _order = {
+                name: c for name, c in sc_cells_sel.options.items()
+                if c in sc_cells_sel.value
+            }
+            _found = df["level"].drop_nulls().unique().to_list()
+            _levels = sorted(_found) if AXIS_NUMERIC else [
+                v for v in (str(x) for x in axis["levels"]) if v in _found
+            ] + sorted(set(map(str, _found)) - {str(x) for x in axis["levels"]})
+            _bins = single_cell_data.get("spread_bins", pl.DataFrame())
+            panels = []
+            for ch, hue in zip(sel_channels, _scale(sel_channels).range, strict=True):
+                if _bins.is_empty() or not _order:
+                    break
+                outlines, medians = spread_frames(
+                    df.filter(pl.col("channel") == ch),
+                    _bins.filter(pl.col("channel") == ch), _order, _levels)
+                if not outlines.is_empty():
+                    panels.append(spread_chart(
+                        outlines, medians, _order,
+                        [f"{v:g}" if isinstance(v, float) else str(v) for v in _levels],
+                        hue, cell_type_label(ch, colour_preset), AXIS_LABEL))
+            chart = (
+                alt.vconcat(*panels).resolve_scale(color="independent") if panels
+                else mo.md("*No chamber to draw: pick at least one selection of cells.*")
+            )
+            rate_note = (
+                "Each violin counts every chamber once; a dot is one chamber's median, "
+                "a line joins one chamber's medians."
+            ) if panels else None
         elif key == "heritability":
             # Heritability is one number per channel — no level axis at all —
             # so a placeholder level is added only to reuse `_stack`.
@@ -8793,7 +9035,8 @@ def _(
         else:
             chart = mo.md("")
 
-        controls = mo.hstack([sc_view_sel], align="start")
+        controls = mo.hstack(
+            [sc_view_sel, *([sc_cells_sel] if key == "spread" else [])], align="start")
         if isinstance(chart, alt.TopLevelMixin):
             chart = figure(chart, figure_name("single_cell", key), single_cell_font)
         return mo.vstack([
@@ -9765,7 +10008,7 @@ def _(
     _chamber = (config or {}).get("chamber") or {}
     _raw_depth = _chamber.get("chamber_depth_microns") if isinstance(_chamber, dict) else None
     _chamber_um = 60.0 if _raw_depth is None else float(_raw_depth)
-    _DEPTH_TITLE = f"Distance from the opening (µm, assuming a {_chamber_um:g} µm chamber)"
+    _DEPTH_TITLE = f"Depth from the opening (µm, {_chamber_um:g} µm chamber assumed)"
 
     def _narrow(df):
         if df is None or df.is_empty():

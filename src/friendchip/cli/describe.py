@@ -7,8 +7,10 @@ describes.
 
 - ``stages``: the stage registry (``STAGES``) with each stage's env, its place in
   ``run_pipeline.sh`` / ``reanalyse`` order, its upstream directory and the stages
-  it reads (``STAGE_CONSUMES``) and where it writes (``output_root``, declared on
-  the registry entry and held to the runner's own constants by a test).
+  it reads (``STAGE_CONSUMES``), the stages it reads only under a setting
+  (``reads_when``: upstream to the setting, ``CONDITIONAL_CONSUMES``) and where
+  it writes (``output_root``, declared on the registry entry and held to the
+  runner's own constants by a test).
 - ``commands``: the argparse tree, so a flag added to the parser is described.
 - ``config_keys``: every leaf of ``default_config()`` with its default, and the
   ``help`` entries that explain it.
@@ -171,7 +173,7 @@ def stages() -> list[dict[str, Any]]:
         PIPELINE_STAGE_ORDER,
     )
     from friendchip.stages.registry import STAGES
-    from friendchip.stages.reports import STAGE_CONSUMES
+    from friendchip.stages.reports import CONDITIONAL_CONSUMES, STAGE_CONSUMES
 
     pipeline = [stage for _env, stage in PIPELINE_STAGE_ORDER]
     reanalyse = [stage for _env, stage in GROWTH_ANALYSIS_STAGE_ORDER]
@@ -184,6 +186,8 @@ def stages() -> list[dict[str, Any]]:
             "upstream_path": d.upstream_path,
             "output_root": d.output_root or None,
             "reads": list(STAGE_CONSUMES.get(name, ())),
+            # A read a setting turns on: upstream -> the setting.
+            "reads_when": dict(CONDITIONAL_CONSUMES.get(name, {})),
             # 1-based; null when the stage is not in that sequence.
             "pipeline_position": pipeline.index(name) + 1 if name in pipeline else None,
             "reanalyse_position": (

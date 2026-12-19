@@ -22,7 +22,7 @@ You can run these one at a time (below) or all at once with [[Command reanalyse]
 | `growth_radius_analysis` | `_updated.csv` + `tracking_strack.h5` (+ `proximity_strack.csv` for `partner_effect`) | `whole_chamber/radius_analysis/` | [[Analysis Radius Correlation]] |
 | `growth_depth_analysis` | `_updated.csv` + crop/stab (+ `proximity_strack.csv` for the interface scopes) | `<scope>/depth_analysis/` | [[Analysis Chamber Depth]] |
 | `growth_significance` | `<scope>/growth_data.csv` (+ `_updated.csv` for the whole chamber's per-cell views) | `<scope>/significance/` | [[Analysis Growth Significance]] |
-| `single_cell_analysis` | `_updated.csv` + `segmentations_strack.h5` | `whole_chamber/single_cell/` | [[Analysis Single-Cell Physiology]] |
+| `single_cell_analysis` | `_updated.csv` + `segmentations_strack.h5` (+ `proximity_strack.csv` for the interface circularity) | `whole_chamber/single_cell/`; circularity also `<scope>/single_cell/` | [[Analysis Single-Cell Physiology]] |
 | `interaction_model` | `_updated.csv` + the radius range table | `whole_chamber/interaction_model/` | [[Analysis Interaction Model]] |
 | `lineage_selection` | `_updated.csv` | `whole_chamber/lineage_selection/` | [[Analysis Lineage Selection]] |
 | `data_quality` | `track_output_strack.csv` + `_updated.csv` + `tracking_strack.h5` | `whole_chamber/data_quality/` | [[Analysis Data Quality]] |
@@ -359,8 +359,7 @@ file is complete, so a stopped run keeps what it finished. `--force` renders eve
 it after changing the code that draws them.
 
 **A position passed over is named, and its old movie is no longer vouched for.** A position with
-no `Tracking/PosNN/` directory or no lineage output under it, a split whose label stacks all fail
-to load, or a split with neither channel's stack yields no movie. The run still ends rc=0, but it
+no `Tracking/PosNN/` directory or no lineage output under it yields no movie. The run still ends rc=0, but it
 says so: the message names each position that got no movie under any split, with why, and the
 stage report lists them under `details.positions_without_movie`, each position or split found on
 disk that gave no movie under `details.movie_skips`, and the record entries this dropped under
@@ -371,11 +370,11 @@ their entries in `_movies_manifest.json`, so neither verification nor the next r
 them as current; the MP4 files themselves are left on disk, as after a failed render, and
 verification lists them as not in the record.
 
-**One channel whose label stack does not load fails the split's movie.** When a position has
-lineage output for both channels and one channel's `tracking_strack.h5` is missing, unreadable or
-does not match its own frame record, neither movie of that split is drawn, because the other strain
-alone would look like a monoculture. The run ends rc=1 and names the position, the split, the
-channel and the file; the old movies lose their record entries as above. Run `lineage` again for
+**A label stack that does not load fails the split's movie.** When a channel has lineage output
+and its `tracking_strack.h5` is missing, unreadable or does not match its own frame record, neither
+movie of that split is drawn, because the other strain alone would look like a monoculture. This
+holds whether one channel's stack or both fail. The run ends rc=1 and names the position, the
+split, each channel and its file; the old movies lose their record entries as above. Run `lineage` again for
 that position. A position where one channel has no lineage output at all is drawn from the channel
 it has.
 
@@ -439,6 +438,7 @@ pair; the stored values are never rewritten by a change of mode.
 | `friendchip.runners.growth_movies.SHIPPED_PERCENTILE_RANGE` | (5.0, 95.0) (percentiles, the default `range`) |
 | `friendchip.runners.growth_movies.ABSOLUTE_DEFAULT_WINDOW` | (0.0, 0.7) (h⁻¹, low and high) |
 | `friendchip.runners.growth_movies._TEST_FRAMES` | 10 (frames per split in a growth-movie test) |
+| `friendchip.runners.growth_movies.NONINTERFACE_LIGHTNESS` | 20.0 (CIE L*, the interface movies' cells beyond the radius) |
 
 **Smoothing.** A cell's rate is smoothed over `growth_movies.movie_smoothing_window` (default 3;
 1 turns smoothing off) consecutive rated entries of its own track: the frames that have a
@@ -464,7 +464,8 @@ pixi run -e bioio friendchip growth_radius_movies --config <exp>/friendchip_conf
 
 Interface-only movies: cells within the interaction range (partner fraction ≥ threshold at the
 resolved radius) coloured by growth rate, every other cell in a faint tint of its strain's colour,
-and an interface cell with no growth rate at that frame in the dark unmeasured colour — one movie set per condition, written to
+greyed and drawn dark at one lightness, `NONINTERFACE_LIGHTNESS` (CIE L*), whatever the strain and
+the brightness scale, and an interface cell with no growth rate at that frame in the dark unmeasured colour — one movie set per condition, written to
 that distance's both-strains scope, `Growth_rates_analysis/interface_both_<R>um/movies/[<split>/]`.
 With a prototroph/auxotroph pair it also writes the default scope's view to
 `interface_<R>um/movies/[<split>/]`: the prototroph over the whole chamber, the auxotroph's

@@ -2,7 +2,7 @@
 
 > Task-first guide: [[Guide Growth Elongation and Division]].
 
-**Stage:** `single_cell_analysis` · **Env:** `bioio` · **Output:** `Growth_rates_analysis/whole_chamber/single_cell/`
+**Stage:** `single_cell_analysis` · **Env:** `bioio` · **Output:** `Growth_rates_analysis/whole_chamber/single_cell/` (circularity also under each interface scope's `single_cell/`)
 
 Mines the per-cell lineage tables for physiology that population means throw away: cell shape, division
 behaviour, heredity, size control, and fluorescence. Most views give one value per level of the
@@ -20,7 +20,7 @@ waits before it grows, and, with reporters, how bright they are.
 
 - Run `growth_analysis` first, then the `single_cell_analysis` stage ([[Analysis Stage Commands]]).
   It writes its tables and figures into `Growth_rates_analysis/whole_chamber/single_cell/`, a
-  folder per split.
+  folder per split (circularity also under each interface scope, view 1d).
 - Read each split on its own, and each view per level of the grouping factor.
 - Before any division-based number, read its status column: a refused level is blank, never zero
   (*How to interpret* 1).
@@ -40,7 +40,8 @@ are under Reference.
 | `singlecell_filamentation_long_cell_biomass_vs_<axis>`, `singlecell_filamentation_length_distribution`, `singlecell_filamentation_growth_by_length` | The share of biomass in long cells, the biomass-weighted length distribution, growth by length bin (view 1b) | Whether long cells hold enough biomass, growing differently, to move the reported rate |
 | `singlecell_filamentation_division_coupling_vs_<axis>` | Top: growth per division against 1/ln 2. Bottom: divisions per cell-hour over the cell-number rate, against 1. Recorded grey, validated coloured, positions as dots, a refused level open (view 1b) | Above 1/ln 2 the cells lengthened without dividing as often; a validated ratio well above 1 at the bottom is divisions the cell number does not account for |
 | `singlecell_size_over_time` | Length, area and width per level frame by frame, the pre-jump twin dashed (view 1c) | When the cells lengthen or widen after a switch; a solid line above its dashed twin is lifted by post-jump masks |
-| `singlecell_division_rate_vs_<axis>`, `singlecell_generation_time_vs_<axis>`, `singlecell_elongation_division_decoupling` | The two division rates, the generation time, and growth per division with positions as dots (views 2, 3) | Compare the trends, not the values: the split-based rate reads about ln 2 × the interdivision one by construction |
+| `singlecell_circularity_ridges`, `singlecell_circularity_ridges_over_time` | Each chamber's distribution of cell circularity, one ridge per chamber coloured by level, a panel per channel; then the same per third of the split (view 1d). In an interface scope, the interface cell-frames, the whole chamber dashed | A ridge moving left is cells getting longer. A wide ridge can be cells changing through the split: check the over-time figure before reading width as variety |
+| `singlecell_division_rate_vs_<axis>`, `singlecell_generation_time_vs_<axis>`, `singlecell_elongation_division_decoupling` | The two division rates, the generation time, and growth per division with positions as dots (views 2, 3) | The split-based rate reads about ln 2 × the interdivision one only in balanced growth. A level can lack a generation time: the foot line says why (view 2) |
 | `singlecell_heritability_<channel>`, `singlecell_heritability_mixed_effects_<channel>`, `singlecell_heritability_decay`, `singlecell_growth_autocorrelation` | Mother against daughter growth, without and with a per-position intercept; r against the generation gap; the within-track autocorrelation against the lag (view 4, *Multi-generation extras*) | Read the mixed-effects slope, not the pooled r. A decay is memory loss only where the depth bias stays flat |
 | `singlecell_size_homeostasis`, `singlecell_cycle_completion` | Added against birth size with each channel's fit; the share of cells completing a cycle per level (view 5) | The label is a bucket on the slope; a call where few cells completed a cycle rests on a narrow sample |
 | `singlecell_lineage_trees` | The change in mean cell size in complete lineage trees against time, validated solid, recorded dashed (view 5b) | It reads above zero in steady state; a fall below the steady controls is the signal |
@@ -57,8 +58,8 @@ thresholds and caveats.
    `division_metrics_status` / `division_status_reason` (per level) or `status` / `status_reason`
    (per channel). `refused` means validation removed most of the level's checkable divisions, or
    far more than at the reference level: the rates are blank and the figures leave the level out.
-   `unassessed` and `unvalidated` keep the recorded rates, but nothing judged them. A blank is a
-   refusal, never a zero (views 2a, 2b).
+   `unassessed` and `unvalidated` keep the recorded split rate, but nothing judged it. A blank is
+   never a zero; for the generation time, `generation_time_status` says why (views 2, 2a, 2b).
 2. **A validated division rate is a lower bound on artefact removal, not a measured rate**, even
    where the status is `ok`: a mother that is two merged cells passes validation. Check a count
    with `k_div_validated_over_cell_number`, where 1 means the divisions agree with how fast the
@@ -84,15 +85,20 @@ thresholds and caveats.
 8. **Shape and size.** The filamented fraction is blank without an untreated control; compare
    strains on the absolute long-cell fraction. A long mask can be two merged cells or a narrow
    mask on a chamber wall (views 1, 1b, 1c).
-9. **The reporter time course is a concentration** that growth dilutes, so read it beside the
+9. **Circularity counts cell-frames**, so long-staying cells weigh more, and a ridge pooled over a
+   split mixes early and late cells: read the over-time figure before calling a wide ridge varied.
+   A low `solidity_p05` points at bent cells or merged masks. An interface ridge is a
+   partner-rich subset at particular depths: read it against its dashed whole-chamber ridge
+   (view 1d).
+10. **The reporter time course is a concentration** that growth dilutes, so read it beside the
    growth rate. No bleed-through correction exists, the two fluorescent proteins mature at
    different speeds, and a difference that holds under one background alone is not established.
    A level's width is not its shape, and a difference between levels smaller than the spread
    between one level's positions is not established by one experiment (view 7b).
-10. **The reporter total** follows what the cells hold. A step where `lineage_untracked_share`
+11. **The reporter total** follows what the cells hold. A step where `lineage_untracked_share`
     rises is a change of membership, not of expression, and where the backgrounds give totals of
     different slopes the background drives the slope (view 7b).
-11. **What a pooled number leaves out.** A sparse position, its dose-split partner and a position
+12. **What a pooled number leaves out.** A sparse position, its dose-split partner and a position
     you declared excluded leave every pooled number, flagged in the per-position tables and named
     in `details` and on the figures. k_div, the generation time, the lag and the lineage-tree
     times run on the nominal frame interval (*What every view shares*).
@@ -123,8 +129,9 @@ table.
 | View | Origin |
 |---|---|
 | Filamentation, size over time, track QC | Descriptive statistics of each mask's length (major axis), width (minor axis) and area. The thresholds are FriendChip's. |
-| Division validation | FriendChip's own rule, tuned against hand-scored divisions (view 2a). |
-| Division rate, generation time, growth per division | The balanced-growth relation: in steady exponential growth, divisions per cell-hour equal the growth rate. |
+| Division validation | FriendChip's own rule, tuned against divisions scored by eye (view 2a). |
+| Division rate, growth per division | The balanced-growth relation: in steady exponential growth, divisions per cell-hour equal the growth rate. |
+| Generation time | The Kaplan-Meier estimator of a time to an event with censored observations: Kaplan & Meier (1958), *J. Am. Stat. Assoc.* |
 | Heritability, its decay, growth autocorrelation | Pearson and Spearman correlation, and a linear mixed model with a random intercept per position (statsmodels; see [[Analysis Growth Significance]] → *Background*). |
 | Size homeostasis (adder / sizer / timer) | The added-size-versus-birth-size test of the "adder" model of bacterial size control: Amir (2014), *Phys. Rev. Lett.*; Campos et al. (2014), *Cell*; Taheri-Araghi et al. (2015), *Curr. Biol.* The slope cut points and the precision gate are FriendChip's. |
 | Mean size in complete lineage trees (5b) | Defined in FriendChip. |
@@ -182,10 +189,16 @@ table.
 
 2  Division rate    k_div = n_divisions / (Σ frames tracked · Δt)
                         (each split's first _KDIV_SPLIT_START_FRAMES frames left out)
-                    T_gen = (division frame − first frame) · Δt       (cells born from a division
-                                                                       that divide themselves)
                     rate_split = k_div per position, mean over positions
-                    rate_interdiv = 1 / median T_gen per position, mean over positions
+                    at risk: every cell born from a validated division, from its first frame on
+                        t = (division frame − first frame) · Δt       event, if that cycle is validated
+                        t = (last frame − first frame) · Δt           censored, for any other end
+                            (the division frame where it ends in a division that is not validated)
+                    S(t) = Π over event times tᵢ ≤ t of (1 − divided at tᵢ / still followed at tᵢ)
+                    T_gen = the first event time with S ≤ 0.5          (Kaplan-Meier median)
+                    rate_interdiv = 1 / T_gen
+                    one fit per level over the cells of its positions pooled; one per position beside it
+                    blank where S stays above 0.5, or with fewer than _CYCLE_MIN_UNITS validated cycles
                     rate_split_validated = rate_split · keep
 3  Per division     λ = Σ g / number of windows   (over the cell-frames k_div counts)
                     balance = λ / (ln 2 · k_div)                → 1/ln 2 ≈ 1.44 in balanced growth
@@ -231,7 +244,7 @@ table.
 - **Why 1/ln 2 and not 1.** Each division adds one cell, so cell number grows at k_div per hour.
   In balanced growth, number and biomass grow at the same rate λ, so k_div = λ. The ratio
   λ / (ln 2 · k_div) is then 1/ln 2. For the same reason `rate_split` reads about ln 2 ×
-  `rate_interdiv` (view 2).
+  `rate_interdiv` in balanced growth, when cells complete their cycles at a steady rate (view 2).
 - **The homeostasis slope.** An adder adds a constant size whatever its birth size, so b ≈ 0. A
   sizer divides at a target size, so a larger newborn adds less and b ≈ −1. A timer grows for a
   fixed time, so b ≈ +1. FriendChip regresses mask **area**, not length or volume.
@@ -254,7 +267,10 @@ table.
 ### What verify expects
 
 `verify` expects, in every split directory: the shape summary and
-`singlecell_length_vs_<axis>.png`; the three size-over-time files (view 1c); the filamented-fraction figure where the shape summary
+`singlecell_length_vs_<axis>.png`; the three size-over-time files (view 1c); the three
+circularity files where the split's record says its lineage tables carried a perimeter
+(`circularity_view`, view 1d), and in each interface scope's folder the three it says it wrote
+(`circularity_scopes`), with that folder's own `_job.json` current; the filamented-fraction figure where the shape summary
 records a threshold (view 1); with `acquisition.fluorescence_is_expression`, each reporter's
 `singlecell_expression_<channel>_over_time` and `singlecell_expression_<channel>_total_over_time`
 figures and tables, and the `singlecell_expression_summary` and `singlecell_expression_positions`
@@ -281,7 +297,7 @@ while saying little about the cells of a full chamber. With no
 
 A chamber whose prototroph / auxotroph **partner** is below the threshold in a declared dose split leaves the same pooled numbers for both strains; its per-position rows stay, flagged `coupled_excluded = True` beside `sparse_excluded` (never labelled sparse), and `details.coupled_excluded` names it ([[Analysis Growth Analysis]] → *A pair leaves together*).
 
-A position you **declared excluded** (`growth_analysis.excluded_positions`, with its reason) leaves every pooled number the same way, both strains; the three per-position tables keep its rows flagged `declared_excluded` (never `sparse_excluded`). It is named with its reason in `details.declared_excluded`, on every figure's foot caption, and in each split's `_job.json` ([[Analysis Growth Analysis]] → *A position you exclude*).
+A position you **declared excluded** (`growth_analysis.excluded_positions`, with its reason) leaves every pooled number the same way, both strains; the three per-position tables keep its rows flagged `declared_excluded` (never `sparse_excluded`). It is named with its reason in `details.declared_excluded`, on every figure's foot caption (with the reason where the line has room), and in each split's `_job.json` ([[Analysis Growth Analysis]] → *A position you exclude*).
 
 Each split directory holds a `_job.json` naming the files the run wrote and everything they were
 made from (the next section). `verify` checks the outputs against it. Output from an older
@@ -317,6 +333,11 @@ A change to another split's rows in the sample-wide tables does not redo this on
 redone when a position could not be read or a view could not be drawn in it last time, and once
 after an upgrade from a FriendChip version that recorded less. `--test` and `--force` redo every
 split. Use `--force` after changing the code that writes these files.
+
+**A position whose lineage table cannot be read is reported, never dropped quietly.** It is
+missing from that split's tables; the log and the stage message name it,
+`details.failed_positions_by_split` lists it per split, the split writes no `_job.json`, and the
+stage returns rc=1. It is not also listed in `details.positions_without_data`.
 
 **Which rows each view reads.** The shape and filamentation views (1, 1b), the division views (2a,
 2, 3), the validated-cycle views (2b, 4, 5, 6 and the decay), the growth autocorrelation, intensity
@@ -403,10 +424,10 @@ also works on a monoculture or a pair of two auxotrophs.
   `_LONG_CELL_REFERENCE_MEDIAN_UM`.
   The reference median is fixed, so the two sensitivity rows stay put when you change the
   configured threshold.
-- **Merge caveat.** A long mask can be two cells merged. On hand-scored masks, about 30% of one
+- **Merge caveat.** A long mask can be two cells merged. In masks scored by eye by an AI agent, about 30% of one
   prototroph's long masks under the drug were merges, so its long-cell fraction is overstated;
-  another strain's long masks in the same set were single cells. The caveat is printed on the figure and in every
-  summary row.
+  another strain's in the same set were almost all single cells (2 of 45 merged). The caveat is in every summary
+  row (`caveat`); the figures leave it to this page (*How to interpret* 8).
 - **Rows.** The section reads the same pre-jump cell-frames as the shape view (view 1); views
   1c and 7b read every segment (*Which rows each view reads*, above).
 - **Axes.** Every figure is a per-level statistic, so it is written on any grouping axis. Levels
@@ -460,6 +481,48 @@ is an area rate.
 | `singlecell_size_over_time.csv` | per channel × level × frame: the mean and 95% CI across positions (`position_mean_<value>`, `position_ci95_<value>`, e.g. `position_mean_median_length_um`) of each position's median and 95th-percentile length, long-cell fraction, median and 95th-percentile area and median width, the same for the pre-jump twins and the post-jump fraction, with the gated positions left out; beside them `n_positions`, `n_cells` (summed over positions), `hours_since_split_start` / `hours_since_switch` (the mean over positions), `long_cell_threshold_um` and `rows_read` |
 | `singlecell_size_over_time.png` | that table: two rows per channel (median length, 95th-percentile length, long-cell fraction; median area, 95th-percentile area, median width), a curve per level (dashed: its pre-jump twin) against hours since the last medium switch (since the split start where no timeline places one; the axis names which and its frame). A lineage table without the area or width column draws that panel as "not in this lineage table" |
 
+#### 1d. Cell circularity
+
+Length says how long a cell is; circularity says what shape it is, the way TrackMate reports it:
+4π · area / perimeter² of the cell's mask outline. A disc reads 1, and the value falls as a cell
+lengthens: about 0.69 for a rod three times as long as it is wide, 0.28 for one ten times. Lineage
+measures the outline's `perimeter` and `solidity` (area over the area of the outline's convex
+hull: 1 for a convex shape, lower for a bent cell or two merged masks) for every cell-frame. The
+view reads every cell-frame of the split, every jump-gate segment, like view 1c, and needs no
+pixel size: area and perimeter are both in pixels.
+
+Each worker bins its frames' values at `CIRCULARITY_BIN_WIDTH`, so the quantiles in the table are
+good to that width. Values above `CIRCULARITY_MAX` (small masks whose pixel outline reads short)
+are counted, not binned. The over-time figure cuts the split's frames into
+`CIRCULARITY_TIME_WINDOWS` equal windows, because a cell's shape can change through a split and a
+ridge pooled over it mixes the early and the late cells. The ridges are smoothed with a Gaussian of
+standard deviation `CIRCULARITY_RIDGE_BANDWIDTH`.
+
+| File | What it shows |
+|---|---|
+| `singlecell_circularity_positions.csv` | per channel × position × `window` (`whole_split`, `first_third`, `middle_third`, `last_third`, with `first_frame` / `last_frame`): `subset` (`whole_chamber`, or `interface` in an interface scope), `n_cell_frames`, `mean_cells_per_frame` (the cell-frames over the frames the chamber has cells in; in an interface scope a frame with none at the interface counts as zero), `n_unmeasured` (cell-frames with no outline, a one-pixel mask), circularity's `circularity_median`, `circularity_q25`, `circularity_q75`, `circularity_p05` and `circularity_p95`, `share_above_1`, and `solidity_median` / `solidity_p05`; beside them `circularity_bin_width` and `rows_read = every_segment`. No row pools positions, so every position is kept, flagged `sparse_excluded` / `declared_excluded` / `coupled_excluded` |
+| `singlecell_circularity_ridges.png` | one ridge per chamber, grouped by level and coloured by it, a panel per channel: the smoothed distribution of the chamber's cell-frames over the whole split, its median as a tick and its mean cells per frame at the right. A chamber with fewer than `CIRCULARITY_MIN_CELL_FRAMES` cell-frames has no ridge, its count on its baseline |
+| `singlecell_circularity_ridges_over_time.png` | the same chambers, each ridge's baseline coloured by its level, with one outline per window, light to dark as the split goes on |
+
+A lineage table built before the outline was measured has no `perimeter`: the view is skipped
+with a line in the log saying to re-run lineage, the split's record says so
+(`circularity_view: false`) and verify does not ask for the files.
+
+**In each interface scope.** Circularity is a property of one cell-frame, so unlike the views
+that follow a lineage it is also read in every interface scope `growth_analysis` wrote, into
+`Growth_rates_analysis/<scope>/single_cell/[<split>/]`, the same three files named
+`…_<scope>[_<split>]`. The cell-frames are the ones the scope selects, by the one interface rule
+the growth analyses use: partner fraction within R at or above the scope's cut, from the
+`proximity` table. In `interface_<R>um` the channel the scope keeps over the whole chamber (the
+prototroph by default) keeps its whole-chamber rows, `subset = whole_chamber`, and its panel says
+so; a chamber the scope does not cover has no rows. Every interface ridge has the chamber's whole
+ridge dashed behind it, the distribution to read it against. Each scope folder has its own
+`_job.json`; the whole chamber's split record says which scopes it wrote
+(`circularity_scopes`, or why one has nothing: no interface cell-frames, or no perimeter), and
+verify asks for the files of each scope it wrote. A split's record fingerprints the proximity
+tables and records each scope's cut, so a re-run of `proximity` or another cut redoes the split.
+A channel with no proximity table is named in the log.
+
 - **Which cells.** Every cell-frame of the lineage table, **every jump-gate segment**. The shape
   summary (view 1) reads only the segment before a track's first area jump, which is right for a
   per-track identity but drops a growing share of each frame's cells as a split goes on. On one
@@ -502,14 +565,42 @@ A recorded division is **valid** when all three hold:
 | persistence | the smaller daughter's track (by birth area) lasts ≥ `_DIV_PERSISTENCE_MIN_FRAMES` frames, counting every jump-gate segment | one-frame fragments |
 | no re-merge | following both daughters by maximum overlap for `_DIV_REMERGE_WINDOW_FRAMES` frames, no single label covers ≥ `_DIV_REMERGE_COVERAGE` of the two followed objects while each has ≥ `_DIV_REMERGE_DAUGHTER_ON_LABEL` of its pixels on it | a cut that heals |
 
-On 114 hand-scored events the rule kept 43/43 real divisions and rejected 58/71 artefacts (0.82);
-of the 56 divisions it kept, 43 are real (precision 0.77). Each criterion rejects artefacts no
-other one does. On a full experiment it reproduces the tuning sweep's verdict on every division
+On 114 scored events the rule kept 43/43 real divisions and rejected 58/71 artefacts (0.82);
+of the 56 divisions it kept, 43 are real (precision 0.77). **These numbers are in-sample**: the
+thresholds were tuned on the same events, and an AI agent scored them by eye, in two blind passes,
+not a person. Each criterion rejects artefacts no
+other one does.
+
+**On events it was not tuned on**, one person scored 63 recorded divisions from the drug split of
+other experiments, half kept by the rule and half rejected, without seeing the verdict (62 could be decided):
+
+| | kept divisions that are real | rejected divisions that are real | share of the real recorded divisions kept |
+|---|---|---|---|
+| prototroph | 15 of 17 | 0 of 14 | 1.00 (0.94–1.00) |
+| auxotroph | 11 of 16 | 5 of 15 | 0.44 (0.28–0.62) |
+
+The last column weights each group by how many divisions were recorded in it. Its 95% intervals treat
+the events as independent, so they are somewhat too narrow. Read the numbers as follows:
+
+- **A validated division is not a certain one.** About 1 in 5 kept ones is false (26 of 33 real, 95%
+  interval 0.62–0.89). A result built on chains of divisions (heritability, its decay, lineage trees,
+  [[Analysis Lineage Selection]]) compounds that error with every generation.
+- **For the auxotroph, validated counts and rates are probably too low.** All five real divisions the
+  rule rejected failed *no re-merge*, so do not compare validated division rates between the two strains.
+- **Why those five fail, and why the test stays.** In each, segmentation joined the two daughters
+  back into one mask 2 to 4 frames after birth, which on the masks looks the same as a false cut that
+  heals. The test also prevents repeats: the joined-up cell is often split, and recorded as dividing,
+  again. Of 86,531 joined-up pairs, real and false together, followed along their lineages in 224
+  chambers, 33% lead to a later division the rule keeps, so dropping the test would count one
+  event twice or more; 44% lead to no further recorded division.
+- It is a small sample with one scorer, and says nothing about divisions the tracker never recorded.
+
+ On a full experiment it reproduces the tuning sweep's verdict on every division
 checked. It is **not** a symmetry filter: real filaments divide at the tips, so an asymmetric cut is not in itself an artefact. The thresholds are module
 constants, not config keys — they are the measured output of the sweep; re-tune them with a new
 sweep, not by hand.
 
-**What it cannot see.** A *mother* that is two cells merged passes every criterion (8/8 in the hand
+**What it cannot see.** A *mother* that is two cells merged passes every criterion (8/8 in the scored
 set). Segmentation deletes masks within a few pixels of the crop border ([[Configuration and the Webapp]] → *Settings that are in pixels*), so a division at the
 crop edge can fail validation for that reason alone. A division whose re-merge window (`_DIV_REMERGE_WINDOW_FRAMES` frames) runs
 past the analysis window is **censored** — neither kept nor rejected, and left out of the keep
@@ -536,7 +627,10 @@ time, the validated-cycle views and track QC use the whole track.
 | `division_keep_fraction` | validated ÷ checked |
 | `n_divisions_small_daughter` / `_validated`, `small_daughter_share` / `_share_validated` | recorded divisions whose smaller daughter is under `SMALL_DAUGHTER_MAX_SHARE` of the mother's area while the larger is `LARGE_DAUGHTER_MIN_SHARE` or more of it (daughters at their first frame, the mother at her last; one division = one mother), and those among them that passed all three criteria; the shares are of `n_divisions` and of `n_divisions_validated`. **A count only**: nothing is removed from any rate, verdict, keep fraction or refusal for it, and the division figures carry it in their footer. Blank on a table from an older FriendChip version, written before the column existed |
 | `rate_split_validated` | `rate_split` × keep fraction |
-| `rate_split`, `rate_interdiv`, `median_generation_time_h` | the two division rates and the generation time of view 2 (the summary: means over positions) |
+| `rate_split` | the split-based division rate of view 2 (the summary: the mean over positions) |
+| `median_generation_time_h`, `rate_interdiv` | the Kaplan-Meier median generation time of view 2 and 1 ÷ it, over the position's own cells (the summary: one estimate over the cells of the level's positions pooled, never a mean of the positions' medians) |
+| `n_validated_births_followed`, `n_validated_cycles_completed` | what that estimate rests on: the cells born from a validated division, and how many of them completed a validated cycle |
+| `generation_time_status`, `generation_time_reason` | `ok`, or why the two are blank: `median_not_reached`, `insufficient`, `unvalidated` or (summary only) `refused`, with the reason in words |
 | `elongation_rate` | the mean over tracks of each track's mean signed per-window growth (h⁻¹; the summary: the mean over positions) |
 | `growth_rate_cell_frames` | λ for growth per division: the mean per-window growth over the same cell-frames whose hours k_div counts (pooled over the level's positions in the summary) |
 | `cell_hours`, `growth_window_sum`, `n_growth_windows` | per position only: the tracked cell-hours k_div divides by, and the sum and count of the per-window growth values λ is their ratio of |
@@ -560,6 +654,9 @@ stands in for it and the reason says so; a single level is judged on the `_DIV_K
 reference itself keeps < `_DIV_KEEP_FLOOR` there is no clean control and the other levels are refused too. Fewer
 than `_DIV_MIN_CHECKED` checkable divisions at a level (or at its reference) leaves it `unassessed`, not refused.
 The counts, the keep fraction and the per-position table stay as the evidence.
+An `unassessed` level keeps its generation time and interdivision rate, which rest on validated
+cycles only. An `unvalidated` one has neither, since no birth or division there could be validated;
+its `rate_split` stays, marked by the status.
 
 *Why these numbers.* `_DIV_KEEP_FLOOR` refuses a level where validation removes most of the
 recorded divisions: there the recorded count is mostly artefacts, whatever the cause.
@@ -571,7 +668,7 @@ barely grows there, for example) is no clean control, so its treated levels are 
 > **Validated rates are not calibrated at treated levels.** Validation removes only the artefacts
 > its three criteria catch. Where growth per validated division still falls short of the
 > balanced-growth 1/ln2 (more divisions than the growth accounts for), the excess may be residual
-> artefacts, merged mothers or real tip divisions, and the hand-scored set cannot tell which. Read a validated rate as a lower bound on
+> artefacts, merged mothers or real tip divisions, and the scored set cannot tell which. Read a validated rate as a lower bound on
 > artefact removal, never as a measured division rate, even where the status is `ok`.
 
 #### 2b. Validated cell cycles: the views built on division events
@@ -670,15 +767,39 @@ Read such a split as a trajectory.
 #### 2. Division rate & generation time
 - Division rate vs the grouping axis, computed **two ways** and overlaid on one "Division rate (h⁻¹)"
   axis: split-based (`rate_split`, divisions ÷ tracked cell-hours) and interdivision-based
-  (`rate_interdiv`, 1 ÷ median generation time); and generation time vs the axis. The
+  (`rate_interdiv`, 1 ÷ median generation time); and generation time vs the axis. The split rate
+  is a mean ± 95% CI over positions. The other two are one value per level over the cells of its
+  positions pooled, each position's own value a dot, with no error bar. The
   interdivision line is drawn on a **numeric** axis only; on a categorical axis the figure shows
   the split-based rate alone and its footnote says the interdivision rate is not drawn.
 - **The two lines are not expected to coincide.** In balanced growth divisions per cell-hour equal
   λ (view 3), and λ = ln2 ÷ the doubling time, so `rate_split` reads about **ln2 ≈ 0.69 ×**
   `rate_interdiv` even with no artefact (exactly so only when every cycle takes the same time).
-  The median is taken over completed cycles, which favour short ones, so `rate_interdiv` reads
-  higher still. Compare their trends across the axis, not their values. The figure's footnote says
-  so wherever both lines are drawn.
+  The split rate counts recorded divisions and the interdivision rate validated ones, which parts
+  them further where validation removes many. The figure's footnote says what each line is wherever
+  both are drawn.
+- **The generation time counts the cells that had not divided yet.** It is the Kaplan-Meier median
+  time from a validated birth to a validated division (view 2b says what validated means). A cell
+  that was lost, left the chamber, was still there at the window's end, or ended in a division that
+  failed validation or could not be checked is *censored*: it counts as undivided for as long as it
+  was followed. A median over completed cycles alone would keep the short ones wherever the window
+  is not much longer than a cycle. No cycle is cut for its length, size or growth rate.
+- **Why a level has no generation time.** `generation_time_status` says, and the figures name the
+  level in their left-out line:
+
+  | `generation_time_status` | Why it is blank |
+  |---|---|
+  | `median_not_reached` | the estimated share of cells still undivided never falls to one half while they were followed: too few of them divided for a median |
+  | `insufficient` | fewer than `_CYCLE_MIN_UNITS` validated cycles completed |
+  | `unvalidated` | no division could be validated: no mask stack, no mask-label or bounding-box columns, or no `split` column. The recorded divisions are never used instead |
+  | `refused` | view 2a refuses the level's division metrics (the summary; the per-position table keeps each position's value) |
+
+- **What the median assumes, and where it stops.** Censoring is treated as unrelated to when the
+  cell would have divided. Tracking loses short cells more often than long ones, so that does not
+  hold exactly and the median keeps some bias. Two cells merged into one mask can pass validation
+  as a very short cycle, which pulls the median down. A split shorter than the cell cycle has no median
+  at all: nothing followed for less than a cycle can show one. Times run on the nominal frame
+  interval, as k_div does.
 - **Interpretation:** falling division rate / rising generation time = the drug slows the cell
   cycle. Compare to elongation (below) to see *what* the drug hits.
 - **A division that could not be observed is blank, not zero.** The split-based estimate reads the
@@ -699,8 +820,8 @@ Read such a split as a trajectory.
 |---|---|---|
 | `singlecell_division_summary.csv` | per channel × level: the columns of view 2a | whenever there are tracks |
 | `singlecell_division_validation.csv` | per channel × level × position: the same, every position kept and flagged | whenever there are tracks |
-| `singlecell_division_rate_vs_<axis>.png` | `rate_split` and, dashed, `rate_interdiv` vs the axis | any axis; the interdivision line on a numeric axis only |
-| `singlecell_generation_time_vs_<axis>.png` | median generation time vs the axis | where some level has a generation time |
+| `singlecell_division_rate_vs_<axis>.png` | `rate_split` (mean ± 95% CI over positions) and, dashed, `rate_interdiv` (pooled per level, positions as dots) vs the axis | any axis; the interdivision line on a numeric axis only, at the levels with a generation time |
+| `singlecell_generation_time_vs_<axis>.png` | Kaplan-Meier median generation time vs the axis, pooled per level with positions as dots; a level without one is named with the reason | where some level has a generation time |
 
 #### 3. Elongation–division decoupling
 - Growth per recorded division, `elong_div_balance` = λ ÷ (ln2 · k_div), vs the grouping axis, where λ is the
@@ -834,7 +955,7 @@ Read such a split as a trajectory.
 | `singlecell_size_homeostasis_summary.csv` | per channel: `n_cycles` (the cycles fit), `slope`, `slope_se`, `intercept_um2`, `pearson_r`, `homeostasis_class`, `mean_birth_size_um2` / `mean_division_size_um2` / `mean_added_size_um2`, `n_total_cells` and `n_cells_cycle_unobservable` (the observable and unobservable tracks at the levels kept), `validated_cycle_share_of_observable_tracks` (above), `size_caveat` (the cohort-size caveat), and the validation columns with `n_cycles_switch_transient_excluded` / `switch_transient_basis` | a row per channel with a recorded full cycle |
 | `singlecell_size_homeostasis.png` | added vs birth size with each channel's fit line | where some channel's status is `ok` |
 | `singlecell_cycle_completion.csv` | the completion fractions and the depth/residence context above, per channel × level | whenever there are tracks |
-| `singlecell_cycle_completion.png` | per channel, the completion fraction per level of the recorded cycles (grey) and of the validated ones (the channel's colour); a level whose division metrics are refused is labelled `refused:` | where some channel has a finite completion fraction |
+| `singlecell_cycle_completion.png` | per channel, the completion fraction per level of the recorded cycles (grey) and of the validated ones (the channel's colour); a level whose division metrics are refused is labelled `refused:` over the channel as the legend names it | where some channel has a finite completion fraction |
 
 #### 5b. Mean cell size in complete lineage trees (cohort view)
 
@@ -983,7 +1104,7 @@ whatever `intensity_analysis` says. Per reporter, per split:
   d(total)/dt of each cell along its own
   track segment, centred on the cell's recorded times (one-sided at a run's ends), never
   differenced across a division or a jump-gate segment; following the cell, it is not mixed up with
-  the cells' movement toward the exit. Per frame, each position's median over its summed
+  the cells' movement toward the opening. Per frame, each position's median over its summed
   lineages (and over its cell-frames), then the mean ± 95% CI across positions, a panel per
   background in each row (gap, outside, local, band). Bottom row, what the totals rest on, pooled over the level's positions:
   **founders with a tracked descendant** (`lineages_tracked_share` = `n_lineages_tracked` ÷
@@ -997,8 +1118,9 @@ whatever `intensity_analysis` says. Per reporter, per split:
   one measured), `n_rate_minus_<bg>` (cell-frames with a
   rate), and for `lineage_total` and `rate` each `n_positions_<value>_minus_<bg>` (positions with a
   value that frame), `position_mean_<value>_minus_<bg>` and `position_ci95_<value>_minus_<bg>`,
-  plus `n_positions_reporter_excluded`. Its foot caption says what the total is, that there is no
-  bleed-through correction, and that the two fluorescent proteins mature at different speeds.
+  plus `n_positions_reporter_excluded`. Its foot caption says what the total is and that there is no
+  bleed-through correction; that the two fluorescent proteins mature at different speeds, and why
+  a lineage's sum drops, are *How to interpret* 10 and 11.
   `verify` expects the figure and the table, so a run from before this view reads incomplete
   until the stage runs again.
 - **Counts every cell-frame.** The reporter rows are taken from the lineage table as read, every
@@ -1085,22 +1207,29 @@ whatever `intensity_analysis` says. Per reporter, per split:
    recorded divisions there are tracker artefacts, so the rates are blank and the figures leave the
    level out. `unassessed` (fewer than `_DIV_MIN_CHECKED` checkable divisions) and `unvalidated`
    (no mask stack to check against) keep the recorded rates, but nothing judged them. The
+   generation time and the interdivision rate have a status of their own,
+   `generation_time_status` / `generation_time_reason`: blank when `median_not_reached`,
+   `insufficient`, `unvalidated` or `refused` (view 2), and kept when the level is `unassessed`. The
    validated-cycle views carry no estimate when `unvalidated`, nor when `insufficient` (fewer than
-   `_CYCLE_MIN_UNITS` units, or `_MIXED_MIN_PAIRS` pairs for the mixed-effects fit). A blank is a refusal, never a zero. `singlecell_division_validation.csv` keeps a
+   `_CYCLE_MIN_UNITS` units, or `_MIXED_MIN_PAIRS` pairs for the mixed-effects fit). A blank is never a zero. `singlecell_division_validation.csv` keeps a
    refused level's per-position values as the evidence; do not read them as rates (views 2a, 2b).
 2. **A validated division rate is a lower bound on artefact removal, not a measured rate**, even
    where the status is `ok`. A mother that is two merged cells passes validation. To check a count,
    read `k_div_validated_over_cell_number`: 1 means the divisions agree with how fast the number of
-   cells grew, d ln N/dt, which needs no division call. `rate_split` reads below `rate_interdiv` by
-   construction (about ln 2 ×), so compare the two lines' trends across the axis, not their
-   values. The small-daughter columns are a count only: nothing is removed for them. The first
+   cells grew, d ln N/dt, which needs no division call. `rate_split` reads below `rate_interdiv`
+   even in balanced growth (about ln 2 ×), so compare their trends, not their values (view 2).
+   Read `n_validated_births_followed` and `n_validated_cycles_completed` beside the interdivision
+   rate: a median resting on few completed cycles moves with each of them. Where it is blank read
+   the split rate alone. The small-daughter columns are a count only: nothing is removed for them. The first
    `_KDIV_SPLIT_START_FRAMES` frames of each split are not counted (views 1b, 2, 2a).
 3. **Growth per division against 1/ln 2.** `elong_div_balance` on the dashed line is balanced growth;
    above it the cells lengthened without dividing as often. Read `elong_div_balance_validated`:
    where tracker artefacts inflate k_div, the recorded ratio falls below the line. A
    level whose growth is below `_LAG_GROWTH_THRESHOLD` has no ratio. In a split that follows a
-   medium switch the ratio includes the post-switch transient, and `switch_transient_note` says so
-   (views 1b, 3).
+   medium switch the ratio includes the post-switch transient, and `switch_transient_note` says so;
+   the figures name its frames. Those frames need not be steady state (after a medium switch cells
+   can divide while shrinking for hours), so read the ratio as a mixed value, or the split as a
+   trajectory (views 1b, 3).
 4. **The cycle views describe the cells that finished a cycle.** Heritability, its decay and size
    homeostasis rest on validated cycles, a subset that leans toward short cycles and toward cells
    that stayed (the lag needs only a validated birth). The chamber has a single opening, so a deep cell is also a
@@ -1138,7 +1267,24 @@ whatever `intensity_analysis` says. Per reporter, per split:
    cells merged, or a narrow mask on a chamber wall, so a level-0 long-cell share can read high. In
    the size-over-time curves a solid line above its dashed pre-jump twin is lifted by post-jump
    masks: open a few in the montage before reading it as filamentation (views 1, 1b, 1c).
-9. **The reporter time course is a concentration.** Growth dilutes the cell's mean minus a
+9. **Circularity counts cell-frames.** Every cell-frame of the split enters a chamber's ridge, so a
+   cell counts once per frame it is in view and the cells that stay longest, such as filaments that
+   stopped dividing, weigh most. A ridge pooled over the split also mixes the early cells with the
+   late ones: a ridge that is wide because the cells changed through the split looks like one that
+   is wide because they differ. `singlecell_circularity_ridges_over_time` and the table's window
+   rows tell the two apart: read them before calling a wide ridge a varied population. The value is
+   a property of the mask, so a long mask that is two cells end to end reads as one elongated cell,
+   as in views 1 to 1c; a low `solidity_p05` points at bent cells and at merged masks, and the
+   montage says which. A value above 1 (`share_above_1`) is a small mask whose pixel outline reads
+   short, not a rounder-than-round cell. **An interface ridge** holds only the cell-frames whose
+   partner fraction within R passes the scope's cut: a partner-rich subset, which also sits at
+   particular depths of the chamber, where the medium differs. So a difference between it and its
+   dashed whole-chamber ridge can be where those cells are, not who their neighbours are; compare
+   it with a split or a level where partners should make no difference. The 5, 10 and 15 µm discs
+   are nested and each has its own cut, so a trend across them is not a distance effect. A ridge
+   from fewer than `CIRCULARITY_MIN_CELL_FRAMES` cell-frames is not drawn: its baseline says how
+   many there were (view 1d).
+10. **The reporter time course is a concentration.** Growth dilutes the cell's mean minus a
    background: it falls while the cells grow faster than they make the protein, and holds where
    growth stops even if they make none, so read it beside the growth rate. No bleed-through correction exists: each reading also holds the other
    reporter's light. The two fluorescent proteins mature at different speeds, so an onset in one is
@@ -1158,7 +1304,7 @@ whatever `intensity_analysis` says. Per reporter, per split:
    `singlecell_expression_positions` or the `position_median_min_minus_<bg>` /
    `position_median_max_minus_<bg>` range: a difference between levels smaller than the spread
    between one level's positions is not established by a single experiment.
-10. **The reporter total.** `singlecell_expression_<channel>_total_over_time` follows what the cells
+11. **The reporter total.** `singlecell_expression_<channel>_total_over_time` follows what the cells
     hold, which growth does not dilute: a lineage total that stays flat while the lineage grows
     means no net new protein. Before reading its shape:
     - **The lineages behind it lose branches.** Each sum covers only the descendants still
@@ -1177,7 +1323,7 @@ whatever `intensity_analysis` says. Per reporter, per split:
       a post-jump segment the mask may cover two cells, and the cell's total with it; the lineage
       total reads only pre-jump segments.
     - Bleed-through and maturation apply here as in step 9 (view 7b).
-11. **What a pooled number leaves out.** A position × channel below
+12. **What a pooled number leaves out.** A position × channel below
     `growth_analysis.min_cells_per_frame` leaves every pooled number for that channel; in a dose
     split its prototroph / auxotroph partner leaves with it, and a position you declared excluded
     leaves for both strains. The per-position tables keep them, flagged. A position in
@@ -1197,8 +1343,13 @@ constants, checked against the code:
 | `friendchip.runners._helpers.divisions._DIV_KEEP_RELATIVE_MIN` | 0.85 (× the reference level's keep fraction) |
 | `friendchip.runners._helpers.divisions._DIV_MIN_CHECKED` | 20 (checkable divisions at a level and at its reference) |
 | `friendchip.runners.single_cell_analysis._KDIV_SPLIT_START_FRAMES` | 4 (frames at each split's start left out of k_div) |
+| `friendchip.runners.single_cell_analysis.CIRCULARITY_BIN_WIDTH` | 0.005 (the width circularity and solidity are binned at; the table's quantiles are good to it) |
+| `friendchip.runners.single_cell_analysis.CIRCULARITY_MAX` | 1.2 (the top of the binned range; values above it are counted apart) |
+| `friendchip.runners.single_cell_analysis.CIRCULARITY_RIDGE_BANDWIDTH` | 0.025 (the ridges' Gaussian smoothing, in circularity) |
+| `friendchip.runners.single_cell_analysis.CIRCULARITY_TIME_WINDOWS` | 3 (equal windows of the split's frames in the over-time figure and the table) |
+| `friendchip.runners.single_cell_analysis.CIRCULARITY_MIN_CELL_FRAMES` | 100 (the fewest cell-frames a ridge is drawn from) |
 | `friendchip.runners.single_cell_analysis._TEST_MAX_POSITIONS` | 2 (selected tracked positions a `--test` run reads) |
-| `friendchip.runners.single_cell_analysis._CYCLE_MIN_UNITS` | 3 (validated pairs or cycles behind a per-channel estimate) |
+| `friendchip.runners.single_cell_analysis._CYCLE_MIN_UNITS` | 3 (validated pairs or cycles behind a per-channel estimate, and validated cycles behind a generation time) |
 | `friendchip.runners.single_cell_analysis._MIXED_MIN_PAIRS` | 20 (validated pairs behind the mixed-effects fit) |
 | `friendchip.runners.single_cell_analysis._MIXED_MIN_POSITIONS` | 2 (positions behind the mixed-effects fit: one random intercept per position) |
 | `friendchip.runners.single_cell_analysis._CYCLE_MIN_FRAMES` | 2 (frames a cycle spans at least, birth and division frames included) |

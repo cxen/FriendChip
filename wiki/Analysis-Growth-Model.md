@@ -47,7 +47,7 @@ The summary figures are drawn for every split; the fit only for a dose split.
 
 | Figure | What it shows | How to read it |
 |---|---|---|
-| `greulich_model_fit_<trajectory>` | The per-dose means of the normalised growth with the fitted curve, its parameter box and MIC markers; a refused channel in a lower panel with its reason; on the right, the biomass-weighted second fit | The points should follow the curve. The box gives each estimate with its 95% CI and marks one that is extrapolated; a channel with no curve was refused, and the panel says why |
+| `greulich_model_fit_<trajectory>` | The per-dose means of the normalised growth with the fitted curve, its parameter box and MIC markers; a refused channel in a lower panel, its reason in the legend; on the right, the biomass-weighted second fit | The points should follow the curve. The box gives each estimate with its 95% CI and marks one that is extrapolated; a channel with no curve was refused, and the panel says why |
 | `normalized_growth_rates_<trajectory>` | Exactly the points the fit is fitted to, without the curve: each replicate divided by its own drug-free mean | Dose 0 sits at 1.0. The bars are across positions with one acquisition and across acquisitions with two or more; the foot caption says which |
 | `mic_per_channel_<trajectory>` | The model and the data-driven MIC per channel | A hollow bar is a provisional (`unconstrained`) model MIC. Absent, not failed, when no channel has a MIC to draw, as can happen on a sub-MIC dose range |
 | `greulich_growth_rates_<trajectory>`, `greulich_growth_rates_bw_<trajectory>` | Mean ± SD per dose, and the box plot of the distribution the fit is taken over; only when the input spans more than one replicate | The rates before normalising: the drug-free level and the spread behind each point |
@@ -79,6 +79,12 @@ thresholds and caveats.
    describe that channel's points, so it has no curve, no potency and no model MIC. A refusal is not
    evidence of any particular interaction: look at the per-dose means and their SEMs, and measure
    the dose dependence with [[Analysis Interaction Model]] and [[Analysis Radius Correlation]].
+   The figure prints a refusal with its numbers only: `refused: lack of fit (chi2/df, F test p)`
+   means the curve misses the points by more than their SEMs allow (the `status` column keeps that
+   sentence; *Lack of fit*, under Reference). The fit is the two-parameter model of Greulich et al.
+   (2015) (*Where the method comes from*). A fit figure footed "Level-0 baseline differs at …"
+   has a baseline that moves at the `SENSITIVITY_MIN_CELLS` gate; the fit does
+   not, and `baseline_level0_min_cells_40` gives the baseline there.
 7. **A split without the drug is a negative control.** Only the declared dose splits are fitted; a
    fit in a drug-free split (when `dose_splits` is empty) describes no potency (*Which splits get
    fitted*, under Reference).
@@ -531,7 +537,7 @@ The second fit adds exactly two things:
   after them and before the split.
 - **One panel** on the right of `greulich_model_fit_<trajectory>[_<scope>][_<split>].png`. It shows the
   biomass-weighted points and curve for each channel that the second fit accepted, with the
-  reported fit's curve dotted in the same colour. Where the two curves overlap, filamentation is
+  reported fit's curve dash-dot-dot in the same colour. Where the two curves overlap, filamentation is
   not moving the fit. A channel the second fit refused is named with its reason rather than drawn,
   for the same reason refused channels get their own panel on the left.
 
@@ -548,7 +554,8 @@ Both channels are normalised, but a monotone-decreasing fit lives in 0–1 while
 channel can rebound to 11–18× its drug-free rate. On one shared axis that leaves the fitted
 curve — the point of the figure — as a flat line in the bottom 5%, under the legend. Refused
 channels therefore get a **lower panel sharing the dose axis**, with the refusal reason
-printed on it so the missing curve reads as a declined fit rather than a failed one.
+named in the figure's legend so the missing curve reads as a declined fit rather than a failed
+one.
 
 The split keys on **fit status**, not on any strain role, so it works for any channel
 pairing; when every channel fits (or none does) there is nothing to separate and the figure
@@ -557,12 +564,27 @@ its curve, parameter box and faint MIC marker are drawn on the upper panel, so i
 there with them. Only a refusal (`refused:`, `skipped:`, `fit failed:`, or no fit at all) goes
 below.
 
-The legend sits in the panel's lower left, the parameter boxes under its top right. When they
-would meet (a fit per grouping level draws a box per curve, and two entries per curve in the
-legend) the legend moves outside, to the left of the panel's axis label, so no box is covered.
-The second fit's panel follows the same rule with its own legend and the box at its top right
-comparing each curve's IC50\* with the reported one: when they would meet, its legend moves
-outside to the panel's right.
+The figure has **one legend, outside every panel**, to the right of the rightmost one and level
+with the top of the reported fit's panel. It names the second fit's curves too, which wear the
+same colours, markers and line styles, and adds the one mark that panel alone draws: the
+dash-dot-dot curve of the fit to the reported rate. It keys the lower panel's points too, and
+the refusal reasons head it under *Not fitted:*; no panel keeps a legend of its own, so none
+covers a point. Beside the second fit's panel the legend sits next to that panel, so each list of
+refusals names its fit: the legend's reads *Not fitted, reported rate (left):*, the second fit's
+own note *Not fitted, biomass-weighted rate:*. A label too long for the legend (a long group
+name) is wrapped over several lines, so the legend grows taller, never the figure wider; the
+summary and overlay figures wrap their legends the same way, and the MIC figure its bar labels. Every grey mark in the legend has a
+line pattern of its own: the level-0 baseline (1.0, the level each group is divided by) solid, the
+half baseline dashed, the MIC threshold dash-dot, a model MIC
+dotted (a provisional one sparsely dotted and faint), the reported rate's curve dash-dot-dot.
+
+The parameter boxes sit under the reported fit's top right while few groups are fitted
+(`PARAMETER_BOXES_IN_PANEL_MAX`), the panel's range raised so no point lies under them. With more
+(the dose crossed with another factor, a box per curve) they go in a grid under the panels, below
+the dose axis label, where they cannot cover a curve or a point; the figure grows at the foot to
+hold them. Either way each box keeps its group's colour, and a provisional fit's box its dashed
+edge, and a box wider than its panel on its own (a long group name) has its lines wrapped to the
+panel's width, so it never runs over the axis labels beside it.
 
 #### A refused fit has no MIC, anywhere
 
@@ -635,8 +657,9 @@ per level of one grouping factor reads as stale once the config binds another (o
 drawn before a position was declared excluded (or its exclusion withdrawn, or the threshold
 changed) reads as stale too: the exclusion takes the position out of the fit and its baseline
 without changing `growth_data.csv`. Rewording an exclusion's reason reads as stale as well: the
-figures' foot caption names each declared position with its reason, so a fit drawn under the old
-wording shows the old text. A record written before FriendChip recorded these carries no
+figures' foot caption may show it (its left-out line names each declared position, with its
+reason when the line has room; every reason stays in the stage's `details`), so a fit drawn under
+the old wording can show the old text. A record written before FriendChip recorded these carries no
 such key and reads as current. Each run
 also removes the earlier `_job.json` of every directory it does not draw into, except a split it
 was narrowed away from (below, *No dose bound*): that split's fit stays, and its record with it, so
@@ -659,8 +682,9 @@ stage writes them; `friendchip growth-model` never does, so a path-driven fit ha
   other channel at others) splits that channel by the cell type the sample sheet declares at each
   position, as every per-level statistic does: its rows, and `greulich_model_results*.csv`'s
   `channel` column, read `<channel>-<CellType>` (`GFP-Prototroph`, `GFP-Auxotroph`), so the table
-  can hold more rows than the experiment has channels. Every other experiment keeps its channel
-  names.
+  can hold more rows than the experiment has channels. The figures name each such group by its
+  cell type and channel (`Auxotroph (GFP)`) and draw it in its cell type's marker and line style.
+  Every other experiment keeps its channel names.
 
 #### One table by path: no scope directory, the scope in the name
 
@@ -777,7 +801,7 @@ by `; `. "On" means within `GREULICH_BOUND_TOL` of the box's span: fits pinned b
 3 × 10⁻⁷ of the bound, unpinned ones at least 0.05 away. Every number and interval stays in the
 row; only the status moves. The half-inhibition dose often stays determined (21.9 against a
 planted 21.25 at ρ = 4), which is why this is provisional, not refused. The figure's box reads
-`IC50* NOT CONSTRAINED: IC50* / ρ on a fit bound`.
+`IC50* not constrained: on a fit bound`; the row's `status` names which parameter.
 
 It is **not** a refusal. The monotonicity guard fires when the model is structurally wrong for
 the shape; here the model may be right and the data merely thin, so the estimate and its error
@@ -788,7 +812,7 @@ the status every consumer filters on.
 median is **0.9124**: the
 curve describes the points perfectly well while constraining nothing. The figure marks these
 with a dashed annotation box and a line naming the cause and the number behind it, e.g.
-`IC50* NOT CONSTRAINED: SE 38 ≥ estimate` — the box prints the 95% CI, which can look tight on
+`IC50* not constrained: SE 38 ≥ estimate` — the box prints the 95% CI, which can look tight on
 such a fit, so the SE that earned the status is shown beside it; the derived
 MIC is unconstrained with it.
 
@@ -902,6 +926,15 @@ signed rate that **rose** would be reported as halved relative growth. That acqu
 is excluded and **named in the log**. A soft-but-positive baseline keeps
 its existing warning-only policy — a different question, see *Reading the figure's error bars*.
 
+### A growth table older than a re-track is refused
+
+`growth_analysis` records, in `growth_scopes.json`, each lineage table its growth tables were
+pooled from. When one has been rebuilt since (tracking and lineage re-run, `growth_analysis` not),
+the stage fits nothing and exits 1 with "growth_data.csv is older than k lineage table(s) it was
+pooled from, rebuilt since (…): re-run growth_analysis"; `verify` says the same. A record from
+before the key existed, a study's aggregate and a table fitted by path (`--growth-data`) are read
+as before.
+
 ### Constants
 
 The fit's fixed numbers are module constants, checked against the code; the text above
@@ -916,6 +949,7 @@ names them:
 | `friendchip.runners.growth_model.GREULICH_BOUND_TOL` | 0.0001 (share of the box's span) |
 | `friendchip.runners.growth_model.HALF_INHIBITION_LEVEL` | 0.5 (of the drug-free rate) |
 | `friendchip.runners.growth_model.DEFAULT_MIC_THRESHOLD` | 0.01 (of the drug-free rate) |
+| `friendchip.runners.growth_model.PARAMETER_BOXES_IN_PANEL_MAX` | 2 (fitted groups) |
 | `friendchip.runners.growth_model._MIC_SEARCH_MULT` | 10 (× the top dose) |
 | `friendchip.runners._helpers.stats._MONO_REBOUND_FRAC` | 0.15 (of the lowest dose's mean, the drug-free baseline) |
 | `friendchip.runners.growth_model.LACK_OF_FIT_ALPHA` | 0.05 |

@@ -4904,7 +4904,7 @@ def _(gtime_axis_select, mo):
 @app.cell(hide_code=True)
 def _(
     group_expr, growth_columns, gtime_axis_select, gtime_bin_select,
-    gtime_stitch_toggle, has, leave_declared, leave_sparse, metric_select,
+    gtime_stitch_toggle, has, leave_declared, leave_sparse, metric_select, pl,
     position_gate_sql, q, replicate_expr, whole_sql,
 ):
     #: One row per acquisition x channel x split x level x POSITION x bin: the
@@ -4953,8 +4953,8 @@ def _(
         "from t join experiments e using (experiment_id) "
         f"{_gate_join} "
         "where e.dq_trustworthy is not false "
-        f"and {_x} is not null "
-        "and try_cast(t.mean_growth_rate as double) is not null "
+        + ("" if _hours else f"and {_x} is not null ")
+        + "and try_cast(t.mean_growth_rate as double) is not null "
         "group by all"
     ) if gtime_metric_ok and has("growth_time", "experiments") else None
     # `growth_columns`, as Depth: the joined frame always carries the flag
@@ -4962,6 +4962,18 @@ def _(
     # table's own columns can say the gate could not run.
     _rows, _decl = leave_declared(_rows, growth_columns)
     _rows, _out, _basis = leave_sparse(_rows, growth_columns)
+    # A position with no recorded frame times whose experiment's configured
+    # frame interval is no interval has no hours, as `growth_time_clock` writes
+    # it. It cannot sit on an hours axis, so its rows are kept
+    # apart AFTER the gates (a gated chamber is named by the gate) and named
+    # under the chart, never dropped unsaid. The frame axis still
+    # draws them.
+    gtime_untimed = (
+        _rows.filter(pl.col("x").is_null())
+        if _hours and _rows is not None and not _rows.is_empty() else None
+    )
+    if gtime_untimed is not None:
+        _rows = _rows.filter(pl.col("x").is_not_null())
     gtime_rows, gtime_left_out = _rows, (_out, _decl, _basis)
     #: Where each acquisition's splits begin on its own clock, for the
     #: late-start check in the panel (`late_starters`).
@@ -4974,17 +4986,21 @@ def _(
     ) if gtime_metric_ok and has("growth_time", "experiments") else None
     return (
         gtime_left_out, gtime_metric_ok, gtime_metrics, gtime_rows,
-        gtime_split_starts,
+        gtime_split_starts, gtime_untimed,
     )
 
 
 @app.cell(hide_code=True)
-def _(gtime_rows, mo):
-    #: The levels drawn — all by default, as the Cell size panel's selector.
-    _levels = (
-        sorted({str(v) for v in gtime_rows["level"].to_list() if v is not None})
-        if gtime_rows is not None and not gtime_rows.is_empty() else []
-    )
+def _(gtime_rows, gtime_untimed, mo):
+    #: The levels drawn — all by default, as the Cell size panel's selector. A
+    #: level only untimed positions carry is offered too, so the panel can name
+    #: them.
+    _levels = sorted({
+        str(v)
+        for _f in (gtime_rows, gtime_untimed)
+        if _f is not None and not _f.is_empty()
+        for v in _f["level"].to_list() if v is not None
+    })
     gtime_level_select = mo.ui.multiselect(
         options=_levels, value=_levels, label="Levels",
     )
@@ -4995,10 +5011,10 @@ def _(gtime_rows, mo):
 def _(
     T975, alt, fade, figure, group_key, gtime_axis_select, gtime_bin_select,
     gtime_font, gtime_left_out, gtime_level_select, gtime_metric_ok,
-    gtime_metrics, gtime_rows, gtime_split_starts, gtime_stitch_toggle, has,
-    late_starters, left_out_note, legend_toggle, metric_select, mo,
-    organism_color, params_disagreement_note, pl, replicates_toggle, sel,
-    selection_note, split_name,
+    gtime_metrics, gtime_rows, gtime_split_starts, gtime_stitch_toggle,
+    gtime_untimed, has, late_starters, left_out_note, legend_toggle,
+    metric_select, mo, organism_color, params_disagreement_note, pl,
+    position_name, replicates_toggle, sel, selection_note, split_name,
 ):
     _stitch = gtime_stitch_toggle.value
     _clock = gtime_axis_select.value
@@ -5019,6 +5035,31 @@ def _(
     # rows; each split is still its own trace and its own mean (below).
     _gt = sel(gtime_rows, split=not _stitch)
     _gt_out, _gt_decl, _gt_basis = gtime_left_out
+    # Rows with no hours, in this selection: named here, before any branch, so
+    # a level whose every position is untimed still says why it is empty.
+    _untimed = sel(gtime_untimed, split=not _stitch) if _hours else None
+    if _untimed is not None and not _untimed.is_empty():
+        _untimed = _untimed.filter(
+            pl.col("level").is_in(list(gtime_level_select.value)))
+    if _untimed is not None and not _untimed.is_empty():
+        _where_untimed: dict = {}
+        for _rep, _pos in (
+            _untimed.select("replicate", "position").unique()
+            .sort(["replicate", "position"]).iter_rows()
+        ):
+            try:
+                _name = position_name(int(float(_pos)))
+            except (TypeError, ValueError):
+                _name = str(_pos)
+            _where_untimed.setdefault(str(_rep), []).append(_name)
+        _notes.append(
+            "_**Left off this axis, with no hours:** "
+            + "; ".join(f"{r} ({', '.join(ps)})" for r, ps in _where_untimed.items())
+            + ". These positions have no recorded frame times "
+            "(`Tiff/_frame_times.json`), and their experiment's configured frame "
+            "interval (`growth_analysis.time_between_images_min`) is no number of "
+            "minutes, so nothing places them in time. The Frame axis draws them._"
+        )
     #: Rows the chart may inline. Every row is written into the page, escaped,
     #: at ~0.5 kB a row (the default stitched view of a six-acquisition study
     #: came to 1.9 MB; a 0.25 h bin to 7.3 MB), and marimo replaces the whole

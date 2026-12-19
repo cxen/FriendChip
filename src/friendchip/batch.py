@@ -193,9 +193,7 @@ def _config_values(argv: list[str]) -> list[str]:
 
 #: Subcommands whose process is never "a run holding the config": `batch` only drives
 #: runs (each child is its own process), `cleanup` writes nothing a sweep could mistake
-#: for an orphan, and `notify` only talks to a chat service. A `notify send --watch`
-#: tab holds `--config` for hours; counting it would park every batch on that
-#: experiment behind it.
+#: for an orphan, and `notify` only talks to a chat service.
 _NOT_A_RUN = frozenset({"batch", "cleanup", "notify"})
 
 
@@ -508,47 +506,8 @@ def run_batch(
             break  # this experiment's later stages need this one's output
         else:
             checked_out.append(exp)
-            _send_queued_movies(exp, config, manifest, runner, log, dry_run=dry_run)
     log("FINISHED" + (" with failures" if failed else ""))
     return _finish(1 if failed else 0)
-
-
-def notify_send_argv(config_path: Path, manifest: Path | None) -> list[str]:
-    return pixi_run_argv(
-        manifest, "bioio", "friendchip", "notify", "send", "--config", str(config_path)
-    )
-
-
-def _send_queued_movies(
-    exp: Experiment,
-    config: Mapping[str, Any],
-    manifest: Path | None,
-    runner: Callable[[list[str], Path], int],
-    log: Callable[[str], None],
-    *,
-    dry_run: bool,
-) -> None:
-    """Send the movies an experiment queued for Telegram, before the next one starts.
-
-    Only when its outbox holds something, so a batch of stages that queue nothing
-    runs exactly as before. A send that fails is a NOTE, never a batch failure:
-    the movies stay queued and the next `notify send` retries them.
-    """
-    from friendchip.notify import outbox
-
-    n = outbox.pending_count(config)
-    if not n:
-        return
-    argv = notify_send_argv(exp.config_path, manifest)
-    if dry_run:
-        log(f"WOULD {exp.label} notify send ({n} queued movie(s)): {shlex.join(argv)}")
-        return
-    log(f"SEND  {exp.label} notify send: {n} queued movie(s)")
-    rc = runner(argv, exp.source_dir)
-    if rc != 0:
-        log(f"NOTE  {exp.label} notify send rc={rc}; "
-            f"{outbox.pending_count(config)} movie(s) still queued, "
-            "retried by the next `friendchip notify send`")
 
 
 # ---------------------------------------------------------------------------

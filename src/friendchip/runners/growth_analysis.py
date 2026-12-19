@@ -120,14 +120,15 @@ from friendchip.runners._helpers import (
     LEVEL_COLUMN,
     MIN_CORROBORATED_CELLS,
     NOT_ASSESSED,
+    OUTSIDE_CHAMBER_RULE,
     PLOT_DPI,
     PLOTS_DIR_NAME,
     POOLED,
+    POOLED_LINEAGE_KEY,
     POSITION_LABEL_COLUMN,
     PROXIMITY_CSV_NAME,
     RENDERER_SLOTS,
     RETRACK_ADVICE,
-    ROLE_NOT_DECLARED,
     SHARED_DISTURBANCE_COLUMN,
     SHARED_DISTURBANCE_NOTE,
     SHARED_DISTURBANCE_RECORD_NAME,
@@ -165,11 +166,14 @@ from friendchip.runners._helpers import (
     axis_title_suffix,
     axis_vs_phrase,
     biomass_weighted_gaps,
+    blank_absent_links,
     build_group_map,
     category_figsize,
+    cell_group_looks,
     cell_identity,
     cell_number_rate,
     chamber_aliases,
+    chamber_frames,
     channel_colour,
     channel_display_order,
     channel_lineages,
@@ -186,7 +190,6 @@ from friendchip.runners._helpers import (
     disturbance_rule,
     disturbances_held,
     drop_sparse_channels,
-    experiment_cell_group,
     experiment_cell_groups,
     find_shared_disturbances,
     fingerprint_inputs,
@@ -199,7 +202,6 @@ from friendchip.runners._helpers import (
     group_map_or_pooled,
     growth_channels,
     has_track_rows,
-    identity_rows,
     inputs_fingerprint_matches,
     interface_thresholds,
     interface_verdicts,
@@ -214,6 +216,7 @@ from friendchip.runners._helpers import (
     load_frame_index,
     log_declared_exclusions,
     log_resume_decision,
+    measure_back_walls,
     member_cell_identity,
     metric_label,
     min_cells_per_frame,
@@ -222,6 +225,7 @@ from friendchip.runners._helpers import (
     note_coupling_by_split,
     note_sparse_by_split,
     plot_growth_rate_boxplot,
+    pooled_lineage_record,
     position_name,
     position_numbers,
     position_styles,
@@ -235,6 +239,7 @@ from friendchip.runners._helpers import (
     replicate_gate,
     report_positions_without_data,
     resolve_expt_config,
+    rows_outside_chamber,
     run_jobs_parallel,
     sample_sheet_is_legacy,
     save_csv_atomic,
@@ -249,6 +254,7 @@ from friendchip.runners._helpers import (
     stamp_declared_exclusions,
     test_scope_positions,
     unbound_identity,
+    walls_recorded,
     window_outside_span,
     with_figure_colours,
     with_position_label,
@@ -375,6 +381,13 @@ class _GrowthSettings:
     gate: ReplicateGate = dataclass_field(
         default_factory=default_replicate_gate
     )
+    #: ``{position number: (chamber bounds, frame shape)}`` for each position
+    #: whose crop runs past a measured wall (`chamber_frames`); the fit leaves
+    #: the rows centred past it out. A position absent here keeps
+    #: every row: no wall measured, or no margin past it.
+    chamber_frames: Mapping[
+        int, tuple[tuple[int, int, int, int], tuple[int, int]]
+    ] = dataclass_field(default_factory=dict)
 
     def cut_window(self, pos_num: int, split: str) -> tuple[str, tuple[int, int]] | None:
         """``(name, (first, last))`` a declared split is cut to at a position.
@@ -666,6 +679,7 @@ def _build_settings(
             pos: _resolve_frame_range_for_position(config, position_name(pos))
             for pos in positions
         },
+        chamber_frames=chamber_frames(config, recorded_positions),
     )
 
 
@@ -795,6 +809,7 @@ def _fit_kwargs(settings: _GrowthSettings, pos_num: int) -> dict[str, Any]:
         "max_step_growth_rate_per_hour": settings.max_step_growth_rate_per_hour,
         "frame_minutes": settings.frame_minutes.get(pos_num),
         "disturbed_frames": settings.disturbed_frames,
+        "chamber_frame": settings.chamber_frames.get(int(pos_num)),
     }
 
 
@@ -809,7 +824,14 @@ def _fit_params(fit_kwargs: Mapping[str, Any]) -> dict[str, Any]:
     a changed threshold labels again even where it finds the same frames.
     """
     params = {k: v for k, v in fit_kwargs.items()
-              if k not in ("frame_minutes", "disturbed_frames")}
+              if k not in ("frame_minutes", "disturbed_frames", "chamber_frame")}
+    # Only where it leaves rows out: with no margin past a wall every row is
+    # kept, the table the fit wrote before the rule, so its record stays
+    # current.
+    if (chamber := fit_kwargs.get("chamber_frame")) is not None:
+        params["chamber_bounds"] = list(chamber[0])
+        params["chamber_frame_shape"] = list(chamber[1])
+        params["outside_chamber_rule"] = OUTSIDE_CHAMBER_RULE
     disturbed = fit_kwargs.get("disturbed_frames")
     params["disturbed_frames"] = None if disturbed is None else [int(f) for f in disturbed]
     params["shared_disturbance_rule"] = disturbance_rule()
@@ -1051,6 +1073,82 @@ NEGATIVE_TRACK_RATE_COLUMN = "growth_rate_perHour_neg"
 WINDOW_FIT_COLUMNS = ("rmse", "r_squared")
 
 
+def _leave_out_outside_chamber(
+    table: Any,
+    chamber_frame: tuple[tuple[int, int, int, int], tuple[int, int]] | None,
+    name: str,
+) -> tuple[Any, Any, dict[str, Any] | None]:
+    """``(rows kept, wall gap before each kept row, record)``.
+
+    A row whose rounded centroid lies past a measured wall (`outside_chamber`)
+    is no cell of the chamber: it is left out, and the links to a track left
+    with no row are blanked (`blank_absent_links`). The second value marks a
+    kept row with a left-out row of its track between it and the track's
+    previous kept row: the fit breaks the track there, as at a jump. The record
+    is None with no ``chamber_frame``; with centroids outside the frame it is
+    not applied and says why: the crop changed since the cells were measured.
+    """
+    import pandas as pd
+
+    kept_all = np.zeros(len(table), dtype=bool)
+    if chamber_frame is None:
+        return table, kept_all, None
+    bounds, shape = chamber_frame
+    record: dict[str, Any] = {
+        "rule": OUTSIDE_CHAMBER_RULE,
+        "bounds": [int(v) for v in bounds],
+        "frame_shape": [int(v) for v in shape],
+    }
+    outside, reason = rows_outside_chamber(table, chamber_frame)
+    if reason is not None:
+        logger.warning("%s: rows outside the chamber kept: %s", name, reason)
+        return table, kept_all, {**record, "applied": False, "reason": reason}
+    tids = table["trackID"].to_numpy()
+    frames = table["frame"].to_numpy()
+    # A wall gap per kept row, in each track's frame order (`_rows_by_track`'s).
+    order = np.lexsort((frames, tids))
+    out_sorted = outside[order]
+    kept_pos = np.flatnonzero(~out_sorted)
+    k_tid = tids[order][kept_pos]
+    k_cum = np.cumsum(out_sorted)[kept_pos]
+    gap = np.zeros(kept_pos.size, dtype=bool)
+    gap[1:] = (k_tid[1:] == k_tid[:-1]) & (k_cum[1:] > k_cum[:-1])
+    hole = np.zeros(len(table), dtype=bool)
+    hole[order[kept_pos]] = gap
+    kept = table[~outside].copy()
+    linked = {"trackID_mother", "trackID_d1", "trackID_d2", "split"} <= set(kept.columns)
+
+    def _tracks_with(frame: Any, column: str) -> set:
+        return set(frame.loc[frame[column].notna(), "trackID"].tolist())
+
+    if linked:
+        mothered = _tracks_with(kept, "trackID_mother")
+        dividing = _tracks_with(kept, "trackID_d1") | _tracks_with(kept, "trackID_d2")
+        blank_absent_links(kept)
+    gone = set(pd.unique(tids[outside]).tolist()) - set(pd.unique(tids[~outside]).tolist())
+    record.update({
+        "applied": True,
+        "rows_left_out": int(outside.sum()),
+        "tracks_left_out_whole": len(gone),
+        "tracks_broken_at_wall": int(len(pd.unique(tids[~outside][hole[~outside]]))),
+        # Tracks whose mother, or whose every daughter, was left out whole.
+        "founders_made": (
+            len(mothered - _tracks_with(kept, "trackID_mother")) if linked else 0),
+        "divisions_undone": (
+            len(dividing - _tracks_with(kept, "trackID_d1")
+                - _tracks_with(kept, "trackID_d2")) if linked else 0),
+    })
+    if outside.any():
+        logger.info(
+            "%s: %d rows centred past the chamber's walls left out (%d tracks whole, "
+            "%d broken at the wall; %d founders made, %d divisions undone)",
+            name, record["rows_left_out"], record["tracks_left_out_whole"],
+            record["tracks_broken_at_wall"], record["founders_made"],
+            record["divisions_undone"],
+        )
+    return kept.reset_index(drop=True), hole[~outside], record
+
+
 def _rows_by_track(track_ids: Any, frames: Any) -> dict[int, Any]:
     """``{trackID: row positions}``, each track's rows in ascending frame order.
 
@@ -1109,8 +1207,13 @@ def _gate_and_fit_lineage_table(
     stats: dict | None = None,
     frame_minutes: Mapping[int, float] | None = None,
     disturbed_frames: Sequence[int] | None = None,
+    chamber_frame: tuple[tuple[int, int, int, int], tuple[int, int]] | None = None,
 ) -> tuple[dict, dict, dict, Any, float]:
     """Jump-gate one lineage table, fit every sliding window, write ``_updated.csv``.
+
+    First, with ``chamber_frame`` (the chamber's bounds and the frame's shape), a
+    row centred past a measured wall is left out (`_leave_out_outside_chamber`): the written table never has it, and a track is broken where it
+    left one out, as at a jump; the gate record's ``outside_chamber`` counts them.
 
     A port of the Applet's window fit. Per track (rows sharing a ``trackID``,
     ordered by frame) the per-frame ln(area) steps are gated at
@@ -1138,6 +1241,11 @@ def _gate_and_fit_lineage_table(
     import pandas as pd
 
     table = pd.read_csv(table_csv)
+    # Fresh segment ids start past every id the lineage stage wrote, kept or not.
+    id_floor = int(table["trackID"].max()) + 1 if len(table) else 1
+    table, wall_gap, outside_record = _leave_out_outside_chamber(
+        table, chamber_frame, Path(table_csv).name
+    )
     window_len = int(min_image_number)
     track_ids = table["trackID"].to_numpy()
     frames = table["frame"].to_numpy()
@@ -1163,7 +1271,7 @@ def _gate_and_fit_lineage_table(
 
     new_ids = track_ids.copy()
     segment_of_row = np.zeros(len(table), dtype=np.int64)
-    fresh_id = int(track_ids.max()) + 1 if track_ids.size else 1
+    fresh_id = max(int(track_ids.max()) + 1 if track_ids.size else 1, id_floor)
     fit_queue: list[int] = []
     truncated_keys: set[tuple[int, int]] = set()
 
@@ -1176,18 +1284,24 @@ def _gate_and_fit_lineage_table(
         steps, zero_dt = _per_frame_log_steps(
             log_area[rows], np.asarray(to_x(frames[rows]), dtype=np.float64)
         )
-        jumps = np.flatnonzero(np.abs(steps) > per_frame_ceiling)
-        counters["steps"] += int(steps.size)
+        # A step across rows left out at a wall is no step: never gated, never
+        # noise, and the track breaks there as at a jump.
+        across = wall_gap[rows[1:]]
+        over = (np.abs(steps) > per_frame_ceiling) & ~across
+        jumps = np.flatnonzero(over)
+        breaks = np.flatnonzero(over | across)
+        counters["steps"] += int(steps.size - across.sum())
         counters["steps_over_gate"] += int(jumps.size)
-        counters["steps_nonincreasing_frame"] += int(zero_dt.sum())
-        noise_parts.append(np.abs(steps[~zero_dt]))
-        if jumps.size == 0:
+        counters["steps_nonincreasing_frame"] += int((zero_dt & ~across).sum())
+        noise_parts.append(np.abs(steps[~zero_dt & ~across]))
+        if breaks.size == 0:
             if not truncate_at_jump:
                 fit_queue.append(int(tid))
             continue
-        counters["tracks_with_jump"] += 1
+        if jumps.size:
+            counters["tracks_with_jump"] += 1
         if truncate_at_jump:
-            cut = int(jumps[0]) + 1
+            cut = int(breaks[0]) + 1
             dropped = rows[cut:] if cut >= window_len else rows
             if cut < window_len:
                 counters["tracks_discarded_whole"] += 1
@@ -1195,7 +1309,7 @@ def _gate_and_fit_lineage_table(
                 zip(track_ids[dropped].tolist(), frames[dropped].tolist(), strict=True)
             )
             continue
-        bounds = [0, *(jumps + 1).tolist(), rows.size]
+        bounds = [0, *(breaks + 1).tolist(), rows.size]
         any_kept = False
         for seg_no, (lo, hi) in enumerate(zip(bounds[:-1], bounds[1:], strict=True)):
             seg_rows = rows[lo:hi]
@@ -1235,6 +1349,7 @@ def _gate_and_fit_lineage_table(
         "frame_times": time_record,
         "min_image_number": window_len,
         **counters,
+        "outside_chamber": outside_record,
         "median_abs_dln_area": noise_median,
         "gate_to_noise": (
             per_frame_ceiling / noise_median
@@ -2166,6 +2281,22 @@ def _interface_rows(
     return rows
 
 
+def _pooled_lineage_tables(
+    settings: _GrowthSettings,
+    pos_entries: Sequence[tuple[int, Path]],
+    split_order: Sequence[str],
+) -> list[Path]:
+    """Lineage's own tables (`SplitLineage.movie_csv`) the run's positions and
+    splits read, as the job resolves them (`_channel_lineage_dirs`)."""
+    out: set[Path] = set()
+    for split_token in split_order:
+        for _pos, pos_dir in pos_entries:
+            channel_paths = [(ch, pos_dir / ch) for ch in settings.channels]
+            for _ch, files, _split in _channel_lineage_dirs(channel_paths, split_token):
+                out.add(files.movie_csv)
+    return sorted(out)
+
+
 def _channel_lineage_dirs(
     channel_paths: list[tuple[str, Path]], split_token: str
 ) -> list[tuple[str, SplitLineage, str | None]]:
@@ -2657,6 +2788,57 @@ def _scope_lineages(
     ]
 
 
+def _outside_chamber_details(
+    config: Mapping[str, Any],
+    settings: _GrowthSettings,
+    pos_entries: Sequence[tuple[int, Path]],
+    split_order: Sequence[str],
+    *,
+    count: bool,
+) -> dict[str, Any]:
+    """``details["outside_chamber"]``: where rows centred past a wall left the fit.
+
+    ``positions`` names each fitted position whose crop runs past a measured
+    wall, with its bounds and (``count``: the real run's tables) the rows each
+    table left out, from the gate records. ``walls_not_recorded``
+    names the fitted positions whose walls were never measured, where every row
+    is kept for want of a measurement, never because the crop holds no margin.
+    """
+    positions: dict[str, Any] = {}
+    for pos, pos_dir in pos_entries:
+        chamber = settings.chamber_frames.get(int(pos))
+        if chamber is None:
+            continue
+        entry: dict[str, Any] = {"bounds": list(chamber[0]),
+                                 "frame_shape": list(chamber[1])}
+        if count:
+            left_out: dict[str, int] = {}
+            for token in split_order:
+                for ch in settings.channels:
+                    lin = split_lineage(pos_dir, ch, token)
+                    if lin is None:
+                        continue
+                    try:
+                        gate = json.loads(
+                            _gate_record_path(lin.updated_csv).read_text("utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    rec = gate.get("outside_chamber") or {}
+                    if rec.get("applied"):
+                        key = ch if token == ROOT_SPLIT_TOKEN else f"{ch}/{token}"
+                        left_out[key] = int(rec.get("rows_left_out", 0))
+            entry["rows_left_out"] = left_out
+        positions[settings.shown(pos)] = entry
+    return {
+        "rule": OUTSIDE_CHAMBER_RULE,
+        "positions": positions,
+        "walls_not_recorded": [
+            settings.shown(pos) for pos, _d in pos_entries
+            if not walls_recorded(config, position_name(pos))
+        ],
+    }
+
+
 def _stale_split_note(stale: Sequence[str]) -> str:
     """The message's sentence naming the stale split folders, ``""`` for none."""
     return stale_split_note(stale, verb="Not fitted")
@@ -2823,6 +3005,14 @@ def run(
     if not src_str:
         return StageResult("growth_analysis", 1, "source_directory not set in config")
 
+    if not test:
+        # The walls the fit leaves rows outside of, measured where no
+        # current record exists; `_build_settings` (and the verifier) only read it.
+        try:
+            positions = _resolve_positions_int(config)
+        except ValueError as exc:
+            return StageResult("growth_analysis", 1, str(exc))
+        measure_back_walls(config, [position_name(n) for n in positions])
     try:
         settings = _build_settings(config)
     except ValueError as exc:
@@ -3065,6 +3255,7 @@ def run(
                 scope=scope, config=config, identity=identity,
                 min_cells=settings.min_cells_per_frame,
                 expt_config=expt_config, progress_callback=progress_callback,
+                whole_channel=settings.interface_prototroph,
             )
             # Key plots (what a notification carries) are the whole chamber's: one
             # set per scope multiplies a phone message past the rate limit.
@@ -3158,6 +3349,11 @@ def run(
             # The record the windows were labelled by, so the verifier tells a
             # deleted one from a tree analysed before it existed.
             SHARED_DISTURBANCE_RECORD_KEY: SHARED_DISTURBANCE_RECORD_NAME,
+            # Lineage's own tables the tables were pooled from: a reader refuses
+            # them once one is rebuilt.
+            POOLED_LINEAGE_KEY: pooled_lineage_record(
+                source_dir, _pooled_lineage_tables(settings, pos_entries, split_order)
+            ),
         })
     # A scope this run does not WANT (the experiment type changed, a distance was
     # dropped) is stale, and so is everything the downstream stages drew under it.
@@ -3183,6 +3379,20 @@ def run(
                 " (" + "; ".join(f"{n}: {why}" for why, n in fits_refitted.items()) + ")"
                 if fits_refitted else ""
             ),
+        )
+    outside_details = _outside_chamber_details(
+        config, settings, pos_entries, split_order, count=not test
+    )
+    if outside_details["positions"]:
+        left = {
+            pos: sum((entry.get("rows_left_out") or {}).values())
+            for pos, entry in outside_details["positions"].items()
+        }
+        _emit(
+            progress_callback,
+            "Outside the chamber: rows centred past a measured wall left out of "
+            "every analysis at "
+            + ", ".join(f"{pos} ({n})" if not test else pos for pos, n in left.items()),
         )
     missing_scopes = [s for s in scopes_wanted if s not in written_tables]
     if written_tables and missing_scopes:
@@ -3220,6 +3430,7 @@ def run(
             split_order=split_order,
             expt_config=expt_config,
             progress_callback=progress_callback,
+            whole_channel=settings.interface_prototroph,
         )
 
     # A real run removes the cuts of splits no longer declared, so nothing reads
@@ -3322,6 +3533,8 @@ def run(
             # gate's "not applied" note, said once per split
             # here and never by the figures, which gate one at a time.
             "sparse_gate_notes": sparse_notes,
+            # Rows centred past a measured wall, left out.
+            "outside_chamber": outside_details,
             # The window fits' resume decisions.
             "window_fits": {
                 "reused": fits_reused,
@@ -3348,53 +3561,19 @@ def _agreement_png(plots_root: Path, stem: str, scope: str, split_token: str) ->
     )
 
 
-def _cell_group_rows(identity: Mapping[str, Any] | None) -> dict[str, dict[str, str]]:
-    """``{group: {"label", "color"}}`` of an experiment whose plate mixes
-    orientations; empty on every other, whose figures keep the channel's own look.
-
-    Such a plate's figures draw one series per (channel, cell type)
-    (`experiment_cell_groups`), so one figure holds a prototroph on GFP beside one
-    on mCherry. Each is named ``<cell type> (<channel>)`` and takes its cell type's
-    colour from the identity record, as everywhere; the second channel carrying the
-    same cell type takes a darker shade of it, or two boxes would look the same. A
-    channel bound to one cell type throughout is named the same way. The bare name of
-    a mixed channel is a position the sheet does not bind: it says so, since the
-    experiment's own style names the cell type most positions hold.
-
-    Args:
-        identity: The experiment's identity record (`member_cell_identity`).
-    """
-    from matplotlib.colors import to_hex
-
-    mixed = mixed_channels(identity)
-    if not mixed:
-        return {}
-    out: dict[str, dict[str, str]] = {
-        ch: {"label": f"{ch} {ROLE_NOT_DECLARED}", "color": channel_colour({}, ch)}
-        for ch in mixed
-    }
-    for row in sorted(identity_rows(identity), key=lambda r: str(r["channel"])):
-        label = str(row.get("identity_label") or "").strip()
-        channel = str(row["channel"])
-        group = experiment_cell_group(identity, row["position"], channel, mixed)
-        if not label or group in out:
-            continue
-        colour = str(row.get("identity_colour") or "") or channel_colour({}, channel)
-        twin = any(r["label"].startswith(f"{label} (") for r in out.values())
-        out[group] = {
-            "label": f"{label} ({channel})",
-            "color": to_hex(_darken(colour)) if twin else colour,
-        }
-    return out
+def _whole_label(label_of: Mapping[str, str], channel: str | None) -> str | None:
+    """*channel* as `_group_style`'s labels name it, for the scope line's channel
+    kept whole; `None` for none."""
+    return label_of.get(channel.lower(), channel) if channel else None
 
 
 def _group_style(
     expt_config: str | None, identity: Mapping[str, Any] | None
 ) -> tuple[dict[str, str], dict[str, str]]:
     """`channel_style`'s ``(label_of, colour_of)`` with a mixed plate's groups
-    (`_cell_group_rows`) in them, keyed by the lower-cased group."""
+    (`cell_group_looks`) in them, keyed by the lower-cased group."""
     label_of, colour_of = channel_style(expt_config)
-    rows = {g.lower(): row for g, row in _cell_group_rows(identity).items()}
+    rows = {g.lower(): row for g, row in cell_group_looks(identity).items()}
     return (
         {**label_of, **{g: row["label"] for g, row in rows.items()}},
         {**colour_of, **{g: row["color"] for g, row in rows.items()}},
@@ -3412,11 +3591,15 @@ def _write_biomass_weighted_agreement(
     progress_callback: ProgressCallback | None = None,
     config: Mapping[str, Any] | None = None,
     identity: Mapping[str, Any] | None = None,
+    whole_channel: str | None = None,
 ) -> list[str]:
     """Draw ``plots/[<split>/]growth_rate_biomass_weighted_agreement_<scope>[_<split>].png``.
 
     ``config`` names a chamber's point ``PosNN-kk`` (`display_position_number`);
-    ``identity`` is the record that splits a channel carrying two cell types.
+    ``identity`` is the record that splits a channel carrying two cell types;
+    ``whole_channel`` the channel an ``interface_<R>um`` scope keeps over the
+    whole chamber at every position (`None` when they differ), which the
+    figure's scope line names as its labels do.
 
     Reported (x) against biomass-weighted (y), one point per position x channel,
     one panel per sign (positive-only, all windows), with the identity line and a
@@ -3441,7 +3624,7 @@ def _write_biomass_weighted_agreement(
         from matplotlib.figure import Figure
 
         gaps = experiment_cell_groups(gaps, identity)
-        meta = {**_get_channel_metadata(expt_config), **_cell_group_rows(identity)}
+        meta = {**_get_channel_metadata(expt_config), **cell_group_looks(identity)}
         label_of, _colours = _group_style(expt_config, identity)
         # Top row: the identity view the decision asked for. Bottom row: the GAP
         # against the reported rate, where the ±band is legible — on the identity
@@ -3528,7 +3711,7 @@ def _write_biomass_weighted_agreement(
         out_dir.mkdir(parents=True, exist_ok=True)
         # Drawn once per written scope: an interface figure says on its face which
         # cells it shows, not in its file name only.
-        with active_scope(scope):
+        with active_scope(scope, whole=_whole_label(label_of, whole_channel)):
             _save_figure_atomic(fig, dest, dpi=PLOT_DPI)
         return [str(dest)]
     except Exception as exc:  # noqa: BLE001 - besteffort
@@ -3704,7 +3887,7 @@ def _write_cell_number_agreement(
         from matplotlib.figure import Figure
 
         gaps = experiment_cell_groups(gaps, identity)
-        meta = {**_get_channel_metadata(expt_config), **_cell_group_rows(identity)}
+        meta = {**_get_channel_metadata(expt_config), **cell_group_looks(identity)}
         label_of, _colours = _group_style(expt_config, identity)
         fig = Figure(figsize=(7.5, 8.4), layout="constrained")
         ax, gax = fig.subplots(2, 1, squeeze=True, height_ratios=[3, 2])
@@ -3941,11 +4124,13 @@ def _draw_summary_figures(
     split_order: Sequence[str],
     expt_config: str | None,
     progress_callback: ProgressCallback | None = None,
+    whole_channel: str | None = None,
 ) -> list[str]:
     """Draw every scope's summary figures; return the whole chamber's key plots.
 
     Best-effort per figure, as the agreement figures: a figure that cannot be
-    drawn never fails the stage whose tables are fine.
+    drawn never fails the stage whose tables are fine. ``whole_channel``: the
+    channel ``interface_<R>um`` keeps whole at every position, for the scope line.
     """
     _emit(progress_callback, "Generating experiment-level growth rate plots")
     for scope in scopes:
@@ -3981,7 +4166,8 @@ def _draw_summary_figures(
         for scope in scopes:
             # Per-level figures: they leave a declared position out, and say so
             # on their face. The per-position histograms above keep it.
-            with active_scope(scope):
+            with active_scope(scope, whole=_whole_label(
+                    _group_style(expt_config, identity)[0], whole_channel)):
                 _summary_plots_for_scope(
                     out_dir, source_dir, config, scope,
                     analysis_output_dir(out_dir, scope, PLOTS_DIR_NAME),

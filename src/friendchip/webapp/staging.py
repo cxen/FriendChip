@@ -103,8 +103,7 @@ PUSH_BACK_SETS: dict[str, dict[str, Any]] = {
         "paths": (".friendchip",),
         "default": True,
         "note": (
-            "What `friendchip status` reads, plus the notification caches and the "
-            "movie outbox. Kilobytes."
+            "What `friendchip status` reads, plus the notification caches. Kilobytes."
         ),
     },
 }
@@ -417,171 +416,6 @@ def _holds_files(path: Path) -> bool:
         return False
 
 
-def _reroot_outbox(
-    work_dir: Path, origin: Path, copied: list[str], *, finishing: bool
-) -> None:
-    """Point the origin's queued movie outbox at the movies just copied there.
-
-    An outbox record names each movie by its working-directory path, so after
-    Finish a send at the origin found every movie gone, even the ones copied
-    back. Only the origin's copy of the outbox is rewritten, and only
-    for movies inside a tree this call copied; one left in the working
-    directory is named, never guessed at.
-
-    Args:
-        work_dir: The working directory the trees came from.
-        origin: The experiment's origin directory, copied into.
-        copied: The working-directory-relative trees that transferred.
-        finishing: Finish, not a mid-run copy-back: only then is a movie left
-            in the working directory worth a warning.
-    """
-    from friendchip.notify import outbox
-
-    report = outbox.reroot_records(outbox.outbox_dir_at(origin), work_dir, origin, copied)
-    if report.rerooted:
-        log_info(
-            "staging",
-            f"Re-pointed {report.rerooted} queued movie(s) in the notification "
-            f"outbox at {origin}",
-        )
-    if report.left and finishing:
-        log_warning(
-            "staging",
-            f"{len(report.left)} queued movie(s) in the notification outbox still "
-            f"name the working directory (not copied back): {', '.join(report.left)}"
-            " — send them with `friendchip notify send` or copy them back before "
-            "deleting the working directory",
-        )
-    for name in report.failed:
-        log_warning("staging", f"could not re-point the outbox record {name}")
-
-
-_OUTBOX_TREE = ".friendchip"
-
-
-def _outbox_signatures(work_dir: Path) -> dict[str, tuple[str, tuple[str, ...]]] | None:
-    """The working outbox's records, read before a copy-back moves them; None on error."""
-    from friendchip.notify import outbox
-
-    try:
-        return outbox.record_signatures(outbox.outbox_dir_at(work_dir), work_dir)
-    except Exception as exc:  # noqa: BLE001 - besteffort: the copy-back must not fail on it
-        log_warning("staging", f"could not read the notification outbox in {work_dir}: {exc}")
-        return None
-
-
-def _drop_superseded_outbox(
-    work_dir: Path,
-    origin: Path,
-    signatures: dict[str, tuple[str, tuple[str, ...]]],
-) -> None:
-    """Drop origin outbox records the working directory has since replaced.
-
-    rclone never deletes at the origin, so a queued record carried home by
-    an earlier copy-back and then replaced in the working directory (a re-render
-    before any send) stayed at the origin beside its replacement, and a send
-    there posted the album twice. Only an unsent record queued in the
-    working directory whose replacement this call carries is dropped
-    (``outbox.drop_superseded_records``); each drop is logged.
-
-    Args:
-        work_dir: The working directory the trees came from.
-        origin: The experiment's origin directory, copied into.
-        signatures: The working outbox's records, read before the transfer.
-    """
-    from friendchip.notify import outbox
-
-    try:
-        report = outbox.drop_superseded_records(
-            outbox.outbox_dir_at(origin), work_dir, origin, signatures
-        )
-    except Exception as exc:  # noqa: BLE001 - besteffort: the copy-back must not fail on it
-        log_warning("staging", f"could not check the notification outbox at {origin}: {exc}")
-        return
-    for name in report.dropped:
-        log_info(
-            "staging",
-            f"Dropped the outbox record {name} at {origin}: the working directory "
-            "replaced it before it was sent",
-        )
-    for name in report.failed:
-        log_warning("staging", f"could not drop the superseded outbox record {name}")
-
-
-def _warn_duplicate_outbox(origin: Path, groups: list[list[Any]], why: str) -> None:
-    """Warn about pending origin outbox records that would post the same album.
-
-    Args:
-        origin: The experiment's origin directory, copied into.
-        groups: ``outbox.duplicate_pending_records``' groups still on disk.
-        why: Why nothing more was removed, ending the sentence "Nothing was
-            removed: ...".
-    """
-    for group in groups:
-        files = ", ".join(str(rec.path) for rec in group)
-        log_warning(
-            "staging",
-            f"{len(group)} pending records in the notification outbox at {origin} "
-            f"queue the same {group[0].kind} movies, so `friendchip notify send` there "
-            f"would post the album {len(group)} times: {files}. Nothing was removed: "
-            f"{why}. `friendchip notify send --list` shows them. To keep one by hand, "
-            "delete each other's <key>.json, its <key>.state.json and its <key>/ "
-            "directory before sending",
-        )
-
-
-def _dedupe_outbox(work_dir: Path, origin: Path, *, finishing: bool) -> None:
-    """Keep one of the pending origin outbox records that would post the same album.
-
-    A record queued at the origin and one queued in the working directory over
-    the same movies are both pending at the origin once the copy-back carries
-    the working outbox home, so a send there would post the album twice. At Finish, once the working outbox has moved home, one is kept:
-    the record with send progress, else the newest
-    (``outbox.dedupe_pending_records``); each drop is logged. While the
-    working directory still holds outbox records (a mid-run copy-back, a Finish
-    that did not move the outbox) nothing is removed, because the next copy-back
-    would carry a dropped record home again and it would be sent once the kept
-    one is done: each group is named with the files to delete to keep one.
-
-    Args:
-        work_dir: The working directory the trees came from.
-        origin: The experiment's origin directory, copied into.
-        finishing: Finish, not a mid-run copy-back.
-    """
-    from friendchip.notify import outbox
-
-    at_origin = outbox.outbox_dir_at(origin)
-    roots = [origin, work_dir]
-    try:
-        if not finishing or outbox.holds_records(outbox.outbox_dir_at(work_dir)):
-            _warn_duplicate_outbox(
-                origin, outbox.duplicate_pending_records(at_origin, roots),
-                "the working directory still holds outbox records, which the next "
-                "copy-back would carry home again; Finish working locally with "
-                "*Stage reports and notification state* selected keeps one",
-            )
-            return
-        report = outbox.dedupe_pending_records(at_origin, roots)
-    except Exception as exc:  # noqa: BLE001 - besteffort: the copy-back must not fail on it
-        log_warning("staging", f"could not check the notification outbox at {origin}: {exc}")
-        return
-    for kept, dropped in report.kept:
-        log_info(
-            "staging",
-            f"Dropped the outbox record(s) {', '.join(dropped)} at {origin}: {kept} "
-            "queues the same movies and is kept (the one with send progress, else "
-            "the newest)",
-        )
-    for name in report.failed:
-        log_warning("staging", f"could not drop the duplicate outbox record {name}")
-    _warn_duplicate_outbox(
-        origin, report.held,
-        "a `friendchip notify send` holds this outbox, or its lock could not be taken"
-        if report.sender_busy
-        else "each of these is part-way sent or could not be removed",
-    )
-
-
 def push_back(
     work_dir: Path,
     origin: Path,
@@ -646,10 +480,6 @@ def push_back(
                 # Not an error: a stage may legitimately not have run.
                 log_warning("staging", f"skipping {rel} — not present in {work_dir}")
 
-    # Read BEFORE the loop: a move empties the working outbox.
-    signatures = (
-        _outbox_signatures(work_dir) if _OUTBOX_TREE in plan and not dry_run else None
-    )
     copied, failures, total_bytes, total_files = [], [], 0, 0
     for index, rel in enumerate(plan, start=1):
         src, dst = work_dir / rel, origin / rel
@@ -677,11 +507,6 @@ def push_back(
         else:
             failures.append({"path": rel, "message": res.message, "errors": res.errors})
     ok = not failures
-    if signatures is not None and _OUTBOX_TREE in copied:
-        _drop_superseded_outbox(work_dir, origin, signatures)
-    if copied and not dry_run:
-        _reroot_outbox(work_dir, origin, copied, finishing=clear_source)
-        _dedupe_outbox(work_dir, origin, finishing=clear_source)
 
     # Everything still occupying the working directory, so the message can name it
     # instead of leaving the user to discover a 100 GB Tiff/ tree themselves.

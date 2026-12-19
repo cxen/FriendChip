@@ -1627,22 +1627,32 @@ def _unread_divisions(links: pd.DataFrame, read: set[int]) -> set[int]:
 # ---------------------------------------------------------------------------
 
 
-def _read_csv_table(path: Path) -> pd.DataFrame:
-    """A lineage table as written, the jump gate's segment ids untouched."""
+def _read_csv_table(path: Path, *, raise_unreadable: bool = False) -> pd.DataFrame:
+    """A lineage table as written, the jump gate's segment ids untouched.
+
+    An absent table is an empty one. With ``raise_unreadable``, one that is there
+    but cannot be read raises a `ValueError` naming it: read as empty, the fitted
+    table fell back to the raw one and the verdict said TRUSTWORTHY over a table
+    nothing had checked.
+    """
     if not path.exists():
         return pd.DataFrame()
     try:
         return pd.read_csv(path)
     except (ValueError, OSError) as exc:
         logger.warning("Could not read %s: %s", path, exc)
+        if raise_unreadable:
+            raise ValueError(f"could not read {path.name}: {exc}") from exc
         return pd.DataFrame()
 
 
-def _read_csv_safe(path: Path) -> pd.DataFrame:
+def _read_csv_safe(path: Path, *, raise_unreadable: bool = False) -> pd.DataFrame:
     # QC checks lineage links and recomputes per-cell geometry, so it needs the
     # original lineage trackID: growth_analysis's split jump-gate policy renumbers
     # trackID per segment while trackID_mother/_d1/_d2 still name pre-split tracks.
-    return restore_track_identity(_read_csv_table(path), pre_jump_only=True)
+    return restore_track_identity(
+        _read_csv_table(path, raise_unreadable=raise_unreadable), pre_jump_only=True
+    )
 
 
 #: Which kept jump-gate segment of a lineage track a row belongs to: 0 is the track
@@ -1749,7 +1759,10 @@ def _dq_base_out(config: Mapping[str, Any], source_dir: Path, *, test: bool) -> 
 # cache miss.
 # 7: L3 counts a recorded division it could not read as `n_divisions_unread`, and
 # a schema-6 record has no such count, so it is a cache miss.
-_DQ_CACHE_SCHEMA = 7
+# 8: a job whose lineage table cannot be read has no result. A schema-7
+# record may hold the answer the other table gave in its place, so it is a cache
+# miss.
+_DQ_CACHE_SCHEMA = 8
 
 
 def _dq_cache_name(pos_num: int, channel: str) -> str:
@@ -2033,10 +2046,12 @@ def _data_quality_job(
             out["resumed"] = True
             return out
     lin = lineage_files(lineage_dir)
-    df_auth = _read_csv_safe(lin.raw_csv)
+    # Either table unreadable fails the job: it lands in `jobs_without_result` and
+    # the verdict reads REVIEW NEEDED. Only an ABSENT one falls back.
+    df_auth = _read_csv_safe(lin.raw_csv, raise_unreadable=True)
     # As written (every jump-gate segment, the gate's ids) for the growth recompute
     # and the montage candidates; re-keyed, pre-jump only, for everything else.
-    df_updated_all = _read_csv_table(lin.updated_csv)
+    df_updated_all = _read_csv_table(lin.updated_csv, raise_unreadable=True)
     df_updated = restore_track_identity(df_updated_all, pre_jump_only=True)
     # Fall back to the consumed file if the authoritative one is absent. Which
     # table answered is recorded, because the cleaned one is a deliberate SUBSET:
@@ -2408,7 +2423,7 @@ def _plot_tracking_qc(
         unchecked = [
             text for n, text in (
                 (cut, f"{int(cut)} division(s) not checked\n(mother cut by the jump gate)"),
-                (unread, f"{int(unread)} division(s) not read\n(mother or daughter not read)"),
+                (unread, f"{int(unread)} division(s) not read"),
             ) if n > 0
         ]
         note = (
@@ -2971,7 +2986,9 @@ def _render_one_track(
                     else f"f{p['f']} (absent)"
                 )
                 ax.set_title(_fit_title(ax, title), fontsize=7)
-    note = f"fixed {2 * half} px window, one contrast per row"
+    # The window's size; why it is fixed and each row has one contrast is the
+    # wiki's.
+    note = f"{2 * half} px window"
     if phase is not None and phase.reason:
         note += f"; no Phase row: {phase.reason}"
     what = f"track {tid}" + (f" segment {segment} (after a jump)" if segment > 0 else "")
@@ -4516,7 +4533,8 @@ def _timeline_pass(
     lines = [switch_summary(timeline["medium_switch"]),
              *switch_cohort_summaries(timeline["medium_switch"]),
              *window_summaries(timeline["steady_state"]),
-             *disturbed_window_summaries(timeline["shared_disturbance_windows"])]
+             *disturbed_window_summaries(timeline["shared_disturbance_windows"]),
+             *_tables_not_read_lines(config, timeline["medium_switch"])]
     for line in lines:
         logger.info("data_quality: %s", line)
     details = {
@@ -4530,6 +4548,27 @@ def _timeline_pass(
         "shared_disturbance_windows": timeline["shared_disturbance_windows"],
     }
     return lines, details
+
+
+def _tables_not_read_lines(
+    config: Mapping[str, Any], block: Mapping[str, Any]
+) -> list[str]:
+    """The message line naming each lineage table the switch and steady-state
+    searches could not read, left out of both; none when all read."""
+    not_read = block.get("tables_not_read") or []
+    if not not_read:
+        return []
+    labels = chamber_labels(config)
+    named = ", ".join(
+        " ".join(x for x in (
+            display_position_names(t["position"], labels), t.get("channel"),
+            "(the whole movie)" if t.get("split") is None
+            else f"({split_log_phrase(t['split'])})",
+        ) if x)
+        for t in not_read
+    )
+    return ["medium switch and steady state judged without the lineage tables "
+            f"that could not be read: {named}"]
 
 
 def crop_wall_gaps(
@@ -4596,23 +4635,37 @@ def _crop_wall_pass(
     (`crop_wall_gaps` over every channel's and split's cells), as the
     ``crop_walls`` block of the base verdict; ``(message lines, details)``.
     Advisory, never a gate: depth, density and every per-frame
-    reporter background mix the two chambers, which only redrawn crops fix."""
+    reporter background mix the two chambers, which only redrawn crops fix.
+
+    A position with a lineage table that could not be read is named in
+    ``positions_not_read`` and not checked: the cells of the missing table could
+    fill a band the others leave empty."""
     positions = list(_discover_tracking_positions(tracking_root, _selected_positions(config), config=config))
     if test:
         positions = positions[:_TEST_MAX_POSITIONS]
     px = _resolve_pixel_size_um(config)
     walls: dict[str, list[dict[str, float]]] = {}
+    not_read: list[str] = []
     for pos, pos_dir in positions:
         parts = []
+        unreadable = False
         for ch in growth_channels(config):
             for tok in split_order:
                 files = split_lineage(pos_dir, ch, tok)
                 if files is None:
                     continue
-                table = read_lineage_csv(files.updated_or_raw(), wanted=(_COL_BB_MINC, _COL_BB_MAXC),
-                                         required=(_COL_BB_MINC, _COL_BB_MAXC))
+                try:
+                    table = read_lineage_csv(
+                        files.updated_or_raw(), wanted=(_COL_BB_MINC, _COL_BB_MAXC),
+                        required=(_COL_BB_MINC, _COL_BB_MAXC), raise_unreadable=True)
+                except (OSError, ValueError):  # logged by the reader, named below
+                    unreadable = True
+                    continue
                 if table is not None:
                     parts.append(table)
+        if unreadable:
+            not_read.append(position_name(int(pos)))
+            continue
         if not parts:
             continue
         cells = pd.concat(parts, ignore_index=True)
@@ -4622,7 +4675,8 @@ def _crop_wall_pass(
     block = {
         "advisory": True, "gates_verdict": False,
         "min_wall_um": CROP_WALL_MIN_UM, "min_chamber_um": CROP_CHAMBER_MIN_UM,
-        "positions_checked": len(positions), "positions": walls,
+        "positions_checked": len(positions) - len(not_read), "positions": walls,
+        "positions_not_read": not_read,
     }
     verdict_path = base_out / "data_quality_verdict.json"
     try:
@@ -4631,12 +4685,18 @@ def _crop_wall_pass(
         verdict = {}
     verdict["crop_walls"] = block
     save_json_atomic(verdict_path, verdict)
+    labels = chamber_labels(config)
+    unread_lines = [
+        "crop not checked for a second chamber, a lineage table could not be read: "
+        + ", ".join(display_position_names(pos, labels) for pos in not_read)
+    ] if not_read else []
+    for line in unread_lines:
+        logger.warning("data_quality: %s", line)
     if not walls:
-        return [], {"crop_walls": {}}
+        return unread_lines, {"crop_walls": {}}
     def bands(gaps: list[dict[str, float]]) -> str:
         return ", ".join(f"{g['from_um']:g}-{g['to_um']:g} um" for g in gaps)
 
-    labels = chamber_labels(config)
     named = "; ".join(
         f"{display_position_names(pos, labels)} (empty band {bands(gaps)})"
         for pos, gaps in walls.items()
@@ -4645,7 +4705,7 @@ def _crop_wall_pass(
             f"whole movie) in: {named}; cut each into chambers with Add chamber on "
             "the Crop / Stab page")
     logger.warning("data_quality: %s", line)
-    return [line], {"crop_walls": walls}
+    return [line, *unread_lines], {"crop_walls": walls}
 
 
 def _per_position_report(

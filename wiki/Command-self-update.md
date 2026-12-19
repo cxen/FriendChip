@@ -28,7 +28,9 @@ branch. Installed some other way, update it the way you installed it.
    `bioio` (did the release move any package to an older version than the one you had). When the
    installer's `friendchip` command (`~/.local/bin/friendchip`) belongs to this install, it then
    rewrites that command with the release's own `install.sh --launcher-only`. A shared install
-   ([[Getting Started]]) has its command beside the checkout, and that one is rewritten. It ends with the
+   ([[Getting Started]]) has its command beside the checkout, and that one is rewritten.
+   `friendchip self-update` runs in the install's own directory, so it can be started from any
+   folder (on a shared install, by its owner). It ends with the
    old and new versions and the release's highlights.
 4. Read the release's *Upgrading* notes in `CHANGELOG.md` before re-running anything: they say
    which stages the release asks you to re-run, if any.

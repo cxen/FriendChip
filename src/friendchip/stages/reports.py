@@ -284,8 +284,6 @@ def _checkout_identity() -> dict[str, Any]:
     reader checks it exists before using it (a report staged in from elsewhere
     names a path that may not exist here; ``report_checkouts``).
     """
-    from friendchip import __version__
-
     manifest: str | None = None
     for var in ("PIXI_WORKSPACE_MANIFEST", "PIXI_PROJECT_MANIFEST"):
         value = os.environ.get(var)
@@ -296,14 +294,34 @@ def _checkout_identity() -> dict[str, Any]:
         candidate = Path(__file__).resolve().parents[3] / "pixi.toml"
         if candidate.is_file():
             manifest = str(candidate)
-    commit, dirty = _git_state(_package_dir())
     return {
         "manifest": manifest,
         "pixi_env": os.environ.get("PIXI_ENVIRONMENT_NAME") or None,
-        "friendchip_version": __version__,
-        "commit": commit,
-        "dirty": dirty,
+        **code_stamp(),
     }
+
+
+#: The key under which a split's resume record names the code that wrote its
+#: outputs (`code_stamp`).
+CODE_STAMP_KEY = "written_by"
+
+
+def code_stamp() -> dict[str, Any]:
+    """``{friendchip_version, commit, dirty}`` of the code running now.
+
+    The one reading of the running code, for a stage report's ``process`` block
+    and for the record a stage keeps beside a split's outputs, under
+    `CODE_STAMP_KEY`: what `friendchip status` reads to name a split kept from
+    another version (`splits_from_other_code`). ``commit`` and ``dirty`` are
+    None outside a git checkout (`_git_state`); the version is always there.
+
+    PROVENANCE ONLY: never a fingerprint input, so recording it redoes nothing
+    and a split kept under the same inputs and settings stays kept.
+    """
+    from friendchip import __version__
+
+    commit, dirty = _git_state(_package_dir())
+    return {"friendchip_version": __version__, "commit": commit, "dirty": dirty}
 
 
 def _package_dir() -> Path:
@@ -458,17 +476,97 @@ def write_stage_checkpoint(
 
 
 def _previous_outputs_changed_at(path: Path) -> str | None:
-    """The outputs-changed time the last report at ``path`` carried — its own
-    ``updated_at`` for a report written before the field existed (assume it
-    changed: the conservative reading) — or None with no readable report."""
+    """The outputs-changed time the last report at ``path`` carried
+    (`_recorded_change_time`), or None with no readable report or none known."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, Mapping):
         return None
-    value = data.get("outputs_changed_at") or data.get("updated_at")
-    return str(value) if value else None
+    if data.get("return_code") is None:
+        # A start record carries a time forward and makes none: its own
+        # ``updated_at`` is when the run began, not when outputs changed. Read
+        # as one, the export refused through `run_stage` after it was dated at
+        # its start. `_recorded_change_time` keeps the fallback
+        # for a status reader, for whom a killed run may have written.
+        return str(data.get("outputs_changed_at") or "") or None
+    return _recorded_change_time(data) or None
+
+
+def _recorded_change_time(data: Mapping[str, Any]) -> str:
+    """When a report says its stage's outputs last changed.
+
+    Its ``outputs_changed_at``; else "" (not known) for a run refused before it
+    wrote (`REFUSED_BEFORE_WRITING`, carried by the verifications after it), with
+    nothing on record before it: nothing on record made the outputs (an export
+    refused over TIFFs placed by hand); else its ``updated_at``, for
+    a report from before the field existed or a run with nothing on record
+    before it (assume it changed: the conservative reading).
+    """
+    value = data.get("outputs_changed_at")
+    if value:
+        return str(value)
+    details = data.get("details")
+    if isinstance(details, Mapping) and details.get(REFUSED_BEFORE_WRITING) is True:
+        return ""
+    return str(data.get("updated_at") or "")
+
+
+#: The ``details`` key a run sets when it was refused before it wrote, removed
+#: or moved anything (an export with no raw file; bio2tiff's ``_refused``). Its
+#: readers read what was there before it, so `suspect_downstream` does not name
+#: them. Its own key: ``outputs_changed: False`` alone is also what
+#: a failed run that resumed every other job says (tracking with one position's
+#: masks missing), whose readers stay named.
+REFUSED_BEFORE_WRITING = "refused_before_writing"
+
+
+def _run_wrote_nothing(details: Any) -> bool:
+    """Whether a FAILED record is a run's own refusal before it wrote anything
+    (`REFUSED_BEFORE_WRITING`). A verification's record (``verification``) never
+    is: its failure says the outputs are not what the run left.
+    """
+    return (
+        isinstance(details, Mapping)
+        and details.get(REFUSED_BEFORE_WRITING) is True
+        and "verification" not in details
+    )
+
+
+def refused_before_writing_details(
+    config: Mapping[str, Any], stage: str
+) -> dict[str, Any]:
+    """The details of a run refused before it wrote, removed or moved anything.
+
+    They say so (`REFUSED_BEFORE_WRITING`, ``outputs_changed: False``) only when
+    the report they replace hides nothing: none at all, a run that finished, or
+    another such refusal. Over a run that never finished or one that
+    failed, its outputs may be what that run left half-written, so the details
+    are empty and its readers stay named, as they were before the refusal; so
+    too under a run scope (``--positions``), whose shard is not the whole report.
+
+    Args:
+        config: The experiment config; its stage report is read, not written.
+        stage: The stage name the report file is named after.
+    """
+    marker: dict[str, Any] = {"outputs_changed": False, REFUSED_BEFORE_WRITING: True}
+    if current_run_scope() is not None:
+        # A shard says nothing of the whole-stage report it sits beside.
+        return {}
+    path = existing_stage_report_path(config, stage)
+    if path is None or not path.is_file():
+        return marker
+    previous = _previous_whole_report(config, stage)
+    if previous is None:
+        # Unreadable, or a part of the stage re-ran after it: not known.
+        return {}
+    if previous.get("return_code") == 0 or (
+        previous.get("return_code") is not None
+        and _run_wrote_nothing(previous.get("details"))
+    ):
+        return marker
+    return {}
 
 
 def write_stage_result(
@@ -570,13 +668,19 @@ def write_verification_result(
     # {} = "the run's report names no producer": written as no block at all.
     process = block if isinstance(block, Mapping) else {}
     run_time = str(previous.get("ran_at") or previous.get("updated_at") or "")
-    changed_at = str(
-        previous.get("outputs_changed_at") or previous.get("updated_at") or ""
-    )
+    changed_at = _recorded_change_time(previous)
     details = dict(result.details)
     if previous.get("return_code") is None:
         # The start record's value predates the run that was killed.
         changed_at = ""
+    elif previous["return_code"] != 0 and isinstance(
+        previous.get("details"), Mapping
+    ) and previous["details"].get(REFUSED_BEFORE_WRITING) is True:
+        # A run refused before it wrote, or a verification of one (which
+        # changes nothing either): the outputs are what was there before it,
+        # changed when the record says or at no time it knows.
+        details["outputs_changed"] = False
+        details[REFUSED_BEFORE_WRITING] = True
     elif previous["return_code"] == 0:
         carried = previous.get("details")
         details = dict(carried) if isinstance(carried, Mapping) else {}
@@ -1194,6 +1298,7 @@ def _aggregate_row(
         "tasks_silent": silent_tasks,
         "tasks_silent_unnamed": unnamed_tasks,
         "disabled": all(r.get("disabled") for r in per_shard),
+        "wrote_nothing": all(r.get("wrote_nothing") for r in per_shard),
         "unfinished_elsewhere": unfinished_elsewhere,
     }
 
@@ -1270,7 +1375,7 @@ def _status_row(stage: str, data: dict[str, Any] | None) -> dict[str, Any]:
                 "positions_ok": [], "positions_not_ok": [],
                 "positions_silent": [], "tasks_silent": [],
                 "tasks_silent_unnamed": 0, "disabled": False,
-                "unfinished_elsewhere": []}
+                "wrote_nothing": False, "unfinished_elsewhere": []}
     rc = data.get("return_code")
     checkpoint = str(data.get("checkpoint") or "")
     if rc is None:
@@ -1300,9 +1405,7 @@ def _status_row(stage: str, data: dict[str, Any] | None) -> dict[str, Any]:
         "updated_at": str(data.get("updated_at") or ""),
         # A report from before `ran_at` was written ran when it was written.
         "ran_at": str(data.get("ran_at") or data.get("updated_at") or ""),
-        "outputs_changed_at": str(
-            data.get("outputs_changed_at") or data.get("updated_at") or ""
-        ),
+        "outputs_changed_at": _recorded_change_time(data),
         "message": str(data.get("message") or ""),
         "return_code": rc,
         "pid": proc.get("pid") if isinstance(proc, Mapping) else None,
@@ -1319,6 +1422,9 @@ def _status_row(stage: str, data: dict[str, Any] | None) -> dict[str, Any]:
         # A stage the config switched off: its "ok" says nothing about
         # outputs, so the stale and suspect checks pass over it.
         "disabled": rc == 0 and is_disabled(data.get("details")),
+        # A failed run that recorded it wrote nothing: its readers
+        # read what was there before it.
+        "wrote_nothing": rc not in (None, 0) and _run_wrote_nothing(data.get("details")),
         "unfinished_elsewhere": [],
     }
 
@@ -1393,10 +1499,10 @@ STAGE_CONSUMES: dict[str, tuple[str, ...]] = {
     # The direct reads of Tiff/, Denoised_images/ and Segmentation_masks/ are
     # listed too. bio2tiff and denoising are not in the pipeline order;
     # their reports are rows whenever they exist, and an absent one flags nothing.
+    # The denoised set is read only under a setting that is off by default, so
+    # every `denoising` edge is in `CONDITIONAL_CONSUMES`.
     "denoising": ("bio2tiff",),
-    # Denoised frames only under `segmentation.use_denoised`; the map is static,
-    # so the edge stands whatever the setting.
-    "segmentation": ("bio2tiff", "denoising"),
+    "segmentation": ("bio2tiff",),
     "tracking": ("segmentation",),
     # The masks it measures and the Tiff/ intensities, beside the tracking tables.
     "lineage": ("tracking", "segmentation", "bio2tiff"),
@@ -1413,12 +1519,13 @@ STAGE_CONSUMES: dict[str, tuple[str, ...]] = {
     # Its partner_effect fit reads proximity_strack.csv.
     "growth_radius_analysis": ("lineage", "growth_analysis", "proximity"),
     "growth_depth_analysis": ("lineage", "growth_analysis", "proximity", "bio2tiff"),
-    "single_cell_analysis": ("lineage", "growth_analysis", "bio2tiff"),
+    "single_cell_analysis": ("lineage", "proximity", "growth_analysis", "bio2tiff"),
     "lineage_selection": ("lineage", "growth_analysis", "bio2tiff"),
     # Also the radius stage's interaction-range table (the ℓ_s cross-check).
     "interaction_model": ("lineage", "growth_analysis", "growth_radius_analysis"),
-    # Reads growth_data.csv from growth_analysis.
-    "growth_significance": ("growth_analysis",),
+    # Reads growth_data.csv from growth_analysis; its violins pick each interface's
+    # cells by the proximity table.
+    "growth_significance": ("growth_analysis", "proximity"),
     "growth_model": ("growth_analysis",),
     "growth_movies": ("lineage", "growth_analysis"),
     # The label stack (tracking_strack.h5) is lineage's; the rates
@@ -1431,8 +1538,9 @@ STAGE_CONSUMES: dict[str, tuple[str, ...]] = {
     ),
     # Masks, not tables.
     "accessory_masks": ("segmentation",),
-    # The frames it measures flow on: Tiff/, or the denoised set when configured.
-    "optical_flow": ("segmentation", "bio2tiff", "denoising"),
+    # The frames it measures flow on: Tiff/ (the denoised set when configured:
+    # `CONDITIONAL_CONSUMES`).
+    "optical_flow": ("segmentation", "bio2tiff"),
     # The flux is integrated over the masks, on the Tiff/_frame_times.json clock.
     "growth_of": ("optical_flow", "segmentation", "bio2tiff"),
     # L1/L2 validate what `lineage` wrote; L3 and the L4 montage validate the
@@ -1443,13 +1551,13 @@ STAGE_CONSUMES: dict[str, tuple[str, ...]] = {
     # Tiff/ frames themselves.
     "data_quality": ("lineage", "growth_analysis", "segmentation", "bio2tiff"),
     # A side tool outside the registry that writes a whole-stage report all the
-    # same, so it is a row: the Tiff/ frames and crop/stab sidecars,
-    # or the denoised set under `tiff_source: crop_stab_denoised`. Its
-    # `paint: cell` mode also reads lineage's label stack and the cleaned table:
+    # same, so it is a row: the Tiff/ frames and crop/stab sidecars.
+    # The denoised set under `tiff_source: crop_stab_denoised`, and lineage's
+    # label stack and the cleaned table under `paint: cell`, are
     # `CONDITIONAL_CONSUMES`. growth_aggregate and growth_database read
     # Tiff/_frame_times.json too, but write no per-experiment report: their
     # staleness is `friendchip study status`'s.
-    "movies": ("bio2tiff", "denoising"),
+    "movies": ("bio2tiff",),
 }
 
 
@@ -1552,22 +1660,76 @@ def _config_paints_cells(config: Mapping[str, Any]) -> bool:
     )
 
 
+#: The setting that has segmentation read the denoised set.
+SEGMENTATION_DENOISED_SETTING = "segmentation.use_denoised"
+#: The setting that has optical flow read a denoised set: a method name.
+OPTICAL_FLOW_DENOISED_SETTING = "optical_flow.denoised_method"
+#: The enumerated setting whose ``crop_stab_denoised`` has the movies read the
+#: denoised set.
+MOVIES_SOURCE_SETTING = "movies.tiff_source"
+#: The ``movies.tiff_source`` values that read the denoised set (the renderer's
+#: ``_READS_DENOISED``, held to it by a parity test).
+MOVIES_DENOISED_SOURCES = frozenset({"crop_stab_denoised"})
+
+
+def _segmentation_reads_denoised(config: Mapping[str, Any]) -> bool:
+    """Whether segmentation reads the denoised set: ``segmentation.use_denoised``,
+    read by `config_switch` as the runner reads it. A value that is no bool is
+    the runner's to refuse, so it reads as on here, never a raise."""
+    from friendchip.runners._helpers.scope import config_switch
+
+    return config_switch(
+        config, SEGMENTATION_DENOISED_SETTING, default=False, invalid=True
+    )
+
+
+def _optical_flow_reads_denoised(config: Mapping[str, Any]) -> bool:
+    """Whether optical flow asks for a denoised set: a non-empty
+    ``optical_flow.denoised_method``, as the runner's scope reads it (a set it
+    cannot find falls back to the raw frames, with a warning)."""
+    section = config.get("optical_flow")
+    method = section.get("denoised_method") if isinstance(section, Mapping) else None
+    return bool(str(method or ""))
+
+
+def _movies_read_denoised(config: Mapping[str, Any]) -> bool:
+    """Whether the movies read the denoised set: ``movies.tiff_source``, read by
+    `config_choice` as the renderer reads it, is one of
+    `MOVIES_DENOISED_SOURCES`."""
+    from friendchip.runners._helpers.scope import config_choice
+
+    return (
+        config_choice(config, MOVIES_SOURCE_SETTING, warn=False)
+        in MOVIES_DENOISED_SOURCES
+    )
+
+
 #: Edges a setting turns on, beside the static `STAGE_CONSUMES`:
 #: ``{stage: {upstream: setting}}``, the read happening only where the setting
-#: (a key of `_READ_CONDITIONS`) says so for this config. Status
-#: reads them with the experiment's config (`consumer_map`); without one, only
-#: the static map stands. Every stage here is outside the registry, so
-#: `friendchip describe --json` (each registry stage's ``reads``) is the static
-#: map whole.
+#: (a key of `_READ_CONDITIONS`) says so for this config. A read
+#: made only under a setting that is off by default belongs here, never in the
+#: static map, or status names it against every experiment that leaves the
+#: setting off. Status reads them with the experiment's config
+#: (`consumer_map`); without one, only the static map stands. `friendchip
+#: describe --json` gives each registry stage's static ``reads`` and, beside
+#: them, these as ``reads_when`` (upstream to setting).
 CONDITIONAL_CONSUMES: dict[str, dict[str, str]] = {
+    "segmentation": {"denoising": SEGMENTATION_DENOISED_SETTING},
+    "optical_flow": {"denoising": OPTICAL_FLOW_DENOISED_SETTING},
     "movies": {
         "lineage": MOVIES_CELL_PAINT_SETTING,
         "growth_analysis": MOVIES_CELL_PAINT_SETTING,
+        "denoising": MOVIES_SOURCE_SETTING,
     },
 }
 
 #: The test of each setting `CONDITIONAL_CONSUMES` names, on the config.
-_READ_CONDITIONS = {MOVIES_CELL_PAINT_SETTING: _a_movie_paints_cells}
+_READ_CONDITIONS: dict[str, Callable[[Mapping[str, Any]], bool]] = {
+    MOVIES_CELL_PAINT_SETTING: _a_movie_paints_cells,
+    SEGMENTATION_DENOISED_SETTING: _segmentation_reads_denoised,
+    OPTICAL_FLOW_DENOISED_SETTING: _optical_flow_reads_denoised,
+    MOVIES_SOURCE_SETTING: _movies_read_denoised,
+}
 
 
 def consumer_map(
@@ -2052,6 +2214,12 @@ def suspect_downstream(
     2026-08-06, when growth_radius_movies would have run on a radius stage the
     OOM killer had stopped, and nothing said so.
 
+    A failed input whose run recorded that it wrote nothing (the row's
+    ``wrote_nothing``, `_run_wrote_nothing`) is not named: an export refused for
+    want of a raw file over TIFFs already on disk is a failed row of its own,
+    never missing input. A failed verification always names its
+    readers, over a fully resumed run too.
+
     Args:
         rows: The status rows of :func:`read_stage_reports` (``stage``,
             ``status``, ``updated_at``, …); not mutated.
@@ -2066,10 +2234,13 @@ def suspect_downstream(
             continue
         for upstream in inputs:
             up = by_stage.get(upstream)
-            if up is not None and up["status"] in (
+            if up is None or up["status"] not in (
                 STATUS_NEVER_FINISHED, STATUS_FAILED
             ):
-                out.append((stage, upstream))
+                continue
+            if up["status"] == STATUS_FAILED and up.get("wrote_nothing"):
+                continue
+            out.append((stage, upstream))
     return out
 
 
@@ -2132,7 +2303,13 @@ def stale_downstream(
                 continue
             # Stale against when the upstream's OUTPUTS last changed, not when it
             # last ran: a fully-resumed re-run changes nothing.
-            theirs = str(up.get("outputs_changed_at") or up.get("updated_at") or "")
+            # "" on a reader's row is "not known" (`_recorded_change_time`),
+            # which is never stale; a row without the key is from a caller's
+            # own table.
+            theirs = str(
+                up["outputs_changed_at"] if "outputs_changed_at" in up
+                else up.get("updated_at") or ""
+            )
             if theirs and theirs > mine:
                 out.append((stage, upstream))
     return out
@@ -2273,3 +2450,117 @@ def report_checkouts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if row["updated_at"] > entry["newest"]:
             entry["newest"] = row["updated_at"]
     return sorted(by_manifest.values(), key=lambda e: e["newest"], reverse=True)
+
+
+#: The stages that keep a split whose record still matches its inputs and
+#: settings, and the record each keeps per split. The two movie stages keep one
+#: record per split folder, an entry per movie in it.
+SPLIT_RESUME_RECORDS: dict[str, str] = {
+    "growth_time_analysis": "_job.json",
+    "growth_significance": "_job.json",
+    "single_cell_analysis": "_job.json",
+    "interaction_model": "_job.json",
+    "growth_movies": "_movies_manifest.json",
+    "growth_radius_movies": "_movies_manifest.json",
+}
+
+#: How many kept results `friendchip status` names per stage.
+_OTHER_CODE_SAMPLE = 3
+
+
+def _split_record_folders(source: Path, stage: str) -> list[Path]:
+    """The folders under ``source`` where ``stage`` may keep a split's record:
+    its declared output root (``<scope>``, ``<R>`` and an optional ``[...]`` as
+    any name) and each folder in it, never under ``Verifications/``."""
+    from friendchip.io.splits import VERIFICATIONS_DIR_NAME
+    from friendchip.stages.registry import STAGES
+
+    head = STAGES[stage].output_root.replace("[<split>/]", "").strip("/")
+    pattern = re.sub(r"<[^>]*>|\[[^\]]*\]", "*", head)
+    pattern = re.sub(r"\*+", "*", pattern)
+    found: list[Path] = []
+    for root in sorted(p for p in source.glob(pattern) if p.is_dir()):
+        if VERIFICATIONS_DIR_NAME in root.relative_to(source).parts:
+            continue
+        found.append(root)
+        found += sorted(p for p in root.iterdir() if p.is_dir())
+    return found
+
+
+def _stamped_version(entry: Mapping[str, Any]) -> str | None:
+    """The FriendChip version a record or a movie's entry names, or None when it
+    names none (written before records named the code)."""
+    stamp = entry.get(CODE_STAMP_KEY)
+    version = stamp.get("friendchip_version") if isinstance(stamp, Mapping) else None
+    return version if isinstance(version, str) and version else None
+
+
+def splits_from_other_code(config: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Per stage that keeps a split by its record, the kept results on disk that
+    another FriendChip version wrote, or whose record names no version.
+
+    A stage keeps a split whose record matches its inputs and settings; the code
+    is not part of that comparison, so a fix reaches such a split only under
+    ``--force``. Each record names the code that wrote it (`code_stamp`); this
+    reads them. A result is a split's record (``_job.json``) or, for the movie
+    stages, one movie on disk the split folder's record names. A record of THIS
+    version is not named whatever its commit: development commits move far more
+    often than an analysis is re-run, so a line per commit would be noise; the
+    commit is recorded for provenance.
+
+    REPORTING ONLY ([INV-21]): it reads the records the stages keep beside their
+    outputs and decides nothing. Returns ``[{stage, this_version, n,
+    other_versions ({version: n}), unrecorded, sample}]``, a stage with nothing
+    to name left out; ``sample`` holds the first `_OTHER_CODE_SAMPLE` results by
+    path, relative to ``Growth_rates_analysis/``.
+
+    Args:
+        config: The experiment config; only its source directory is read.
+    """
+    from friendchip import __version__
+
+    folder = source_directory(config)
+    source = Path(folder).expanduser() if folder else None
+    if source is None or not source.is_dir():
+        return []
+    analysis = source / "Growth_rates_analysis"
+    out: list[dict[str, Any]] = []
+    for stage, record_name in SPLIT_RESUME_RECORDS.items():
+        found: list[tuple[str, str | None]] = []
+        for here in _split_record_folders(source, stage):
+            record = _read_report(here / record_name)
+            if record is None or record.get("stage") != stage:
+                continue
+            where = (
+                here.relative_to(analysis) if here.is_relative_to(analysis)
+                else here.relative_to(source)
+            ).as_posix()
+            if record_name == "_job.json":
+                found.append((where, _stamped_version(record)))
+                continue
+            items = record.get("items")
+            items = items if isinstance(items, Mapping) else {}
+            found += [
+                (f"{where}/{name}", _stamped_version(entry))
+                for name, entry in items.items()
+                if isinstance(entry, Mapping) and (here / str(name)).is_file()
+            ]
+        other = sorted(
+            ((where, version) for where, version in found if version != __version__),
+            key=lambda pair: pair[0],
+        )
+        if not other:
+            continue
+        versions: dict[str, int] = {}
+        for _where, version in other:
+            if version is not None:
+                versions[version] = versions.get(version, 0) + 1
+        out.append({
+            "stage": stage,
+            "this_version": __version__,
+            "n": len(other),
+            "other_versions": dict(sorted(versions.items())),
+            "unrecorded": sum(version is None for _where, version in other),
+            "sample": [where for where, _version in other[:_OTHER_CODE_SAMPLE]],
+        })
+    return out

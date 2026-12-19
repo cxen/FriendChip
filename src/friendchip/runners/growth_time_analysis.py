@@ -91,7 +91,6 @@ from friendchip.runners._helpers import (
     CLOCK_PARAM,
     PLOT_DPI,
     PROXIMITY_FINGERPRINTED,
-    SHARED_DISTURBANCE_NOTE,
     GroupAxis,
     GroupingUnavailable,
     PartialLevelCoverage,
@@ -114,6 +113,7 @@ from friendchip.runners._helpers import (
     _tiff_root,
     active_exclusions,
     active_footnote,
+    active_scope,
     axis_slug,
     build_group_map,
     cell_number_series,
@@ -124,12 +124,12 @@ from friendchip.runners._helpers import (
     default_replicate_gate,
     display_position_list,
     display_position_number,
+    disturbance_rule,
     experiment_cell_group,
     factor_token,
     force_recompute,
     frame_interval_min,
     frames_inside,
-    frames_text,
     group_axis,
     group_map_or_pooled,
     growth_channels,
@@ -1252,7 +1252,7 @@ _DISTURBANCE_LEGEND = "Shared disturbance"
 
 
 def _shade_disturbances(
-    ax: Any, frames: Any, shading: _Shading | None, metric: str
+    ax: Any, frames: Any, shading: _Shading | None
 ) -> str | None:
     """Shade each shared disturbance behind the curves drawn over *frames*, and give
     the note that says what it is; None when none is shaded.
@@ -1274,16 +1274,12 @@ def _shade_disturbances(
         )
     if not shaded:
         return None
-    note = (
-        f"Shaded: shared disturbance at {frames_text(shaded)} ({SHARED_DISTURBANCE_NOTE})."
-    )
-    if metric != CELL_NUMBER_TIME_METRIC:
-        note += (
-            f" Each point averages windows of {shading.window_len} frames around it, so "
-            f"the points from {before} before a shaded frame to {after} after it can "
-            "hold the jump."
-        )
-    return note
+    # The share that defines the mark, in a few words. The frames are where the
+    # band sits on the frame axis: listed, they pushed an interface figure's foot,
+    # which also names the scope's cells, past the budget. What a point near the
+    # band can hold is the wiki's How to interpret.
+    share = disturbance_rule()["disturbance_share"]
+    return f"Shaded: cell size or background jumped, ≥ {share:.0%} of positions"
 
 
 def _style_and_save(
@@ -1360,7 +1356,7 @@ def _draw_position_curve(
             f"{metric_label(metric, units=False)} over time{scope_text}"
             f"{where} — {label}"
         ),
-        note=_shade_disturbances(ax, frames, shading, metric),
+        note=_shade_disturbances(ax, frames, shading),
     )
 
 
@@ -1403,14 +1399,15 @@ def _axis_text(axis: Any) -> str:
 
 
 def _scope_title(scope: str) -> str:
-    """The scope in a title: nothing for the whole chamber; the distance and, for
-    the default interface view, that the prototroph is the whole chamber's."""
+    """The scope in a title: nothing for the whole chamber, else the distance.
+    Which cells each channel keeps is the foot's scope caption, stamped by the
+    `active_scope` block `_write_scope_outputs` draws in."""
     if not is_interface_scope(scope):
         return ""
     d = f"{interface_distance(scope):g} µm"
     if selects_both_channels(scope):
         return f" (interface, both strains, {d})"
-    return f" (interface {d}: auxotroph; prototroph whole chamber)"
+    return f" (interface {d})"
 
 
 def _write_scope_outputs(
@@ -1429,10 +1426,16 @@ def _write_scope_outputs(
     left_out: tuple[tuple[str, str], ...] = (),
     labels: Mapping[int, str] | None = None,
     shading: _Shading | None = None,
+    record_dir: Path | None = None,
 ) -> None:
     """Every table and figure of one (scope, split) directory.
 
     ``labels`` (`chamber_labels`) names a chamber ``PosNN-kk`` on its figures.
+    Every figure is drawn under `active_scope`, so an interface figure's foot
+    names the cells it shows, and for ``interface_<R>um`` the channel kept over
+    the whole chamber, by its legend label; ``record_dir`` is the
+    ``Growth_rates_analysis/`` directory whose ``growth_scopes.json`` names that
+    channel (`None`: the caption says "partner").
 
     Clears this runner's previous outputs there first — sparing the per-position
     files of positions this run did not attempt — then writes each metric in
@@ -1451,24 +1454,26 @@ def _write_scope_outputs(
     # From the split TOKEN, as the directory is.
     aggregate_suffix = scope_suffix + split_file_suffix(split_token)
     scope_text = _scope_title(scope)
-    for metric in TIME_METRICS:
-        _write_metric_outputs(
-            results,
-            metric,
-            out_dir,
-            expt_config,
-            scope_text,
-            scope_suffix,
-            aggregate_suffix,
-            level_map,
-            axis,
-            sparse_pairs,
-            declared,
-            identity=identity,
-            left_out=left_out,
-            labels=labels,
-            shading=shading,
-        )
+    with active_scope(scope, record_dir=record_dir,
+                      legend=lambda ch: _channel_look(expt_config, ch)[1]):
+        for metric in TIME_METRICS:
+            _write_metric_outputs(
+                results,
+                metric,
+                out_dir,
+                expt_config,
+                scope_text,
+                scope_suffix,
+                aggregate_suffix,
+                level_map,
+                axis,
+                sparse_pairs,
+                declared,
+                identity=identity,
+                left_out=left_out,
+                labels=labels,
+                shading=shading,
+            )
 
 
 def _levels_present(level_map: Mapping[int, Any], positions: Any) -> list[Any]:
@@ -1666,7 +1671,7 @@ def _draw_pooled_curve(
         title=f"{metric_label(metric, units=False)} over time{scope_text} — {subtitle}",
         note=_shade_disturbances(
             ax, [f for tables in tables_by_channel.values() for t in tables
-                 for f in t["frame"]], shading, metric),
+                 for f in t["frame"]], shading),
     )
 
 
@@ -1942,6 +1947,8 @@ def run(
                     left_out=left_out_items(sparse, settings.gate),
                     labels=settings.gate.labels,
                     shading=_Shading(job.disturbed_frames, settings.min_image_number),
+                    # The real tree's record, under --test too (as `scopes`).
+                    record_dir=settings.source_directory / ANALYSIS_DIR_NAME,
                 )
             elif not decision.complete:
                 continue
@@ -1961,6 +1968,7 @@ def run(
                 output_root,
                 stage="growth_time_analysis",
                 job=f"{scope}/{split_token}",
+                stamp_code=True,
                 outputs=sorted(
                     pth for pattern in ("all_positions_*.csv", "*pooled*.png", "Pos*.png")
                     for pth in output_root.glob(pattern)

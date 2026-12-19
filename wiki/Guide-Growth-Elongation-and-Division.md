@@ -24,7 +24,8 @@ full paths):
 - `growth_analysis`: the table `whole_chamber/growth_data.csv` and the figures in
   `whole_chamber/plots/[<split>/]`.
 - `single_cell_analysis`: everything in `whole_chamber/single_cell/[<split>/]`. Each file name there
-  ends in `_whole_chamber[_<split>]` before its extension; this guide leaves that ending out.
+  ends in `_whole_chamber[_<split>]` before its extension; this guide leaves that ending out. The
+  circularity view is also written for each interface scope, under `<scope>/single_cell/`.
 
 ## The four questions
 
@@ -238,7 +239,9 @@ The reference (`reference_level`, `reference_keep_fraction`) is level 0 of a num
 the untreated control. On an axis without a level 0 it is the channel's best-kept level, and a
 single level is judged on the floor alone. A refused level has `k_div_pooled`,
 `k_div_validated_pooled`, both growth-per-division ratios, `rate_split`, `rate_split_validated`,
-`rate_interdiv` and `median_generation_time_h` blank. Its counts, its keep fraction and the two
+`rate_interdiv` and `median_generation_time_h` blank. The last two are also blank at an
+`unvalidated` level, and wherever `generation_time_status` is not `ok`, with the reason in
+`generation_time_reason` ([[Analysis Single-Cell Physiology]], view 2). A refused level's counts, its keep fraction and the two
 `…_over_cell_number` ratios are still written, as the evidence.
 
 **When divisions are refused, use the cell-number rate.** It uses no division calls, so question 2

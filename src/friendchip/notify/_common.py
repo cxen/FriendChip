@@ -266,63 +266,6 @@ def _post_multipart(
         response.read()
 
 
-def _typed_multipart_body(
-    fields: Mapping[str, str], files: Mapping[str, Path]
-) -> tuple[bytes, str]:
-    """``_multipart_body`` with each file's Content-Type read from its suffix.
-
-    Kept apart from ``_multipart_body`` because that one labels every file
-    ``image/png`` and Discord shares it; a movie needs ``video/mp4``.
-    """
-    import mimetypes
-
-    boundary = b"----FriendChipBoundary"
-    body = io.BytesIO()
-    for key, value in fields.items():
-        body.write(b"--" + boundary + b"\r\n")
-        body.write(f'Content-Disposition: form-data; name="{key}"\r\n\r\n'.encode())
-        body.write(value.encode() + b"\r\n")
-    for field_name, file_path in files.items():
-        mime = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-        body.write(b"--" + boundary + b"\r\n")
-        body.write(
-            f'Content-Disposition: form-data; name="{field_name}"; '
-            f'filename="{file_path.name}"\r\n'.encode()
-        )
-        body.write(f"Content-Type: {mime}\r\n\r\n".encode())
-        body.write(file_path.read_bytes() + b"\r\n")
-    body.write(b"--" + boundary + b"--\r\n")
-    return body.getvalue(), f"multipart/form-data; boundary={boundary.decode()}"
-
-
-def _post_multipart_json(
-    url: str,
-    fields: Mapping[str, str],
-    files: Mapping[str, Path],
-    *,
-    timeout: int = 600,
-) -> dict[str, Any]:
-    """POST multipart/form-data and return the parsed JSON answer ({} if none).
-
-    For the movie sender, which needs what ``_post_multipart`` throws away: the
-    message ids Telegram assigns. The timeout is long because one request carries
-    up to 48 MB.
-    """
-    data, content_type = _typed_multipart_body(fields, files)
-    req = urllib.request.Request(
-        url, data=data,
-        headers=_with_default_headers({"Content-Type": content_type}),
-        method="POST",
-    )
-    with _urlopen(req, timeout) as response:
-        raw = response.read()
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
 # ---------------------------------------------------------------------------
 # Live probes — what a mock structurally cannot see
 # A mock verifies the payload BUILT, never what the edge ACCEPTS (WAF 403s, required

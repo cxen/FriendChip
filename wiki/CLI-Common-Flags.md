@@ -271,7 +271,8 @@ Prints the installed version, then the latest release:
 or `latest release: 0.20.0; this install is up to date`, or `latest release: unknown (…)` when
 GitHub could not be reached. On a shared install ([[Getting Started]]) another account owns, the
 line names that account instead of the command. It asks GitHub only when the answer it keeps for you is more than a
-day old, and waits for it at most `CHECK_TIMEOUT_S` ([[Configuration and the Webapp]] → *The update
+day old, or names a release older than this install that was kept before you updated (that number
+is never printed: when GitHub cannot be reached, the line says `unknown`), and waits for it at most `CHECK_TIMEOUT_S` ([[Configuration and the Webapp]] → *The update
 notice*). With `FRIENDCHIP_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` or inside a SLURM allocation it
 prints the installed version and `update check off (…)`, and asks nothing. `friendchip status`
 prints the same line from the kept answer ([[Command status]]).
@@ -334,7 +335,9 @@ folder, as in a scratch copy of an experiment linked into the real one), is prin
 `left: <directory>/ (reached through a symbolic link …)` and is never deleted, with or without
 `--apply`: a removal would land in the real experiment. It is not a failure, so it does not make the
 command exit 1. The experiment folder itself may be reached through a link (a share mounted under
-your home); only the folders below it are asked.
+your home); only the folders below it are asked, so with `paths.tiff_directory` set to `"."` (the
+position folders in the experiment folder) the check of the exported TIFFs starts at each position
+folder.
 
 Safe to run beside a healthy job: every scratch directory FriendChip creates carries the PID of
 the process that made it — so a **live** creator protects its directory at any

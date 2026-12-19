@@ -36,6 +36,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -70,6 +71,84 @@ def centroid_pixels(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarra
     xs = np.rint(np.asarray(x, dtype=np.float64)).astype(np.int64)
     ys = np.rint(np.asarray(y, dtype=np.float64)).astype(np.int64)
     return ys, xs
+
+
+#: The rule a lineage row is left out of every analysis by: its
+#: rounded centroid (`centroid_pixels`) lies past a measured wall, outside the
+#: pixels `chamber_bounds` keeps. The density disks clip to the same pixels.
+OUTSIDE_CHAMBER_RULE = "rint-centroid-outside-chamber-window/v1"
+
+
+def chamber_bounds(
+    window: Sequence[int], shape: tuple[int, int]
+) -> tuple[int, int, int, int]:
+    """The chamber's pixels in a frame, ``(row0, row1, col0, col1)`` half-open.
+
+    The ONE reading of a chamber window: the density disks clip to it and
+    `outside_chamber` judges a centroid by it.
+
+    Args:
+        window: Pixels past the chamber's walls, ``(top, bottom, left, right)``
+            (`back_wall.chamber_window`); all 0 is the whole frame.
+        shape: The frame's ``(height, width)`` in pixels.
+    """
+    height, width = int(shape[0]), int(shape[1])
+    top, bottom, left, right = (max(0, int(v)) for v in window)
+    return (top, max(top, height - bottom), left, max(left, width - right))
+
+
+def outside_chamber(
+    x: np.ndarray, y: np.ndarray, bounds: tuple[int, int, int, int]
+) -> np.ndarray:
+    """Whether each centroid lies outside the chamber (`OUTSIDE_CHAMBER_RULE`).
+
+    A crop drawn with a margin past a wall holds background there, and what
+    segmentation finds in it (wall texture, debris) is no cell of the chamber.
+    A cell straddling the wall line keeps its row while its centre is inside.
+
+    Args:
+        x: Centroid columns in pixels.
+        y: Centroid rows in pixels, same length as ``x``.
+        bounds: The chamber's pixels (`chamber_bounds`).
+    """
+    ys, xs = centroid_pixels(x, y)
+    row0, row1, col0, col1 = bounds
+    return (ys < row0) | (ys >= row1) | (xs < col0) | (xs >= col1)
+
+
+#: ``(chamber bounds, frame shape)``: what `chamber_frames` gives a position.
+ChamberFrame = tuple[tuple[int, int, int, int], tuple[int, int]]
+
+
+def rows_outside_chamber(
+    table: Any, chamber_frame: ChamberFrame | None
+) -> tuple[np.ndarray, str | None]:
+    """``(left out, reason not applied)``: which rows of a lineage table lie past a
+    measured wall (`outside_chamber`), the one row rule every reader shares.
+
+    No row is left out with no ``chamber_frame`` or no ``x``/``y`` columns. With a
+    centroid outside the frame itself none is either, and the reason says why:
+    the crop changed since the cells were measured.
+
+    Args:
+        table: A lineage per-cell table (a pandas DataFrame).
+        chamber_frame: The position's `chamber_frames` entry, or None.
+    """
+    import pandas as pd
+
+    none = np.zeros(len(table), dtype=bool)
+    if chamber_frame is None or not {"x", "y"} <= set(table.columns):
+        return none, None
+    bounds, shape = chamber_frame
+    x = pd.to_numeric(table["x"], errors="coerce").to_numpy(dtype=np.float64)
+    y = pd.to_numeric(table["y"], errors="coerce").to_numpy(dtype=np.float64)
+    off_frame = outside_chamber(x, y, (0, int(shape[0]), 0, int(shape[1])))
+    if off_frame.any():
+        return none, (
+            f"{int(off_frame.sum())} centroids lie outside the {shape[0]}x{shape[1]} "
+            "crop: the crop changed since the cells were measured"
+        )
+    return outside_chamber(x, y, bounds), None
 
 
 def disk_row_spans(radius: float) -> tuple[np.ndarray, np.ndarray]:
@@ -126,8 +205,7 @@ class DiskSampler:
         height, width = int(binary.shape[0]), int(binary.shape[1])
         rowcum = np.zeros((height, width + 1), dtype=np.int64)
         np.cumsum(binary, axis=1, out=rowcum[:, 1:])
-        top, bottom, left, right = (max(0, int(v)) for v in window)
-        bounds = (top, max(top, height - bottom), left, max(left, width - right))
+        bounds = chamber_bounds(window, (height, width))
         return FrameDiskSampler(rowcum, (height, width), self._spans, bounds)
 
 
@@ -280,8 +358,10 @@ def neighbourhood_counts(
             f"the two channels' chamber windows differ: {own_frame.bounds} vs "
             f"{partner_frame.bounds}"
         )
-    # In the FRAME, not the chamber: a centroid a pixel past a measured wall is
-    # still a cell, its disk clipped to the chamber like any other.
+    # In the FRAME, not the chamber: proximity measures every row lineage wrote.
+    # A centroid past a measured wall is no cell of the chamber
+    # (`outside_chamber`): growth_analysis leaves that row out of every
+    # analysis, so its density here is never read.
     inside = (ys >= 0) & (ys < height) & (xs >= 0) & (xs < width)
     idx = np.flatnonzero(inside)
     yi, xi = ys[idx], xs[idx]

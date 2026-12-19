@@ -476,6 +476,17 @@ Denoising nothing while still mirroring every frame would be a multi-hour write 
 share that nothing consumed, hence the skip. A partial list is still not free: the untargeted channels are
 mirrored by design.
 
+**A channel the stage leaves out is named.** A channel `denoising.channels` asks for (by name, or
+through `"*"`) that the stage never reaches is neither denoised nor mirrored, and the run says so in
+the log, the message (*Left out, not written: GFP (…)*) and `details.channels_left_out` (channel →
+why). Two reasons: a reporter under `acquisition.fluorescence_is_expression`, which is measured from
+the exported TIFFs and never worked on as a channel, and a listed name that `channels.selected` does
+not hold. A `crop_stab_denoised` movie then has no frames for that channel; draw it with `crop_stab`.
+When `channels.selected` holds only reporters, the stage has no channel left: it denoises nothing,
+names each reporter the same way, and ends `rc=0` (`details.skipped`, reason `reporters_only`);
+`verify` owes nothing. A denoised folder an earlier run wrote is left where it is. An empty
+`channels.selected` is different: it reads every channel folder.
+
 **Verification covers the geometry, not only the method.** The stage APPLIES the crop ROI and the
 stabilisation shifts to every frame it writes, so `Denoised_images/` is a product of
 `crop_stabilisation` as much as of `denoising`. Each channel's `_job.json` therefore records both,
@@ -1053,8 +1064,9 @@ Reconstructs each cell's genealogy by a depth-first (pre-order) walk over the tr
 properties (area, centroid, axis lengths, intensity) from the resident image/mask stacks, and exports
 the MIDAP-style HDF5 (`tracking_strack.h5`) plus the per-track CSV (`track_output_strack.csv`);
 `growth_analysis` later writes `track_output_strack_updated.csv` (every column of that table plus
-the growth fit's columns) into the same `lineage/` directory. The format is MIDAP's (MIT; its notice is in
-[THIRD_PARTY_NOTICES](https://github.com/cxen/FriendChip/blob/main/THIRD_PARTY_NOTICES)). Merges the identity confidence from segmentation's
+the growth fit's columns) into the same `lineage/` directory. The layout is taken from MIDAP (MIT; its notice is in
+[THIRD_PARTY_NOTICES](https://github.com/cxen/FriendChip/blob/main/THIRD_PARTY_NOTICES)), but `x` and `y` are
+swapped and frames are numbered differently, so MIDAP's own tools misread the table. Merges the identity confidence from segmentation's
 `identity_confidence.json` into both strains' tables as **`assignment_confidence`** — one
 definition on both: the **calibrated** share of the called colour. Each channel is
 taken above the frame's dark floor as a fraction of the frame's reference cell, exactly as the
@@ -1113,6 +1125,7 @@ there, whatever `CA` now means.
 | `trackID_d1`, `trackID_d2`, `trackID_mother` | the daughters' tracks (on every row of a track that ends in a division) and the track it came from; empty when none |
 | `first_frame`, `last_frame` | the track's first and last frame |
 | `area`, `edges_min_row`, `edges_min_col`, `edges_max_row`, `edges_max_col`, `y`, `x`, `minor_axis_length`, `major_axis_length` | size, bounding box, centroid and axes, in pixels of the cropped frame |
+| `perimeter`, `solidity` | the mask outline's length in pixels and the mask's area over its convex hull's, measured on the CPU whichever device measured the rest; single-cell analysis reads them as circularity, 4π · area / perimeter² ([[Analysis Single-Cell Physiology]], view 1d). A table built before these columns existed reads "params changed" at the next lineage run and is measured again |
 | `intensity_mean`, `intensity_min`, `intensity_max` | of the channel's own frames, divided by the brightest pixel of the whole job (one position, channel and split): 0–1, and **not comparable between jobs**. On a raw export (`acquisition.contrast_adjustment` off) that is the camera's counts on one scale per job; on a stretched export each frame was stretched on its own first, so frames of one job are not on one scale either. A Phase channel's value is brightness, not a measurement, either way |
 
 **The `split` column is the division flag, not the split's name**: which split a table belongs to is
@@ -1124,6 +1137,50 @@ switch: add a column naming the split first and group by it too.
 `assignment_confidence` follows on the two derived channels, and with fluorescence as expression
 the reporter columns, which are raw counts (above). `lineage.skip_cell_props` leaves out the size,
 shape and intensity columns.
+
+**Opening the label stacks in Fiji.** `labels` and `segmentations` are int32, which Fiji's bundled
+HDF5 plugin (HDF5_Vibez) does not open. Use the Paul Scherrer Institute's ImageJ HDF5 plugin
+instead:
+
+1. Download `HDF5_Viewer-0.13.0.jar` from its
+   [0.13.0 release](https://github.com/paulscherrerinstitute/ch.psi.imagej.hdf5/releases/tag/0.13.0)
+   (its latest, from 2020; repository
+   [ch.psi.imagej.hdf5](https://github.com/paulscherrerinstitute/ch.psi.imagej.hdf5)).
+2. Quit Fiji and, as the plugin's README says, remove the bundled reader:
+   `Fiji.app/plugins/HDF5_Vibez*.jar` and `Fiji.app/jars/jhdf5-*.jar` (on macOS, right-click
+   `Fiji.app` → *Show Package Contents*). Copy the downloaded jar into `Fiji.app/plugins/` and
+   restart Fiji. The Fiji updater may put HDF5_Vibez back; remove it again if it does.
+3. **File › Import › HDF5…**, pick the `labels` dataset (or `segmentations`), and leave the
+   virtual-stack option **off**. MorphoLibJ cannot read a virtual stack: it stops with
+   `java.lang.IndexOutOfBoundsException` at `ij.ImageStack.getVoxel` (a virtual stack's window
+   title shows *(V)*). **Image › Duplicate…** with *Duplicate stack* ticked makes an in-memory copy
+   of a stack already open as virtual.
+
+**Colouring each cell by its id.** In `labels` a pixel holds its cell's `trackID`, the same value
+on every frame of the track. A division ends the mother's track and gives each daughter a new id,
+so each cell keeps one colour from birth to division. `segmentations` holds each frame's own mask
+labels, which are numbered afresh on every frame, so a colour there does not follow a cell. Two
+ways to colour them:
+
+- **[MorphoLibJ](https://github.com/ijpb/MorphoLibJ)**. To install it, start the updater with
+  **Help › Update…**, click *Manage update sites*, activate *IJPB-plugins* and close the dialog,
+  then click *Apply changes* and restart Fiji. Then **Plugins › MorphoLibJ › Label Images ›
+  Labels to RGB** with LUT *Glasbey*, background
+  *Black* and *Shuffle* ticked, or **Set Label Map** with the same options to keep the label
+  values. Every id gets its own colour, however many there are. Tick *Shuffle*: ids are handed out
+  in the order the lineage walk reaches each track, so sister daughters have consecutive ids and a
+  mother's is usually close to theirs.
+- **Fiji alone**: **Image › Lookup Tables › glasbey_on_dark**, then **Image › Adjust ›
+  Brightness/Contrast › Set** with minimum 0 and maximum 255, *Propagate to all other slices*
+  ticked (never *Auto*). Fiji spreads the display range over the table's 256 colours, so id *v*
+  gets colour *v* only with that range: every id above 255 shows the last colour, and a wider
+  range gives each colour a run of consecutive ids, so a mother and its daughters often look
+  alike. Enough for a small crop; use MorphoLibJ otherwise. **Image › Type › RGB Color** fixes the
+  colours for a saved copy; never convert the label stack itself to 8- or 16-bit, which rescales
+  the ids.
+
+A slice is a stack position, not a frame number: the `frames` dataset gives each slice's absolute
+frame number.
 
 **Cell properties on the GPU or the CPU.** They are measured with cuCIM on the GPU when a working
 device is found, else with scikit-image on the CPU; the start line says `Cell properties mode: GPU`

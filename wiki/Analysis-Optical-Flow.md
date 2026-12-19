@@ -87,6 +87,9 @@ Each figure is described in full under *Reference* below.
   clamped without a message: `flux_line_depth_frac` to 0–0.45, `h_slices` and `v_slices` to
   1–10, `margin` to 0–200 px. The margin is a pixel value and is not scaled by the pixel size
   ([[Configuration and the Webapp]] → *Settings that are in pixels*).
+  `roi_visualization.png` shows it: the opening edge in yellow, the flux line dashed, and the
+  control volume it closes shaded; its subtitle names the edge the flux is counted across and
+  the line's depth.
 - **Orientation must be resolvable.** If a position has no usable crop/stabilisation rectangles the
   stage falls back to summing all four edges and says so in the log. That fallback includes the
   chamber walls, where Farneback puts a large spurious convergent flow — on real data it was enough

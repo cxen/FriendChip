@@ -2,7 +2,7 @@
 authors = ["cxen <c_x_@outlook.com>"]
 channels = ["conda-forge"]
 name = "friendchip"
-version = "1.3.0"
+version = "1.4.0"
 platforms = ["osx-arm64", "linux-64"]
 
 [environments]
@@ -155,14 +155,6 @@ flask = "*"
 # which coupled a runner to the notebook editor's dependency tree — that is how a
 # `python-lsp-server` -> jedi conflict could reach a pipeline stage. duckdb belongs here.
 duckdb = "*"
-# Full-quality Telegram movies over 48 MB: `friendchip notify send` uploads
-# them over MTProto when the user has set an api_id/api_hash; without either package, or
-# without those, it keeps the Bot API's shrunk copy. Imported lazily, only by the sender
-# (notify/_telegram_mtproto.py). PyPI only (neither is on conda-forge). Capped at the
-# major: Telethon 2 is a rewrite with another client API. cryptg is Telethon's C AES;
-# without it a 150 MB upload encrypts in pure Python.
-telethon = ">=1.40,<2"
-cryptg = ">=0.5"
 
 [feature.bioio.target.linux-64.pypi-dependencies]
 # CUDA 12 (not 13): the deployment target — Tesla V100 (Volta/sm_70) — is dropped

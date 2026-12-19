@@ -719,6 +719,12 @@ caption names the tint. Things to know when reading them:
   ignored. The `growth_radius_movies.channels` key that named the folders is retired: no list could
   change what was drawn. A config that still holds it renders the same movies, and
   `friendchip migrate` drops it.
+- **A label stack that does not load fails the position.** When one strain has lineage output
+  and its `tracking_strack.h5` is missing, unreadable or does not match its frame record, none of
+  that position's interface movies are drawn: the other strain alone is not an interface. The
+  run ends rc=1 and names the position, the channel and the file; run `lineage` again for it. A
+  strain never tracked at a position is a skip instead (rc=0), listed under
+  `positions_without_labels`.
 
 #### A monoculture is a skip, not a failure
 
@@ -762,7 +768,7 @@ included: the nearest-donor tables are computed only when the sweep measures.
 
 The same holds for the partner: where the coupled gate is armed, a pair with either strain below the threshold leaves the per-level views and `partner_effect` for both strains, named in `details.coupled_excluded` ([[Analysis Growth Analysis]] → *A pair leaves together*). The threshold and the pairing are both in the per-split `_level_views_job.json` and in `_partner_effect_job.json` at the `radius_analysis/` root, so a changed declaration re-measures.
 
-A position the user **declared excluded** (`growth_analysis.excluded_positions`, with its reason) leaves the same per-level views and `partner_effect`, both strains, through the same pairs; the per-position tables keep it. It is named with its reason in `details.declared_excluded`, on each per-level figure's foot caption, and in `_partner_effect_job.json` / `_level_views_job.json` (a changed declaration re-measures) ([[Analysis Growth Analysis]] → *A position you exclude*).
+A position the user **declared excluded** (`growth_analysis.excluded_positions`, with its reason) leaves the same per-level views and `partner_effect`, both strains, through the same pairs; the per-position tables keep it. It is named with its reason in `details.declared_excluded`, on each per-level figure's foot caption (with the reason where the line has room), and in `_partner_effect_job.json` / `_level_views_job.json` (a changed declaration re-measures) ([[Analysis Growth Analysis]] → *A position you exclude*).
 
 `_partner_effect_job.json` also holds what the table's `level_applies` column was read from: the declared `analysis.factors.dose_splits` on a grouped experiment that declares some, and that the axis is pooled on one with no grouping factor (where `level_applies` is always blank). It names the factor the `level` column is a level of: the factor's slug on an experiment grouped by a factor other than `Cm` (a record without one is a `Cm` record). A changed `dose_splits` list, a switch between grouped and ungrouped, or a switch from one grouping factor to another reads the partner-effect tables stale until this stage is re-run.
 

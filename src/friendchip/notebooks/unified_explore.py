@@ -883,6 +883,25 @@ def _(Path, json, np, pl, re):
             return f"unconstrained: {'; '.join(reasons)}{extrap}", True
         return f"fit ok{extrap}", True
 
+    def unconstrained_note(status, ic50, ic50_se):
+        """The line `growth_model`'s fit figure adds to an unconstrained fit's
+        box, whose edge it dashes: why the fit reads ``unconstrained``, with the
+        number that earned it. R² alone reads as a good fit there, and the
+        curve is drawn, so the box names the cause. A copy of
+        `growth_model._unconstrained_text`, held to it by `GreulichParityTests`.
+        """
+        status = str(status or "")
+        ic50 = float("nan") if ic50 is None else float(ic50)
+        se = float("nan") if ic50_se is None else float(ic50_se)
+        causes = []
+        if "fit bound" in status:
+            causes.append("on a fit bound")
+        if np.isfinite(ic50) and not np.isfinite(se):
+            causes.append("SE not estimable")
+        elif np.isfinite(ic50) and abs(se) >= abs(ic50):
+            causes.append(f"SE {se:.2g} ≥ estimate")
+        return "IC50* not constrained: " + ("; ".join(causes) or status)
+
     return (
         CM_AXIS,
         CM_CONCENTRATION_UNIT,
@@ -897,6 +916,7 @@ def _(Path, json, np, pl, re):
         position_number,
         resolve_axis,
         resolve_dose_axis,
+        unconstrained_note,
     )
 
 
@@ -2028,7 +2048,7 @@ def _(Path, hashlib, json):
         (`splits.split_ranges` entries with a two-number range, as
         `_resolve_split_ranges` reads them, plus
         `growth_time_analysis.selected_splits`), by folder name. With splits
-        declared, the unsplit run's flat files are left out unless the
+        declared, the unsplit run's flat files are left out, even when the
         selection names the root; with none, every folder is read."""
         _ta = root / "whole_chamber" / "time_analysis"  # scope-door-exempt: a copy of _helpers.growth_time_files
         if not _ta.is_dir():
@@ -2056,13 +2076,12 @@ def _(Path, hashlib, json):
         selection = [
             t for t in (str(x).strip() for x in _sel if x is not None) if t
         ] if isinstance(_sel, (list, tuple)) else []
-        root_selected = any(t in _ROOT_SPLIT_NAMES for t in selection)
         kept = declared | {
             t for t in (_split_token(x) for x in selection if x not in _ROOT_SPLIT_NAMES)
             if t
         }
         out = []
-        if not declared or root_selected:
+        if not declared:
             out += sorted(_ta.glob("all_positions_*.csv"))
         for _sub in sorted(q for q in _ta.iterdir() if q.is_dir()):
             if declared and _split_token(_sub.name) not in kept:
@@ -2415,9 +2434,9 @@ def _(growth_all, mo):
         if _rest != _s and _rest.endswith("um"):
             _r = _rest.removesuffix("um").replace("p", ".")
             _labels[
-                f"interface, both strains — cells within {_r} µm of the partner"
+                f"interface {_r} µm, both strains"
                 if _both else
-                f"interface — auxotroph within {_r} µm, prototroph whole chamber"
+                f"interface {_r} µm"
             ] = _s
         else:
             _labels["whole chamber (every cell)"] = _s
@@ -4029,6 +4048,7 @@ def _(
     pl,
     scope_select,
     split_select,
+    unconstrained_note,
 ):
     _metric = metric_dropdown.value or "growth_rate_all_windows"
     if dose_input_df.is_empty():
@@ -4124,6 +4144,14 @@ def _(
                 ),
                 **_dash,
             ))
+        #: The parameter boxes, a chart of their own under the panel:
+        #: laid over the panel at a fixed stride they covered one another and the
+        #: points once there were four groups, as the runner's did inside its
+        #: panel past two (`PARAMETER_BOXES_IN_PANEL_MAX`). With boxes the
+        #: figure is two charts, which take a fixed width, not the container's.
+        _boxes = None
+        _panel_px = 900
+        _box_columns = 2
         if (
             fit_labels_checkbox.value
             and not fit_results_df.is_empty()
@@ -4134,9 +4162,6 @@ def _(
                 | pl.col("status").str.starts_with("unconstrained")
             )
             if not _shown.is_empty():
-                _top = _plot["dose"].max()
-                _x_pos = 0.55 * (_top if _top else 1.0)
-
                 def _num(col, places):
                     return pl.col(col).round(places).cast(pl.String)
 
@@ -4157,9 +4182,17 @@ def _(
                     .otherwise(_num("half_inhibition_dose", 3))
                 )
                 # A box per curve: named by its group where a type has one per
-                # level (the strain alone cannot tell them apart), and stacked
-                # closer when there are more than three, so none falls off.
-                _step = min(0.27, 0.84 / max(_shown.height, 1))
+                # level (the strain alone cannot tell them apart). An
+                # unconstrained fit's box ends in the runner's note and has a
+                # dashed edge, as on `growth_model`'s figure: its curve is drawn,
+                # and its R² alone would read as a good fit.
+                _notes = [
+                    unconstrained_note(st, ic, se)
+                    if str(st or "").startswith("unconstrained") else ""
+                    for st, ic, se in _shown.select(
+                        "status", "IC50", "IC50_se"
+                    ).iter_rows()
+                ]
                 _head = (
                     [pl.col("channel"), pl.lit("\n")] if dose_group_rank else []
                 )
@@ -4174,18 +4207,58 @@ def _(
                         pl.lit(" ± "), _num("lambda0_star_se", 2),
                         pl.lit("\nR²="), _num("R2", 3),
                     ]).alias("label"),
-                    pl.lit(_x_pos).alias("x_pos"),
-                    (0.92 - _step * pl.col("_r")).alias("y_pos"),
+                    pl.Series("_note", _notes, dtype=pl.String),
+                ).with_columns(
+                    pl.when(pl.col("_note") != "")
+                    .then(pl.concat_str([pl.col("label"), pl.lit("\n"), pl.col("_note")]))
+                    .otherwise(pl.col("label"))
+                    .alias("label"),
+                    pl.when(pl.col("_note") != "")
+                    .then(pl.lit("not constrained"))
+                    .otherwise(pl.lit("constrained"))
+                    .alias("constraint"),
+                    (pl.col("_r") % _box_columns).alias("_col"),
+                    (pl.col("_r") // _box_columns).alias("_row"),
                 )
-                _layers.append(
-                    alt.Chart(_labels)
-                    .mark_text(
-                        align="left", dx=6, fontSize=font_px(9, dose_font),
-                        lineBreak="\n", baseline="top",
+                _n_rows = (_labels.height + _box_columns - 1) // _box_columns
+                _lines = 1 + int(
+                    _labels["label"].fill_null("").str.count_matches("\n").max() or 0
+                )
+                _box_px = font_px(9, dose_font) * 1.3 * _lines + 16
+                _cells = _labels.with_columns(
+                    (pl.col("_col") + 0.01).alias("x0"),
+                    (pl.col("_col") + 0.99).alias("x1"),
+                    (pl.col("_row") + 0.04).alias("y0"),
+                    (pl.col("_row") + 0.96).alias("y1"),
+                    (pl.col("_col") + 0.025).alias("tx"),
+                    (pl.col("_row") + 0.04 + 8 / _box_px).alias("ty"),
+                )
+                _bx = alt.Scale(domain=[0, _box_columns], nice=False, zero=False)
+                _by = alt.Scale(domain=[0, _n_rows], nice=False, zero=False,
+                                reverse=True)
+                def _frame(constraint, dash):
+                    # A rect draws a dash given as a mark property; the
+                    # strokeDash channel is not drawn on a rect.
+                    return (
+                        alt.Chart(_cells)
+                        .transform_filter(alt.datum.constraint == constraint)
+                        .mark_rect(fillOpacity=0, strokeWidth=1.3, strokeDash=dash)
+                        .encode(
+                            x=alt.X("x0:Q", scale=_bx, axis=None), x2="x1:Q",
+                            y=alt.Y("y0:Q", scale=_by, axis=None), y2="y1:Q",
+                            stroke=alt.Stroke("channel:N", scale=_scale, legend=None),
+                        )
                     )
-                    .encode(
-                        x=alt.X("x_pos:Q"),
-                        y=alt.Y("y_pos:Q"),
+
+                _boxes = alt.layer(
+                    _frame("constrained", [1, 0]),
+                    _frame("not constrained", [6, 4]),
+                    alt.Chart(_cells).mark_text(
+                        align="left", baseline="top", lineBreak="\n",
+                        fontSize=font_px(9, dose_font),
+                    ).encode(
+                        x=alt.X("tx:Q", scale=_bx, axis=None),
+                        y=alt.Y("ty:Q", scale=_by, axis=None),
                         text="label:N",
                         color=alt.Color(
                             "channel:N", scale=_scale,
@@ -4193,7 +4266,9 @@ def _(
                                 colour_preset, labelLimit=_label_limit
                             ),
                         ),
-                    )
+                    ),
+                ).properties(
+                    width=_panel_px, height=_n_rows * _box_px, view={"stroke": None},
                 )
         _layers.append(
             alt.Chart(pl.DataFrame({"y": [1.0]}))
@@ -4204,11 +4279,15 @@ def _(
             alt.layer(*_layers)
             .properties(
                 title=f"Greulich et al. (2015) model fit: {chosen_experiment or ''}",
-                width="container",
+                width="container" if _boxes is None else _panel_px,
                 height=500,
             )
             .resolve_scale(color="shared")
         )
+        if _boxes is not None:
+            _dose_chart = alt.vconcat(_dose_chart, _boxes).resolve_scale(
+                color="shared"
+            )
     #: The runner's stored fit of each metric, by its filename token. Only these
     #: four are fitted by `growth_model`; there is no fallback for the others.
     _stored_fit_token = {
@@ -4694,6 +4773,7 @@ def _(
     ):
         gtime_rows = pl.DataFrame()
         gtime_split_starts = pl.DataFrame()
+        gtime_untimed = pl.DataFrame()
     else:
         def _chosen(frame):
             # The picker's values are CELL TYPES where the aggregate carries
@@ -4742,6 +4822,20 @@ def _(
                 - pl.col("hours").min().over(["biological_replicate", "split_label"])
             ).alias("split_hours")
         )
+        # A position with no recorded frame times whose member's configured frame
+        # interval is no interval has no hours (`growth_time_clock`):
+        # it cannot sit on an hours axis, so it is named under the chart, never
+        # dropped unsaid, and the frame axis still draws it.
+        gtime_untimed = (
+            _t.filter(
+                pl.col("hours").is_null() & pl.col("mean_growth_rate").is_not_null()
+            )
+            .select(
+                "biological_replicate", "position", pl.col("level").cast(pl.String)
+            )
+            .unique()
+            if _clock != "frame" else pl.DataFrame()
+        )
         _x = pl.col(_clock).cast(pl.Float64)
         _bin = (_x / _w).floor() * _w + (_w / 2 if _clock != "frame" else 0.0)
         gtime_rows = (
@@ -4757,7 +4851,7 @@ def _(
             ])
             .agg(pl.col("mean_growth_rate").cast(pl.Float64).mean().alias("value"))
         )
-    return gtime_metrics, gtime_rows, gtime_split_starts, gtime_whole
+    return gtime_metrics, gtime_rows, gtime_split_starts, gtime_untimed, gtime_whole
 
 
 @app.cell(hide_code=True)
@@ -4778,8 +4872,8 @@ def _(
     AXIS_SHORT, alt, cell_type_legend, channel_hex, chosen_experiment,
     colour_preset, figure, gtime_axis_select, gtime_bin_select, gtime_font,
     gtime_level_select, gtime_metrics, gtime_rows, gtime_split_starts,
-    gtime_stitch_toggle, gtime_whole, late_starters, metric_dropdown, mo, pl,
-    split_select, time_all,
+    gtime_stitch_toggle, gtime_untimed, gtime_whole, late_starters,
+    metric_dropdown, mo, pl, position_name, split_select, time_all,
 ):
     #: Two-sided 95% t quantiles by degrees of freedom; 1.96 past 30.
     _T975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447,
@@ -4804,6 +4898,29 @@ def _(
     _w = float(gtime_bin_select.value)
     _unit = "h" if _hours else "frames"
     _metric = metric_dropdown.value
+    _untimed = (
+        gtime_untimed.filter(
+            pl.col("level").is_in([str(v) for v in gtime_level_select.value])
+        )
+        if _hours and not gtime_untimed.is_empty() else pl.DataFrame()
+    )
+    if not _untimed.is_empty():
+        _where_untimed: dict = {}
+        for _rep, _pos in (
+            _untimed.select("biological_replicate", "position").unique()
+            .sort(["biological_replicate", "position"]).iter_rows()
+        ):
+            _where_untimed.setdefault(str(_rep), []).append(
+                position_name(_pos) if _pos is not None else "?"
+            )
+        _notes.append(
+            "_**Left off this axis, with no hours:** "
+            + "; ".join(f"{r} ({', '.join(ps)})" for r, ps in _where_untimed.items())
+            + ". These positions have no recorded frame times "
+            "(`Tiff/_frame_times.json`), and their member's configured frame "
+            "interval (`growth_analysis.time_between_images_min`) is no number of "
+            "minutes, so nothing places them in time. The frame axis draws them._"
+        )
     if time_all.is_empty():
         gtime_chart = mo.callout(mo.md(
             "**No `unified_growth_time.parquet` beside the CSV.** It was "

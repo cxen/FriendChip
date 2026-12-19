@@ -683,9 +683,12 @@ def api_crop_chamber_add() -> ResponseReturnValue:
     if existing:
         message = f"Added chamber {labels[0]}: draw its crop."
     else:
-        message = (
-            f"{image} is now two chambers: {labels[0]} keeps the "
-            f"rectangles drawn on {image}; draw the crop of {labels[1]}."
+        message = f"{image} is now two chambers: "
+        message += (
+            f"{labels[0]} keeps the rectangles drawn on {image}; draw the crop "
+            f"of {labels[1]}."
+            if own.get("cropping_rect") is not None
+            else "draw the crop of each."
         )
     if carried_notes:
         message += " " + " ".join(carried_notes)

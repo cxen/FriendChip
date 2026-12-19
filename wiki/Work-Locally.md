@@ -42,35 +42,12 @@ regenerated:
 | Analysis results (`Growth_rates_analysis/`) | **on** | every table and figure; megabytes |
 | Tracking + lineage tables (`Tracking/`) | **on** | per-cell data the analyses read |
 | Stage logs (`Logs/`) | **on** | the per-stage run logs; megabytes |
-| Stage reports and notification state (`.friendchip/`) | **on** | the whole directory: the stage reports `friendchip status` reads, the notification thread caches (Telegram topic, Discord thread, email thread, the create lock) and the movie outbox; kilobytes, more while a queued album is part-way sent (its stills and shrunk copies) |
+| Stage reports and notification state (`.friendchip/`) | **on** | the whole directory: the stage reports `friendchip status` reads, the notification thread caches (Telegram topic, Discord thread, email thread, the create lock); kilobytes |
 | Segmentation masks | off | regenerable by re-running segmentation |
 | Exported TIFFs (`paths.tiff_directory`, default `Tiff/`) | off | regenerable from the raw image in minutes; ~100 GB. A TIFF directory outside the working directory was never staged and is skipped with a warning |
 | Movies | off | regenerable, but slow to re-render |
 
 Use **Dry run** first if you want to see what would move without moving it.
-
-**Queued movies follow the copy back.** A movies run queues its movies for Telegram in
-`.friendchip/notify_outbox/`, and each queued record names its movies by their full path in the
-working directory. When a copy-back carries a movie to the origin (*Movies* for the raw movies,
-*Analysis results* for growth and interface movies), the origin's copy of each record is
-re-pointed at the copied file, so `friendchip notify send` at the origin finds it after **Finish
-working locally**. A movie whose tree was not selected keeps its working-directory path: Finish
-names those in its log, and they can be sent from the origin only until you delete the working
-directory, so send them first (or copy them back). The working directory's own outbox is never
-changed. A record that an earlier copy-back carried home and the working directory has since
-replaced (a re-render before any send) is dropped from the origin when its replacement is copied
-back, unless something of it was already sent.
-
-**The same movies queued at the origin and in the working directory.** Both records are pending at
-the origin once the working outbox is copied there, and a send there would post the album twice.
-**Finish working locally**, with *Stage reports and notification state* selected, keeps one and
-removes the other from the origin's outbox: the record something was already sent from, else the
-newest. Each removal is in the log, with the record kept. Nothing is removed while the working
-directory still holds its outbox (*Copy results back*, or a Finish without *Stage reports and
-notification state*), because the next copy-back would carry the removed record to the origin
-again; nor while `friendchip notify send` is running at the origin; nor when something was already
-sent from more than one of them. The log then names the record files, and you keep one by deleting
-the other's `<key>.json`, `<key>.state.json` and `<key>/` before running `friendchip notify send`.
 
 ## Copy back, or finish
 
@@ -244,8 +221,6 @@ You may know better than the estimate.
   only from the working copy, each file once it is at the origin. Neither rclone command deletes
   at the origin: it is the directory holding the irreplaceable raw acquisition, and `sync` would
   delete files there to make it match. There is no flag for it and no code path that builds one.
-  The one file FriendChip itself removes there is a replaced, unsent queued-movie record in
-  `.friendchip/notify_outbox/` (see *Queued movies follow the copy back* above).
 - Transfers use `--update`, so re-running after a failure moves only what is missing.
 - The pre-flight estimates need as *raw image × 1.8* (the measured derived-data ratio) and warns if
   the working disk looks too small. It warns rather than refuses — you may know better.

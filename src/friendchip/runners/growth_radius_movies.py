@@ -2,9 +2,9 @@
 
 Renders one movie per (position × distance condition) in which only "interface"
 cells are colour-coded by growth rate; others carry a faint channel tint (grey with a
-hint of the channel colour), so identity stays legible. An interface cell with no
-growth rate at that frame draws as unmeasured (`GHOST_UNMEASURED`), never as
-non-interface.
+hint of the channel colour, at one fixed low lightness), so identity stays legible.
+An interface cell with no growth rate at that frame draws as unmeasured
+(`GHOST_UNMEASURED`), never as non-interface.
 
 "Interface" is the one definition every scope uses: the
 ``proximity`` stage's ``partner_fraction_<R>um`` ≥ the cut at R (``interface_thresholds``), read
@@ -1064,8 +1064,9 @@ def _clear_legacy_condition_movies(cond_dir: Path, positions: Collection[str]) -
 
 
 #: What a frame of these movies SHOWS, recorded with each movie; bump it with any
-#: change to how a frame is drawn (`growth_movies.MovieRecords`).
-_OUTPUT_DEFINITION = "per-split-resume-v1"
+#: change to how a frame is drawn (`growth_movies.MovieRecords`). v2: the cells
+#: beyond the radius drawn at `NONINTERFACE_LIGHTNESS`.
+_OUTPUT_DEFINITION = "far-cells-fixed-lightness-v2"
 
 #: The manifest's ``schema_version``: 7 since each item names its own split's
 #: inputs and carries its ``output_definition``.
@@ -1983,6 +1984,8 @@ def run(
             per_channel: dict[str, ChannelStack] = {}
             loader_mapped: dict[str, bool] = {}
             omitted_splits: list[str] = []
+            # The pair's channels with a lineage output whose stack does not load.
+            unloaded: list[str] = []
 
             for channel in channel_list:
                 midap_dirs = channel_lineages(tracking_root / pos, channel, cuts=True)
@@ -2014,6 +2017,14 @@ def run(
                 if labels is None:
                     per_channel.pop(role, None)
                     loader_mapped.pop(role, None)
+                    files = sorted({
+                        str(lin.tracks_h5.relative_to(tracking_root))
+                        for lin in midap_dirs
+                    })
+                    unloaded.append(
+                        f"{channel}'s label stack could not be loaded "
+                        f"({', '.join(files)})"
+                    )
                     continue
                 per_channel[role] = ChannelStack(
                     labels, sw, frames, _stitched_split_starts(loaded),
@@ -2021,6 +2032,18 @@ def run(
                 )
                 loader_mapped[role] = bool(fmap)
 
+            if unloaded:
+                # A channel that has a lineage output and lost its stack is a
+                # failure named by position and channel, as in growth_movies
+                #: counted with the never-tracked skips below, a
+                # broken file read as "nothing to draw".
+                msg = f"{pos}: interface movies not rendered — " + "; ".join(unloaded)
+                logger.error(msg)
+                failures.append(msg)
+                if _dash is not None:
+                    _dash.on_error(pos)
+                gc.collect()
+                continue
             if any(c not in per_channel for c in pair):
                 logger.info(
                     "%s: skipping (missing %s labels)", pos, " or ".join(pair)

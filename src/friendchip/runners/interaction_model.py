@@ -271,6 +271,7 @@ _OUTPUT_GLOBS: tuple[str, ...] = (
     # audit-exempt: the cross-check needs growth_radius_analysis's A1 range table,
     # which is a different stage's output and may not have been produced.
     "interaction_model_length_cross_check.png",
+    # audit-exempt: the same gate as the figure above; the marker is per line.
     "interaction_model_length_cross_check.csv",
 )
 
@@ -471,10 +472,13 @@ def _read_channel_points(
 
     Reads only the needed columns (intersection with the header) so an older CSV
     missing one degrades to empty rather than raising. Returns an empty frame
-    when the required centroid/growth columns are absent.
+    when the required centroid/growth columns are absent. A table that cannot be
+    read raises, so the run names its position as a failed read.
     """
     needed = (_COL_FRAME, _COL_X, _COL_Y, _COL_GROWTH)
-    df = read_lineage_csv(csv, wanted=needed, required=needed)
+    # A table that cannot be read fails this position, by name, never "no
+    # cell-frames".
+    df = read_lineage_csv(csv, wanted=needed, required=needed, raise_unreadable=True)
     if df is None:
         return pd.DataFrame()
     frame = pd.to_numeric(df[_COL_FRAME], errors="coerce")
@@ -559,21 +563,21 @@ def _load_points(
     *,
     max_positions: int | None = None,
     split_token: str = ROOT_SPLIT_TOKEN,
-) -> tuple[pd.DataFrame, int]:
+) -> tuple[pd.DataFrame, list[int]]:
     """Gather both channels' strided per-cell-frame points across positions, and
-    how many positions could not be read: a split that lost one leaves no record
-    to resume from.
+    the positions that could not be read: a split that lost one leaves no record
+    to resume from, and the run fails.
 
     The positions are `analysis_positions`': ``positions.selected`` narrows the
     tracked tree."""
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
-        return pd.DataFrame(), 0
+        return pd.DataFrame(), []
     pos_entries = analysis_positions(config, tracking_root).entries
     if max_positions is not None:
         pos_entries = pos_entries[:max_positions]
     if not pos_entries:
-        return pd.DataFrame(), 0
+        return pd.DataFrame(), []
 
     results, failures = run_jobs_parallel(
         pos_entries,
@@ -599,7 +603,7 @@ def _load_points(
         if isinstance(r, pd.DataFrame) and not r.empty
     ]
     points = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-    return points, len(failures)
+    return points, sorted({int(job[0]) for job, _exc in failures})
 
 
 # ---------------------------------------------------------------------------
@@ -1740,7 +1744,7 @@ def _analyse_groups(
 #: independent; leaving one chamber out moved ℓ_s about 10 times further (median
 #: 9.6), so the bar is not the error between chambers. Says what the bar covers
 #: and calculates nothing new.
-ELL_S_BAR_NOTE = "Error bars: precision of the fit only, not the error between chambers."
+ELL_S_BAR_NOTE = "Error bars: fit precision only, not chamber-to-chamber spread."
 
 
 def _plot_screening_length_vs_cm(
@@ -1787,7 +1791,7 @@ def _plot_screening_length_vs_cm(
                 other["level"].to_numpy(dtype=float),
                 other["screening_length_um"].to_numpy(dtype=float),
                 facecolors="none", edgecolors=colour, alpha=0.4, marker="o",
-                label=f"{ch} (not identifiable)",
+                label=f"{channel_legend(color_map, ch)}, not identifiable",
             )
         if not weak.empty:
             any_ident = True
@@ -1853,7 +1857,12 @@ def _plot_emission_scaling_vs_cm(
     if df.empty:
         return []
     fig, ax = plt.subplots(figsize=(7, 5))
-    ax.axhline(1.0, color="#5A5A5A", linestyle="--", linewidth=1, zorder=0)
+    # Keyed in the legend: with every fit refused the panel has no y ticks, and
+    # the dashed line would otherwise read as nothing.
+    ax.axhline(
+        1.0, color="#5A5A5A", linestyle="--", linewidth=1, zorder=0,
+        label="E = 1 (reference level)",
+    )
     ref_labelled = False
     framing: list[np.ndarray] = []
     shown_all: list[np.ndarray] = []
@@ -1916,7 +1925,7 @@ def _plot_emission_scaling_vs_cm(
                 ref["level"].to_numpy(dtype=float),
                 ref["emission_scale"].to_numpy(dtype=float),
                 facecolors="white", edgecolors=colour, zorder=3,
-                label=None if ref_labelled else "Reference level (pinned, E = 1)",
+                label=None if ref_labelled else "Reference level (pinned)",
             )
             ref_labelled = True
     ax.set_yscale("log")
@@ -1938,8 +1947,7 @@ def _plot_emission_scaling_vs_cm(
     _apply_plot_style(
         ax, xlabel=axis_label(axis),
         ylabel="Partner emission relative to reference",
-        title=f"Partner emission per {axis_title_suffix(axis)} level "
-              f"(joint fit, shared ℓ_s, A, Km)",
+        title=f"Partner emission per {axis_title_suffix(axis)} level (joint fit)",
     )
     # Outside the axes: a confounded/unresolved fit has error bars spanning the
     # whole panel, and an inset legend lands on top of them.
@@ -2402,7 +2410,7 @@ def _plot_params_vs_cm(
     ).fillna(0) if "identifiable" in df.columns else None
     panels = [
         ("baseline_growth", "Baseline growth g₀ (h⁻¹)", "Baseline (no donors)"),
-        ("amplitude", "Cross-feeding amplitude A (h⁻¹)", "Max growth boost"),
+        ("amplitude", "Amplitude A (h⁻¹)", "Amplitude A"),
         ("half_saturation", "Half-saturation field K_m (a.u.)", "Monod K_m"),
     ]
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.4))
@@ -2414,21 +2422,25 @@ def _plot_params_vs_cm(
         # values at their scale (A to 6e5, K_m to 1e8 on a real starvedDrug): a refused value
         # neither owns the axis nor looks like one. The stored values stay
         # in the table.
-        panel_ok = (
+        identified = (
             pd.to_numeric(df["identifiable"], errors="coerce").fillna(0) > 0
             if "identifiable" in df.columns
             else pd.Series(True, index=df.index)
         )
-        if col in _SATURATION_PANEL_COLUMNS:
-            panel_ok = panel_ok & ~_saturation_unconstrained(df)
+        separable = (
+            ~_saturation_unconstrained(df) if col in _SATURATION_PANEL_COLUMNS
+            else pd.Series(True, index=df.index)
+        )
+        panel_ok = identified & separable
         panel_has = pd.to_numeric(df[col], errors="coerce").notna()
         if panel_has.any() and not (panel_ok & panel_has).any():
             n_refused = int(panel_has.sum())
-            why = (
-                "not identifiable, linear or\ndegenerate Monod (A, K_m)"
-                if col in _SATURATION_PANEL_COLUMNS
-                else "not identifiable"
-            )
+            # Each cause the refused points have, in the words their labels use;
+            # what a cause means is the wiki's.
+            why = "; ".join(text for text, hit in (
+                ("not identifiable", bool((panel_has & ~identified).any())),
+                ("A, K_m not separable", bool((panel_has & ~separable).any())),
+            ) if hit)
             _state_no_usable(
                 ax, f"no usable value:\nall {n_refused} fits refused\n({why})",
                 df["level"],
@@ -2624,9 +2636,9 @@ def _plot_monod_fits(
             )
         _apply_plot_style(
             ax,
-            xlabel="Predicted metabolite field  Σ K₀(d/ℓ_s)  (a.u.)",
+            xlabel="Field Σ K₀(d/ℓ_s) (a.u.)",
             ylabel="Per-window growth (h⁻¹, signed)",
-            title=f"{channel_legend(palette, ch)} growth vs cross-feeding field (Monod fit)",
+            title=f"{channel_legend(palette, ch)} growth vs metabolite field (Monod fit)",
         )
         ax.legend(fontsize=8)
         fig.tight_layout()
@@ -2713,6 +2725,10 @@ def run(
     files stay untouched; `details["splits_reused"]` names it, and every
     other entry of `details` covers it as if it had run. ``--force`` and test mode skip
     nothing, and a split with nothing to fit leaves no record, so it is read every time.
+
+    A position whose lineage table could not be read is named per split in
+    `details["failed_positions_by_split"]` and the message, its split keeps no
+    record, and the run returns rc=1, never the not-applicable skip.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); reads the
@@ -2861,6 +2877,9 @@ def run(
     n_splits_with_outputs = 0
     #: The positions whose lineage tables gave points in any split.
     positions_with_data: set[int] = set()
+    #: {split: positions whose lineage tables could not be read}.
+    failed_by_split: dict[str, list[int]] = {}
+    failed_words: list[str] = []
 
     for split_token in split_order:
         split_label = (
@@ -2883,7 +2902,7 @@ def run(
 
         record: Mapping[str, Any] = {}
         with_data: set[int] = set()
-        points, read_failures = pd.DataFrame(), 0
+        points, read_failures = pd.DataFrame(), []
         co_cultured: list[str] = []
         if decision.complete:
             # What its tables gave, from the record they left; the gates' report
@@ -2897,6 +2916,16 @@ def run(
                 config, progress_callback, max_positions=max_positions,
                 split_token=split_token,
             )
+            if read_failures:
+                # Missing from this split's fits, never "no data".
+                failed_by_split[split_key] = read_failures
+                failed_words.append(
+                    f"{split_text}: {display_position_list(config, read_failures)}")
+                logger.error(
+                    "Interaction model, %s: %d position(s) could not be read: %s. "
+                    "They are missing from this split's fits.", split_text,
+                    len(read_failures), display_position_list(config, read_failures),
+                )
             # A fit's receiver group is (channel, cell type): a channel carrying two
             # cell types (a plate mixing orientations) is fitted as two.
             points = experiment_cell_groups(points, run_inputs.identity)
@@ -3066,6 +3095,7 @@ def run(
                     out_dir,
                     stage="interaction_model",
                     job=split_label or ROOT_SPLIT_TOKEN,
+                    stamp_code=True,
                     outputs=[out_dir / f for f in written],
                     inputs=job.inputs,
                     params=job.params,
@@ -3086,13 +3116,22 @@ def run(
 
     # A position asked for that gave no point in any split is named, and a
     # narrowed run says so, on every path out.
+    # A position that could not be read is said as a failed read below, not
+    # also as one that gave no data.
     positions_missing = report_positions_without_data(
         selection.requested(test=test, analysed=analysed),
-        positions_with_data, callback=progress_callback, config=config,
+        positions_with_data | {p for ps in failed_by_split.values() for p in ps},
+        callback=progress_callback, config=config,
     )
     selection_details = {
         **selection.record(), "positions_without_data": positions_missing,
+        # Always present; empty when every table read.
+        "failed_positions_by_split": failed_by_split,
     }
+    failed_note = (
+        " Lineage tables that could not be read, so these positions are missing "
+        "from the fits: " + "; ".join(failed_words) + "."
+    ) if failed_words else ""
     if not any_data:
         def _named(status: str) -> list[str]:
             return [
@@ -3112,7 +3151,16 @@ def run(
                 "interaction_model", 1,
                 "No (channel, level) group in any split had enough both-channel "
                 "cell-frames to fit the interaction model. "
-                + "; ".join(insufficient) + selection.note() + stale_note,
+                + "; ".join(insufficient) + failed_note + selection.note() + stale_note,
+                {"stale_split_folders": stale_folders, **selection_details},
+            )
+        # A table that could not be read may be what left no position
+        # co-cultured: never the rc=0 skip below.
+        if failed_words:
+            return StageResult(
+                "interaction_model", 1,
+                "No interaction model fitted." + failed_note
+                + selection.note() + stale_note,
                 {"stale_split_folders": stale_folders, **selection_details},
             )
         if inapplicable:
@@ -3149,7 +3197,7 @@ def run(
             f" {len(splits_reused)} of {len(split_order)} split(s) unchanged since "
             "the last run, outputs kept."
         )
-    msg += selection.note()
+    msg += failed_note + selection.note()
     if positions_missing:
         msg += (
             f" {len(positions_missing)} position(s) produced no data: "
@@ -3171,7 +3219,9 @@ def run(
     _emit(progress_callback, msg)
     return StageResult(
         "interaction_model",
-        0,
+        # A position whose table could not be read is missing from the fits: the
+        # run says so and fails.
+        1 if failed_by_split else 0,
         msg,
         {
             "out_dir": str(out_dir),

@@ -13,16 +13,18 @@ nor from the Image Analysis Applet.
 1. MIDAP — output format adopted (MIT)
 --------------------------------------
 
-FriendChip's lineage stage writes its results in the file layout of MIDAP
-(https://github.com/Microbial-Systems-Ecology/midap), so that tools reading
-MIDAP output can read FriendChip's:
+FriendChip's lineage stage writes its results in a file layout taken from MIDAP
+(https://github.com/Microbial-Systems-Ecology/midap):
 
   track_output_strack.csv   the lineage table: its column names and order
   tracking_strack.h5        the "images" and "labels" datasets
   segmentations_strack.h5   the "segmentations" dataset
 
-What FriendChip adopts is that format (file names, dataset names, column names
-and their meaning, and the successor-map layout of the lineage). The code that
+What FriendChip adopts is that format (file names, dataset names, column names,
+and the successor-map layout of the lineage). It is not a drop-in replacement
+for MIDAP's output: in FriendChip's table x is the image column and y the row
+(MIDAP has them the other way round), and frame, first_frame and last_frame are
+the movie's own frame numbers, not 0-based positions in the stack. The code that
 writes and reads it is FriendChip's own. MIDAP's licence follows verbatim. It
 was taken from the LICENSE file on the main branch of
 Microbial-Systems-Ecology/midap (git blob a1c34ec, added on 2024-11-06 in
@@ -182,8 +184,6 @@ bioio environment (reading .lif/.nd2, export, analysis, webapp)
   psutil                  BSD-3-Clause
   ffmpeg                  GPL-2.0-or-later (see above)
   rclone                  MIT
-  telethon                MIT
-  cryptg                  CC0-1.0
   cupy-cuda12x            MIT (Linux only, also in the tracking env)
   nvidia-cuda-runtime-cu12, nvidia-cuda-nvrtc-cu12, nvidia-cuda-nvcc-cu12,
   nvidia-cublas-cu12, nvidia-cufft-cu12, nvidia-curand-cu12,

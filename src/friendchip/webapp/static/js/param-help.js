@@ -38,12 +38,6 @@ export const PARAM_HELP = {
     body: "Stored <strong>in plaintext</strong> in the config. Anyone holding the URL can post to the channel. Prefer the environment variable.",
     why: "For a quick setup where an environment variable is impractical, at the cost of keeping the secret in the config file." },
 
-  "notif-telegram-api-id-env": { icon: "ic-toggle", title: "API ID env var",
-    body: "Optional. With the API hash, <code>friendchip notify send</code> uploads movies over 48 MB full size over MTProto (up to 2 GB) instead of shrinking them. Get your own pair at <code>my.telegram.org</code> → API development tools. Name of the variable only; it is never written to the config. MTProto does not go through <code>HTTPS_PROXY</code>.",
-    why: "Telegram bots cannot upload large files; with your own API ID and hash, long movies arrive at full size instead of shrunk." },
-  "notif-telegram-api-hash-env": { icon: "ic-threshold", title: "API hash env var",
-    body: "Name of the variable holding your api_hash, a secret tied to your Telegram account: <strong>never</strong> written to the config or logged. The login session is kept mode 600 in <code>~/.config/friendchip/telegram/</code>.",
-    why: "The second half of the API pair, and a secret tied to your account, so it is read from the environment and never stored." },
 
   "notif-email-to": { icon: "ic-toggle", title: "Recipients",
     body: "One or more addresses, comma-separated. Stored in the config.",

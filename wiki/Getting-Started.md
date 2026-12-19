@@ -50,11 +50,25 @@ instead; run it again once a release is out.
   nothing and updates none of them).
 - **Another location:** set `FRIENDCHIP_INSTALL_DIR=<dir>` for the installer
   (`curl … | FRIENDCHIP_INSTALL_DIR=<dir> bash`); the `friendchip` command remembers it.
+- **Start it from a folder you can enter.** Started from one your account cannot enter (another
+  user's home, say), `friendchip` stops and names that folder, since a command may name files
+  relative to it; `cd` somewhere your own and run it again. `friendchip self-update` runs from
+  any folder.
 - **Notebooks:** marimo is not installed by default. Add `--with-notebooks`
   (`curl … | bash -s -- --with-notebooks`, or `FRIENDCHIP_WITH_NOTEBOOKS=1`) and the installer
   also sets up uv and marimo as a global tool, and remembers that it did, so a later run and
   `friendchip self-update` offer to update them. If you already keep your own uv or marimo, the
   installer leaves it alone and never offers to update it. See [[Command explore]].
+  Without the flag, on a terminal, when it finds no marimo (on the PATH or as a uv tool) it asks
+  whether to install it, `[y/N]`: Enter means no. With no terminal it says nothing.
+  A marimo the installer installed is checked against what the notebooks import, from uv's
+  record of the tool (`uv-receipt.toml`): when something is missing, `--with-notebooks` adds it
+  and keeps every package the tool already has; without the flag it prints the one
+  `uv tool install` command that does so and changes nothing. With the flag, a marimo of your own
+  gets that command printed too, and nothing is installed over it.
+  When that record holds something a plain `uv tool install` would drop (a package from git
+  or a folder, constraints or settings), it names what is missing and that file, and installs
+  nothing.
 
 ### One install for every account on a machine
 
@@ -79,7 +93,9 @@ On a shared workstation, install FriendChip once and let every account run it. E
 4. From another account, check it: `friendchip --version`.
 
 The directory holds everything the install needs: the checkout (`app/`), its own Pixi (`bin/`) and
-the package cache (`cache/`). Every account can read it, so nobody else needs Pixi or a clone.
+the package cache (`cache/`). Every account can read the checkout and the Pixi, so nobody else
+needs Pixi or a clone. The package cache is the owning account's alone: only `friendchip
+self-update`, which that account runs, uses it.
 Experiments, notification settings, the models Omnipose downloads and marimo stay each user's own;
 `--with-notebooks` is refused with `--shared`, so a user who wants notebooks installs marimo
 themselves.
@@ -87,6 +103,9 @@ themselves.
 - An account with an earlier install of its own keeps running that one while
   `~/.local/bin/friendchip` is there. To switch, remove that file and the old install's directory
   (`~/.local/share/friendchip` unless it was installed elsewhere).
+- Start `friendchip` from a folder your account can enter. Started from one it cannot (another
+  user's home, say), it stops and names that folder, since a command may name files relative to
+  it; `cd` somewhere your own and run it again. `friendchip self-update` runs from any folder.
 - Use the `friendchip` command, not `pixi run`: a plain `pixi run` on an install you cannot write
   fails. `friendchip batch` and the `run_pipeline.sh` FriendChip writes already allow for it.
   Scripts from `friendchip generate-slurm` do not: on a cluster, give them an install you own.
@@ -132,7 +151,7 @@ for a running FriendChip or a SLURM job, and it does not run `verify-env`: `frie
 self-update` is the one to use.
 
 A shared install is updated by the account that owns it, for everyone: `friendchip self-update`
-as that account. From any other account it refuses and names the owner.
+as that account, from any folder. From any other account it refuses and names the owner.
 
 Read the release's *Upgrading* notes in the changelog before re-running anything: they say which
 stages a new release asks you to re-run, if any.
@@ -271,6 +290,7 @@ disabled by default.
 
 ## Next steps
 
+- Every command of a full run on one page: [[Quick Start]].
 - Process your first experiment: [[Guide Process a New Experiment]].
 - Draw the crop and stabilisation rectangles: [[Guide Draw Crop and Stabilisation Rectangles]].
 - After a run: [[Guide Is My Experiment Done]], then [[Guide Read the Headline Result]].

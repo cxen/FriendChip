@@ -41,7 +41,8 @@ interval: positions in one experiment are technical replicates sharing a medium 
 
 An orange band across the plot, *Shared disturbance* in the legend, marks a frame where at least
 half of the positions jumped at once in cell size or background ([[Analysis Growth Analysis]] →
-*Windows that hold a shared disturbance*). The note under the figure names the frames. No band means
+*Windows that hold a shared disturbance*). The band sits on the disturbed frame of the frame axis,
+and the note under the figure gives the share of positions that defines it. No band means
 that no such frame was recorded for the split, not that each chamber was still.
 
 ## How to interpret
@@ -192,7 +193,10 @@ The curves are written once per scope `growth_analysis` wrote
 (its `growth_scopes.json`): `whole_chamber/time_analysis/` over every cell, and
 `<scope>/time_analysis/` for each interface scope — `interface_<R>um` (the auxotroph within R µm of the prototroph, the prototroph over the whole chamber; the default) and `interface_both_<R>um` (both strains within R µm of the partner) — the same selection, from the same `proximity` table and
 the channel `growth_scopes.json` names as the prototroph, as `growth_analysis`'s interface scopes. Every file
-carries its scope token (`pooled_positive_only_interface_5um_starved.png`). The cell-number rate needs
+carries its scope token (`pooled_positive_only_interface_5um_starved.png`). An interface figure's
+title names the distance, and the note under it names the cells it shows: for `interface_<R>um`,
+the cells within R µm of the partner and the channel kept over the whole chamber, by its legend
+label; for `interface_both_<R>um`, the cells within R µm of the partner. The cell-number rate needs
 a closed population, so only the whole chamber has it.
 
 A monoculture, or a run without the `proximity` table, gets the whole chamber only, and the log says why.
@@ -259,7 +263,7 @@ positions are sparse has no line for that channel.
 
 A pair with either strain below the threshold in a declared dose split is not drawn in the per-level curves for either strain; its own `Pos…` curves and the tables stay. Named in `details.coupled_excluded` ([[Analysis Growth Analysis]] → *A pair leaves together*).
 
-A position you **declared excluded** (`growth_analysis.excluded_positions`, with its reason) leaves the same per-level curves, both strains; its own curves, the tables and the all-positions curve keep it. Named with its reason in `details.declared_excluded` and on each per-level figure's foot caption ([[Analysis Growth Analysis]] → *A position you exclude*).
+A position you **declared excluded** (`growth_analysis.excluded_positions`, with its reason) leaves the same per-level curves, both strains; its own curves, the tables and the all-positions curve keep it. Named with its reason in `details.declared_excluded`, and on each per-level figure's foot caption (with the reason where the line has room) ([[Analysis Growth Analysis]] → *A position you exclude*).
 
 ### Configurable behaviour
 

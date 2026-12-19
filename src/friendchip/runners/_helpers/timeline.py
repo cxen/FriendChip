@@ -344,8 +344,8 @@ def growth_changes(
     frame that best separates two means, when each side spans at least
     `ONSET_MIN_SEGMENT_H`, the means differ by at least `ONSET_MIN_EFFECT_PER_H`
     and the step's t statistic reaches `ONSET_T`; each side is then searched
-    again. A frame in *exclude* (a disturbance's own frame, whose area jump is
-    not growth) is left out of the series. The frame reported is the first after
+    again. A frame in *exclude* (every frame of a disturbance, whose area jump
+    is not growth: `disturbed_frames`) is left out of the series. The frame reported is the first after
     the cut.
 
     Args:
@@ -553,7 +553,8 @@ def steady_intervals(
             switches; ``how`` is ``switch`` (a medium switch) or ``start`` (the
             movie's first frame). No interval crosses a segment.
         value_kind: ``growth`` or ``reporter``: which `STEADY_ABS_TOL` floor.
-        disturbances: Frames of shared disturbances (`shared_disturbances`).
+        disturbances: Every frame of the shared disturbances, each event's
+            whole span (`disturbed_frames`).
     """
     frames = np.asarray(frames, dtype=int)
     hours = np.asarray(hours, dtype=float)
@@ -724,6 +725,12 @@ _GROWTH_COLUMN = "growth_rate_sliding_window"
 MOVIE_SIGNALS = "(whole movie)"
 
 
+def _unread_split(split_token: str) -> str | None:
+    """A ``tables_not_read`` entry's split: the token, or None for the whole
+    movie's table (`MOVIE_SIGNALS`)."""
+    return None if split_token == MOVIE_SIGNALS else split_token
+
+
 def _timeline_job(
     job: tuple[int, Any, str],
     *,
@@ -755,9 +762,13 @@ def _timeline_job(
     from the table lineage wrote in either layout, as `find_shared_disturbances`
     reads it; ``windows``, how many of the split's growth windows are labelled
     with one (`_label_counts`).
+
+    ``not_read`` names each table that could not be read: the job goes on
+    without it, never as a table with no rows.
     """
     import pandas as pd
 
+    from .back_wall import chamber_frames
     from .depth_time import MAP_GROWTH, depth_time_bins, map_reporter_value
     from .lineage_outputs import channel_lineages, split_lineage
     from .scope import (
@@ -770,12 +781,20 @@ def _timeline_job(
     )
 
     pos_num, pos_dir, split_token = job
+    # The rows every analysis leaves out past a measured wall leave the signals,
+    # the jumps and the bins too.
+    chamber = chamber_frames(config, [int(pos_num)]).get(int(pos_num))
     signals: list[Any] = []
     maps: list[Any] = []
     cohorts: list[dict[str, Any]] = []
     jumps: list[Any] = []
     windows: list[dict[str, Any]] = []
+    not_read: list[dict[str, Any]] = []
     followed = ("source_trackID", "trackID_mother") if switches else ()
+
+    def unread(channel: str, exc: Exception) -> None:
+        not_read.append({"position": position_name(int(pos_num)), "channel": channel,
+                         "split": _unread_split(split_token), "reason": str(exc)})
 
     def add_signals(table: Any, channel: str) -> None:
         # `per_frame_signals` reads each background column that is there, so a
@@ -798,12 +817,19 @@ def _timeline_job(
             whole = [h for h in channel_lineages(pos_dir, channel)
                      if h.layout.whole_movie]
             if whole and whole[0].movie_csv.exists():
-                table = read_lineage_csv(
-                    whole[0].movie_csv,
-                    wanted=("trackID", "frame", "area", *followed,
-                            *(c for r in every_reporter for c in reporter_columns(r))),
-                    required=("frame", "area"),
-                )
+                try:
+                    table = read_lineage_csv(
+                        whole[0].movie_csv,
+                        wanted=("trackID", "frame", "area", *_CENTROID_COLUMNS,
+                                *followed,
+                                *(c for r in every_reporter for c in reporter_columns(r))),
+                        required=("frame", "area"),
+                        raise_unreadable=True,
+                    )
+                except (OSError, ValueError) as exc:
+                    unread(channel, exc)
+                    continue
+                table = _inside_chamber(table, chamber)
                 if table is not None:
                     add_signals(table, channel)
                     jumps.append(_jump_signals(
@@ -812,9 +838,15 @@ def _timeline_job(
         files = split_lineage(pos_dir, channel, split_token)
         if files is None:
             continue
+        failed_csv = None
         if not files.layout.whole_movie:
-            jumps.append(_read_jump_signals(
-                _signal_csv(files), pos_num, channel, signal_reporters or reporters))
+            try:
+                jumps.append(_read_jump_signals(
+                    _signal_csv(files), pos_num, channel, signal_reporters or reporters,
+                    chamber))
+            except (OSError, ValueError) as exc:
+                unread(channel, exc)
+                failed_csv = _signal_csv(files)
         counted = {"position": int(pos_num), "channel": channel, "split": split_token,
                    "counts": None}
         windows.append(counted)
@@ -824,10 +856,18 @@ def _timeline_job(
         # signals are this tracking's and its rates absent, not another's.
         # data_quality refuses the ones its own checks read.
         csv = files.updated_or_raw()
-        wanted = ("trackID", "frame", "y", "area", _GROWTH_COLUMN,
+        if csv == failed_csv:  # named once, above
+            continue
+        wanted = ("trackID", "frame", *_CENTROID_COLUMNS, "area", _GROWTH_COLUMN,
                   SHARED_DISTURBANCE_COLUMN, *followed,
                   *(c for r in every_reporter for c in reporter_columns(r)))
-        table = read_lineage_csv(csv, wanted=wanted, required=("frame", "y"))
+        try:
+            table = _inside_chamber(
+                read_lineage_csv(csv, wanted=wanted, required=("frame", "y"),
+                                 raise_unreadable=True), chamber)
+        except (OSError, ValueError) as exc:
+            unread(channel, exc)
+            continue
         if table is None:
             continue
         if csv == files.updated_csv:
@@ -858,6 +898,7 @@ def _timeline_job(
         "cohorts": cohorts,
         "jumps": jumps,
         "windows": windows,
+        "not_read": not_read,
     }
 
 
@@ -1014,6 +1055,25 @@ def disturbances_held(
     return held
 
 
+#: The centroid columns a signal table is read with, so `_inside_chamber` can
+#: leave out what lies past a measured wall.
+_CENTROID_COLUMNS = ("x", "y")
+
+
+def _inside_chamber(table: Any, chamber_frame: Any) -> Any:
+    """*table* without the rows centred past a measured wall: the rows every
+    analysis leaves out (`rows_outside_chamber`), so a wall's objects
+    neither move a frame's median nor vote for a shared jump. Unchanged with no
+    ``chamber_frame`` or no centroids, and when the crop changed since the cells
+    were measured (the growth fit says so)."""
+    from .density import rows_outside_chamber
+
+    if table is None:
+        return None
+    outside, _reason = rows_outside_chamber(table, chamber_frame)
+    return table[~outside] if outside.any() else table
+
+
 def _jump_signals(
     table: Any, pos_num: int, channel: str, reporters: Sequence[str],
 ) -> Any:
@@ -1030,16 +1090,22 @@ def _jump_signals(
 
 def _read_jump_signals(
     csv: Any, pos_num: int, channel: str, reporters: Sequence[str],
+    chamber_frame: Any = None,
 ) -> Any:
-    """`_jump_signals` of the lineage table at *csv*."""
+    """`_jump_signals` of the lineage table at *csv*, inside the chamber
+    (`_inside_chamber`). A table that cannot be read raises: a search made
+    without it would ask other positions."""
     from .scope import read_lineage_csv, reporter_columns
 
     table = read_lineage_csv(
         csv,
-        wanted=("frame", "area", *(c for r in reporters for c in reporter_columns(r))),
+        wanted=("frame", "area", *_CENTROID_COLUMNS,
+                *(c for r in reporters for c in reporter_columns(r))),
         required=("frame", "area"),
+        raise_unreadable=True,
     ) if csv.exists() else None
-    return _jump_signals(table, pos_num, channel, reporters)
+    return _jump_signals(_inside_chamber(table, chamber_frame), pos_num, channel,
+                         reporters)
 
 
 def _signal_csv(files: Any) -> Any:
@@ -1124,14 +1190,34 @@ def _signal_tables(
     return tables, tuple(reporter_channels(config))
 
 
+#: The search key's entries naming the chambers read inside their walls, present
+#: only where a crop runs past one (`_search_key`).
+_CHAMBER_KEYS = ("chambers", "outside_chamber_rule")
+
+
 def _search_key(
     tables: Mapping[int, Sequence[tuple[str, str, Any]]], reporters: Sequence[str],
+    chambers: Mapping[int, Any] | None = None,
 ) -> dict[str, Any]:
     """What a record of the shared disturbances is current under: the positions, the
-    tables by name, size and time, the reporters and the rule."""
+    tables by name, size and time, the reporters and the rule, and, where a crop
+    runs past a measured wall, each such chamber's bounds, so that a
+    record from before the walls, or before they moved, is searched again while
+    one with no wall to clip stays current."""
+    from .density import OUTSIDE_CHAMBER_RULE
     from .resume import fingerprint_inputs
 
-    return {
+    clipped: dict[str, Any] = {}
+    if chambers:
+        clipped = {
+            "chambers": {
+                position_name(pos): {"bounds": [int(v) for v in bounds],
+                                     "frame_shape": [int(v) for v in shape]}
+                for pos, (bounds, shape) in sorted(chambers.items())
+            },
+            "outside_chamber_rule": OUTSIDE_CHAMBER_RULE,
+        }
+    return clipped | {
         "positions": [position_name(pos) for pos in tables],
         "tables": {
             "/".join(x for x in (position_name(pos), channel, split) if x):
@@ -1145,10 +1231,13 @@ def _search_key(
 
 def _disturbance_job(
     job: tuple[int, Sequence[tuple[str, str, Any]]], *, reporters: tuple[str, ...],
+    chambers: Mapping[int, Any] | None = None,
 ) -> list[Any]:
-    """Module-level (picklable) worker: one position's jump signals."""
+    """Module-level (picklable) worker: one position's jump signals, inside its
+    chamber's walls."""
     pos_num, read = job
-    return [_read_jump_signals(csv, pos_num, channel, reporters)
+    frame = (chambers or {}).get(int(pos_num))
+    return [_read_jump_signals(csv, pos_num, channel, reporters, frame)
             for channel, _split, csv in read]
 
 
@@ -1225,11 +1314,17 @@ def current_shared_disturbances(
     record = read_shared_disturbances(analysis_dir)
     if record is None:
         return None
+    from .back_wall import chamber_frames
+
     try:
-        key = _search_key(*_signal_tables(config, tracking_root))
+        tables, reporters = _signal_tables(config, tracking_root)
     except ValueError:
         return None
-    return record if all(record.get(k) == v for k, v in key.items()) else None
+    key = _search_key(tables, reporters, chamber_frames(config, tables))
+    # The chamber entries are absent where no crop runs past a wall: a record
+    # holding them answers for other tables than the ones read now.
+    asked = {*key, *_CHAMBER_KEYS}
+    return record if all(record.get(k) == key.get(k) for k in asked) else None
 
 
 def find_shared_disturbances(
@@ -1240,8 +1335,9 @@ def find_shared_disturbances(
 
     The search is `data_quality`'s, `shared_disturbances` over the same tables, so
     the two name the same frames. ``evaluated`` is false, with a ``reason``, when
-    nothing could be looked for: no readable table, or too few consecutive frames in
-    every position. With one or two positions the search runs, and a frame counts
+    nothing could be looked for: no readable table, a table that could not be read
+    (the search would ask other positions), or too few consecutive frames
+    in every position. With one or two positions the search runs, and a frame counts
     when every one of them jumps: with one, that is a single chamber's own jump.
 
     Args:
@@ -1262,14 +1358,18 @@ def find_shared_disturbances(
         tables, reporters = _signal_tables(config, tracking_root)
     except ValueError as exc:
         return {**record, "reason": str(exc)}
+    from .back_wall import chamber_frames
+
+    chambers = chamber_frames(config, tables)
     # The key before the read: a table rewritten meanwhile leaves a record that is
     # not current, never one vouched for.
-    record |= _search_key(tables, reporters)
+    record |= _search_key(tables, reporters, chambers)
     jobs = list(tables.items())
     largest = max((_bytes_on_disk(csv for _c, _s, csv in read) for _p, read in jobs),
                   default=0)
     results, failures = run_jobs_parallel(
-        jobs, partial(_disturbance_job, reporters=reporters), config=config,
+        jobs, partial(_disturbance_job, reporters=reporters, chambers=chambers),
+        config=config,
         ram_per_job_bytes=(
             _TIMELINE_RAM_BASE_BYTES + int(largest * _TIMELINE_RAM_PER_CSV_BYTE)),
         dashboard_title="growth_analysis · shared disturbances",
@@ -1336,7 +1436,8 @@ def _disturbed_windows_block(
     ``agrees_with_disturbances`` compares the frames it labelled by with the ones
     this run found: false when the tables or the rule changed since, null when there
     is nothing to compare (not *comparable*: this run read other positions, under
-    ``--positions`` or ``--test``; no record; not assessed).
+    ``--positions`` or ``--test``, or could not read a table; no record; not
+    assessed).
     """
     from friendchip.io.splits import describe_split_token
 
@@ -1534,7 +1635,9 @@ def measure_timeline(
     "shared_disturbance_windows": block, "signals": table, "hours": {frame: h},
     "step_h": hours between frames}``: the three verdict blocks (advisory;
     ``evaluated`` false with a ``reason`` when there was nothing to read) and what
-    the switch figure draws.
+    the switch figure draws. The switch and steady-state blocks name each lineage
+    table that could not be read in ``tables_not_read`` (position, channel, split
+    or None for the whole movie's table, reason); they are judged over the rest.
 
     Args:
         config: The experiment config.
@@ -1610,7 +1713,7 @@ def measure_timeline(
     switch_frames = {*declared_switches(config, 0)[0],
                      *(start for _n, start, _e in _resolve_split_ranges(config))}
     cohort_steps = max(1, round(SWITCH_COHORT_H / step_h))
-    results, _failures = run_jobs_parallel(
+    results, failures = run_jobs_parallel(
         jobs,
         _partial(_timeline_job, config=config, channels=channels, reporters=reporters,
                  signal_reporters=signal_reporters,
@@ -1620,6 +1723,24 @@ def measure_timeline(
         config=config, ram_per_job_bytes=_timeline_ram_per_job(jobs, channels),
         dashboard_title="data_quality · timeline",
     )
+    # `results` holds the jobs that returned, in job order: pair each with its own
+    # job, not with the failed one before it.
+    failed_jobs = {job for job, _exc in failures}
+    done = [job for job in jobs if job not in failed_jobs]
+    # Each table that could not be read, and each job that failed, named in both
+    # blocks: the searches go on over the rest, never as if it held no
+    # rows.
+    not_read: list[dict[str, Any]] = [
+        {"position": position_name(int(pos)), "channel": None,
+         "split": _unread_split(tok), "reason": str(exc)}
+        for (pos, _d, tok), exc in failures
+    ]
+    for res in results:
+        if isinstance(res, dict):
+            not_read += res.get("not_read") or []
+    base["tables_not_read"] = not_read
+    for block in ("medium_switch", "steady_state"):
+        none[block]["tables_not_read"] = not_read
     analysis = source_dir / ANALYSIS_DIR_NAME
     identity, _src = member_cell_identity(source_dir, dict(config), analysis)
     gate = replicate_gate(config)
@@ -1629,7 +1750,7 @@ def measure_timeline(
     reporter_out = reporter_exclusions(config) if reporters else {}
     sig_parts, map_parts, jump_parts, window_counts = [], [], [], []
     cohort_rows: list[dict[str, Any]] = []
-    for job, res in zip(jobs, results, strict=False):
+    for job, res in zip(done, results, strict=False):
         if not isinstance(res, dict):
             continue
         if not res["signals"].empty:
@@ -1650,8 +1771,10 @@ def measure_timeline(
     tracking_root = _resolve_tracking_root(source_dir)
     disturbed_windows = _disturbed_windows_block(
         window_counts, read_shared_disturbances(analysis), disturbances,
-        # Another set of positions answers another question.
-        comparable=tracking_root is not None and {int(p) for p, _d in positions} == {
+        # Another set of positions answers another question, and so does a set
+        # with a table that could not be read.
+        comparable=not not_read and tracking_root is not None
+        and {int(p) for p, _d in positions} == {
             int(p) for p, _d in _asked_positions(config, tracking_root)},
     )
     if not sig_parts:
@@ -1673,7 +1796,10 @@ def measure_timeline(
     # Medium switches
     per_pos = signals.groupby(["position", "frame"])["elongation_per_frame"].mean()
     elongation = per_pos.groupby("frame").median() / step_h
-    changes = growth_changes(elongation, hours, exclude=[d["frame"] for d in disturbances])
+    # Every frame of each disturbance, its whole span: its later
+    # frames' area jump is no more growth than its first's.
+    disturbed = disturbed_frames(disturbances)
+    changes = growth_changes(elongation, hours, exclude=disturbed)
     candidates: list[dict[str, Any]] = switch_candidates(disturbances, changes, hours)
     declared, declared_source = declared_switches(config, int(frames[0]))
     unchecked = uncheckable_switches(declared, signals["frame"].unique(), hours)
@@ -1737,7 +1863,7 @@ def measure_timeline(
                 intervals = steady_intervals(
                     matrix.to_numpy(float), frames, hours_arr, segments,
                     value_kind=value_kind,
-                    disturbances=[d["frame"] for d in disturbances],
+                    disturbances=disturbed,
                 )
                 panels_out.setdefault(str(channel), {}).setdefault(value, {})[key] = intervals
     windows = []
@@ -1801,6 +1927,79 @@ def switch_summary(block: Mapping[str, Any]) -> str:
            if unchecked else "")
     )
     return f"medium switch: candidates at frame {found or 'none'}; {tail}"
+
+
+#: How the switch figure's foot names each candidate kind, in the order it lists them.
+_FIGURE_KIND_WORDS = {"disturbance_and_growth_change": "disturbance + growth change",
+                      "disturbance_only": "disturbance",
+                      "growth_change_only": "growth change"}
+
+
+#: The candidate frames the switch figure's foot names before it shortens the
+#: verdict's detail to name more.
+_FIGURE_MIN_FRAMES = 4
+
+
+def _frames_named(frames: Sequence[Any], k: int) -> str:
+    """The first *k* of *frames*, then "and N more" for the rest."""
+    shown = ", ".join(str(f) for f in frames[:k])
+    rest = len(frames) - k
+    return " ".join(t for t in (shown, f"and {rest} more" if rest else "") if t)
+
+
+def _switch_figure_note(block: Mapping[str, Any]) -> str:
+    """The medium-switch figure's foot: the candidate frames grouped
+    by kind, then the declared switches' verdict, in at most
+    `FIGURE_NOTE_MAX_WORDS` words however many candidates there are. The
+    verdict is never cut; the frames past what fits are counted "and N more".
+    The status line (`switch_summary`) keeps the full list.
+
+    Args:
+        block: The verdict's ``medium_switch`` block.
+    """
+    from .plotting import FIGURE_NOTE_MAX_WORDS
+
+    cands = sorted(block.get("candidates") or [], key=lambda c: int(c["frame"]))
+    declared = list(block.get("declared_switches") or [])
+    unchecked = list(block.get("declared_unchecked") or [])
+    agree = block.get("agrees_with_declared")
+    verdict = ("cannot be checked" if agree is None
+               else "agrees" if agree else "does NOT agree")
+
+    def head(k: int) -> str:
+        if not cands:
+            return "Candidate frames: none."
+        groups: dict[str, list[int]] = {}
+        for c in cands[:k]:
+            groups.setdefault(str(c["kind"]), []).append(int(c["frame"]))
+        order = [*_FIGURE_KIND_WORDS, *sorted(set(groups) - set(_FIGURE_KIND_WORDS))]
+        parts = [f"{_FIGURE_KIND_WORDS.get(kind, kind)} {_frames_named(fs, len(fs))}"
+                 for kind in order if (fs := groups.get(kind))]
+        rest = len(cands) - k
+        if rest:
+            parts.append(f"and {rest} more")
+        return "Candidate frames: " + "; ".join(parts) + "."
+
+    def tail(kd: int, with_unchecked: bool) -> str:
+        if not declared:
+            return "No switch declared."
+        text = f"Declared {_frames_named(declared, kd)}: {verdict}"
+        if unchecked and with_unchecked:
+            named = ", ".join(str(f) for f in unchecked)
+            text += f" ({named} not tracked after it)"
+        return text + "."
+
+    # The frames first (a few of them before the verdict's detail), then the
+    # verdict's untracked switches, then its declared frames.
+    note = ""
+    for least in (min(len(cands), _FIGURE_MIN_FRAMES), 0):
+        for with_unchecked in (True, False):
+            for kd in range(len(declared), 0, -1) if declared else (0,):
+                for k in range(len(cands), least - 1, -1):
+                    note = f"{head(k)} {tail(kd, with_unchecked)}"
+                    if len(note.split()) <= FIGURE_NOTE_MAX_WORDS:
+                        return note
+    return note
 
 
 def switch_cohort_summaries(block: Mapping[str, Any]) -> list[str]:
@@ -1921,10 +2120,11 @@ def draw_switch_figure(
         "purple = growth change", fontsize=10,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.96))
-    # The summary rides the stamped foot caption, the one text at the foot.
+    # The summary rides the stamped foot caption, the one text at the foot,
+    # held to the note budget.
     # exclusion-footnote-exempt: per-position traces, not a level statistic; the
     # gate here only feeds the steady-state panels, which growth_depth_analysis
     # draws under active_exclusions.
-    with active_footnote(wrap_footnote(fig, switch_summary(block))):
+    with active_footnote(wrap_footnote(fig, _switch_figure_note(block))):
         _save_figure_atomic(fig, out_path, dpi=PLOT_DPI)
     return True

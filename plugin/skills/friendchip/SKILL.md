@@ -71,7 +71,7 @@ and when they disagree with this page they win.
 
 ```bash
 pixi run -e bioio friendchip describe --json      # schema friendchip.describe/1
-pixi run -e bioio friendchip status --config <exp>/friendchip_config.json --json   # friendchip.status/1
+pixi run -e bioio friendchip status --config <exp>/friendchip_config.json --json   # friendchip.status/2
 ```
 
 `describe --json` lists every stage (its pixi env, its place in the `pipeline` and `reanalyse`
@@ -131,9 +131,6 @@ A row reading `ok` can still describe the wrong thing. Read the warnings under t
 - **The experiment's generated SLURM scripts are older than this FriendChip's generator**
   (`stale_slurm_scripts`): regenerate them (`friendchip generate-slurm --config …`) before the
   next cluster run; an old script can fail on the cluster without a visible error.
-
-`status` also notes movies queued for Telegram and not yet sent (`notify_outbox_pending`); send
-them with `friendchip notify send --config …`.
 
 `status` never decides work; re-running is your call.
 

@@ -15,8 +15,9 @@
 # and is changed only by the account that owns <dir>.
 #
 # On a terminal it asks whether to update pixi, and uv and marimo when this installer
-# installed them (recommended: Enter means yes). With no terminal it asks nothing and
-# updates none of them.
+# installed them (recommended: Enter means yes), and, when no marimo is found, whether
+# to install it for the notebooks (Enter means no). With no terminal it asks nothing,
+# updates none of them and installs no marimo.
 #
 # Environment overrides:
 #   FRIENDCHIP_INSTALL_DIR   installation directory (default: ~/.local/share/friendchip)
@@ -52,7 +53,7 @@ while [[ $# -gt 0 ]]; do
         --shared)
             [[ $# -ge 2 ]] || { echo "--shared needs a directory (try --help)" >&2; exit 2; }
             SHARED="$2"; shift ;;
-        -h|--help) sed -n '2,23p' "$0" | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
+        -h|--help) sed -n '2,24p' "$0" | sed -e 's/^# //' -e 's/^#$//'; exit 0 ;;
         *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
     esac
     shift
@@ -113,6 +114,18 @@ want_update() {
     return 1
 }
 
+# Whether to do an optional step ($1, the question). Enter means no. With no
+# terminal it says nothing and answers no. Call it only as an `if` condition.
+want_optional() {
+    local _ans=""
+    { : </dev/tty; } 2>/dev/null || return 1
+    read -rp "    $1 [y/N] " _ans </dev/tty || return 1
+    case "$_ans" in
+        [yY]|[yY][eE][sS]) return 0 ;;
+    esac
+    return 1
+}
+
 # ── what this installer installed ──────────────────────────────────────────────
 # The tools this installer installed (uv, marimo), one name per line, so a later
 # run and `friendchip self-update` offer to update those and never a copy the user
@@ -134,6 +147,23 @@ installed_by_us() {
 # The launcher is written here and nowhere else: a full install writes it at the end,
 # and `--launcher-only` (what `friendchip self-update` runs after a move) writes only it,
 # for the checkout this script sits in.
+
+# pixi cannot start a command in a folder the account cannot enter, and says only
+# "Permission denied (os error 13)". Any command but self-update may name files
+# relative to the folder it was started in, so both launchers name that folder and
+# stop before pixi starts; each first moves self-update, which
+# needs no working folder, into the install. The test is on the whole path: a closed
+# folder above this one fails pixi too. Appends to the launcher file $1.
+append_folder_check() {
+cat >> "$1" << 'WRAPPER'
+if [[ ! -x "$PWD" ]]; then
+    echo "friendchip: this account ($(id -un)) cannot enter the folder it was started" \
+        "in, $PWD: change to a folder it can enter (cd ~, say) and run it again" >&2
+    exit 1
+fi
+WRAPPER
+}
+
 write_launcher() {
 if [[ -n "$SHARED" ]]; then finish_shared; return; fi
 step "Writing $BIN_DIR/friendchip..."
@@ -153,6 +183,10 @@ mkdir -p "$BIN_DIR"
 } > "$BIN_DIR/friendchip"
 cat >> "$BIN_DIR/friendchip" << 'WRAPPER'
 REPO="${FRIENDCHIP_INSTALL_DIR:-$_installed_at}"
+if [[ "${1:-}" == self-update ]]; then cd "$REPO" 2>/dev/null || true; fi
+WRAPPER
+append_folder_check "$BIN_DIR/friendchip"
+cat >> "$BIN_DIR/friendchip" << 'WRAPPER'
 case "${1:-}" in
     segmentation|accessory_masks|segment)
         exec pixi run -q --manifest-path "$REPO/pixi.toml" -e omnipose  friendchip "$@" ;;
@@ -170,7 +204,8 @@ chmod +x "$BIN_DIR/friendchip"
 # --as-is it ends with exit code 1 because it cannot write its task cache. --as-is with
 # -x (the executable, not the pixi task of that name) works and changes nothing
 # there. The install's own pixi goes on the PATH, for `friendchip batch`.
-# self-update, for the owner, also needs the install's own pixi home and cache.
+# self-update, for the owner, also needs the install's own pixi home and cache, and
+# runs in the install's own directory (the folder check: append_folder_check).
 finish_shared() {
 step "Writing $BIN_DIR/friendchip..."
 {
@@ -188,9 +223,13 @@ case "${1:-}" in
     self-update)
         _env=bioio
         umask 022
-        export PIXI_HOME="$_shared" PIXI_CACHE_DIR="$_shared/cache" ;;
+        export PIXI_HOME="$_shared" PIXI_CACHE_DIR="$_shared/cache"
+        cd "$_shared" ;;
     *)                                    _env=bioio ;;
 esac
+WRAPPER
+append_folder_check "$BIN_DIR/friendchip.new"
+cat >> "$BIN_DIR/friendchip.new" << 'WRAPPER'
 exec "$_shared/bin/pixi" run -q --as-is -x \
     --manifest-path "$_installed_at/pixi.toml" -e "$_env" friendchip "$@"
 WRAPPER
@@ -210,6 +249,11 @@ done
 # Whatever git or pixi wrote with narrower or wider permissions.
 chmod a+rx,go-w "$SHARED"
 chmod -R a+rX,go-w "$BIN_DIR" "$INSTALL_DIR"
+# The package cache is the owner's alone: only self-update, run by the owner, uses
+# it, and its packages keep the modes they ship with, other accounts' write bit
+# included. The directory only, never -R: an environment's files may be
+# hard links to the cache's, and must stay readable to every account.
+if [[ -d "$SHARED/cache" ]]; then chmod 700 "$SHARED/cache"; fi
 }
 
 if [[ "$LAUNCHER_ONLY" == 1 ]]; then
@@ -259,6 +303,22 @@ if [[ -n "$UV_BIN" ]] && installed_by_us marimo \
     if want_update "Update marimo?" "uv tool upgrade marimo"; then
         step "Updating marimo..."
         "$UV_BIN" tool upgrade marimo || warn "uv tool upgrade marimo failed; marimo is as it was"
+    fi
+fi
+
+# ── notebooks, offered ─────────────────────────────────────────────────────────
+# A run without --with-notebooks offers marimo, on a terminal, when none is found on
+# the PATH or as a uv tool, so someone who left the notebooks out is asked again on a
+# re-run (user 2026-12-15). Enter means no: marimo is opt-in, and a yes may
+# also install uv. With no terminal it says nothing. Never for a shared install:
+# marimo is each account's own.
+marimo_found() {
+    command -v marimo &>/dev/null && return 0
+    [[ -n "$UV_BIN" ]] && "$UV_BIN" tool list 2>/dev/null | grep -q '^marimo '
+}
+if [[ "$WITH_NOTEBOOKS" != 1 && -z "$SHARED" ]] && ! marimo_found; then
+    if want_optional "No marimo found. Install it, for FriendChip's notebooks (as a uv tool)?"; then
+        WITH_NOTEBOOKS=1
     fi
 fi
 
@@ -355,6 +415,137 @@ for env in bioio omnipose tracking; do
     pixi install --manifest-path "$INSTALL_DIR/pixi.toml" -e "$env"
 done
 
+# ── marimo's packages ──────────────────────────────────────────────────────────
+# The record says the installer installed marimo, not what marimo holds now: one
+# reinstalled since with another package set lacks what the notebooks import, and
+# was called complete. uv's receipt for the tool lists its set; this
+# compares it with FriendChip's and, when some are missing, spells the one
+# `uv tool install` that keeps the tool's own set and adds them (it replaces a set,
+# never merges). Read with the tool's own Python, which has tomllib ($1; $2 is the
+# receipt). Prints the missing requirements, then, when a plain install carries
+# everything the receipt holds, the command and its arguments one per line. Exit 0:
+# nothing missing; 3: missing, with the command; 4: missing, and the receipt holds
+# what the command would drop (a git or path source, constraints, options); else:
+# could not tell.
+marimo_receipt_check() {
+    "$1" - "$2" "$MARIMO_SPEC" "${MARIMO_PKGS[@]}" <<'PY'
+import re
+import shlex
+import sys
+import tomllib
+
+receipt, main_spec, *wanted = sys.argv[1:]
+
+
+def norm(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def split(spec):
+    m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[([^\]]*)\])?", spec)
+    if m is None:
+        raise SystemExit(f"cannot read the requirement {spec!r}")
+    return m.group(1), [e.strip() for e in (m.group(2) or "").split(",") if e.strip()]
+
+
+with open(receipt, "rb") as f:
+    tool = tomllib.load(f).get("tool", {})
+main_name = norm(split(main_spec)[0])
+reqs = [dict(r) for r in tool.get("requirements", [])]
+have = {norm(r["name"]): r for r in reqs}
+missing = []
+for spec in (main_spec, *wanted):
+    name, extras = split(spec)
+    r = have.get(norm(name))
+    if r is None:
+        missing.append(spec)
+        r = have[norm(name)] = {"name": name, "extras": extras}
+        reqs.append(r)
+        continue
+    held = {norm(e) for e in r.get("extras", [])}
+    lacking = [e for e in extras if norm(e) not in held]
+    if lacking:
+        missing.append(f"{r['name']}[{','.join(lacking)}]")
+        r["extras"] = [*r.get("extras", []), *lacking]
+if not missing:
+    raise SystemExit(0)
+print(" ".join(missing))
+
+
+def spell(r):
+    text = r["name"]
+    if r.get("extras"):
+        text += "[" + ",".join(r["extras"]) + "]"
+    text += r.get("specifier", "")
+    if r.get("marker"):
+        text += "; " + r["marker"]
+    return text
+
+
+# What a plain `uv tool install` cannot carry over: a source other than an index,
+# constraints, overrides, options, and executables taken from another package.
+kept = [k for k in ("constraints", "overrides", "build-constraint-dependencies")
+        if tool.get(k)]
+kept += [k for k, v in tool.get("options", {}).items() if v]
+kept += [r["name"] for r in reqs if set(r) - {"name", "extras", "specifier", "marker"}]
+kept += [e.get("from", "") for e in tool.get("entrypoints", [])
+         if norm(e.get("from") or main_name) != main_name]
+if kept:
+    raise SystemExit(4)
+argv = [spell(r) for r in reqs if norm(r["name"]) == main_name]
+if tool.get("python"):
+    argv += ["--python", str(tool["python"])]
+for r in reqs:
+    if norm(r["name"]) != main_name:
+        argv += ["--with", spell(r)]
+print(shlex.join(["uv", "tool", "install", *argv]))
+print("\n".join(argv))
+raise SystemExit(3)
+PY
+}
+
+# Whether the uv tool marimo holds what the notebooks import ($1, the uv). $2 is
+# `run` (install what is missing, beside the tool's own set) or `print` (name the
+# command, change nothing). Returns 0 when nothing is missing, 1 when it could not
+# tell, 2 when something is missing and was named, 3 when it was installed.
+check_marimo_packages() {
+    local uv=$1 mode=$2 dir receipt out rc=0 line
+    local -a args
+    args=()
+    dir=$("$uv" tool dir 2>/dev/null) || dir=""
+    receipt="$dir/marimo/uv-receipt.toml"
+    if [[ -z "$dir" || ! -f "$receipt" || ! -x "$dir/marimo/bin/python" ]]; then
+        info "could not check what marimo holds: no uv receipt for it at $receipt"
+        info "the notebooks import: $MARIMO_SPEC$(printf ' %s' "${MARIMO_PKGS[@]}")"
+        return 1
+    fi
+    out=$(marimo_receipt_check "$dir/marimo/bin/python" "$receipt" 2>/dev/null) || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        3|4) ;;
+        *) info "could not check what marimo holds: $receipt could not be read"
+           info "the notebooks import: $MARIMO_SPEC$(printf ' %s' "${MARIMO_PKGS[@]}")"
+           return 1 ;;
+    esac
+    warn "marimo lacks what FriendChip's notebooks import: $(printf '%s\n' "$out" | sed -n 1p)"
+    if [[ "$rc" == 4 ]]; then
+        info "Its receipt, $receipt, holds what a plain"
+        info "${CYAN}uv tool install${NC} would drop: add them yourself, keeping that."
+        return 2
+    fi
+    while IFS= read -r line; do args+=("$line"); done \
+        < <(printf '%s\n' "$out" | sed -n '3,$p')
+    if [[ "$mode" == run ]]; then
+        step "Adding them to marimo, keeping what it holds..."
+        if "$uv" tool install "${args[@]}"; then return 3; fi
+        warn "uv tool install failed (what it printed above says why)"
+        return 2
+    fi
+    info "To add them and keep what it holds (it replaces the set, so give all of it):"
+    info "  ${CYAN}$(printf '%s\n' "$out" | sed -n 2p)${NC}"
+    return 2
+}
+
 # ── marimo (opt-in) ────────────────────────────────────────────────────────────
 if [[ "$WITH_NOTEBOOKS" == "1" ]]; then
     if ! command -v uv &>/dev/null; then
@@ -370,20 +561,18 @@ if [[ "$WITH_NOTEBOOKS" == "1" ]]; then
     # Never clobber an existing marimo. `uv tool install` REPLACES a tool's requirement set
     # with exactly what it is given (it does not merge), and `uv tool upgrade` has no --with,
     # so there is no "add one package" command — re-running with only our list would silently
-    # drop everything else the user had. Point at --sandbox, which needs no tool changes.
+    # drop everything else the user had. A marimo the installer installed gets what it lacks
+    # added beside its own set; one of the user's own is only told the command.
     if uv tool list 2>/dev/null | grep -q '^marimo ' && installed_by_us marimo; then
-        info "marimo already installed by FriendChip"
+        _held=0
+        check_marimo_packages uv run || _held=$?
+        [[ "$_held" != 0 ]] || info "marimo already installed by FriendChip, with what the notebooks import"
     elif uv tool list 2>/dev/null | grep -q '^marimo '; then
         warn "marimo is already installed as a uv tool — leaving it untouched."
         info "Launch notebooks with ${CYAN}--sandbox${NC}; it provisions them from the template's"
         info "own PEP 723 header and ignores the tool environment, so nothing needs adding:"
         info "  ${CYAN}marimo edit --sandbox <exp>/explore.py${NC}"
-        info ""
-        info "To instead put FriendChip's libraries in the tool env, re-run ${CYAN}uv tool install${NC}"
-        info "with your ${BOLD}full${NC} desired set — it replaces rather than merges, and your"
-        info "current set is listed in:"
-        info "  ${CYAN}${HOME}/.local/share/uv/tools/marimo/uv-receipt.toml${NC}"
-        info "adding: $MARIMO_SPEC$(printf ' %s' "${MARIMO_PKGS[@]}")"
+        check_marimo_packages uv print || true
     else
         step "Installing marimo as a global uv tool..."
         # Build --with args as an array: the specs contain [extras] brackets, which must not
@@ -394,6 +583,9 @@ if [[ "$WITH_NOTEBOOKS" == "1" ]]; then
         record_tool marimo
         info "Launch a notebook with: ${CYAN}marimo edit <exp>/explore.py${NC}"
     fi
+elif [[ -z "$SHARED" && -n "$UV_BIN" ]] && installed_by_us marimo \
+        && "$UV_BIN" tool list 2>/dev/null | grep -q '^marimo '; then
+    check_marimo_packages "$UV_BIN" print || true
 fi
 
 write_launcher

@@ -79,10 +79,13 @@ uv tool install 'marimo[recommended,lsp,mcp]' --python 3.14 \
 
 The installer can do this for you: `bash install.sh --with-notebooks` (or
 `FRIENDCHIP_WITH_NOTEBOOKS=1` for a piped `curl | bash`) installs uv if it is missing, then runs
-this same `uv tool install`. When `uv tool list` already shows a marimo it skips that step and
-prints the `--sandbox` launch command and the package list to add yourself instead, because
+this same `uv tool install`; without the flag, on a terminal, it offers to when it finds no
+marimo. When `uv tool list` already shows a marimo of your own it skips that step and prints the
+`--sandbox` launch command and, when that marimo lacks some of these libraries, the one
+`uv tool install` that adds them and keeps its own set (read from uv's `uv-receipt.toml`), because
 `uv tool install` replaces a tool's package set rather than adding to it (see *Adding to an
-existing marimo* below). Such a marimo still needs the `--with` libraries, or `--sandbox`.
+existing marimo* below). A marimo the installer installed gets the missing libraries added that
+way under `--with-notebooks`. Such a marimo still needs the `--with` libraries, or `--sandbox`.
 
 `marimo[recommended,lsp,mcp]` is **marimo's own** definition of its optional features, so it tracks
 upstream rather than drifting — it is what turns the *Features* tab in marimo's settings green:
@@ -353,7 +356,7 @@ analysis outputs if present, with per-tab view selectors:
 | **Depth** | See *`explore.py`: growth vs distance from the opening* below. |
 | **Radius Correlation** | See *Reading the interaction length in the Radius Correlation tab* below. |
 | **Partner Effect** | See *`explore.py`: the density- and depth-adjusted partner effect* below. |
-| **Single-Cell Physiology** | Five views, each offered only when its tables exist: *Filamentation / Shape*, *Division & Generation*, *Elongation–division decoupling*, *Growth heritability*, *Distribution (CV / dormancy)*. A view whose table the sidebar's split leaves out (an unsplit run's flat copy under a split, or a per-split table under `(unsplit)`) is not offered, and a note above the others names it and says why. *Division & Generation* draws the split-based and interdivision rates on one axis, as the single-cell stage's figure does: the interdivision line on a numeric axis only, a blank or non-finite value no point. Wherever the interdivision line is drawn, the note under the chart is the figure's note: the two differ by about ln2 by construction, so compare trends, not values. On a categorical axis the split rate is drawn alone, and the note says so. |
+| **Single-Cell Physiology** | Six views, each offered only when its tables exist: *Filamentation / Shape*, *Division & Generation*, *Elongation–division decoupling*, *Growth heritability*, *Distribution (CV / dormancy)*, *Growth spread: whole chamber vs interface*. The last sets the whole chamber's growth rates beside each interface distance's, one violin per selection and level for the sidebar's split and positions, with each chamber counted once and its medians joined; **Cells** picks the selections ([[Analysis Growth Significance]] → *The violins across scopes*). A view whose table the sidebar's split leaves out (an unsplit run's flat copy under a split, or a per-split table under `(unsplit)`) is not offered, and a note above the others names it and says why. *Division & Generation* draws the split-based and interdivision rates on one axis, as the single-cell stage's figure does: the interdivision line on a numeric axis only, a blank or non-finite value no point. Wherever the interdivision line is drawn, the note under the chart is the figure's note, saying what each line is (how the two relate: [[Analysis Single-Cell Physiology]], view 2); for a table from before the generation time counted unfinished cycles, the note says so and asks for a re-run. A level with no generation time has no point, and the table under the chart gives the reason (`generation_time_reason`). On a categorical axis the split rate is drawn alone, and the note says so. |
 | **Interaction Model**, **Lineage Selection** | Those analyses' tables and verdicts. Above its chart, the Lineage Selection tab names each channel and level whose division links `lineage_selection` refused (`division_metrics_status` = `refused`: its numbers are blank, so it has no point) and each whose links could not be checked (`unvalidated`: drawn), with the stage's own `division_status_reason`; a group the chamber geometry already made not applicable is left to the summary table. |
 | **Data Quality** | See below. |
 
@@ -381,12 +384,17 @@ analysis outputs if present, with per-tab view selectors:
 > After a re-track, the `track_output_strack_updated.csv` `growth_analysis` wrote before it holds the
 > earlier tracking's rates under ids that now name other cells. The notebook passes it over as the
 > stages do: the growth colouring is refused, the Individual Tracks tab draws the track from
-> `track_output_strack.csv`, and both say to re-run `growth_analysis`.
+> `track_output_strack.csv`, and both say so in the stages' words (`growth table(s) of an earlier
+> lineage run not readable:`, the folder, why, then `re-run growth_analysis`; for a split folder
+> `growth_analysis.selected_splits` leaves out, to select it there first, since `growth_analysis`
+> does not fit it again).
 > **All windows, signed** colours by each window's rate (`growth_rate_sliding_window`). **Positive
 > only** has no per-cell column, so it colours by the closest one, `growth_rate_perHour`: each
 > track's median over ALL its windows, filed by sign (a negative-median track is grey). That is not
 > the sidebar's mean over positive windows, and the page says so under the frame. The biomass-weighted
 > and cell-number rates belong to a whole position × channel × split and are refused.
+> A refusal is drawn under the tab's position, cell type and colouring-mode pickers, so the one it
+> names can be changed there; only with no position to pick (no masks found) is it drawn alone.
 
 The sidebar's controls are chosen once (above), but not every tab reads every one. Where a tab
 ignores one, it has its own picker or reads a whole-chamber analysis:
@@ -404,7 +412,7 @@ ignores one, it has its own picker or reads a whole-chamber analysis:
 | Depth | yes | yes | yes | yes | — (the stage's per-window rate) |
 | Radius Correlation, Interaction Model, Lineage Selection | — | yes | — | — | — |
 | Partner Effect | — | yes | — (each fit pools its level's chambers) | yes | — (the stage's per-window rate) |
-| Single-Cell Physiology | — | yes | — | yes | — |
+| Single-Cell Physiology | — (*Growth spread*: its own *Cells* picker) | yes | — (*Growth spread*: yes) | yes | — |
 | Data Quality | — | — (every split's verdict) | — | — | — |
 
 A position is named as the stages name it: chamber *k* of an image PosNN (a second crop cut out
@@ -593,7 +601,11 @@ other metric the panel names the three instead of drawing nothing.
   an analysed acquisition restarted part-way through (a second timelapse in the same file, its first
   split already in the later medium) sits where it was imaged and not at 0 h beside another
   experiment's first split. Where a position has no recorded times the clock is frame ×
-  `growth_analysis.time_between_images_min` from frame 0, and the panel names those. The other
+  `growth_analysis.time_between_images_min` from frame 0, and the panel names those. Where that
+  setting is not a number of minutes above zero, such a position has no hours at all: both hours
+  axes leave it off and name it under the chart by acquisition and position (after the gates, so a
+  gated chamber is named by the gate instead), a level only those positions carry stays in the
+  level picker so the page says why it is empty, and the **frame number** axis draws it. The other
   choices are **hours since the split's first measured
   frame** (lines acquisitions up by time in that medium when a split starts at different times in
   different acquisitions; unstitched only, since stitched every split would start at 0), or the
@@ -667,9 +679,7 @@ name lower-cased, each run of spaces and other separators one `-` (`starved Drug
 is not drawn and is named under the chart. The flat files of an unsplit run from before splits were
 declared are drawn under `(unsplit)` with stitching off, read apart so they never change the
 splits' clock; stitched they are left out, and the chart says so (with no split to draw, that
-is the panel's one message). When
-`growth_time_analysis.selected_splits` names the root, the stage read them as one of its splits,
-and so does the tab.
+is the panel's one message).
 
 **data_quality's marks.** Over these curves the tab marks what `data_quality` recorded about the
 whole movie: the `medium_switch` and `steady_state` blocks of
@@ -817,7 +827,10 @@ acquisition × position × channel × split rows the Growth tab keeps (data qual
 declared), by joining on the gated growth rows, and the same splits: the aggregate drops a split
 not every member has from both files. Where each acquisition's splits begin, for the late-start
 check, comes from the rows data quality keeps, before the sparse, coupled and declared gates, as in
-the study explorer: a first split those gates emptied does not make an acquisition a late starter. An aggregate built before the file existed says so and asks
+the study explorer: a first split those gates emptied does not make an acquisition a late starter.
+A position with no recorded frame times, whose member's `growth_analysis.time_between_images_min`
+is not a number of minutes above zero, has no hours: an hours axis leaves it off and names it
+under the chart by acquisition and position, and the **Frame** axis draws it. An aggregate built before the file existed says so and asks
 for `friendchip aggregate` again; nothing needs re-running.
 
 #### Replicates analysed with different parameters are named
@@ -865,6 +878,10 @@ rules:
   fit table with its status, and `study_explore.py` counts the refused and skipped stored fits
   it left out in a note under the chart. An `unconstrained` fit keeps its curve, drawn like a
   `fit ok` one, as the runner's own figure does; its status says why it is unconstrained.
+  `unified_explore.py`'s dose-fit panel draws each fit's parameters in a box of its own, in a
+  grid under the chart, so none covers another or a point. An unconstrained fit's box has a
+  dashed edge and ends in the line the runner's figure prints, `IC50* not constrained:` and the
+  cause.
 
 - **The Greulich guards are the runner's.** The templates cannot import FriendChip, so the model
   is copied into each of them — and it must behave identically, including refusing a **non-monotone**
@@ -942,8 +959,9 @@ and the level-0-**normalised** significance tables are tagged with their own spl
 **One analysis scope at a time**. `explore.py` and `unified_explore.py` carry an
 *Analysis scope* selector beside *Split*: the whole chamber, or each interface scope the
 experiment's (or the aggregate's) `growth_analysis` wrote — read off `growth_scopes.json` / the
-aggregate's `scope` column. `interface_<R>um` is labelled "auxotroph within R µm, prototroph whole
-chamber" (the default); `interface_both_<R>um` "both strains". The growth, dose–response and significance views read that scope's
+aggregate's `scope` column. `interface_<R>um` is labelled "interface R µm" (the
+auxotroph within R µm of the prototroph, the prototroph over the whole chamber; the default);
+`interface_both_<R>um` "interface R µm, both strains". The growth, dose–response and significance views read that scope's
 tables; scopes are never pooled, like splits. In `explore.py` the radius, partner-effect,
 single-cell, interaction-model, lineage-selection and data-quality tabs are whole-chamber analyses
 and ignore it (the sidebar says so).

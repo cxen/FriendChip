@@ -49,7 +49,10 @@ zero.
    the baseline.** Level 0 is each acquisition's own reference (its ratio is 1 by construction), so
    it is not a group in the normalised ANOVA, Tukey or block ANOVA. "Does this dose differ from the
    drug-free level?" is `norm_summary`'s per-dose `ratio_test_p_holm`; the `raw_*` tests still
-   include level 0 as a group. See [[Command growth-significance-multi]].
+   include level 0 as a group. See [[Command growth-significance-multi]]. A normalised figure says
+   so on its foot ("Level 0 is the reference"); a second line, "Also counted at …", means its
+   numbers move when the sparse gate is raised to the sensitivity count, and `norm_summary`'s
+   `*_min_cells_40` columns give the numbers at that count.
 
 ## Next step
 

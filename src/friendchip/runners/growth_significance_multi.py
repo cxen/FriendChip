@@ -539,7 +539,7 @@ _REFERENCE_FOOTNOTE = "Level 0 is the reference: tests compare the dosed levels.
 #: the figure is drawn at the stage's own threshold, the table's ``*_min_cells_40``
 #: columns say what 40 gives.
 _SENSITIVITY_FOOTNOTE = (
-    "Counted at 40 cells per frame too: see the *_min_cells_40 columns of norm_summary."
+    "Also counted at 40 cells per frame (*_min_cells_40 columns)."
 )
 
 #: The columns the 40-cell sensitivity adds to the normalised summary's per-level

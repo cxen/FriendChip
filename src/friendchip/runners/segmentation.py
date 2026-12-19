@@ -1575,6 +1575,7 @@ def _derivation_record_key(
     red_is_prototroph: bool = False,
     gfp_mask_dir_name: str | None = None,
     carry_frames: Iterable[int] = (),
+    legacy_unread_transform: bool = False,
 ) -> tuple[list[Path], dict[str, Any], list[Path]]:
     """``(inputs, params, directories)`` of one derivation's record — the ONE door the
     record's writer (``_derive_gfp_masks``), the run's resume decision and
@@ -1590,6 +1591,11 @@ def _derivation_record_key(
     and needs no ECC — the reason ``_segmentation_job_params`` gives), the first
     frame the shifts are keyed to and which sources still needed the transform.
     ``directories`` are the output directories in scope, one per split and channel.
+
+    A read channel ``source_needs_transform`` leaves out has no source (a red
+    channel never exported at a declared monoculture) and is left out of
+    ``needs_transform`` too; ``legacy_unread_transform`` gives the key a record
+    written before that held, which counted it as needing the transform, for `_derivation_resume_decision` to accept.
     """
     plane = identity_rule == "plane"
     if plane:
@@ -1695,6 +1701,8 @@ def _derivation_record_key(
                 ch: (True if source_needs_transform is None
                      else bool(source_needs_transform.get(ch, True)))
                 for ch in sorted(set(read_channels[1:]))
+                if source_needs_transform is None or legacy_unread_transform
+                or ch in source_needs_transform
             },
             # A raw export's contrast applied on read: present only
             # then, so a stretched experiment's record does not move.
@@ -1733,12 +1741,26 @@ def _derivation_resume_decision(
     inputs, params, directories = _derivation_record_key(output_root, pos, **call)
     if not directories:
         return ResumeDecision(False, "nothing in scope")
+    # A record written while an unread red channel was keyed as needing the
+    # transform still stands: the derivation it records is the same one, and
+    # re-deriving every such monoculture position for a record's wording buys
+    # nothing. back-compat: 2026-12-15 the key's needs_transform.
+    _i, legacy_params, _d = _derivation_record_key(
+        output_root, pos, **call, legacy_unread_transform=True
+    )
     holes = 0
     for d in directories:
         decision = job_is_complete(
             d, inputs=inputs, params=params, check_inputs=True, owns_dir=False,
             name=DERIVED_MANIFEST_NAME, force=force,
         )
+        if not decision.complete and not force and legacy_params != params:
+            legacy = job_is_complete(
+                d, inputs=inputs, params=legacy_params, check_inputs=True,
+                owns_dir=False, name=DERIVED_MANIFEST_NAME, force=force,
+            )
+            if legacy.complete:
+                decision = legacy
         rec_path = job_manifest_path(d, DERIVED_MANIFEST_NAME)
         if not force and rec_path.is_file():
             try:
@@ -3442,12 +3464,34 @@ def _channel_declares_a_strain(
     return declared_here is not None and channel in declared_here
 
 
-def _why_no_frames(src_dir: Path) -> str:
-    """Why a channel read from ``src_dir`` has no frame in scope."""
+def _frame_reading(path: Path) -> str:
+    """The frame number a file's name reads as, said with the file."""
+    number = _frame_number_from_name(path)
+    if number < 0:
+        return f"{path.name} has no number in its name to read as a frame"
+    return f"{path.name} reads as frame {number}"
+
+
+def _why_no_frames(
+    src_dir: Path, frame_range: tuple[int, int] | None = None
+) -> str:
+    """Why a channel read from ``src_dir`` has no frame in scope.
+
+    When the folder holds frames, none in ``frame_range``, the reason names the
+    range and the frame number read from the first and last file's name (the last
+    number in it), or that a name holds none: a ``t001_Phase_ch00.tif`` reads as
+    frame 0 and a stack named with no number reads as none.
+    """
     if not src_dir.is_dir():
         return f"no folder {src_dir}"
-    if _list_tiff_files(src_dir):
-        return f"no frame of {src_dir} is in the frame range"
+    files = _list_tiff_files(src_dir)
+    if files:
+        span = f" {frame_range[0]}-{frame_range[1]}" if frame_range else ""
+        shown = files if len(files) <= 2 else [files[0], files[-1]]
+        readings = "; ".join(_frame_reading(f) for f in shown)
+        if len(files) > 2:
+            readings += f" (first and last of {len(files)} files)"
+        return f"no frame of {src_dir} is in the frame range{span}: {readings}"
     return f"no TIFF files in {src_dir}"
 
 
@@ -3833,7 +3877,9 @@ def sweep_absent_channel_masks(
     removed (`reached_through_link`): a scratch copy of an experiment
     may link a top folder, a denoised set, a position or a channel into the real
     one. The experiment folder itself, and the folders above a Tiff root
-    configured outside it, are not asked: they are what the config names.
+    configured outside it, are not asked: they are what the config names. With
+    the Tiff root the experiment folder (``tiff_directory`` ``"."``) the check of
+    its folders starts at each position folder.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`);
@@ -3852,13 +3898,18 @@ def sweep_absent_channel_masks(
     # paired with the top folder the link check starts from: the
     # first component below the experiment, so a linked ``exports/`` of a
     # ``tiff_directory`` of ``exports/Tiff`` is asked too; a root outside the
-    # experiment starts at itself.
-    def _top(root: Path) -> Path:
+    # experiment starts at itself. A root that IS the experiment (``tiff_directory``
+    # ``"."``) starts at each position folder: the experiment itself is what the
+    # config names, and starting there left every Tiff channel folder of an
+    # experiment reached through a link.
+    def _top(root: Path) -> Path | None:
         try:
             parts = root.relative_to(src).parts
         except ValueError:
             return root
-        return root if not parts or ".." in parts else src / parts[0]
+        if not parts:
+            return None
+        return root if ".." in parts else src / parts[0]
 
     roots = [src / SEGMENTATION_DIR_NAME, _tiff_root(config, src)]
     denoised = src / DENOISED_DIR_NAME
@@ -3892,7 +3943,7 @@ def sweep_absent_channel_masks(
                     continue
                 # Read-only enumeration may pass a link, to name what it leaves;
                 # nothing reached through one is ever removed.
-                linked = reached_through_link(top, d)
+                linked = reached_through_link(top or pos_dir, d)
                 if linked is not None:
                     report.skipped.append((d, linked))
                     continue
@@ -3939,6 +3990,9 @@ def _process_position(
     pos_dir = tiff_root / source_position(config, pos)
     if not pos_dir.is_dir():
         return {"pos": pos, "ok": False, "error": f"TIFF directory not found: {pos_dir}"}
+    # The range the listings are cut to (none under --test), named when a folder
+    # holds frames and none in it.
+    frame_range = None if test else _resolve_frame_range_for_position(config, pos)
 
     channel_dirs = [
         d for d in sorted(pos_dir.iterdir())
@@ -4048,7 +4102,7 @@ def _process_position(
 
         if not files:
             _emit(progress_callback, f"  {pos}/{channel}: no TIFF files found, skipping")
-            without_frames[channel] = _why_no_frames(src_dir)
+            without_frames[channel] = _why_no_frames(src_dir, frame_range)
             continue
 
         if derive_gfp and channel == pair.target:
@@ -4297,7 +4351,7 @@ def _process_position(
             # there, so it stays unnamed.
             if _channel_declares_a_strain(declared, pos, channel):
                 _emit(progress_callback, f"  {pos}/{channel}: never exported, skipping")
-                without_frames[channel] = _why_no_frames(pos_dir / channel)
+                without_frames[channel] = _why_no_frames(pos_dir / channel, frame_range)
             continue
         _emit(progress_callback,
               f"  {pos}/{channel}: declared monoculture — {channel} was never exported")
@@ -4321,7 +4375,7 @@ def _process_position(
     phase_ch = next((c for c in selected_channels if is_phase_channel(c)), None)
     no_frames = {**without_frames, **none_readable}
     if phase_ch and phase_ch not in exported:
-        no_frames[phase_ch] = _why_no_frames(pos_dir / phase_ch)
+        no_frames[phase_ch] = _why_no_frames(pos_dir / phase_ch, frame_range)
     for gap in _derivation_gaps(
         config, declared, pos, pair,
         phase_channel=phase_ch, files=channel_source_files, no_frames=no_frames,
@@ -5495,6 +5549,10 @@ def verify_segmentation_outputs(config: Mapping[str, Any], *, test: bool = False
             # verifier that skips it silently disagrees with the run it checks.
             positions_without_data.append(f"{pos_name} (no {tiff_root.name}/{pos_name})")
             continue
+        # run()'s own range, named in a no-frames reason ([INV-11]).
+        frame_range = (
+            None if test else _resolve_frame_range_for_position(config, pos_name)
+        )
         expected_before_pos = expected
         channel_dirs = [
             d for d in sorted(pos_dir.iterdir())
@@ -5550,7 +5608,7 @@ def verify_segmentation_outputs(config: Mapping[str, Any], *, test: bool = False
         phase_selected = next(
             (c for c in selected_channels if is_phase_channel(c)), None)
         no_frames = {
-            name: _why_no_frames(src_dirs[name])
+            name: _why_no_frames(src_dirs[name], frame_range)
             for name, files in sources.items() if not files
         }
         for name in selected_channels:
@@ -5558,7 +5616,7 @@ def verify_segmentation_outputs(config: Mapping[str, Any], *, test: bool = False
                 name == phase_selected
                 or _channel_declares_a_strain(declared, pos_name, name)
             ):
-                no_frames[name] = _why_no_frames(pos_dir / name)
+                no_frames[name] = _why_no_frames(pos_dir / name, frame_range)
         for name in (phase_selected, mch_ch_name):
             # Every frame unreadable, which run() finds by loading them. Asked only
             # where there is no mask, and one readable frame settles it.

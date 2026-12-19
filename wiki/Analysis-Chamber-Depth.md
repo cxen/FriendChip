@@ -35,7 +35,7 @@ depth axis.
 | `depth_pearson_correlation_vs_{axis}`, `depth_spearman_correlation_vs_{axis}` | Each channel's depth↔growth correlation against the grouping level, mean ± 95% CI across positions | The sign of r says which way growth changes from the opening to the closed end, not why. Drawn only on a numeric grouping axis |
 | `depth_time_map_<channel>_<value>` | Depth (opening at the top) against time over the whole movie, one panel per group (a grid of positions when not grouped), colour the median value per frame and depth bin | Read edges that hold across many frames, not single bins. Grey is "no data", never a low value. A white line marks each medium switch; the bar above a panel shows `data_quality`'s steady, settling and drifting intervals |
 | `depth_time_edges_<channel>` | Where the maps change: the growth edge (black), each position's edge (thin grey), each reporter's peak depth, and each split's steady-state depth (a wide translucent bar) | A triangle at the bottom is a frame whose growth never halves within the measured depth |
-| `depth_exit_speed_<channel>` | How fast the cells at each depth move toward the exit, per split: each group's median bold, its positions thin | Positive is toward the exit; read a profile over several bins and positions, not one bin |
+| `depth_exit_speed_<channel>` | How fast the cells at each depth move toward the opening, per split: each group's median bold, its positions thin | Positive is toward the opening; read a profile over several bins and positions, not one bin |
 
 With `acquisition.fluorescence_is_expression` on, the maps also draw each reporter against each
 background, and its promoter activity (*Promoter activity* below). The webapp and the `explore`
@@ -72,10 +72,17 @@ notebooks do not draw the maps or their edges: open them from disk.
    map: a bright band with activity near zero is protein made earlier and held; activity high where
    the reporter map is still dim is expression starting. It is a derivative, so it is noisy; it lags
    the promoter by the protein's maturation time, more for the red protein than the green, so never
-   order the two reporters' onsets by less than that gap.
+   order the two reporters' onsets by less than that gap. How much more depends on the green
+   variant: the published maturation half-times in *E. coli* at 37 °C are about 37 min for
+   mCherry-L, against 14 min for sfGFP (2.7 times faster) or 4 min for GFPmut3 (9 times faster)
+   (Balleza et al. 2018, *Nat Methods* 15:47), so a red onset lags a green one by tens of minutes
+   even when both are induced at once. The matured share of each protein also depends on the growth rate. The figure says
+   only "no maturation delay modelled".
 7. **A reporter peak is where the protein is held, not where it is made.** A peak at or beyond the
    growth edge, where cells have slowed or stopped, can be protein left from earlier expression;
    check the growth edge on the same figure. `at_deepest_bin` is a peak the chamber may hide.
+   The figure's legend keys each background's line style; none of the backgrounds is established
+   as right, and no bleed-through correction is applied.
 8. **The bars are data_quality's, and they are pointers.** Settling, transition and drift are
    judged on the depth profile against fixed thresholds that point, not certify
    ([[Analysis Data Quality]], *Medium switches and steady state*, says where they
@@ -228,12 +235,13 @@ the run says so for that position.
 
 The two **side walls** are read the same way across the columns, over the back half of the crop's
 rows, and recorded beside the back wall. Depth does not use them: the partner and own densities do,
-leaving out the margin past each measured wall so the background is not counted as empty chamber
-(see [[Analysis Growth Analysis]]). Only a measured margin past a wall is left out; a negative
-reading (a crop that stops inside the cells) clips nothing.
+leaving out the margin past each measured wall so the background is not counted as empty chamber,
+and the growth fit leaves out every object centred in that margin, past the back wall or a side
+wall (see [[Analysis Growth Analysis]] → *Rows outside the chamber*). Only a measured margin past a
+wall is left out; a negative reading (a crop that stops inside the cells) clips nothing.
 
-Each stage that reports depth, and `proximity` and `growth_radius_analysis` for the densities,
-measures the buffers at the start of its run and records each in
+Each stage that reports depth, `proximity` and `growth_radius_analysis` for the densities, and
+`growth_analysis` for the rows outside the chamber, measures the buffers at the start of its run and records each in
 `Tiff/<PosNN>/meta/back_wall.json` (a chamber's as `back_wall_<PosNN-kk>.json`), keyed by the crop,
 the stabilisation rectangle and the turn: a crop drawn again is measured again. Every other reader,
 the verifier included, reads that record. Each stage's job record holds the buffer, so a buffer
@@ -254,7 +262,7 @@ agree to the last bit.
 `single_cell_analysis`'s *exited* test is the one exception, on purpose: a track counts as exited
 when it vanishes within 3 µm of the **imaged** edge, because that is where it leaves the picture.
 
-The figures label the axis **"Distance from the opening (µm, assuming a 60 µm chamber)"**, with
+The figures label the axis **"Depth from the opening (µm, 60 µm chamber assumed)"**, with
 your `chamber_depth_microns`, because the offset rests on that number. How good the assumption is was
 checked on 12 positions of one experiment: the crop's closed edge sits on the end wall (6 chambers looked at), the
 offsets are 10.9–12.9 µm, and the nominal zero lands 1.2–3.2 µm (≈ 2 µm on average) past the outer
@@ -318,9 +326,10 @@ each family by the part of its name before that ending.
   categorical one (a medium, a strain pairing) or a pooled run (`group_by: "none"`, for example) the levels have
   no order, so the two figures are skipped with one log line, not an error: the two tables and the
   profile figures are still written, and `verify` does not ask for them.
-- `depth_profile_<channel>.png` — growth vs chamber depth (µm), one line per level (dose).
+- `depth_profile_<channel>.png` — growth vs chamber depth (µm), one line per level (dose), the
+  level legend beside the panel, its long names wrapped over several lines.
 - `depth_exit_speed.csv` and `depth_exit_speed_<channel>.png` — how fast the cells at each depth
-  move toward the exit, per split (*Speed toward the exit*, below). Whole chamber only, in each
+  move toward the opening, per split (*Speed toward the opening*, below). Whole chamber only, in each
   split's folder.
 - `depth_time_map.csv` and `depth_time_map_<channel>_<value>.png` — depth over time, below. Whole
   chamber only, at the root of `whole_chamber/depth_analysis/` even on a split experiment.
@@ -342,7 +351,9 @@ colour the median of the value in each (frame, depth bin).
 - **One continuous time axis** across every split, so an edge can be followed across a medium
   switch. A white line marks each switch: `movies.timelapse_labels` when it is set, otherwise each
   split's first frame. Above the top panel each split's name sits over its frames, and the time ticks
-  restart at 0 at each switch ("hours since each medium switch"). Hours are the experiment's own
+  restart at 0 at each switch: the axis reads "hours since each condition began" when the timeline
+  sets a condition after the first frame (a condition is any stretch `movies.timelapse_labels`
+  names), "hours since each split began" when it restarts at the splits. Hours are the experiment's own
   clock from `Tiff/_frame_times.json`, so a pause in the acquisition keeps its length.
 - **Nothing is pooled across a split**: every bin is one frame. A stretch no lineage table holds
   (the frames between a medium switch and a split that starts later, for example) is drawn blank and
@@ -353,6 +364,18 @@ colour the median of the value in each (frame, depth bin).
   a tree re-tracked over the whole movie at only some positions, a position still tracked per split
   reads "not tracked" there, and a group's panel reads "in no split" where any of its positions was
   tracked over the whole movie.
+  A stretch inside a position's table, between its first and last frame in one split, on which the
+  table holds no cell reads "no cells": tracking ran on both sides of it and found none there (an
+  emptied chamber, or one whose cells were not segmented on those frames). A stretch
+  past a table's last frame still reads "not tracked", as the table cannot tell an emptied chamber
+  from a tracking that stopped there. A split of a position whose table could not be read reads
+  "read failed" (the run fails and names the position and split). In a group's panel, a stretch
+  only a position the gate left out of its median holds (or, on a reporter map, a position whose
+  reporter readout is declared out) reads "gated out": a lineage table holds
+  those frames, but the median does not rest on it (the footnote names the position and why).
+  The gate is per split, so a position it left out of one split only reads "gated out" over that
+  split, while its other splits count in the median.
+  "Not tracked" is left for frames no table holds at all.
   A split's settling can only be seen where its frames were tracked.
 - **Grouped**: one column of panels, one per level of the grouping factor, each the median of its
   positions. Each position counts once, whatever its cell count, so one crowded chamber does not
@@ -446,8 +469,9 @@ t            = the position's own clock in hours (Tiff/_frame_times.json, the no
   only the concentration peaks. `data_quality`'s steady-state record judges growth and
   concentration, not activity, so an activity map and its steady-state rows read
   "steady state: not assessed" even when the record exists.
-- Every activity figure carries the formula, the bleed-through note, and the maturation caveat:
-  the constant `MATURATION_NOTE` below, from the published maturation times of the two proteins.
+- Every activity figure carries the formula and two short notes, no bleed-through correction and
+  `MATURATION_NOTE` below; why maturation matters, with the proteins' published times, is item 6 of
+  *How to interpret*.
 
 **Caveats.** A derivative of a noisy reading is noisier than the reading: read a band that holds
 over many frames and depths, not a bin. Maturation is not modelled: protein made now shows up
@@ -460,7 +484,7 @@ can disagree, and none is established as right; no bleed-through correction is a
 |---|---|
 | `friendchip.runners._helpers.depth_time.GROWTH_RATE_COLUMN` | growth_rate_sliding_window |
 | `friendchip.runners.growth_depth_analysis._TEST_MAX_POSITIONS` | 2 (requested tracked positions a `--test` run reads) |
-| `friendchip.runners._helpers.depth_time.MATURATION_NOTE` | Reporter onsets are not directly comparable: red proteins mature slower than green ones, by a factor that depends on the green variant (maturation t50 in E. coli at 37 C: mCherry-L about 37 min, sfGFP about 14 min, 2.7x, GFPmut3 about 4 min, 9x; Balleza et al. 2018, Nat Methods 15:47), so red onsets lag green ones by tens of minutes even for simultaneous induction, and the matured fraction of each protein also depends on the growth rate. |
+| `friendchip.runners._helpers.depth_time.MATURATION_NOTE` | no maturation delay modelled |
 
 #### The edges of the maps
 
@@ -523,9 +547,9 @@ position, and each group's median when the experiment is grouped).
   translucent bar marks a split's steady-state depth over its steady frames. A group-median figure
   names what the gate left out, like the maps.
 
-#### Speed toward the exit
+#### Speed toward the opening
 
-Cells move toward the chamber's one exit, so a cell at a given depth carries protein it made
+The opening is the chamber's one exit, depth 0 on every depth axis. Cells move toward it, so a cell at a given depth carries protein it made
 deeper in the chamber. The stage measures that movement from the tracks, so a depth profile of a
 stored quantity (a reporter map, *Reporter maps show stored protein* above) can be read against how
 far its cells have travelled. Every experiment gets it, reporter or not, one table and one figure per
@@ -534,14 +558,15 @@ channel in each split's folder of the whole chamber (`depth_exit_speed_whole_cha
 
 ```
 depth        = the cell-frame's depth from the opening (µm), through the same door as every depth here
-speed        = − d(depth)/dt   (µm per hour)   positive = moving toward the exit, negative = moving deeper
+speed        = − d(depth)/dt   (µm per hour)   positive = moving toward the opening, negative = moving deeper
 d(depth)/dt  = (depth[i+1] − depth[i−1]) / (t[i+1] − t[i−1])   centred, along the cell's own track
                forward at the run's first frame, backward at its last
 t            = the position's own clock in hours (the same clock as the promoter activity)
 ```
 
-- **The sign does not depend on the image**: depth already says which edge is the exit, so a chamber
-  whose exit is at the bottom of the image reads the same as one whose exit is at the top.
+- **The sign does not depend on the image**: depth already says which edge is the opening, so a
+  chamber whose opening is at the bottom of the image reads the same as one whose opening is at the
+  top.
 - **Along each track**, as for the promoter activity: never across a division, a gap in a track's
   frames or a jump-gate segment; a fragment the jump gate left unfitted gets no speed, nor does a
   track of one frame. Every cell-frame with a centroid counts, with or without a growth window.
@@ -557,7 +582,9 @@ t            = the position's own clock in hours (the same clock as the promoter
   value.
 - **The figure**: speed against depth on the profiles' depth axis, each group's median bold and
   each of its positions thin in the same colour, a grey line at zero, and the sign convention on the
-  foot caption.
+  speed axis ("Speed toward the opening"). The level legend hangs beside the panel, off the lines,
+  its long level names wrapped, as on the profile figures. The foot caption keys the lines in two lines; what the speed means is item 9 of
+  *How to interpret*.
 
 `depth_exit_speed.csv`, one row per (channel, position or group, depth bin):
 
@@ -569,7 +596,7 @@ t            = the position's own clock in hours (the same clock as the promoter
 | level column | the position's or the group's grouping level |
 | `panel` | `PosNN`, or the level's label on a group row |
 | `depth_bin_center_um` | the bin's centre (µm from the opening) |
-| `exit_speed_um_per_h` | the median speed toward the exit (µm h⁻¹, positive toward the exit); blank where the bin rests on too few cell-frames or positions |
+| `exit_speed_um_per_h` | the median speed toward the opening (µm h⁻¹, positive toward the opening); blank where the bin rests on too few cell-frames or positions |
 | `n_cell_frames` | a position row's cell-frames with a speed in the bin |
 | `n_tracks` | a position row's distinct tracks among those speeds (the original track, as `depth_profiles.csv` counts it, so a track the jump gate split counts once); one track alone can pass the cell-frame count, so a bin with `n_tracks` 1 is one cell's path; blank on a group row |
 | `n_positions` | a group row's positions with a median in the bin |
@@ -581,7 +608,9 @@ The level column is named after the bound factor, as in every table here: `cm_co
 the default `Cm` axis (or with nothing bound), the factor's slug otherwise (`medium`, …), `pooled`
 on a pooled run. On a plate that mixes orientations a channel's rows are split by cell type
 (`channel` reads `GFP-Prototroph`, …) and the fluorophore is kept in `fluor_channel`
-([[Analysis Growth Analysis]]).
+([[Analysis Growth Analysis]]). The depth x time maps and edge figures of such a group end their
+title with its cell type and channel, "(Prototroph cells tracked in GFP)"; on every other plate,
+"(cells tracked in GFP)".
 
 `depth_correlations.csv`, one row per (position, channel, method):
 
@@ -732,7 +761,7 @@ every position (none failed; in an interface scope, every proximity verdict foun
 nothing to write into its folder (its lineage tables gone, no growth rate left, no cell at the
 interface any more, or a narrowed position selection with no rows there), that folder's earlier
 outputs go: the depth tables and figures, the
-speed toward the exit, and the split's `_job.json`. They were written from other lineage tables
+speed toward the opening, and the split's `_job.json`. They were written from other lineage tables
 or another selection, so their record could only have read stale. The folder goes too once
 empty; a file of yours in it stays, and the folder with it. The stage message names each such
 folder, and `details.cleared_split_outputs` lists, per `<scope>/<split>`, the files removed. No
@@ -773,7 +802,7 @@ makes the interface trees stale and leaves the whole chamber's current. An inter
 written before the proximity tables joined it carries no `proximity_fingerprinted` key and is held
 to its lineage tables.
 
-Each whole-chamber split's record also carries **the clock** the speed toward the exit, the maps'
+Each whole-chamber split's record also carries **the clock** the speed toward the opening, the maps'
 time axis and the promoter activity are read on: the nominal `growth_analysis.time_between_images_min`
 and the content of `Tiff/_frame_times.json` for the selected positions (each one's recorded
 minutes and its offset on the session clock). A changed interval, or a frame-times record that has

@@ -26,6 +26,13 @@ The rules, each kept here so no caller can forget one:
 - **Newer means newer**: a release is offered only when its version is greater
   than the installed one by ``packaging.version.Version``, so a development
   checkout ahead of the last tag is never told to update.
+- **An answer older than the install is asked again**: the kept
+  answer names the installed version it was given to, and one naming a release
+  older than this install, given to another install (or kept before the answer
+  named one), is asked again and never shown, so an install updated within the
+  day is not told an older number is the latest release. When that second
+  request fails, the old answer is dropped, not repeated: the number is left out
+  for the rest of the day.
 - **The release text is shown, never trusted**: the notice reads the release
   body's ``### Highlights`` block as plain text, and every link it shows is built
   here from :data:`RELEASES_REPO` and the version, never taken from the response.
@@ -319,13 +326,20 @@ def _write_cache(changes: dict[str, Any]) -> None:
             logger.debug("update check: cache not written (%s)", exc)
 
 
+def _outdated(entry: dict[str, Any], version: str) -> bool:
+    """Whether a kept answer naming ``version`` is older than this install and
+    was not given to it: an answer from before the install was updated."""
+    return is_newer(__version__, version) and entry.get("installed") != __version__
+
+
 def _cached_release(cache: dict[str, Any]) -> ReleaseInfo | None:
+    """The kept answer, or ``None`` when there is none or it is `_outdated`."""
     entry = cache.get("release")
     if not isinstance(entry, dict):
         return None
     version = entry.get("version")
     version = _version(version) if isinstance(version, str) else None
-    if version is None:
+    if version is None or _outdated(entry, version):
         return None
     highlights = entry.get("highlights")
     published = entry.get("published_at")
@@ -349,15 +363,21 @@ def latest_release() -> ReleaseInfo | None:
     """The latest published release, from the cache, or asked of GitHub when
     the cache is older than :data:`CACHE_TTL_S`.
 
-    A failed request keeps the release the cache already held and records the
-    attempt, so it is not repeated within the day. ``None`` while the check is
-    off (:func:`disabled_reason`) or when no release is known. Never raises.
+    A kept answer older than this install and given to another one is asked
+    again within the day (`_outdated`). A failed request keeps the release the
+    cache already held, unless that one is outdated, which is dropped, and
+    records the attempt, so it is not repeated within the day. ``None`` while
+    the check is off (:func:`disabled_reason`) or when no release is known.
+    Never raises.
     """
     if disabled_reason() is not None:
         return None
     cache = _read_cache()
-    if _is_fresh(cache, time.time()):
-        return _cached_release(cache)
+    kept = _cached_release(cache)
+    # A kept entry that gives no release: outdated (or unreadable).
+    unusable = kept is None and isinstance(cache.get("release"), dict)
+    if _is_fresh(cache, time.time()) and not unusable:
+        return kept
     release = _fetch()
     changes: dict[str, Any] = {"checked_at": time.time()}
     if release is not None:
@@ -365,9 +385,13 @@ def latest_release() -> ReleaseInfo | None:
             "version": release.version,
             "published_at": release.published_at,
             "highlights": list(release.highlights),
+            # The install this answer was given to (`_outdated`).
+            "installed": __version__,
         }
+    elif unusable:
+        changes["release"] = None
     _write_cache(changes)
-    return release if release is not None else _cached_release(cache)
+    return release if release is not None else kept
 
 
 def latest_release_waiting(wait_s: float = CHECK_TIMEOUT_S) -> ReleaseInfo | None:

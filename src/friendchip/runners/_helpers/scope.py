@@ -1241,6 +1241,8 @@ CELL_PROP_COLUMNS = (
     "intensity_max",
     "minor_axis_length",
     "major_axis_length",
+    "perimeter",
+    "solidity",
 )
 
 
@@ -4077,31 +4079,48 @@ class ExperimentStyle(str):
     #: Phase drawn as the cells, and a reporter in its movie colour
     #: (`figure_colour_overrides`). Empty on every co-culture.
     figure_colours: dict[str, str]
+    #: On a plate mixing orientations, each (channel, cell type) group's
+    #: ``{"label", "color"}`` (`factors.cell_group_looks`), keyed as the group is
+    #: spelled (``GFP-Prototroph``), and the bare mixed channel's; `channel_style`
+    #: and `channel_color_map` answer for them. Empty on every other.
+    groups: dict[str, dict[str, str]]
 
     def __new__(
         cls,
         name: str,
         table: Mapping[str, Mapping[str, str]],
         figure_colours: Mapping[str, str] | None = None,
+        groups: Mapping[str, Mapping[str, str]] | None = None,
     ) -> ExperimentStyle:
         obj = super().__new__(cls, name)
         obj.table = {str(k): dict(v) for k, v in table.items()}
         obj.figure_colours = {
             str(k).lower(): str(v) for k, v in (figure_colours or {}).items()
         }
+        obj.groups = {str(k): dict(v) for k, v in (groups or {}).items()}
         return obj
 
     def __reduce__(
         self,
-    ) -> tuple[Any, tuple[str, dict[str, dict[str, str]], dict[str, str]]]:
+    ) -> tuple[Any, tuple[
+        str, dict[str, dict[str, str]], dict[str, str], dict[str, dict[str, str]]
+    ]]:
         # A process worker receives it pickled (the movie frame jobs); the
         # default str reduction calls __new__ with the name alone and raises.
-        return (ExperimentStyle, (str(self), self.table, self.figure_colours))
+        return (
+            ExperimentStyle,
+            (str(self), self.table, self.figure_colours, self.groups),
+        )
 
 
 def _figure_colours(expt_config: Any) -> dict[str, str]:
     """The style's `ExperimentStyle.figure_colours`; empty for a preset or None."""
     return dict(getattr(expt_config, "figure_colours", None) or {})
+
+
+def _style_groups(expt_config: Any) -> dict[str, dict[str, str]]:
+    """The style's `ExperimentStyle.groups`; empty for a preset or None."""
+    return dict(getattr(expt_config, "groups", None) or {})
 
 
 def style_or_blank(expt_config: str | None) -> str:
@@ -4414,6 +4433,13 @@ def channel_color_map(expt_config: str | None) -> ChannelPalette:
         for ch in [ch_name.lower()]
         for lab in [labels.get(ch, ch_name)]
     }
+    # A mixed plate's (channel, cell type) groups, already named "<cell type>
+    # (<channel>)"; the bare mixed channel's entry replaces its own.
+    for group, look in _style_groups(expt_config).items():
+        for key in [k for k in palette if str(k).lower() == group.lower()]:
+            del palette[key]
+        palette[group] = look["color"]
+        palette.labels[group.lower()] = look["label"]
     return palette
 
 
@@ -4500,6 +4526,10 @@ def channel_style(expt_config: str | None) -> tuple[dict[str, str], dict[str, st
     )
     colours.update(_figure_colours(expt_config))
     colours["phase"] = _phase_colour(expt_config)
+    # A mixed plate's (channel, cell type) groups.
+    for group, look in _style_groups(expt_config).items():
+        labels[group.lower()] = look["label"]
+        colours[group.lower()] = look["color"]
     return labels, colours
 
 
@@ -5082,7 +5112,11 @@ def _clear_stale_outputs(
 
 
 def read_lineage_csv(
-    csv: Path, *, wanted: Iterable[str], required: Iterable[str] = ()
+    csv: Path,
+    *,
+    wanted: Iterable[str],
+    required: Iterable[str] = (),
+    raise_unreadable: bool = False,
 ) -> Any | None:
     """Read the columns of a lineage CSV that exist, or ``None`` when it cannot serve.
 
@@ -5091,18 +5125,36 @@ def read_lineage_csv(
     back in FILE order (pandas ignores ``usecols`` order), so callers must not
     rely on the order of ``wanted``.
 
+    With *raise_unreadable*, a table that cannot be read (the header or body
+    read raised: not text, not a table, not openable, or zero bytes, since a
+    lineage table always has a header) raises that error instead, so the caller
+    can count it as a failed read rather than as a table with nothing to give. A ``required`` column absent and an empty body still give
+    ``None``.
+
     Args:
         csv: The lineage per-cell table to read.
         wanted: The columns to read, where present; absent ones are skipped silently.
         required: Columns the header must hold, else `None` is returned without reading
             the body.
+        raise_unreadable: Raise the `OSError` of a read that failed, or a
+            `ValueError` naming the file for a decode or parse error, after
+            logging it, instead of returning `None`.
     """
     import pandas as pd  # scope stays stdlib-only at import
+
+    def unreadable(what: str, exc: Exception) -> None:
+        logger.warning("Could not read %s%s: %s", what, csv, exc)
+        if not raise_unreadable:
+            return
+        if isinstance(exc, OSError):
+            raise exc  # its message names the file already
+        # A decode or parse error does not name the file it read.
+        raise ValueError(f"could not read {csv}: {exc}") from exc
 
     try:
         header = set(pd.read_csv(csv, nrows=0).columns)
     except (ValueError, OSError) as exc:
-        logger.warning("Could not read header of %s: %s", csv, exc)
+        unreadable("header of ", exc)
         return None
     if not set(required).issubset(header):
         return None
@@ -5110,7 +5162,7 @@ def read_lineage_csv(
     try:
         df = pd.read_csv(csv, usecols=usecols)
     except (ValueError, OSError) as exc:
-        logger.warning("Could not read %s: %s", csv, exc)
+        unreadable("", exc)
         return None
     return None if df.empty else df
 
@@ -5237,9 +5289,7 @@ def depth_axis_label(chamber_depth_um: float) -> str:
         chamber_depth_um: The nominal chamber depth in µm
             (`chamber.chamber_depth_microns`), named in the label.
     """
-    return (
-        f"Distance from the opening (µm, assuming a {chamber_depth_um:g} µm chamber)"
-    )
+    return f"Depth from the opening (µm, {chamber_depth_um:g} µm chamber assumed)"
 
 
 def _depth_um(
@@ -5370,9 +5420,13 @@ def kept_split_tokens(
     The tokens (`sanitize_split_label`) are the declared splits, an entry
     without a valid range left out as every runner leaves it
     (`_resolve_split_ranges`), plus the splits ``<section>.selected_splits``
-    names; the root is taken only when that selection names it
-    (`ROOT_SPLIT_LABEL` / `ROOT_SPLIT_TOKEN`). Judged by name against the
-    config, never by walking the tracking tree: a study member may have none.
+    names. ``root_kept`` is always false: once a split is declared the unsplit
+    run's flat files are an earlier run's, even when the selection names the
+    root (`ROOT_SPLIT_LABEL` / `ROOT_SPLIT_TOKEN`), since every stage refuses
+    the root in a selection then; the readers name them as left
+    out, as they name an undeclared split's folder. Judged by name
+    against the config, never by walking the tracking tree: a study member may
+    have none.
     The one rule for the aggregate's CSV (its rows, `undeclared_split_rows`)
     and time course (`growth_time_files`) and the warehouse.
 
@@ -5407,7 +5461,7 @@ def kept_split_tokens(
     selected = {
         t for t in (sanitize_split_label(s) for s in selection if s not in root) if t
     }
-    return frozenset(declared | selected), any(s in root for s in selection)
+    return frozenset(declared | selected), False
 
 
 def undeclared_split_rows(
@@ -5446,42 +5500,28 @@ def undeclared_split_rows(
     return frame.loc[~drop].reset_index(drop=True), left_out
 
 
-def _declared_split_tokens(config: Mapping[str, Any]) -> tuple[set[str], set[str], bool]:
-    """``(declared, kept, root_selected)`` for the split-output clears.
+def _declared_split_tokens(config: Mapping[str, Any]) -> tuple[set[str], set[str]]:
+    """``(declared, kept)`` for the split-output clears.
 
     ``declared`` is the tokens of ``splits.split_ranges``; ``kept`` adds every
     split a section's ``selected_splits`` names (such a list is taken as it
-    stands, so this run may just have written it); ``root_selected`` is whether
-    any such list names the unsplit run (`ROOT_SPLIT_LABEL` / `ROOT_SPLIT_TOKEN`).
-    Read through `kept_split_tokens`, the rule the readers share, once per
-    section. A collision between two declared names is refused, as
-    every stage refuses it.
+    stands, so this run may just have written it). A selection naming the
+    unsplit run keeps nothing: once splits are declared no stage runs on the
+    root, and no reader takes its files. Read through
+    `kept_split_tokens`, the rule the readers share, once per section. A collision between two declared names is refused, as every
+    stage refuses it.
     """
-    from friendchip.io.splits import (
-        ROOT_SPLIT_LABEL,
-        ROOT_SPLIT_TOKEN,
-        sanitize_split_label,
-    )
-
     _resolve_split_ranges(config)  # raises on a collision, as the stages do
     rule = kept_split_tokens(config, "")
     if rule is None:
-        return set(), set(), False
+        return set(), set()
     declared = set(rule[0])
     kept = set(declared)
-    root_selected = False
     for name, section in config.items():
         if isinstance(section, Mapping):
-            tokens, root = kept_split_tokens(config, str(name)) or (frozenset(), False)
+            tokens, _root = kept_split_tokens(config, str(name)) or (frozenset(), False)
             kept |= tokens
-            root_selected = root_selected or root
-    if root_selected:
-        # A selected root never lets a clear remove a folder spelled like it.
-        kept |= {
-            t for t in (sanitize_split_label(n) for n in (ROOT_SPLIT_LABEL, ROOT_SPLIT_TOKEN))
-            if t
-        }
-    return declared, kept, root_selected
+    return declared, kept
 
 
 def _literal_suffix(glob: str) -> bool:
@@ -5551,7 +5591,7 @@ def clear_undeclared_split_outputs(
     from friendchip.io.scopes import is_scope
     from friendchip.io.splits import VERIFICATIONS_DIR_NAME, sanitize_split_label
 
-    ranges, declared, _root_selected = _declared_split_tokens(config)
+    ranges, declared = _declared_split_tokens(config)
     source = source_directory(config)
     if not ranges or not source:
         return []
@@ -5738,7 +5778,7 @@ def clear_unsplit_root_outputs(
     there while splits are declared (``StageDefinition.clears_unsplit_root``).
 
     A file goes only when every rule holds: ``splits.split_ranges`` declares
-    splits; no section's ``selected_splits`` names the unsplit run; the directory
+    splits (a ``selected_splits`` naming the unsplit run keeps nothing then); the directory
     is a ``[<split>/]`` root's parent in a scope under ``Growth_rates_analysis/``
     (never a test tree) and holds the folder of a declared or selected split, so
     this run wrote split outputs there; and the file sits directly in it, its
@@ -5779,7 +5819,7 @@ def clear_unsplit_root_outputs(
     from friendchip.config.adapters import source_directory
     from friendchip.io.scopes import scope_file_suffix
 
-    ranges, kept, root_selected = _declared_split_tokens(config)
+    ranges, kept = _declared_split_tokens(config)
     source = source_directory(config)
     # A glob ending in a literal extension (`*.csv`) names its files; an
     # open-ended one (`*_combined*`) could name a file no stage writes, an
@@ -5788,7 +5828,7 @@ def clear_unsplit_root_outputs(
     precise = [g for g in globs if _literal_suffix(g)]
     open_ended = [g for g in globs if not _literal_suffix(g)]
     declared_exts = {g.rpartition(".")[2] for g in precise}
-    if not precise or not ranges or root_selected or not source:
+    if not precise or not ranges or not source:
         return []
 
     def _declared(

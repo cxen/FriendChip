@@ -278,10 +278,13 @@ growth rates move by at most one 0.01 h⁻¹ rounding step.
   source files time it (the same frame number would get two times), when its recorded times are
   not strictly increasing, or when it has fewer than two timestamps.
 - **What the record holds.** `positions` maps each `PosNN` to its `source` file, `scene`, `start`
-  timestamp, absolute `frames` and the `minutes` since that position's first recorded frame. A
+  timestamp (absent for an undated file), absolute `frames` and the `minutes` since that position's first recorded frame. A
   position left out is listed under `ambiguous` (with the files that time it) or `rejected` (with
   why), each with a warning; one with fewer than two timestamps is skipped without one. `errors`
-  lists the source files whose times could not be read. A re-export of only some files keeps the
+  lists the source files whose times could not be read. `undated` lists the source files whose
+  times are valid but whose absolute acquisition date is not (an ND2 recording a bogus date): their
+  positions are timed from the file's own relative times and carry no `start`, and a warning names
+  the file. A re-export of only some files keeps the
   earlier record's entries for the positions it does not time itself, unless it finds one
   ambiguous. A record with an unknown `schema` is ignored, with a warning, as if there were none.
 - **The same record times every other rate built on frame time**: the cell-number

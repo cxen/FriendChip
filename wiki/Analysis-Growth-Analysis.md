@@ -246,7 +246,10 @@ no position at all. The time and depth
   and the verifier refuses one left behind. The record covers every position the config selects, also
   after a run over `--positions`, which adds `positions_narrowed_to`: the growth tables then hold
   those positions alone, and `friendchip verify growth_analysis` says so until the stage runs again
-  without the flag.
+  without the flag. It also names, under `lineage_tables`, each lineage table the growth tables
+  were pooled from, with its fingerprint: once one is rebuilt (tracking and lineage re-run, this
+  stage not), `growth_significance` and `growth_model` refuse the old tables, run and verify,
+  with "re-run growth_analysis". A record from before the key existed refuses nothing.
 
 **The headline rate is the whole population.** No proximity filter is applied to it. A filter
 that counts an auxotroph window only where its own-strain density is low selects cells near a
@@ -391,7 +394,8 @@ no rate changes**: the label, the share and the two rates above stand beside the
 - **Every selected position is asked**, also under `--positions` and `--test`: how many positions
   share a jump depends on how many are read. With one position its own jumps decide, so there the
   label is a single chamber's; with two, both must jump.
-- **When nobody could look**, because no lineage table is readable or no position has enough
+- **When nobody could look**, because no lineage table is readable, one position's table could not
+  be read (a search without it would ask fewer positions; the reason names it), or no position has enough
   consecutive frames to tell a jump from its usual changes, every window reads `not assessed` and the
   three columns above are NaN. The run's message and `details.shared_disturbances` give the reason.
 
@@ -466,14 +470,19 @@ with the gate and the declared exclusions.
   strains below the gate are both sparse and none is coupled. A position with no row for the
   partner is kept: no count is not an empty chamber.
 - **The figure says it.** A per-level figure names the chambers its own split left out
-  through the gate, as a foot line beside the declared-exclusion one: `Pos02, Pos06 left out of the
+  through the gate on its foot line, after the declared ones: `Pos02, Pos06 left out of the
   level statistics: below 20 cells per frame` (the number is the gate's own, not a literal). One
   entry per chamber, never per strain: a position whose strain is below the gate and whose partner
-  left with it reads `one strain below 20 cells per frame, its partner left with it`. Positions
-  are sorted and consecutive ones read as a range; past `_LEFT_OUT_NAMED_MAX` chambers the line ends `and N more`, and
-  a study figure names the acquisition (`20250101/scope1/Pos02`). A split where nothing left carries
-  no new text, so those figures are unchanged; the numbers never change. The partner-effect figure
-  draws one panel per split, so it names the split in the reason (`... in starveddrug`).
+  left with it reads `below 20 cells per frame, with its partner`. Positions
+  are sorted and consecutive ones read as a range, and a study figure names the acquisition
+  (`20250101/scope1/Pos02`). Every chamber left out, declared or by the gate, is named on ONE line,
+  entries separated by `;`. The chambers outlast the words about them: when the figure is too
+  narrow for every reason, a kind with several reasons is named without them (`Pos02, Pos06 left
+  out of the level statistics`), then every reason goes; only past that does the line end
+  `; and N more`. The full list, with each reason, is in the stage's `details`. A split where
+  nothing left carries no new text, so those figures are unchanged; the numbers never change. The
+  partner-effect figure draws one panel per split, so where the line has room it names the split in
+  the reason (`... in starveddrug`).
 - **`interaction_model`** drops a coupled position whole, donors included; a lone sparse strain
   still stays a donor to its sound partner, which is the rule wherever no pair is coupled.
 - **Records.** The stage records that fingerprint the gate gain `partner_gate` (and the splits it
@@ -564,7 +573,7 @@ every donor's growth enters the emission fit's standardisation), the pooled numb
 It is never silent. Each stage names it **with its reason** in its log, message and
 `details.declared_excluded` (`{"Pos02": "<reason>"}`), kept apart from the sparse list (a count is
 not a decision). Each per-level figure carries a foot caption *Pos02 left out (declared exclusion):
-<reason>* (positions sharing a reason share a line: *Pos01, Pos03, Pos11-15 left out…*); a per-position figure does not. The cross-experiment table re-stamps each member's
+<reason>* (positions sharing a reason share an entry: *Pos01, Pos03, Pos11-15 left out…*; the reason is dropped from the line where it does not fit, never from `details`); a per-position figure does not. The cross-experiment table re-stamps each member's
 current declaration on its rows, the warehouse carries `declared_excluded` +
 `declared_exclusion_reason` beside `below_min_cells` (and `experiments.excluded_positions`), the
 three notebooks leave it out at their read door and say so, and `friendchip status` lists it and
@@ -857,10 +866,12 @@ The window fits are written into each channel's `lineage/track_output_strack_upd
 every later stage reads. Beside it, `lineage/_growth_fit_job.json` records what the table was
 fitted with: the window (`min_image_number`), `rsquared_threshold`, the jump gate
 (`max_step_growth_rate_per_hour`, `truncate_at_jump`), the pixel size, the nominal interval
-(`time_between_images_min`) and the position's recorded acquisition times (by content), together
-with fingerprints of the raw `track_output_strack.csv` and of the fitted table itself. A third
-file, `track_output_strack_updated_jump_gate.json`, records the jump gate's policy, value and cost
-([[Analysis Growth Rate Metric]] → *The jump gate*).
+(`time_between_images_min`), the position's recorded acquisition times (by content) and, where
+the crop runs past a measured wall, the chamber's bounds (*Rows outside the chamber* below),
+together with fingerprints of the raw `track_output_strack.csv` and of the fitted table itself. A
+third file, `track_output_strack_updated_jump_gate.json`, records the jump gate's policy, value and
+cost ([[Analysis Growth Rate Metric]] → *The jump gate*), and under `outside_chamber` what was left
+outside the chamber.
 
 `growth_analysis.calculate_growth` (webapp: *Recalculate growth rates*; default `true`) refits
 every table on every run. Set to `false`, it only saves time: a run reuses a table **only when its
@@ -887,9 +898,61 @@ An experiment analysed before the windows were labelled refits every table once,
 `calculate_growth: false`, to write the labels. The rates come out the same, but the tables are new
 files, so the stages that read them run again once too.
 
+#### Rows outside the chamber
+
+You may draw a crop with a margin past the chamber's walls, so the cells against a wall are not
+lost at the crop's edge ([[Guide Draw Crop and Stabilisation Rectangles]]). That margin holds no
+cells, but segmentation finds objects in it: strips of wall texture, the bright halo under the last
+row of cells, fragments in the dark band past the wall. Without a rule, each would be tracked and
+counted as a cell.
+
+The window fit leaves out every row whose centre lies past a measured wall. The walls are the ones
+the depth stages and the partner densities already use, measured from the images
+([[Analysis Chamber Depth]] → *Anchoring to the back wall*); a real run measures any position
+whose walls have no current record. The test is the one the density disks use: the centroid,
+rounded to its pixel, lies outside the chamber's pixels. In practice:
+
+- **The written table never has the row.** Every stage that reads
+  `track_output_strack_updated.csv` (growth rates, cells per frame, densities, depth, division and
+  lineage analyses, the movies' colours) sees only cells of the chamber. The lineage stage's own
+  table and the label stacks are not changed. The searches that read the lineage stage's table
+  themselves, for shared disturbances and medium switches ([[Analysis Data Quality]] → *Medium
+  switches and steady state*), leave the same rows out.
+- **A track is broken where a row was left out**, as at a jump: the frames before and after are
+  separate segments (`segment_index`), so no window spans the gap. A step across it is not counted
+  as a step of the jump gate. Stages that read only the first segment of each track (the jump gate
+  section of [[Analysis Growth Rate Metric]]) lose what follows the gap.
+- **Links to a track left with no row are blanked**: a track whose mother was all outside is a
+  founder, and a division whose daughters were all outside is no division.
+- **A cell straddling the wall line keeps its row** while its centre is inside. The thin slivers
+  that straddle it with their centre just inside are kept too: moving the line inward would drop
+  real cells pressed against the wall.
+- **With no margin past a wall, nothing changes.** Segmentation already removes every object
+  within `BOUNDARY_THICKNESS_PX` px of the crop's edge ([[Segmentation and Identity]]), so a margin
+  that thin holds no object to leave out, and a position with no measured margin keeps every row
+  and its existing fit.
+
+![Two chambers whose crops run past a wall. Left: the whole crop, the measured wall dashed. Middle:
+without the rule, objects centred past the wall (yellow) are counted as cells. Right: with it, the
+same objects are left out (grey) and the margin is shaded.](images/wall-margin-rule.png)
+
+The gate record's `outside_chamber` holds the chamber's `bounds` (first row, row past the last,
+first column, column past the last, in the crop's pixels), the `frame_shape`, `rows_left_out`,
+`tracks_left_out_whole`, `tracks_broken_at_wall`, `founders_made` and `divisions_undone`; it is
+blank where no margin was measured. A table whose centroids fall outside the crop itself (a crop
+drawn again after tracking) keeps every row, with `applied` false and the `reason`. The stage
+report's `outside_chamber` names, per position, the bounds and the rows each table left out, and
+under `walls_not_recorded` the positions whose walls could not be measured, which keep every row
+for want of a measurement.
+
+A margin past a wall is your choice, and results from crops with and without one stay comparable:
+the rule only removes what is not in the chamber. Whether the cells against a wall matter enough to
+crop again and rerun is a question about your biology, not about the numbers.
+
 #### `track_output_strack_updated.csv`
 
-Every column of lineage's `track_output_strack.csv`, with the rows the jump gate kept, sorted by
+Every column of lineage's `track_output_strack.csv`, with the rows the jump gate kept and none
+centred outside the chamber (above), sorted by
 `trackID` then `frame`, plus:
 
 | Column | Meaning |
@@ -931,6 +994,7 @@ checked against the code; the text names them:
 
 | Constant | Value |
 |---|---|
+| `friendchip.runners.segmentation.BOUNDARY_THICKNESS_PX` | 3 (px; *Rows outside the chamber*) |
 | `friendchip.runners._helpers.stats._DENSITY_SCALE` | 0.1 (partner / own fraction) |
 | `friendchip.runners._helpers.stats._DEPTH_SCALE` | 10.0 (µm) |
 | `friendchip.runners._helpers.stats._VIF_UNRELIABLE` | 10.0 |
@@ -938,7 +1002,6 @@ checked against the code; the text names them:
 | `friendchip.runners._helpers.scope.MIN_CORROBORATED_CELLS` | 3 (cells) |
 | `friendchip.runners._helpers.factors.MIN_CELLS_PER_FRAME` | 20 (cells per frame) |
 | `friendchip.runners._helpers.factors.SENSITIVITY_MIN_CELLS` | 40 (cells per frame) |
-| `friendchip.runners._helpers.plotting._LEFT_OUT_NAMED_MAX` | 6 (chambers) |
 | `friendchip.runners._helpers.scope.BIOMASS_WEIGHTED_GAP_PER_HOUR` | 0.01 h⁻¹ |
 | `friendchip.runners.growth_analysis.WINDOW_RATE_DECIMALS` | 2 (decimals: 0.01 h⁻¹) |
 | `friendchip.runners.growth_analysis.R_SQUARED_DECIMALS` | 4 (decimals) |

@@ -1498,6 +1498,55 @@ def experiment_cell_group(
     return str(channel)
 
 
+def cell_group_looks(record: Mapping[str, Any] | None) -> dict[str, dict[str, str]]:
+    """``{group: {"label", "color"}}`` of an experiment whose plate mixes
+    orientations; empty on every other, whose figures keep the channel's own look.
+
+    Such a plate's figures draw one series per (channel, cell type)
+    (`experiment_cell_groups`), so one figure holds a prototroph on GFP beside one
+    on mCherry. Each is named ``<cell type> (<channel>)`` and takes its cell type's
+    colour from the identity record, as everywhere; the second channel carrying the
+    same cell type takes a darker shade of it, or two boxes would look the same. A
+    channel bound to one cell type throughout is named the same way. The bare name of
+    a mixed channel is a position the sheet does not bind: it says so, since the
+    experiment's own style names the cell type most positions hold.
+    The experiment's style carries the groups (`resolve_expt_config`), so every
+    figure that looks a group up through `channel_style` or `channel_color_map`
+    draws it so.
+
+    Args:
+        record: The experiment's identity record (`member_cell_identity`,
+            `cell_identity_record`), or ``None``.
+    """
+    from matplotlib.colors import to_hex, to_rgb
+
+    from .scope import ROLE_NOT_DECLARED, channel_colour
+
+    mixed = mixed_channels(record)
+    if not mixed:
+        return {}
+    out: dict[str, dict[str, str]] = {
+        ch: {"label": f"{ch} {ROLE_NOT_DECLARED}", "color": channel_colour({}, ch)}
+        for ch in mixed
+    }
+    for row in sorted(identity_rows(record), key=lambda r: str(r["channel"])):
+        label = str(row.get("identity_label") or "").strip()
+        channel = str(row["channel"])
+        group = experiment_cell_group(record, row["position"], channel, mixed)
+        if not label or group in out:
+            continue
+        colour = str(row.get("identity_colour") or "") or channel_colour({}, channel)
+        twin = any(r["label"].startswith(f"{label} (") for r in out.values())
+        # The darker shade a histogram's bar outline takes (growth_analysis).
+        red, green, blue = to_rgb(colour)
+        darker = to_hex((red * 0.55, green * 0.55, blue * 0.55))
+        out[group] = {
+            "label": f"{label} ({channel})",
+            "color": darker if twin else colour,
+        }
+    return out
+
+
 def experiment_cell_groups(frame: Any, record: Mapping[str, Any] | None) -> Any:
     """*frame* with each row's ``channel`` replaced by its level-statistic GROUP
     within one experiment: (channel, cell type).
@@ -3127,11 +3176,12 @@ def _left_out_chambers(
 
 #: What a chamber left the level statistics for, as its figure's caption says it
 #: (``{n}`` = the gate's own threshold, never a literal; no factor wording,
-#: [INV-22]).
+#: [INV-22]; a few words naming no role). ``both``: one channel was
+#: below the gate and its partner left with it.
 LEFT_OUT_REASONS = {
     "sparse": "below {n} cells per frame",
     "coupled": "partner below {n} cells per frame",
-    "both": "one strain below {n} cells per frame, its partner left with it",
+    "both": "below {n} cells per frame, with its partner",
 }
 
 
@@ -3144,7 +3194,7 @@ def left_out_items(
     :class:`SparseChannelVerdict`, a :class:`SparseChannelPairs` or any iterable
     of them (one split each). One entry per chamber, not per channel: a position
     whose both channels left for one reason is one entry, and a position with a
-    sparse strain whose partner left with it says so. ``split`` keeps only that
+    sparse channel whose partner left with it says so. ``split`` keeps only that
     split's chambers, for a verdict read over a table of several splits (the
     coupled gate judges per split). Declared positions are
     not here (``active_exclusions`` names them from the gate). Sorted;
@@ -5185,6 +5235,34 @@ def position_styles(source_dir: Path, config: dict | None = None) -> dict[int, A
     return out
 
 
+def merged_style(styles: Iterable[Any]) -> Any | None:
+    """One style for a picture showing several positions, or ``None``.
+
+    What an image cut into chambers is drawn in when it is drawn whole: every
+    chamber's channel -> colour and label together. ``None`` when two of them
+    give one channel different looks (one colour cannot be true of both), or when
+    any has no style.
+
+    Args:
+        styles: The positions' styles (`position_styles` values), ``None`` for a
+            position the sheet does not bind.
+    """
+    from .scope import ExperimentStyle
+
+    table: dict[str, dict[str, str]] = {}
+    names: list[str] = []
+    for style in styles:
+        if style is None:
+            return None
+        names.append(str(style))
+        for channel, look in style.table.items():
+            if table.setdefault(channel, look) != look:
+                return None
+    if not names:
+        return None
+    return ExperimentStyle(names[0] if len(set(names)) == 1 else "custom", table)
+
+
 def experiment_colour_preset(
     source_dir: Path, config: dict | None = None
 ) -> str | None:
@@ -5396,11 +5474,24 @@ def resolve_expt_config(
     # Phase as the cells, and a reporter, are drawn as the movie draws them; a
     # co-culture has no override and keeps exactly what resolved.
     overrides = figure_colour_overrides(config)
-    if not overrides:
+    # A plate mixing orientations: each (channel, cell type) group's look, so
+    # every figure drawing the groups names and colours them by cell type.
+    # The bare channel keeps its own look here; only a figure that
+    # splits it into groups says it is a position the sheet does not bind.
+    try:
+        record = cell_identity_record(Path(source_dir), dict(config))
+    except (OSError, ValueError):
+        record = None
+    mixed = mixed_channels(record)
+    groups = {
+        group: look for group, look in cell_group_looks(record).items()
+        if group not in mixed
+    }
+    if not overrides and not groups:
         return resolved
     return ExperimentStyle(
         str(resolved or ""), dict(getattr(resolved, "table", None) or {}),
-        figure_colours=overrides,
+        figure_colours=overrides, groups=groups,
     )
 
 
