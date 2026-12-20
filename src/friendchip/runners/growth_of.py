@@ -133,7 +133,8 @@ def _filter_by_split(
             return [f for f in files if fs <= _try_frame_number(f, -1) <= fe]
     logger.warning(
         "Split %r has no frame range in splits.split_ranges — refusing to analyse "
-        "the full experiment under that name.", split_name,
+        "the full experiment under that name.",
+        split_name,
     )
     return []
 
@@ -166,11 +167,11 @@ def _resolve_split_names(
 def _unresolved_splits_message(unresolved: list[str]) -> str:
     """Why an unrunnable split name is a refusal and not a full-experiment pass."""
     return (
-        "splits.selected names " + ", ".join(repr(s) for s in unresolved)
-        + ", which splits.split_ranges does not define (renamed, deleted, or a "
-        "range that is not a two-element [start, end]). A split is a sequential "
-        "media regime: running it unfiltered would write whole-experiment growth "
-        "under that split's name. Fix or remove the selection."
+        "splits.selected names "
+        + ", ".join(repr(s) for s in unresolved)
+        + ", which splits.split_ranges does not define, or not as [start, end]. "
+        "Running it would write whole-experiment growth under that split's name. "
+        "Fix or remove the selection."
     )
 
 
@@ -239,48 +240,40 @@ def _align_flow_to_masks(
     mask_files: list[Path],
     mask_frame_numbers: list[int],
 ) -> FlowAlignment:
-    """Keep only the mask pairs that HAVE a flow field, and say how many were not.
+    """Keep only the mask pairs that HAVE a flow field, and name those dropped by
+    reason.
 
-    The old `_subset_flow_by_indices` answered an unmatched mask frame with
-    ``min(len(indices), flow.shape[0] - 1)`` — an arbitrary in-range index that
-    clamps to the LAST flow frame. So a split wider than the flow coverage did not
-    come out short: it came out full length, with a fabricated measurement in every
-    unmatched row. Measured while building the visualisation harness: 40 frames of
-    flow against a 261-frame split produced 261 growth rates, of which 221 paired
-    masks from frames 141-360 with the flow field of frame 140. Nothing warned,
-    and the summary reported ``Number of Frames 260``.
+    A pair is identified by BOTH absolute frames, never by its ending frame or its place
+    in the mask list. It is kept only when its frame step equals the flow
+    set's stride (``frame_pair_stride``) and a field was computed over exactly that
+    pair. Reasons:
 
-    That is the status-record-that-outlives-its-subject shape this repo bans
-    elsewhere, in its worst form: not a stale record beside good data, but invented
-    data wearing the record's shape.
+    * ``gap``: the masks are not one stride apart (masks 1, 2, 5, 6: 2->5);
+    * ``interval_mismatch``: a field ends at this frame but was computed from a
+      different start;
+    * ``no_flow``: optical_flow did not cover the pair.
 
-    A pair is identified by BOTH absolute frames, never by its ending frame or
-    its position in the mask list. A mask pair is measured only when
-    (a) its frame step equals the flow set's stride (``frame_pair_stride`` — the
-    producer's definition, so a uniformly strided set keeps its
-    ``frame_interval_seconds`` convention) and (b) a flow field was computed over
-    exactly that pair. Everything else is dropped and NAMED by reason:
+    Never clamp to the last flow frame, which fabricates measurements. The producer
+    drops such pairs too (``optical_flow._process_job``). ``pair_starts`` says which
+    neighbours form each pair, so a gap costs only its own pair.
 
-    * ``gap`` — the neighbouring masks are more than one stride apart, so their
-      difference is not one interval (masks 1, 2, 5, 6: 2->5);
-    * ``interval_mismatch`` — a field ends at this frame but was computed from a
-      different start (the mask set changed since optical_flow ran);
-    * ``no_flow`` — optical_flow did not cover the pair.
-
-    Dropping, not rescaling by the elapsed interval, is the producer's policy too:
-    see ``optical_flow._process_job``. Kept pairs need not be contiguous —
-    ``pair_starts`` says which mask-list neighbours form each pair — so a gap
-    costs only the pair across it, not everything outside the longest run.
+    A field without a time axis fits every pair. Without a frame mapping, fields pair by
+    position.
     """
     n_pairs_wanted = max(0, len(mask_files) - 1)
     wanted = [
-        (mask_frame_numbers[i], mask_frame_numbers[i + 1]) for i in range(n_pairs_wanted)
+        (mask_frame_numbers[i], mask_frame_numbers[i + 1])
+        for i in range(n_pairs_wanted)
     ]
     if fx_all.ndim != 3:
         # A single static field (no time axis) applies to every pair by design.
         return FlowAlignment(
-            fx_all, fy_all, list(mask_files), list(mask_frame_numbers),
-            list(range(n_pairs_wanted)), frame_pair_stride(mask_frame_numbers),
+            fx_all,
+            fy_all,
+            list(mask_files),
+            list(mask_frame_numbers),
+            list(range(n_pairs_wanted)),
+            frame_pair_stride(mask_frame_numbers),
         )
     n_fields = int(fx_all.shape[0])
 
@@ -399,14 +392,11 @@ def _generate_v_slice_rois(
 # ---------------------------------------------------------------------------
 # Growth rate computation
 # ---------------------------------------------------------------------------
-# Biomass-flux continuity equation:
-#   mu = (dM + Phi) / M_prev * scaling_factor
-# where:
-#   dM   = foreground pixel count change between frames
-#   Phi  = net flux across ROI boundary (sign convention: top/left = inflow negative,
-#           bottom/right = outflow positive, following image-coordinate system)
-#   M_prev = foreground pixel count in previous frame
-#   scaling_factor = 3600 / frame_interval_seconds  (converts to 1/h)
+#
+# Biomass-flux continuity: mu = (dM + Phi) / M_prev * scaling_factor, in 1/h. dM is the
+# change in foreground pixels between frames and M_prev the count in the previous one.
+# Phi is the net outward flux (`_boundary_flux`). scaling_factor is 3600 / the frame
+# interval in seconds.
 
 
 def _roi_slice(mask: np.ndarray, roi: list[int]) -> np.ndarray:
@@ -469,30 +459,20 @@ def _chamber_growth_rate(
 ) -> tuple[float, float]:
     """Growth rate of the biomass ENCLOSED between the closed end and a flux line.
 
-    The control volume is bounded by the chamber's three walls and by one line drawn
-    across it at ``depth_frac`` of the ROI depth in from the opening; at the closed
-    end it runs to the frame edge, past the ROI's margin inset. Everything
-    the enclosed biomass produces must cross that line, so
+    The control volume is bounded by the chamber's walls and by one line across it,
+    ``depth_frac`` of the ROI depth in from the opening. At the closed end it runs to
+    the frame edge, past the ROI's margin inset. Everything the enclosed biomass
+    produces must cross the line, so
 
         mu = (d(enclosed mass) + flux across the line) / enclosed mass
 
-    Two things distinguish this from measuring at the ROI edge:
+    Keep the line interior: at the frame border Farneback's flow decays toward zero, and
+    a ``depth_frac`` of 0.10 already reads low. Divide by the mass the line encloses,
+    not the whole ROI's, or the estimate depends on where the line is drawn.
 
-    * **The line is interior**, so it is away from the frame border where Farneback
-      has no data on one side and its flow decays toward zero.
-    * **The normalising mass is what the line encloses**, not the whole ROI. Dividing
-      a flux that grows with depth by a constant mass is what made the old estimate
-      depend on where the line was drawn.
-
-    Validated on the 2026-08-04 experiment (19 positions, both chamber orientations, monoculture
-    and co-culture, ``poor``): Phase optical flow over the biomass-weighted
-    segmentation rate is 0.97 (sd 0.13) at the defaults since the closed-end band
-    counts (1.07 before); GFP over its own rate 1.17 (r = 0.98 across
-    positions). Those are against the whole chamber; against the segmentation rate of
-    the enclosed region they are 1.07 and 1.25. On an exact synthetic
-    outflow field the estimate is 1.003x the
-    truth. ``depth_frac`` 0.10 reads low (border attenuation). Returns
-    ``(mu, enclosed_mass)``.
+    Validated on real and synthetic flow. Returns
+    ``(mu, enclosed_mass)``, or ``(nan, 0.0)`` when nothing is enclosed or the flow's
+    shape does not match. ``terms``, when given, receives the parts.
     """
     x, y, w, h = roi
     pm = _roi_slice(prev_mask, roi) > 0
@@ -620,8 +600,12 @@ def _save_roi_visualization(
         # that every annotation drawn on it disappears into — and the annotations
         # are the entire point of the figure.
         ax.imshow(
-            mask > 0, cmap=ListedColormap(["#ffffff", "#c9c9c9"]),
-            aspect="equal", interpolation="nearest", vmin=0, vmax=1,
+            mask > 0,
+            cmap=ListedColormap(["#ffffff", "#c9c9c9"]),
+            aspect="equal",
+            interpolation="nearest",
+            vmin=0,
+            vmax=1,
         )
 
         # The main ROI is black and the slices cycle a 7-colour palette. Cycling
@@ -649,36 +633,60 @@ def _save_roi_visualization(
                 tx, ty, ha, va = x + 18, y + h / 2, "left", "center"
             else:
                 tx, ty, ha, va = x + 4, y + 16, "left", "top"
-            ax.text(tx, ty, label, color=color, fontsize=9, weight="bold",
-                    ha=ha, va=va)
+            ax.text(tx, ty, label, color=color, fontsize=9, weight="bold", ha=ha, va=va)
 
         subtitle = "all four ROI edges counted"
         if open_sides and chamber_index is not None and chamber_index < len(rois):
             x, y, w, h = rois[chamber_index]
             side = open_sides[0]
             y_open = y if side == "top" else y + h - 1
-            ax.plot([x, x + w], [y_open, y_open], color="#ffcc00", lw=4,
-                    solid_capstyle="butt", zorder=5)
+            ax.plot(
+                [x, x + w],
+                [y_open, y_open],
+                color="#ffcc00",
+                lw=4,
+                solid_capstyle="butt",
+                zorder=5,
+            )
             ax.text(
-                x + w / 2, y_open + (-6 if side == "bottom" else 6), "opening",
-                color="#b38600", fontsize=9, weight="bold", ha="center",
-                va="bottom" if side == "bottom" else "top", zorder=6,
+                x + w / 2,
+                y_open + (-6 if side == "bottom" else 6),
+                "opening",
+                color="#b38600",
+                fontsize=9,
+                weight="bold",
+                ha="center",
+                va="bottom" if side == "bottom" else "top",
+                zorder=6,
             )
             subtitle = f"flux across the {'/'.join(open_sides)} edge only"
 
             if depth_frac > 0.0:
                 row = _flux_line_row(rois[chamber_index], side, depth_frac)
                 y_line = y + row
-                ax.plot([x, x + w], [y_line, y_line], color="#00c8ff", lw=2, ls="--",
-                        zorder=5)
+                ax.plot(
+                    [x, x + w],
+                    [y_line, y_line],
+                    color="#00c8ff",
+                    lw=2,
+                    ls="--",
+                    zorder=5,
+                )
                 # To the frame edge at the closed end, as `_chamber_growth_rate`
                 # counts it, not to the ROI's margin-inset edge.
                 enc_y = 0 if side == "bottom" else y_line
                 enc_h = y_line if side == "bottom" else mask.shape[0] - y_line
-                ax.add_patch(patches.Rectangle(
-                    (x, enc_y), w, enc_h, linewidth=0, facecolor="#00c8ff",
-                    alpha=0.12, zorder=4,
-                ))
+                ax.add_patch(
+                    patches.Rectangle(
+                        (x, enc_y),
+                        w,
+                        enc_h,
+                        linewidth=0,
+                        facecolor="#00c8ff",
+                        alpha=0.12,
+                        zorder=4,
+                    )
+                )
                 # Offset off the line, and into the shaded side: printed ON the
                 # line the text sat across the dashes and read as part of them.
                 # No inline label. In multi mode the flux line lands within ~10 px
@@ -692,7 +700,9 @@ def _save_roi_visualization(
         ax.axis("off")
         fig.tight_layout()
         out_dir.mkdir(parents=True, exist_ok=True)
-        _save_figure_atomic(fig, out_dir / f"roi_visualization{suffix}.png", dpi=PLOT_DPI)
+        _save_figure_atomic(
+            fig, out_dir / f"roi_visualization{suffix}.png", dpi=PLOT_DPI
+        )
     except Exception as exc:  # noqa: BLE001 - besteffort
         # WARNING, as optical_flow's figures: a figure
         # asked for that did not appear looks exactly like one never requested.
@@ -763,34 +773,65 @@ def _save_growth_rate_plot(
         # tight_layout"). Fixing the geometry is better than muting the warning.
         fig = Figure(figsize=(13, 4.4))
         gs = fig.add_gridspec(
-            1, 2, width_ratios=[3.4, 1.0], wspace=0.20,
-            left=0.06, right=0.98, top=0.84, bottom=0.14,
+            1,
+            2,
+            width_ratios=[3.4, 1.0],
+            wspace=0.20,
+            left=0.06,
+            right=0.98,
+            top=0.84,
+            bottom=0.14,
         )
         ax = fig.add_subplot(gs[0, 0])
         ax.plot(x[valid], grs[valid], "-", color="#90CAF9", lw=0.9, alpha=0.9)
         window = max(5, int(valid.sum()) // 10)
         smoothed = _centred_rolling(grs, window)
-        ax.plot(x, smoothed, "-", color="#E91E63", lw=2.0,
-                label=f"rolling mean ({window} frames)")
+        ax.plot(
+            x,
+            smoothed,
+            "-",
+            color="#E91E63",
+            lw=2.0,
+            label=f"rolling mean ({window} frames)",
+        )
         mean_gr = float(np.mean(grs[valid])) if valid.any() else float("nan")
         if np.isfinite(mean_gr):
-            ax.axhline(mean_gr, color="#1B5E20", lw=1.0, ls="--",
-                       label=f"mean {mean_gr:.3f} 1/h")
+            ax.axhline(
+                mean_gr,
+                color="#1B5E20",
+                lw=1.0,
+                ls="--",
+                label=f"mean {mean_gr:.3f} 1/h",
+            )
         ax.axhline(0, color="gray", lw=0.7, ls=":")
         _apply_plot_style(
-            ax, xlabel=x_label, ylabel="Growth rate (1/h)", title="Growth rate over time",
+            ax,
+            xlabel=x_label,
+            ylabel="Growth rate (1/h)",
+            title="Growth rate over time",
         )
         ax.legend(fontsize=8, frameon=False, loc="best")
 
         ax2 = fig.add_subplot(gs[0, 1], sharey=ax)
         if valid.any():
-            ax2.hist(grs[valid], bins=24, orientation="horizontal",
-                     color="#90CAF9", edgecolor="white", linewidth=0.4)
+            ax2.hist(
+                grs[valid],
+                bins=24,
+                orientation="horizontal",
+                color="#90CAF9",
+                edgecolor="white",
+                linewidth=0.4,
+            )
             neg = float((grs[valid] < 0).mean()) * 100.0
             ax2.axhline(0, color="gray", lw=0.7, ls=":")
             ax2.text(
-                0.96, 0.97, f"{neg:.1f}% of frames < 0",
-                transform=ax2.transAxes, ha="right", va="top", fontsize=9,
+                0.96,
+                0.97,
+                f"{neg:.1f}% of frames < 0",
+                transform=ax2.transAxes,
+                ha="right",
+                va="top",
+                fontsize=9,
                 color="#B71C1C" if neg > 10 else "#33691E",
             )
         _apply_plot_style(ax2, xlabel="Frames", ylabel="", title="Distribution")
@@ -820,24 +861,17 @@ def _save_flux_decomposition_plot(
 ) -> bool:
     """What the reported rate is MADE OF: the four edges, and the two terms.
 
-    Returns False when the figure could not be saved, True otherwise (a series
-    with nothing to draw is not a loss).
+    The first panel draws the flux across each ROI edge, the counted edge in colour and
+    the walls in grey. Farneback puts a spurious CONVERGENT flow on a wall. Biomass
+    cannot enter through two opposing walls at once, so walls with the same sign show a
+    flux that is not transport.
 
-    This figure exists because of a defect that stood for as long as the stage did
-    and was found only by disbelieving a number. `growth_of` summed the outward
-    flux over all four ROI edges, but a dead-end chamber has one opening and three
-    walls, and Farneback puts a large spurious CONVERGENT flow on a wall — measured
-    on the 2026-08-04 experiment, each side wall carried -560..-640 px^2/frame, i.e. biomass
-    entering through both opposing walls at once, which is impossible. It dominated
-    the sum and reported -0.13 1/h for a chamber that was visibly packed and
-    growing.
+    The second panel, drawn when ``terms`` is given, splits the reported rate into
+    accumulation and flux. It distinguishes a chamber that is filling from one that is
+    exporting everything it makes.
 
-    Nothing displayed the parts, so nothing showed that two of them were nonsense.
-    They are drawn now: the counted edge in colour, the walls in grey, on one axis
-    where "both opposing walls have the same sign" is a shape the eye catches at a
-    glance. The second panel decomposes the reported rate into its accumulation and
-    flux terms, which is what distinguishes a chamber that is filling from one that
-    is exporting everything it makes.
+    Returns False, with a warning, when the figure could not be saved, and True
+    otherwise. A series with nothing to draw is not a loss.
     """
     try:
         from matplotlib.figure import Figure  # type: ignore[import-untyped]
@@ -857,7 +891,12 @@ def _save_flux_decomposition_plot(
         axes = fig.subplots(n_panels, 1, squeeze=False)[:, 0]
 
         ax = axes[0]
-        colours = {"top": "#1f77b4", "bottom": "#d62728", "left": "#2ca02c", "right": "#9467bd"}
+        colours = {
+            "top": "#1f77b4",
+            "bottom": "#d62728",
+            "left": "#2ca02c",
+            "right": "#9467bd",
+        }
         for side in ("top", "bottom", "left", "right"):
             vals = np.asarray([f.get(side, np.nan) for f in fluxes], dtype=float)
             if not np.isfinite(vals).any():
@@ -865,11 +904,18 @@ def _save_flux_decomposition_plot(
             if side in counted:
                 ax.plot(x, vals, lw=1.4, color=colours[side], label=f"{side} (counted)")
             else:
-                ax.plot(x, vals, lw=0.9, color="#9e9e9e", alpha=0.75,
-                        label=f"{side} (wall, not counted)")
+                ax.plot(
+                    x,
+                    vals,
+                    lw=0.9,
+                    color="#9e9e9e",
+                    alpha=0.75,
+                    label=f"{side} (wall, not counted)",
+                )
         ax.axhline(0, color="k", lw=0.7, ls=":")
         _apply_plot_style(
-            ax, xlabel="" if n_panels > 1 else x_label,
+            ax,
+            xlabel="" if n_panels > 1 else x_label,
             ylabel="Outward flux (px²/frame)",
             title="Flux across each ROI edge",
         )
@@ -883,15 +929,28 @@ def _save_flux_decomposition_plot(
             sf = scaling_factor if (scaling_factor and scaling_factor > 0) else 1.0
             with np.errstate(divide="ignore", invalid="ignore"):
                 dm_r, fl_r = dm / mass * sf, fl / mass * sf
-            ax.plot(x[: dm_r.size], dm_r, lw=1.2, color="#6a3d9a",
-                    label="accumulation  d(mass)/mass")
-            ax.plot(x[: fl_r.size], fl_r, lw=1.2, color="#ff7f00",
-                    label="export  flux/mass")
-            ax.plot(x[: dm_r.size], dm_r + fl_r, lw=1.8, color="#000000",
-                    label="reported growth rate")
+            ax.plot(
+                x[: dm_r.size],
+                dm_r,
+                lw=1.2,
+                color="#6a3d9a",
+                label="accumulation  d(mass)/mass",
+            )
+            ax.plot(
+                x[: fl_r.size], fl_r, lw=1.2, color="#ff7f00", label="export  flux/mass"
+            )
+            ax.plot(
+                x[: dm_r.size],
+                dm_r + fl_r,
+                lw=1.8,
+                color="#000000",
+                label="reported growth rate",
+            )
             ax.axhline(0, color="gray", lw=0.7, ls=":")
             _apply_plot_style(
-                ax, xlabel=x_label, ylabel="Rate (1/h)",
+                ax,
+                xlabel=x_label,
+                ylabel="Rate (1/h)",
                 title="Continuity terms for the control volume",
             )
             ax.legend(fontsize=8, frameon=False, ncol=3)
@@ -954,9 +1013,16 @@ def _process_channel(
     # prefer_existing: this READS what optical_flow wrote, and trees written
     # before the dead <method> level was dropped are still on the share.
     # back-compat: (2026-08-23) the dead <method> level, still on the share.
-    data_dir = optical_flow_job_dir(
-        of_root, pos, analysis_dirname, channel, prefer_existing=True,
-    ) / "data"
+    data_dir = (
+        optical_flow_job_dir(
+            of_root,
+            pos,
+            analysis_dirname,
+            channel,
+            prefer_existing=True,
+        )
+        / "data"
+    )
     if not data_dir.is_dir():
         logger.warning("No OF data at %s — run optical_flow first", data_dir)
         return None
@@ -1000,8 +1066,12 @@ def _process_channel(
         logger.warning(
             "%s/%s%s: %d of %d mask frame pair(s) are NOT measured (stride %s "
             "frame(s)): %s",
-            pos, channel, f"/{split_name}" if split_name else "",
-            n_dropped, n_dropped + len(pair_starts), aligned.stride,
+            pos,
+            channel,
+            f"/{split_name}" if split_name else "",
+            n_dropped,
+            n_dropped + len(pair_starts),
+            aligned.stride,
             "; ".join(
                 f"{reason} x{len(v)} ({_remedy.get(reason, reason)}) e.g. "
                 + ", ".join(f"{a}->{b}" for a, b in v[:5])
@@ -1033,14 +1103,21 @@ def _process_channel(
         logger.error(
             "%s/%s: optical flow is %s but the masks are %s — re-run optical_flow "
             "for this position; not measured",
-            pos, channel, tuple(fx_all.shape[-2:]), (H, W),
+            pos,
+            channel,
+            tuple(fx_all.shape[-2:]),
+            (H, W),
         )
         return None
 
     # Output directory (with optional split subdirectory)
     # back-compat: (2026-08-23) the dead <method> level, still on the share.
     base_out = optical_flow_job_dir(
-        gr_root, pos, analysis_dirname, channel, prefer_existing=True,
+        gr_root,
+        pos,
+        analysis_dirname,
+        channel,
+        prefer_existing=True,
     )
     # The one split door: the SANITISED token as directory and
     # filename suffix, as every analysis — this stage wrote `…/starvedDrug/` with bare
@@ -1085,15 +1162,31 @@ def _process_channel(
         result["frame_times"] = "acquisition" if pair_scaling else "constant"
         result.update(_drop_report(aligned))
         _job_inputs, _job_params = _job_provenance(
-            masks_root=masks_root, of_root=of_root, pos=pos, channel=channel,
-            mask_type=mask_type, pairing_label=pairing_label,
-            split_name=split_name, split_ranges=split_ranges,
-            analysis_type=analysis_type, roi_config=roi_config, margin=margin,
-            h_slices=h_slices, v_slices=v_slices, scaling_factor=scaling_factor,
-            open_sides=open_sides, depth_frac=depth_frac, tiff_root=tiff_root,
+            masks_root=masks_root,
+            of_root=of_root,
+            pos=pos,
+            channel=channel,
+            mask_type=mask_type,
+            pairing_label=pairing_label,
+            split_name=split_name,
+            split_ranges=split_ranges,
+            analysis_type=analysis_type,
+            roi_config=roi_config,
+            margin=margin,
+            h_slices=h_slices,
+            v_slices=v_slices,
+            scaling_factor=scaling_factor,
+            open_sides=open_sides,
+            depth_frac=depth_frac,
+            tiff_root=tiff_root,
         )
         _record_job(
-            out_dir, pos, channel, split_name, _job_inputs, _job_params,
+            out_dir,
+            pos,
+            channel,
+            split_name,
+            _job_inputs,
+            _job_params,
             figures_lost=result[_FIGURES_NOT_DRAWN_KEY],
         )
         return result
@@ -1127,15 +1220,31 @@ def _process_channel(
         result["frame_times"] = "acquisition" if pair_scaling else "constant"
         result.update(_drop_report(aligned))
         _job_inputs, _job_params = _job_provenance(
-            masks_root=masks_root, of_root=of_root, pos=pos, channel=channel,
-            mask_type=mask_type, pairing_label=pairing_label,
-            split_name=split_name, split_ranges=split_ranges,
-            analysis_type=analysis_type, roi_config=roi_config, margin=margin,
-            h_slices=h_slices, v_slices=v_slices, scaling_factor=scaling_factor,
-            open_sides=open_sides, depth_frac=depth_frac, tiff_root=tiff_root,
+            masks_root=masks_root,
+            of_root=of_root,
+            pos=pos,
+            channel=channel,
+            mask_type=mask_type,
+            pairing_label=pairing_label,
+            split_name=split_name,
+            split_ranges=split_ranges,
+            analysis_type=analysis_type,
+            roi_config=roi_config,
+            margin=margin,
+            h_slices=h_slices,
+            v_slices=v_slices,
+            scaling_factor=scaling_factor,
+            open_sides=open_sides,
+            depth_frac=depth_frac,
+            tiff_root=tiff_root,
         )
         _record_job(
-            out_dir, pos, channel, split_name, _job_inputs, _job_params,
+            out_dir,
+            pos,
+            channel,
+            split_name,
+            _job_inputs,
+            _job_params,
             figures_lost=result[_FIGURES_NOT_DRAWN_KEY],
         )
         return result
@@ -1173,24 +1282,20 @@ def _job_provenance(
     depth_frac: float,
     tiff_root: Path | None = None,
 ) -> tuple[list[Path], dict[str, Any]]:
-    """The ONE answer to "what is this growth-of job computed FROM".
+    """``(inputs, params)``: what one growth-of job is computed FROM.
 
-    ``(inputs, params)``, shared by the record ``_process_channel`` writes and by
-    ``verify_growth_of_outputs``, so a record can never describe a narrower
-    dependency set than the check that reads it back ([INV-11]).
+    The ONE answer, shared by the record ``_process_channel`` writes and by
+    ``verify_growth_of_outputs``, so a record cannot describe fewer dependencies than
+    the check that reads it back ([INV-11]).
 
-    The inputs used to be the MASKS ALONE — which is the one thing this stage does
-    not recompute from. The numbers come out of the optical-flow fields under
-    ``data/``, and the claim in the old docstring, that the record "catches
-    re-running optical_flow", was therefore false: replacing the flows leaves the
-    same filenames, the same masks, and a manifest that still matches. The flow
-    HDF5s and ``frame_mapping.json`` are now named, because the mapping decides
-    which flow plane a mask pair is measured against.
+    The inputs are the split's masks, the flow HDF5s and ``frame_mapping.json`` under
+    ``data/``, and the frame-times record where there is one. The masks alone would not
+    show that optical_flow was re-run, because it keeps the same filenames. The mapping
+    decides which flow plane a mask pair is measured against.
 
-    The parameters were as thin: three of them, while the rate depends on the ROI,
-    the margin, the slice counts and the frame interval (through
-    ``scaling_factor``, which converts per-frame displacement to per-hour). All of
-    those change the NUMBER without changing any filename, so they belong here.
+    The parameters are whatever changes the NUMBER without changing a filename: the ROI,
+    the margin, the slice counts, the open sides, the flux line's depth and the frame
+    interval (through ``scaling_factor``). Add any new one here.
     """
     mask_suffix = _MASK_SUFFIX_MAP.get(mask_type, f"_{mask_type}.tif")
     mask_dir = masks_root / pos / channel
@@ -1202,15 +1307,25 @@ def _job_provenance(
     # prefer_existing: this READS what optical_flow wrote, and trees written
     # before the dead <method> level was dropped are still on the share.
     # back-compat: (2026-08-23) the dead <method> level, still on the share.
-    data_dir = optical_flow_job_dir(
-        of_root, pos, analysis_dirname, channel, prefer_existing=True,
-    ) / "data"
+    data_dir = (
+        optical_flow_job_dir(
+            of_root,
+            pos,
+            analysis_dirname,
+            channel,
+            prefer_existing=True,
+        )
+        / "data"
+    )
     flow_inputs = (
         sorted(
-            q for q in data_dir.iterdir()
-            if q.is_file() and (q.suffix.lower() == ".h5" or q.name == "frame_mapping.json")
+            q
+            for q in data_dir.iterdir()
+            if q.is_file()
+            and (q.suffix.lower() == ".h5" or q.name == "frame_mapping.json")
         )
-        if data_dir.is_dir() else []
+        if data_dir.is_dir()
+        else []
     )
 
     params: dict[str, Any] = {
@@ -1325,13 +1440,15 @@ def _record_job(
     # this runner was unified).
     written = (
         sorted(
-            p for p in out_dir.iterdir()
+            p
+            for p in out_dir.iterdir()
             if p.is_file()
             and p.name != JOB_MANIFEST_NAME
             and not p.name.endswith(".tmp")
             and not is_temp_name(p.name)
         )
-        if out_dir.is_dir() else []
+        if out_dir.is_dir()
+        else []
     )
     write_job_manifest(
         out_dir,
@@ -1508,7 +1625,8 @@ def _roi_growth_series(
             break
         try:
             prev_mask = (
-                carried[1] if carried is not None and carried[0] == i
+                carried[1]
+                if carried is not None and carried[0] == i
                 else skio.imread(str(mask_files[i]))
             )
             curr_mask = skio.imread(str(mask_files[i + 1]))
@@ -1534,8 +1652,14 @@ def _roi_growth_series(
             if is_chamber and open_sides and depth_frac > 0.0:
                 frame_terms: dict[str, float] = {}
                 mu, _ = _chamber_growth_rate(
-                    prev_mask, curr_mask, fy, roi, open_sides[0], depth_frac,
-                    sf, terms=frame_terms,
+                    prev_mask,
+                    curr_mask,
+                    fy,
+                    roi,
+                    open_sides[0],
+                    depth_frac,
+                    sf,
+                    terms=frame_terms,
                 )
                 if terms_out is not None:
                     terms_out.append(frame_terms)
@@ -1597,8 +1721,8 @@ def _process_multi_roi(
     nh = len(h_rois)
     main_grs: list[float] = all_grs[0]
     main_fluxes: list[dict[str, float]] = all_fluxes[0]
-    h_all_grs, h_all_fluxes = all_grs[1:1 + nh], all_fluxes[1:1 + nh]
-    v_all_grs, v_all_fluxes = all_grs[1 + nh:], all_fluxes[1 + nh:]
+    h_all_grs, h_all_fluxes = all_grs[1 : 1 + nh], all_fluxes[1 : 1 + nh]
+    v_all_grs, v_all_fluxes = all_grs[1 + nh :], all_fluxes[1 + nh :]
 
     n = len(frame_numbers)
 
@@ -1684,7 +1808,9 @@ def _process_multi_roi(
                 )
                 row2.extend([fp2["top"], fp2["bottom"], fp2["left"], fp2["right"]])
             v_flux_rows.append(row2)
-        _write_txt(out_dir / f"boundary_fluxes_bands{suffix}.txt", v_flux_header, v_flux_rows)
+        _write_txt(
+            out_dir / f"boundary_fluxes_bands{suffix}.txt", v_flux_header, v_flux_rows
+        )
 
     drawn = {
         f"growth_rate_plot_xROI{suffix}.png": _save_growth_rate_plot(
@@ -1760,14 +1886,12 @@ def verify_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str
     produces, including the test-mode reduction, per [INV-11].
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`); with
-            `growth_of.enabled` false the check returns complete with a note; otherwise
-            `paths.source_directory`, the position, channel and split selections and the
-            `growth_of` geometry are read.
-        test: Check what a `test=True` run writes (the highest-numbered position and the
-            first selected split, flows from `Optical_flow_analysis/Verifications/`,
-            rates under `Optical_flow_GR/Verifications/`) instead of the full run's
-            outputs; the scope is `run()`'s own ([INV-11]).
+        config: The experiment config: the `growth_of` section (a disabled stage returns
+            complete with a note), the source directory and the position, channel and
+            split selections.
+        test: Check what a `test=True` run writes (under
+            `Optical_flow_GR/Verifications/`) instead of the full run's outputs. The
+            scope is `run()`'s own ([INV-11]).
     """
     # Through the door: a truthy test read a quoted "false" as on.
     try:
@@ -1775,22 +1899,38 @@ def verify_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str
         if enabled:
             _scaling_factor(config)  # a bad interval is refused
     except ValueError as exc:  # run() refuses it too
-        return {"found": [], "missing": [], "stale_jobs": [], "complete": False,
-                "figures_not_drawn": [], "positions_without_data": [],
-                "error": str(exc)}
+        return {
+            "found": [],
+            "missing": [],
+            "stale_jobs": [],
+            "complete": False,
+            "figures_not_drawn": [],
+            "positions_without_data": [],
+            "error": str(exc),
+        }
     if not enabled:
         # Deliberately complete: the stage does nothing when it is off, so
         # reporting it incomplete would make a disabled analysis look broken.
-        return {"found": [], "missing": [], "stale_jobs": [], "complete": True,
-                "figures_not_drawn": [], "positions_without_data": [],
-                "note": "growth_of.enabled is false"}
+        return {
+            "found": [],
+            "missing": [],
+            "stale_jobs": [],
+            "complete": True,
+            "figures_not_drawn": [],
+            "positions_without_data": [],
+            "note": "growth_of.enabled is false",
+        }
 
     sc = _resolve_jobs(config, test=test)
     positions, channels, combos, jobs = sc.positions, sc.channels, sc.combos, sc.jobs
     unresolved = sc.unresolved
     result = verify_growth_of_outputs(
-        sc.gr_root, jobs, sc.geometry.analysis_type, config=config,
-        of_root=sc.of_root, geometry=sc.geometry,
+        sc.gr_root,
+        jobs,
+        sc.geometry.analysis_type,
+        config=config,
+        of_root=sc.of_root,
+        geometry=sc.geometry,
     )
     # A requested position that contributed no job at all is a loss, not a shape:
     # `_discover_of_combos` lists only what HAS flow data, so a position whose
@@ -1858,7 +1998,11 @@ def verify_growth_of_outputs(
         # dropped must still verify, not report every output missing.
         # back-compat: (2026-08-23) the dead <method> level.
         base = optical_flow_job_dir(
-            gr_root, pos, analysis_dirname, channel, prefer_existing=True,
+            gr_root,
+            pos,
+            analysis_dirname,
+            channel,
+            prefer_existing=True,
         )
         out_dir = split_output_dir(base, split_name)
         filename = f"{stem}{split_file_suffix(split_name)}.txt"
@@ -1877,13 +2021,21 @@ def verify_growth_of_outputs(
         # was present and nothing was compared against it.
         job_inputs, job_params = (
             _verification_provenance(
-                config, of_root, pos, analysis_dirname, channel, split_name,
+                config,
+                of_root,
+                pos,
+                analysis_dirname,
+                channel,
+                split_name,
                 geometry or growth_of_geometry(config),
             )
-            if config is not None and of_root is not None else (None, None)
+            if config is not None and of_root is not None
+            else (None, None)
         )
         reason = manifest_contradicts_disk(
-            out_dir, inputs=job_inputs, params=job_params,
+            out_dir,
+            inputs=job_inputs,
+            params=job_params,
             check_inputs=bool(job_inputs),
         )
         if reason:
@@ -1932,11 +2084,18 @@ def _verification_provenance(
     side = _chamber_orientation(config, pos)
     return _job_provenance(
         masks_root=(source_dir_path(config) or Path("")) / SEGMENTATION_DIR_NAME,
-        of_root=of_root, pos=pos, channel=channel, mask_type=mask_type,
-        pairing_label=pairing_label, split_name=split_name,
+        of_root=of_root,
+        pos=pos,
+        channel=channel,
+        mask_type=mask_type,
+        pairing_label=pairing_label,
+        split_name=split_name,
         split_ranges=_resolve_split_ranges(config),
-        analysis_type=geometry.analysis_type, roi_config=geometry.roi_config,
-        margin=geometry.margin, h_slices=geometry.h_slices, v_slices=geometry.v_slices,
+        analysis_type=geometry.analysis_type,
+        roi_config=geometry.roi_config,
+        margin=geometry.margin,
+        h_slices=geometry.h_slices,
+        v_slices=geometry.v_slices,
         scaling_factor=_scaling_factor(config),
         open_sides=(side[0],) if side else None,
         depth_frac=geometry.depth_frac,
@@ -1991,11 +2150,18 @@ def _resolve_jobs(config: Mapping[str, Any], *, test: bool) -> _GofScope:
         for split_name in split_names
     ]
     return _GofScope(
-        source_dir=src, of_root=of_root, gr_root=gr_root,
-        masks_root=src / SEGMENTATION_DIR_NAME, positions=positions,
-        channels=channels, split_ranges=split_ranges, split_names=split_names,
-        unresolved=unresolved, geometry=growth_of_geometry(config),
-        combos=combos, jobs=jobs,
+        source_dir=src,
+        of_root=of_root,
+        gr_root=gr_root,
+        masks_root=src / SEGMENTATION_DIR_NAME,
+        positions=positions,
+        channels=channels,
+        split_ranges=split_ranges,
+        split_names=split_names,
+        unresolved=unresolved,
+        geometry=growth_of_geometry(config),
+        combos=combos,
+        jobs=jobs,
     )
 
 
@@ -2099,14 +2265,12 @@ def run(
     """Growth rates from the biomass flux across each chamber's opening.
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `growth_of.enabled` (a disabled stage returns rc=0 with a note),
-            `paths.source_directory`, the position, channel and split selections and
-            the `growth_of` geometry are read.
-        test: Test mode (`--test`): only the highest-numbered position and the first
-            selected split; reads the flows `optical_flow --test` wrote
-            (`Optical_flow_analysis/Verifications/`) and writes under
-            `Optical_flow_GR/Verifications/` instead of the real tree.
+        config: The experiment config: the `growth_of` section (a disabled stage returns
+            rc=0 with a note), the source directory and the position, channel and split
+            selections.
+        test: Test mode (`--test`): the highest-numbered position and first split, from
+            the flows `optical_flow --test` wrote, under
+            `Optical_flow_GR/Verifications/`.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -2149,7 +2313,10 @@ def run(
     geo = sc.geometry
     analysis_type, roi_config = geo.analysis_type, geo.roi_config
     h_slices, v_slices, margin, depth_frac = (
-        geo.h_slices, geo.v_slices, geo.margin, geo.depth_frac
+        geo.h_slices,
+        geo.v_slices,
+        geo.margin,
+        geo.depth_frac,
     )
     try:
         scaling_factor = _scaling_factor(config)
@@ -2169,7 +2336,9 @@ def run(
     frame_minutes = load_frame_minutes(tiff_root, chamber_aliases(config))
 
     split_ranges, split_names, unresolved_splits = (
-        sc.split_ranges, sc.split_names, sc.unresolved
+        sc.split_ranges,
+        sc.split_names,
+        sc.unresolved,
     )
     if unresolved_splits:
         msg = _unresolved_splits_message(unresolved_splits)
@@ -2237,9 +2406,9 @@ def run(
             orientations[pos] = orient[0]
     if undecided:
         logger.warning(
-            "Chamber orientation undecidable for %s — counting flux across all four "
-            "ROI edges there, which includes the chamber walls and biases the rate. "
-            "Draw/refresh the crop and stabilisation rectangles to fix.",
+            "Chamber orientation unknown for %s: flux is counted across all four "
+            "edges, walls included, which biases the rate. Draw the crop and "
+            "stabilisation rectangles again.",
             ", ".join(sorted(undecided)),
         )
 
@@ -2286,9 +2455,7 @@ def run(
         # raised IndexError itself and took the whole stage down instead of naming
         # the job. Same spelling as `_run_of_job`'s own label.
         pos_j, analysis_j, channel_j, split_j = job
-        label = f"{pos_j}/{analysis_j}/{channel_j}" + (
-            f"/{split_j}" if split_j else ""
-        )
+        label = f"{pos_j}/{analysis_j}/{channel_j}" + (f"/{split_j}" if split_j else "")
         logger.error("Error in %s: %s", label, exc)
         failed.append(label)
 
@@ -2297,12 +2464,11 @@ def run(
     for pos in unique_positions:
         pos_rows = [r for r in summary_rows if r["position"] == pos]
         summary_suffix = "_xROI" if analysis_type == "multi" else ""
-        # The summary sits one level ABOVE the job directories, so the per-job
-        # clear cannot reach it — and its NAME carries `analysis_type`, so
-        # switching modes leaves the other spelling behind as a second,
-        # disagreeing summary. Scoped to the positions this run produced
-        # ("did not produce this run" is not "stale"), and non-recursive,
-        # so the job directories under it are untouched.
+        # The summary sits one level ABOVE the job directories, so the per-job clear
+        # cannot reach it — and its NAME carries `analysis_type`, so switching modes
+        # leaves the other spelling behind as a second, disagreeing summary. Scoped to
+        # the positions this run produced ("did not produce this run" is not
+        # "stale"), and non-recursive, so the job directories under it are untouched.
         _clear_stale_outputs(gr_root / pos, _OUTPUT_GLOBS)
         csv_path = gr_root / pos / f"position_summary{summary_suffix}.csv"
         _save_summary_csv(
@@ -2368,7 +2534,12 @@ def run(
     # Verify against the exact jobs run() attempted (split-aware, channel-filtered),
     # so a successful split-mode run is never reported as having missing outputs.
     verification = verify_growth_of_outputs(
-        gr_root, jobs, analysis_type, config=config, of_root=of_root, geometry=geo,
+        gr_root,
+        jobs,
+        analysis_type,
+        config=config,
+        of_root=of_root,
+        geometry=geo,
     )
     verification["positions_without_data"] = positions_without_data
 

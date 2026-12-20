@@ -74,47 +74,51 @@ def api_state() -> ResponseReturnValue:
     state = current_state()
     config = state.config
     reports = read_stage_reports(config)
-    return jsonify({
-        "config": config,
-        "configPath": str(state.config_path) if state.config_path else None,
-        "sourceDirectory": str(state.source_dir) if state.source_dir else None,
-        "schema": schema_payload(),
-        "statuses": stage_statuses(config),
-        "sectionStatuses": section_statuses(config),
-        "issues": srv._issues(config),
-        "checkpoints": srv._checkpoint_statuses(config),
-        # The sidebar's per-stage word: ok / running / partial / failed / never
-        # finished / not run, classified by the same code `friendchip status`
-        # uses, so the two never disagree. A LIST, in pipeline order — jsonify
-        # sorts dict keys, so a dict would arrive alphabetical. `checkpoints`
-        # stays for the raw record.
-        "reports": reports,
-        # [INV-26]: whether data_quality's montage has had its recorded look —
-        # the same classifier `friendchip status` uses; null until data_quality
-        # has succeeded.
-        "montageReview": montage_review_status(config, reports),
-        # The stepper's Run node: the pipeline runs from this script, not from
-        # the webapp, so the webapp's last step is to hand over the command.
-        "pipelineScript": (
-            str(state.source_dir / PIPELINE_SCRIPT_NAME) if state.source_dir else None
-        ),
-        # Metadata-derived DISPLAY defaults, deliberately a sibling of `config`
-        # and never merged into it — see webapp/detected.py.
-        "detected": detected_settings(state.source_dir, config),
-        # The shipped defaults, every section of config.store.default_config():
-        # what the page shows for a value the config leaves unset (a null, a 0
-        # global GPU ceiling), so the JS restates no number.
-        # Never merged into `config`.
-        "defaults": default_config(),
-        # Each denoising method's parameters as the stage ships them (read from
-        # it, the table the settings patch sanitises against), so the page keeps
-        # no copy.
-        "denoisingParamDefaults": _DENOISING_PARAM_DEFAULTS,
-        # What the stored pipeline settings will do that the user may not expect
-        # (distances sharing one radius bundle): the same list a pipeline save
-        # answers with, so the line under the field shows on opening.
-        "pipelineNotes": _pipeline_settings_notes(config),
-    })
+    return jsonify(
+        {
+            "config": config,
+            "configPath": str(state.config_path) if state.config_path else None,
+            "sourceDirectory": str(state.source_dir) if state.source_dir else None,
+            "schema": schema_payload(),
+            "statuses": stage_statuses(config),
+            "sectionStatuses": section_statuses(config),
+            "issues": srv._issues(config),
+            "checkpoints": srv._checkpoint_statuses(config),
+            # The sidebar's per-stage word: ok / running / partial / failed / never
+            # finished / not run, classified by the same code `friendchip status`
+            # uses, so the two never disagree. A LIST, in pipeline order — jsonify
+            # sorts dict keys, so a dict would arrive alphabetical. `checkpoints`
+            # stays for the raw record.
+            "reports": reports,
+            # [INV-26]: whether data_quality's montage has had its recorded look —
+            # the same classifier `friendchip status` uses; null until data_quality
+            # has succeeded.
+            "montageReview": montage_review_status(config, reports),
+            # The stepper's Run node: the pipeline runs from this script, not from
+            # the webapp, so the webapp's last step is to hand over the command.
+            "pipelineScript": (
+                str(state.source_dir / PIPELINE_SCRIPT_NAME)
+                if state.source_dir
+                else None
+            ),
+            # Metadata-derived DISPLAY defaults, deliberately a sibling of `config`
+            # and never merged into it — see webapp/detected.py.
+            "detected": detected_settings(state.source_dir, config),
+            # The shipped defaults, every section of config.store.default_config():
+            # what the page shows for a value the config leaves unset (a null, a 0
+            # global GPU ceiling), so the JS restates no number.
+            # Never merged into `config`.
+            "defaults": default_config(),
+            # Each denoising method's parameters as the stage ships them (read from
+            # it, the table the settings patch sanitises against), so the page keeps
+            # no copy.
+            "denoisingParamDefaults": _DENOISING_PARAM_DEFAULTS,
+            # What the stored pipeline settings will do that the user may not expect
+            # (distances sharing one radius bundle): the same list a pipeline save
+            # answers with, so the line under the field shows on opening.
+            "pipelineNotes": _pipeline_settings_notes(config),
+        }
+    )
 
 
 @bp.route("/api/schema")
@@ -200,10 +204,12 @@ def api_config_migrate() -> ResponseReturnValue:
             return jsonify({"error": "Config has no source_directory."}), 400
         expected = srv._experiment_config_path(source_dir.expanduser().resolve())
         if config_path.resolve() != expected:
-            return jsonify({
-                "error": "Refusing to migrate a config outside the experiment "
-                         f"directory. Expected: {expected}",
-            }), 400
+            return jsonify(
+                {
+                    "error": "Refusing to migrate a config outside the experiment "
+                    f"directory. Expected: {expected}",
+                }
+            ), 400
         try:
             added, removed, rewritten, script, prior = migrate_config(config_path)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -215,14 +221,16 @@ def api_config_migrate() -> ResponseReturnValue:
         # copy startup could not keep is no longer owed.
         if state.backup_owed.pop(srv._owed_key(config_path), None) is not None:
             state.startup_migration.pop("rewrite_skipped", None)
-    return jsonify({
-        "added": added,
-        "removed": removed,
-        "rewritten": rewritten,
-        "script": str(script) if script else None,
-        "prior_script": prior,
-        "config": state.config,
-    })
+    return jsonify(
+        {
+            "added": added,
+            "removed": removed,
+            "rewritten": rewritten,
+            "script": str(script) if script else None,
+            "prior_script": prior,
+            "config": state.config,
+        }
+    )
 
 
 @bp.route("/api/update")

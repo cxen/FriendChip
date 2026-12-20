@@ -51,7 +51,11 @@ def version() -> str:
         return ""
     try:
         out = subprocess.run(
-            ["rclone", "version"], capture_output=True, text=True, timeout=10, check=False
+            ["rclone", "version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -75,7 +79,6 @@ def free_bytes(path: Path) -> int:
         return 0
 
 
-
 def _run(
     src: Path,
     dst: Path,
@@ -94,16 +97,26 @@ def _run(
     acquisition. ``move`` deletes at the source only. See the module docstring.
     """
     if subcommand not in ("copy", "move"):
-        raise ValueError(f"refusing rclone subcommand {subcommand!r}: copy or move only")
+        raise ValueError(
+            f"refusing rclone subcommand {subcommand!r}: copy or move only"
+        )
     if not available():
         return RcloneResult(False, 127, message="rclone is not installed")
     if not src.exists():
         return RcloneResult(False, 2, message=f"source does not exist: {src}")
 
     cmd = [
-        "rclone", subcommand, str(src), str(dst),
-        "--use-json-log", "--stats", "1s", "--stats-log-level", "NOTICE",
-        "--transfers", str(_NETWORK_TRANSFERS),
+        "rclone",
+        subcommand,
+        str(src),
+        str(dst),
+        "--use-json-log",
+        "--stats",
+        "1s",
+        "--stats-log-level",
+        "NOTICE",
+        "--transfers",
+        str(_NETWORK_TRANSFERS),
         # Resume-friendly: skip anything already present with the same size+mtime,
         # so a re-run after a failed transfer moves only what is missing.
         "--update",
@@ -156,12 +169,16 @@ def _run(
     rc = proc.wait()
     ok = rc == 0
     return RcloneResult(
-        ok=ok, returncode=rc, bytes_transferred=bytes_done, files_transferred=files,
+        ok=ok,
+        returncode=rc,
+        bytes_transferred=bytes_done,
+        files_transferred=files,
         errors=errors[:20],
         message=(
             f"{'moved' if subcommand == 'move' else 'copied'} {files} file(s), "
             f"{_human(bytes_done)}"
-            if ok else f"rclone exited {rc}"
+            if ok
+            else f"rclone exited {rc}"
         ),
     )
 
@@ -250,12 +267,10 @@ def move_tree(
     to report rather than delete.
 
     Args:
-        src: The directory to move; each file is removed from it once it is at the
-            destination (one skipped there as newer included), and the emptied
-            tree is removed after a successful real run.
-        dst: The destination directory; a file already there and newer, or of
-            the same size and mtime, is skipped (``--update``), yet its ``src``
-            copy is still removed.
+        src: The directory to move. Each file is removed once it is at the destination,
+            or was skipped there as newer, and then the empty tree.
+        dst: The destination directory. A file there that is newer, or has the same size
+            and mtime, is kept; its ``src`` copy is still removed.
         include: rclone ``--include`` filter patterns, relative to ``src``; None
             or empty transfers the whole tree.
         progress_cb: Called as ``(bytes_done, bytes_total, message)`` on each
@@ -265,8 +280,13 @@ def move_tree(
             changes nothing. Nothing is removed from ``src``.
     """
     result = _run(
-        src, dst, include=include, progress_cb=progress_cb, dry_run=dry_run,
-        subcommand="move", extra=("--delete-empty-src-dirs",),
+        src,
+        dst,
+        include=include,
+        progress_cb=progress_cb,
+        dry_run=dry_run,
+        subcommand="move",
+        extra=("--delete-empty-src-dirs",),
     )
     if result.ok and not dry_run:
         _remove_empty_tree(src)

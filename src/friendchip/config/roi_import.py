@@ -1,25 +1,19 @@
-"""Read crop/stabilisation rectangles out of a file another tool wrote.
+"""Read crop and stabilisation rectangles out of a file another tool wrote.
 
-The rectangles are the one thing in an experiment nothing can regenerate, and
-three generations of tooling have written them in three shapes:
+Nothing can regenerate hand-drawn rectangles, and three tools have written them in three
+forms:
 
-* a FriendChip config — ``crop_stabilisation.positions.PosNN.{cropping_rect,
-  stabilization_rect}``;
-* the old Microfluidics-analyses pipeline's ``crop_stab_config.json`` — the same
-  per-position keys under a bare ``positions`` map;
-* the old pipeline's / the Applet's ``config.json`` — ``PosNN: {stabilization,
-  cropping}`` at the top level, beside a ``__frame_range__`` entry.
+* a FriendChip config:
+  ``crop_stabilisation.positions.PosNN.{cropping_rect, stabilization_rect}``;
+* the old pipeline's ``crop_stab_config.json``: the same keys under ``positions``;
+* its, or the Image Analysis Applet's, ``config.json``:
+  ``PosNN: {stabilization, cropping}`` at the top level.
 
-All three are ``[x0, y0, x1, y1]`` in raw-frame pixels of the same 1024×1024
-export, so the numbers transfer without conversion (measured on one experiment:
-the old pipeline's rects and the hand-drawn FriendChip ones agree within 5 px on
-every position). What differs is only the spelling, which is why this
-module exists: the webapp's Crop/Stab tab could previously only *draw* a rect,
-so a chip whose rects existed in any other file cost twenty hand-draws.
+All three are ``[x0, y0, x1, y1]`` in pixels of the raw frame, so the numbers are used
+as they are.
 
-This module reads and normalises; it validates nothing about the experiment.
-The [INV-06] overlap check and the "does this position exist on disk" question
-belong to the endpoint that turns the result into proposals.
+This module only reads and normalises. The webapp endpoint that proposes the rectangles
+checks for overlap ([INV-06]) and for the position on disk.
 """
 
 # The 5 px agreement was measured 2026-08-30 on 20260528 (Abhishek's rects).
@@ -49,9 +43,8 @@ def normalise_position_name(name: object) -> str | None:
     """``Pos1`` / ``Position001`` / ``pos_07`` / ``7`` → ``Pos01``-style, else None.
 
     Args:
-        name: A position key as another tool spelled it: a string (case-insensitive
-            ``pos``/``position`` prefix optional) or a positive int. Zero, a
-            negative number, a bool or anything else gives ``None``.
+        name: A position key as another tool spelled it: a string, with or without a
+            ``pos``/``position`` prefix, or a positive int. Otherwise ``None``.
     """
     if isinstance(name, int) and not isinstance(name, bool):
         return position_name(name) if name > 0 else None
@@ -108,9 +101,7 @@ def rect_outside_frame(
     return rect_leaves_source(rect, rotation_deg, bounds)
 
 
-def coerce_rect(
-    raw: object, bounds: tuple[int, int] | None = None
-) -> list[int] | None:
+def coerce_rect(raw: object, bounds: tuple[int, int] | None = None) -> list[int] | None:
     """Four numbers → ``[left, top, right, bottom]`` ints, or None if not a rect.
 
     The ONE geometry policy for a crop/stabilisation rectangle, for both doors a
@@ -164,7 +155,9 @@ class RoiImport:
         return self.rotations.get(image, 0.0)
 
 
-def _entry_rects(entry: object) -> tuple[list[int] | None, list[int] | None, str | None]:
+def _entry_rects(
+    entry: object,
+) -> tuple[list[int] | None, list[int] | None, str | None]:
     """(crop, stab, reason) for one position's record in any of the three spellings."""
     if not isinstance(entry, Mapping):
         return None, None, "not a mapping"
@@ -183,7 +176,9 @@ def _entry_rects(entry: object) -> tuple[list[int] | None, list[int] | None, str
 def _detect(data: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
     """Name the spelling and return the per-position map."""
     crop_stab = data.get("crop_stabilisation")
-    if isinstance(crop_stab, Mapping) and isinstance(crop_stab.get("positions"), Mapping):
+    if isinstance(crop_stab, Mapping) and isinstance(
+        crop_stab.get("positions"), Mapping
+    ):
         return "friendchip", crop_stab["positions"]
     positions = data.get("positions")
     if isinstance(positions, Mapping) and positions:
@@ -208,8 +203,7 @@ def read_roi_file(path: str | Path) -> RoiImport:
     reason*, never dropped silently.
 
     Args:
-        path: The JSON file to read (``~`` is expanded): a FriendChip config, a
-            legacy ``crop_stab_config.json`` or an Applet ``config.json``, told
+        path: The JSON file to read (``~`` is expanded), in any of the three forms, told
             apart by their keys. Nothing is written.
     """
     source = Path(path).expanduser()
@@ -228,7 +222,7 @@ def read_roi_file(path: str | Path) -> RoiImport:
         from friendchip.image.rotation import ROTATION_KEY, rotation_refusal
 
         turns = data["crop_stabilisation"].get(ROTATION_KEY)
-        for raw_name, angle in (turns.items() if isinstance(turns, Mapping) else ()):
+        for raw_name, angle in turns.items() if isinstance(turns, Mapping) else ():
             name = normalise_position_name(raw_name)
             if name is not None and rotation_refusal(angle) is None and angle:
                 result.rotations[name] = float(angle)

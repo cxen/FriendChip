@@ -1,61 +1,20 @@
 """``friendchip self-update``: move this install to its latest release.
 
-The command the update notice names. It moves the git checkout the running
-FriendChip was imported from to the **latest release**, and only to a release:
-never to a branch's newest commit (user, 2026-12-01: it checks for releases, it
-is not a nightly update).
+It moves the running FriendChip's git checkout to the highest release tag
+(:data:`RELEASE_TAG`), never to a branch's newest commit.
 
-- **Which checkout.** The one ``friendchip.__file__`` resolves to (the
-  ``src/friendchip`` package's repository), never the working directory. It
-  fetches the tags from the current branch's remote, else ``origin``.
-- **The latest release** is the highest release tag (``v`` and a version, as
-  :data:`RELEASE_TAG` spells it; a pre-release is never one). The update notice's
-  latest release is GitHub's latest published release of the same repository,
-  and each release is published from its tag, so the two name the same version
-  once a release is published; between pushing a tag and publishing its release,
-  this command sees it first.
-- **First the tools, asked.** Once the checkout has passed every refusal, it asks
-  whether to update pixi (``pixi self-update``), and uv (``uv self update``) and
-  marimo (``uv tool upgrade marimo``) when the installer recorded installing them
-  (:func:`friendchip.io.user_dirs.installed_tools`; never a copy the user installed
-  themselves). Each is recommended: Enter means yes. All are asked before any runs;
-  with no terminal none is asked and none runs. A failed tool update is a warning,
-  never a failed FriendChip update (user, 2026-12-04).
-- **Up to date** when the installed version (the checkout's own
-  ``src/friendchip/__init__.py``) is at or past the latest release: it says
-  "up to date (installed X, latest release Y)" and changes nothing in the
-  checkout or its environments. A ``main`` past the last release is up to date;
-  it is never moved back.
-- **Otherwise it checks out the release tag**: a detached HEAD at the release is
-  the installed state, and ``git switch <branch>`` returns to development.
-- **What it refuses, by name, changing nothing:** a directory that is not a git
-  checkout; a run inside a SLURM allocation; any other FriendChip process running
-  from this checkout (Linux only), whose workers would import the new code half
-  way through a run; an install this account cannot write (a shared one, which its
-  owner updates); no ``pixi`` on the PATH; and, when there is a release to move
-  to, a tracked file changed or staged, or a commit that is in no release and on
-  no remote branch (the user's own work, which the move would leave behind). It
-  never stashes, resets or discards. An untracked file does not stop it, though
-  git itself refuses a move that would overwrite one.
-- **Then the environments.** ``pixi install --locked -e <env>`` for each
-  environment this checkout already has under ``.pixi/envs/`` (never one it lacks:
-  that is a download of gigabytes nobody asked for, and never ``pixi update``,
-  which re-solves and can move a pinned package), then ``pixi run -e <env>
-  verify-env`` for each, and ``check-lock`` in ``bioio`` against the commit it
-  moved from (did the release move any package backwards). A failed step stops the
-  command, names the step and prints the ones still to run.
-- **Then the launcher.** When ``~/.local/bin/friendchip`` (the command the
-  installer writes) names this checkout, the release's own ``install.sh
-  --launcher-only`` rewrites it, so a change to the launcher reaches an install
-  the way the code does. A shared install's launcher is the one beside its checkout
-  (``<dir>/bin/friendchip``), rewritten with ``--shared <dir>``. A launcher naming another install, or none, is left
-  alone; a failed rewrite is a warning, the update itself having succeeded.
-- **Then what changed:** the old and new versions, and the new release's
-  Highlights from the checkout's own ``CHANGELOG.md``. ``--dry-run`` fetches
-  (that is how it learns the latest release), says what it would ask and do, and
-  changes nothing else.
+1. It refuses, by name: a live run, a SLURM job, an install that is no git checkout or
+   not writable, no ``pixi``; and, if it has to move, changed tracked files or commits
+   on no remote branch.
+2. It asks whether to update pixi, and uv and marimo if the installer installed them.
+3. At or past the latest release, it stops here.
+4. It checks out the tag. ``git switch <branch>`` goes back.
+5. It installs each environment the checkout already has, as locked, and checks it.
+6. It rewrites the launcher of this install. A launcher naming another install, or none,
+   is left alone.
+7. It prints the release's Highlights.
 
-It prints for a person and has no machine-readable mode.
+``--dry-run`` fetches and reports only.
 """
 
 from __future__ import annotations
@@ -127,7 +86,9 @@ def _pixi_exe() -> str | None:
 
 def _run_step(cmd: list[str], root: Path) -> int:
     """Run one pixi step in ``root``, its output going to the terminal; its exit code."""
-    return subprocess.run(cmd, cwd=root, check=False, stdin=subprocess.DEVNULL).returncode
+    return subprocess.run(
+        cmd, cwd=root, check=False, stdin=subprocess.DEVNULL
+    ).returncode
 
 
 @dataclass(frozen=True)
@@ -156,8 +117,14 @@ def _uv_exe() -> str | None:
 def _uv_has_marimo(uv: str) -> bool:
     """Whether ``uv tool list`` lists a marimo tool."""
     try:
-        listed = subprocess.run([uv, "tool", "list"], capture_output=True, text=True,
-                                check=False, stdin=subprocess.DEVNULL, timeout=60)
+        listed = subprocess.run(
+            [uv, "tool", "list"],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return False
     return any(line.startswith("marimo ") for line in listed.stdout.splitlines())
@@ -176,8 +143,9 @@ def tool_updates(pixi: str) -> list[ToolUpdate]:
     if uv and "uv" in recorded:
         updates.append(ToolUpdate("uv", "Update uv?", [uv, "self", "update"]))
     if uv and "marimo" in recorded and _uv_has_marimo(uv):
-        updates.append(ToolUpdate("marimo", "Update marimo?",
-                                  [uv, "tool", "upgrade", "marimo"]))
+        updates.append(
+            ToolUpdate("marimo", "Update marimo?", [uv, "tool", "upgrade", "marimo"])
+        )
     return updates
 
 
@@ -202,8 +170,10 @@ def choose_tool_updates(updates: list[ToolUpdate]) -> list[ToolUpdate]:
     for update in updates:
         answer = _terminal_answer(f"{update.question} (recommended) [Y/n] ")
         if answer is None:
-            print_info(f"No terminal to ask on: not asking \"{update.question}\" "
-                       f"(run: {update.shown}).")
+            print_info(
+                f'No terminal to ask on: not asking "{update.question}" '
+                f"(run: {update.shown})."
+            )
         elif answer.strip().lower() in ("", "y", "yes"):
             chosen.append(update)
     return chosen
@@ -223,8 +193,13 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """One git command in ``root``, never asking for credentials."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     return subprocess.run(
-        ["git", *args], cwd=root, env=env, capture_output=True, text=True,
-        check=False, stdin=subprocess.DEVNULL,
+        ["git", *args],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
     )
 
 
@@ -297,12 +272,19 @@ def live_processes(root: Path) -> list[tuple[int, str]]:
         if not entry.name.isdigit() or int(entry.name) in mine:
             continue
         try:
-            argv = [a for a in (entry / "cmdline").read_bytes().decode(
-                "utf-8", errors="replace").split("\0") if a]
+            argv = [
+                a
+                for a in (entry / "cmdline")
+                .read_bytes()
+                .decode("utf-8", errors="replace")
+                .split("\0")
+                if a
+            ]
         except OSError:
             continue
         ours = any(
-            os.path.basename(a) == "friendchip" and os.path.isabs(a)
+            os.path.basename(a) == "friendchip"
+            and os.path.isabs(a)
             and os.path.realpath(a).startswith(prefix)
             for a in argv
         )
@@ -350,7 +332,9 @@ def plan_update(root: Path) -> Plan:
         )
     root = root.resolve()
     if not (root / "pixi.toml").is_file():
-        raise SelfUpdateRefused(f"{root} has no pixi.toml: it is not a FriendChip checkout")
+        raise SelfUpdateRefused(
+            f"{root} has no pixi.toml: it is not a FriendChip checkout"
+        )
     if is_read_only(root):
         raise SelfUpdateRefused(
             f"{root} is an install this account cannot change: it belongs to the account "
@@ -372,9 +356,13 @@ def plan_update(root: Path) -> Plan:
             "import the new code mid-run. Update once it has finished"
         )
     if _pixi_exe() is None:
-        raise SelfUpdateRefused("pixi is not on the PATH, and it installs the environments")
+        raise SelfUpdateRefused(
+            "pixi is not on the PATH, and it installs the environments"
+        )
     branch = _git(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
-    remote = _git(root, "config", f"branch.{branch}.remote").stdout.strip() if branch else ""
+    remote = (
+        _git(root, "config", f"branch.{branch}.remote").stdout.strip() if branch else ""
+    )
     remotes = _git_out(root, "remote").split()
     remote = remote if remote in remotes else ("origin" if "origin" in remotes else "")
     if not remote:
@@ -382,25 +370,34 @@ def plan_update(root: Path) -> Plan:
     _git_out(root, "fetch", "--quiet", "--tags", remote)
     tag = latest_release(_git_out(root, "tag", "--list", "v*").split())
     if tag is None:
-        raise SelfUpdateRefused(f"{remote} has no release tag (v<version>) to update to")
+        raise SelfUpdateRefused(
+            f"{remote} has no release tag (v<version>) to update to"
+        )
     latest_key = _version_key(tag)
     assert latest_key is not None  # latest_release returns only a readable version
-    current = _version_in((root / "src" / "friendchip" / "__init__.py").read_text(
-        encoding="utf-8"))
+    current = _version_in(
+        (root / "src" / "friendchip" / "__init__.py").read_text(encoding="utf-8")
+    )
     current_key = _version_key(current)
     if current_key is None:
         raise SelfUpdateRefused(f"the installed version {current!r} cannot be read")
     plan = Plan(
-        root=root, current=current, latest=str(latest_key), tag=tag,
+        root=root,
+        current=current,
+        latest=str(latest_key),
+        tag=tag,
         back_to=branch or DEVELOPMENT_BRANCH,
-        old_rev=_git_out(root, "rev-parse", "HEAD"), envs=local_envs(root),
+        old_rev=_git_out(root, "rev-parse", "HEAD"),
+        envs=local_envs(root),
     )
     if current_key >= latest_key:
         return plan
     # Not stripped: a porcelain line's status may open with a space (" M path").
     status = _git(root, "status", "--porcelain", "--untracked-files=no")
     if status.returncode != 0:
-        raise SelfUpdateRefused(f"`git status` failed in {root}: {status.stderr.strip()}")
+        raise SelfUpdateRefused(
+            f"`git status` failed in {root}: {status.stderr.strip()}"
+        )
     changed = [line for line in status.stdout.splitlines() if line.strip()]
     if changed:
         files = ", ".join(line[3:] for line in changed)
@@ -408,37 +405,59 @@ def plan_update(root: Path) -> Plan:
             f"tracked files have changes ({files}): commit, stash or discard them "
             "yourself, then run it again. Nothing was changed"
         )
-    own = int(_git_out(root, "rev-list", "--count", "HEAD", "--not", "--tags",
-                       "--remotes"))
+    own = int(
+        _git_out(root, "rev-list", "--count", "HEAD", "--not", "--tags", "--remotes")
+    )
     if own:
         where = f"branch {branch!r}" if branch else "the detached HEAD"
         raise SelfUpdateRefused(
-            f"{where} has {own} commit(s) in no release and on no remote branch: "
-            f"checking out the latest release {tag} would leave them behind. Keep them "
-            "on a branch of your own and push it, or drop them yourself, then run it "
-            "again. Nothing was changed"
+            f"{where} has {own} commit(s) in no release and on no remote branch, "
+            f"which checking out {tag} would leave behind. Push them on a branch of "
+            "your own, or drop them, then run it again. Nothing was changed"
         )
-    plan.git_move = ["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach",
-                     tag]
+    plan.git_move = [
+        "-c",
+        "advice.detachedHead=false",
+        "checkout",
+        "--quiet",
+        "--detach",
+        tag,
+    ]
     return plan
 
 
 def _steps(plan: Plan, pixi: str) -> list[tuple[str, list[str]]]:
     manifest = str(plan.root / "pixi.toml")
     steps = [
-        (f"install {env}", [pixi, "install", "--locked", "--manifest-path", manifest,
-                            "-e", env])
+        (
+            f"install {env}",
+            [pixi, "install", "--locked", "--manifest-path", manifest, "-e", env],
+        )
         for env in plan.envs
     ]
     steps += [
-        (f"verify {env}", [pixi, *pixi_run_argv(plan.root / "pixi.toml", env,
-                                                "verify-env")[1:]])
+        (
+            f"verify {env}",
+            [pixi, *pixi_run_argv(plan.root / "pixi.toml", env, "verify-env")[1:]],
+        )
         for env in plan.envs
     ]
     if LOCK_CHECK_ENV in plan.envs:
-        steps.append((LOCK_STEP, [pixi, *pixi_run_argv(
-            plan.root / "pixi.toml", LOCK_CHECK_ENV, "check-lock", "--base",
-            plan.old_rev)[1:]]))
+        steps.append(
+            (
+                LOCK_STEP,
+                [
+                    pixi,
+                    *pixi_run_argv(
+                        plan.root / "pixi.toml",
+                        LOCK_CHECK_ENV,
+                        "check-lock",
+                        "--base",
+                        plan.old_rev,
+                    )[1:],
+                ],
+            )
+        )
     return steps
 
 
@@ -491,7 +510,7 @@ def release_highlights(changelog: str, version: str) -> list[str]:
     heading = re.search(rf"(?m)^## \[{re.escape(version)}\][^\n]*\n", changelog)
     if heading is None:
         return []
-    rest = changelog[heading.end():]
+    rest = changelog[heading.end() :]
     end = re.search(r"(?m)^## ", rest)
     section = rest[: end.start()] if end else rest
     if not re.search(r"(?mi)^\s*###\s+Highlights\s*$", section):
@@ -516,8 +535,10 @@ def self_update(root: Path, *, dry_run: bool) -> int:
     updates = tool_updates(pixi)
     if dry_run:
         for update in updates:
-            print_info(f"Would ask \"{update.question}\" (recommended) and on yes run: "
-                       f"{update.shown}")
+            print_info(
+                f'Would ask "{update.question}" (recommended) and on yes run: '
+                f"{update.shown}"
+            )
     else:
         _run_tool_updates(choose_tool_updates(updates), plan.root)
     if plan.up_to_date:
@@ -537,14 +558,20 @@ def self_update(root: Path, *, dry_run: bool) -> int:
             f"Would update FriendChip {plan.current} -> {plan.latest} (latest release "
             f"{plan.tag}) in {plan.root}:"
         )
-        print_info(f"  check out the release tag {plan.tag} (a detached HEAD at the release)")
+        print_info(
+            f"  check out the release tag {plan.tag} (a detached HEAD at the release)"
+        )
         for name, cmd in steps:
             print_info(f"  {name}: {' '.join(cmd)}")
         launcher = launcher_for(plan.root)
         if launcher is not None:
-            print_info(f"  rewrite the launcher {launcher}: "
-                       f"{shlex.join(launcher_command(plan.root))}")
-        print_info("Nothing was changed (--dry-run); the fetch updated the remote's refs only.")
+            print_info(
+                f"  rewrite the launcher {launcher}: "
+                f"{shlex.join(launcher_command(plan.root))}"
+            )
+        print_info(
+            "Nothing was changed (--dry-run); the fetch updated the remote's refs only."
+        )
         return 0
     print_info(
         f"Updating FriendChip {plan.current} -> {plan.latest}: checking out the latest "
@@ -591,7 +618,9 @@ def self_update(root: Path, *, dry_run: bool) -> int:
     )
     changelog = plan.root / "CHANGELOG.md"
     try:
-        highlights = release_highlights(changelog.read_text(encoding="utf-8"), plan.latest)
+        highlights = release_highlights(
+            changelog.read_text(encoding="utf-8"), plan.latest
+        )
     except OSError:
         highlights = []
     if highlights:
@@ -604,9 +633,9 @@ def self_update(root: Path, *, dry_run: bool) -> int:
     )
     if lock_failed:
         print_error(
-            f"The update is installed, but the lock check failed on {plan.tag}'s lock "
-            "(what it printed above says which package). That is the release's to fix: "
-            "report it to the maintainers with that output."
+            f"The update is installed, but the lock check failed on {plan.tag}'s "
+            "lock. The release has to fix that: send the output above to the "
+            "maintainers."
         )
         return 1
     return 0

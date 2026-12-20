@@ -45,19 +45,17 @@ def _(mo):
     #: What the Overview tab says first: how to read the page.
     overview_intro = mo.md(
         """
-### One study, compared across its experiments
+        ### One study, compared across its experiments
 
-Each experiment is named by its `strain_condition`: the name of the folder
-its dates sit in (for example `<strain A>+<strain B>_<medium>_<dose range>`).
+        An experiment is named by the folder its dates are in
+        (`strain_condition`).
 
-- **Thick line**: the mean over biological replicates. A replicate is one
-  acquisition: its date, plus its microscope when the aggregate records one.
-- **Faint lines**: one trace per acquisition, its positions averaged.
-- **Dots** (optional): single positions.
+        - **Thick line**: the mean over acquisitions (a date on a microscope).
+        - **Faint lines**: one per acquisition, its positions averaged.
+        - **Dots** (optional): single positions.
 
-The **Canvas** tab opens empty. Add average or per-acquisition traces from any
-configuration to set them side by side.
-"""
+        The **Canvas** tab sets traces from any configuration side by side.
+        """
     )
     return (overview_intro,)
 
@@ -569,24 +567,22 @@ def _(Path, json, np, pl, re):
         return None
 
     # ── The dose ───────────────────────────────────────────────────
-    # The Greulich fit and the normalise-to-zero read the members' DOSE binding,
-    # which `growth_aggregate` writes beside the grouping pair as `dose` (the
-    # level) + `dose_factor` (its name), never `level`: the two roles may bind
-    # different factors (`group_by: Medium`, `dose: Antibiotic_uM`). COPIED from
-    # `_helpers/factors` (`DOSE_LEVEL_COLUMN`, `resolve_pooled_dose`,
-    # `levels_are_dose`) and `growth_model` (`_NO_DOSE_REASON`,
-    # `_PRE_DOSE_AGGREGATE_NOTE`, the not-a-dose reason), held to them by
-    # `StudyDoseParityTests`: the panel says what the runner's study fit says.
+    #
+    # The Greulich fit and the normalise-to-zero read the members' DOSE binding, `dose`
+    # (the level) + `dose_factor` (its name), never `level`: the two roles may bind
+    # different factors. COPIED from `_helpers/factors` (`DOSE_LEVEL_COLUMN`,
+    # `resolve_pooled_dose`, `levels_are_dose`) and `growth_model` (`_NO_DOSE_REASON`,
+    # `_PRE_DOSE_AGGREGATE_NOTE`, the not-a-dose reason), and held to them by
+    # `StudyDoseParityTests`.
     DOSE_LEVEL_COLUMN = "dose"
     DOSE_FACTOR_COLUMN = "dose_factor"
     _NO_DOSE_REASON = (
         "no numeric dose axis is bound — a dose-response fit does not apply"
     )
     _PRE_DOSE_AGGREGATE_NOTE = (
-        "this aggregate predates its dose columns (dose, dose_factor), so its "
-        "grouping level is fitted as the dose, which is right only where every "
-        "member binds analysis.factors.group_by and analysis.factors.dose to one "
-        "factor; re-run `friendchip aggregate`"
+        "this aggregate has no dose columns (dose, dose_factor), so its grouping level "
+        "is fitted as the dose, which is wrong where a member binds two factors; "
+        "re-run `friendchip aggregate`"
     )
 
     def levels_are_dose(values) -> bool:
@@ -630,7 +626,7 @@ def _(Path, json, np, pl, re):
             )
             return None, [], (
                 "The aggregated experiments bind different dose factors "
-                f"(analysis.factors.dose) — {listing}. One dose-response curve "
+                f"(analysis.factors.dose): {listing}. One dose-response curve "
                 "through two treatments is not a comparison: aggregate the "
                 "experiments that bind the same dose apart."
             )
@@ -734,7 +730,7 @@ def _(Path, json, np, pl, re):
         """
         if DOSE_FACTOR_COLUMN not in data.columns or DOSE_LEVEL_COLUMN not in data.columns:
             reason = None if axis["numeric"] else (
-                f"`{axis['short']}` is categorical — a curve through level names "
+                f"`{axis['short']}` is categorical: a curve through level names "
                 "is meaningless"
             )
             note = _PRE_DOSE_AGGREGATE_NOTE if "axis_factor" in data.columns else None
@@ -1955,32 +1951,13 @@ def _(Path, hashlib, json):
     import datetime as _dt
 
     # ── What this aggregate was built from, and whether that still holds ─────
-    # `friendchip aggregate --study` writes `_study_manifest.json` beside the CSV:
-    # per member, the content hash of the files it read and the hash of the
-    # member's analysis parameters (`friendchip.study.record_output`). The
-    # answer to "is this file current?" is `friendchip.study.study_status`, and
-    # this cell reproduces the part of it that a notebook can do HONESTLY:
     #
-    # * The two per-member hashes are cheap — four KB-scale tables and one
-    #   config JSON per member — so they are re-derived here in full, byte for
-    #   byte, and a changed or vanished member is named as STALE, exactly as
-    #   `study status` would name it.
-    # * What is NOT reproduced is registry membership: a member that joined the
-    #   study's include globs, or was excluded from it, since the build. That
-    #   needs `expand_roots` + `describe_member` (staging origins, experiment-dir
-    #   detection), a second copy of which would be the drift this file already
-    #   paid for with the Greulich code. So the best this reader says is
-    #   "recorded members unchanged", never CURRENT, and it names
-    #   `friendchip study status` as the full answer.
-    #
-    # A template cannot import FriendChip (it runs from its PEP 723 header under
-    # --sandbox), so the hashes and their constants are COPIES of
-    # `study._sha256_files` / `study.AGGREGATE_INPUTS` and
-    # `growth_database._params_sha256` / `_PARAMS_SECTIONS` / `_PARAMS_PATHS`.
-    # A parity test in the maintainers' suite runs them against production and against `study_status` verdicts, so they cannot
-    # drift silently. Which manifest entry is this file's is its BASENAME —
-    # `growth_aggregate` records `out.name` — checked against the entry's
-    # recorded `path` the same way `study_status` checks it.
+    # Re-derives each member's two hashes from `_study_manifest.json` and names a
+    # changed or vanished one STALE, as `study status` does. Registry membership is NOT
+    # checked, so it says "recorded members unchanged", never CURRENT. A template cannot
+    # import FriendChip: these are COPIES of `study._sha256_files` / `AGGREGATE_INPUTS`
+    # and `growth_database._params_sha256` / `_PARAMS_SECTIONS` / `_PARAMS_PATHS`, held
+    # by a parity test. This file's entry is its BASENAME.
     _STUDY_MANIFEST_NAME = "_study_manifest.json"
     _ANALYSIS_DIR = "Growth_rates_analysis"
     _MEMBER_CONFIG_NAME = "friendchip_config.json"
@@ -2126,6 +2103,31 @@ def _(Path, hashlib, json):
                 continue
         return h.hexdigest()
 
+    def _re_tracked(exp_dir):
+        """Whether a lineage table was rebuilt since the member's growth tables or
+        its time course were made: a copy of `_helpers.pooled_table_refusal` and
+        `current_time_files`. A record that names no table, and a
+        table not on disk, say nothing."""
+        _exp = Path(exp_dir)
+        root = _exp / _ANALYSIS_DIR
+        records = [root / "growth_scopes.json"]
+        records += sorted({p.parent / "_job.json" for p in _time_course_files(root)})
+        for record in records:
+            try:
+                tables = json.loads(record.read_text(encoding="utf-8")).get("lineage_tables")
+            except (OSError, ValueError, AttributeError):
+                continue
+            for rel, recorded in (tables.items() if isinstance(tables, dict) else ()):
+                try:
+                    _st = (_exp / rel).stat()
+                except OSError:
+                    continue
+                # `resume.fingerprint_inputs` of one file, mtime on its 100 ns grid.
+                _id = f"{Path(rel).name}|{_st.st_size}|{_st.st_mtime_ns // 100 * 100}"
+                if "sha256:" + hashlib.sha256(_id.encode()).hexdigest() != recorded:
+                    return True
+        return False
+
     def _config_value_at(config, dotted):
         node = config
         for key in dotted.split("."):
@@ -2167,8 +2169,8 @@ def _(Path, hashlib, json):
 
         ``state`` is one of ``absent`` (no CSV), ``unregistered`` (no manifest,
         no entry for this file, or an entry for a file written elsewhere),
-        ``stale`` (a recorded member's content or parameters changed, or it is
-        no longer analysed) or ``unchanged`` (every recorded member re-hashed
+        ``stale`` (a recorded member's content or parameters changed, it was
+        re-tracked since its analysis, or it is no longer analysed) or ``unchanged`` (every recorded member re-hashed
         equal — registry membership is NOT checked here; see the cell comment).
         """
         out = {
@@ -2231,6 +2233,8 @@ def _(Path, hashlib, json):
                 state = "no longer analysed"
             elif _aggregate_content_sha256(root) != rec.get("content_sha256"):
                 state = "content changed"
+            elif _re_tracked(exp_dir):
+                state = "re-tracked, not re-analysed"
             elif _params_sha256(_member_config(exp_dir)) != rec.get("params_sha256"):
                 state = "parameters changed"
             else:
@@ -2945,7 +2949,7 @@ def _(
         _details = []
         if _by_reason:
             _details.append(
-                "**Declared exclusions** — out of the study runners' statistics; "
+                "**Declared exclusions**: out of the study runners' statistics; "
                 "each member's own per-position outputs keep them.\n\n"
                 "| Acquisition | Positions | Reason |\n|---|---|---|\n"
                 + "\n".join(
@@ -2955,7 +2959,7 @@ def _(
             )
         if _sparse:
             _details.append(
-                f"**Sparse chambers** — {_reason}, the default (the study runners' "
+                f"**Sparse chambers**: {_reason}, the default (the study runners' "
                 "threshold: an aggregate has no single experiment's config).\n\n"
                 "| Acquisition | Split | Chamber · cell type (cells/frame) |\n"
                 "|---|---|---|\n"
@@ -2969,7 +2973,7 @@ def _(
             )
         if _coupled:
             _details.append(
-                "**Partner below the gate** — in a dose split, a pair whose either "
+                "**Partner below the gate**: in a dose split, a pair whose either "
                 "strain is below the threshold leaves for both (the study runners' "
                 "coupled gate); the chamber's own count is fine.\n\n"
                 "| Acquisition | Split | Chamber · cell type (own cells/frame) |\n"
@@ -3049,7 +3053,7 @@ def _(alt, dose_axis, growth_df, mo):
     _blocks = []
     if dose_axis["reason"] or not growth_df.is_empty():
         _blocks.append(mo.md(
-            f"**Dose:** `{dose_axis['name']}` — the Greulich fit and "
+            f"**Dose:** `{dose_axis['name']}`. The Greulich fit and "
             "normalise-to-zero read it, over this scope's rows past the gates."
             if DOSE_NUMERIC
             else "Dose-response views (Greulich fit, normalise-to-zero) are "
@@ -3091,7 +3095,7 @@ def _(csv_path, mo, pl, read_study_manifest):
         _changed = [m for m in _p["members"] if m["state"] != "unchanged"]
         if _p["state"] == "unregistered":
             _verdict = mo.callout(mo.md(
-                f"**UNREGISTERED** — {_p['reason']}, so nothing records what this "
+                f"**UNREGISTERED**: {_p['reason']}, so nothing records what this "
                 "file was built from and its currency cannot be judged. Rebuild it "
                 "with `friendchip aggregate --study <study dir>` to register it."
             ), kind="warn")
@@ -3101,27 +3105,27 @@ def _(csv_path, mo, pl, read_study_manifest):
                 for m in _changed
             )
             _verdict = mo.callout(mo.md(
-                f"**STALE** — {_built}. {len(_changed)} of {_p['n_members']} "
+                f"**STALE**: {_built}. {len(_changed)} of {_p['n_members']} "
                 f"changed since: {_named}. Rebuild with "
                 "`friendchip aggregate --study <study dir>`."
             ), kind="danger")
         else:
             _verdict = mo.callout(mo.md(
-                f"**Recorded members unchanged** — {_built}; every one re-hashed "
+                f"**Recorded members unchanged**: {_built}; every one re-hashed "
                 f"(content + parameters) equal to the build. {_full}"
             ), kind="info")
         # The sidebar gets the verdict in one line; the Overview tab the detail.
         provenance_line = mo.md({
-            "unregistered": "**Provenance:** UNREGISTERED — no build record "
+            "unregistered": "**Provenance:** UNREGISTERED, no build record "
                             "(details in *Overview*)",
-            "stale": f"**Provenance:** STALE — {len(_changed)} of "
+            "stale": f"**Provenance:** STALE, {len(_changed)} of "
                      f"{_p['n_members']} members changed since the build "
                      "(details in *Overview*)",
         }.get(
             _p["state"],
             f"**Provenance:** built {_p['written'][:10] or 'at an unrecorded time'} "
             f"from {_p['n_members']} members; "
-            "recorded members unchanged — `friendchip study status` for full currency",
+            "recorded members unchanged (full check: `friendchip study status`)",
         ))
         provenance_panel = mo.vstack([
             mo.md("### What this file was built from"),
@@ -3314,9 +3318,9 @@ def _(
             + "; ".join(f"`{p or 'no binding'}` ×{len(a)}" for p, a in _ranked)
             + ")"
             + (
-                f" — coloured as `{colour_preset}`, the one binding declared"
+                f", coloured as `{colour_preset}`, the one binding declared"
                 if colour_preset != "default" else
-                " — so no binding applies and the channels keep their fluorophore "
+                ", so no binding applies and the channels keep their fluorophore "
                 "colours, as the study runners draw them"
             )
             + "; a channel's pooled means mix strains. Rebuild the aggregate with "
@@ -3355,7 +3359,7 @@ def _(
             f"Colours follow the cell type: `{_shown}`, from the members' "
             "`expt_config`."
             if colour_preset != "default" else
-            "No cell-type binding declared — channels keep their fluorophore "
+            "No cell-type binding declared: channels keep their fluorophore "
             "colours (green / red), labelled *role not declared*."
         )
     colour_binding_note += "".join(f"\n\n⚠ {n}" for n in _notes)
@@ -3434,7 +3438,7 @@ def _(
     mo.sidebar(
         [
             mo.md("## Study Explorer · growth rates"),
-            mo.md("*One study — `unified_growth_data.csv` from `friendchip aggregate`. "
+            mo.md("*One study: `unified_growth_data.csv` from `friendchip aggregate`. "
                   "Every other analysis is in `study_explore.py`.*"),
             _field(base_dir_title, study_root_input),
             status,
@@ -3608,7 +3612,7 @@ def _(growth_split_df, metric_dropdown, mo, pl, chosen_experiment, split_select)
         pass
     elif _metric not in growth_split_df.columns:
         _text = (
-            f"`{_metric}` is not in this `unified_growth_data.csv` — it was "
+            f"`{_metric}` is not in this `unified_growth_data.csv`: it was "
             "aggregated before `growth_analysis` wrote that column, so this "
             f"metric has nothing to show. {_rerun}"
         )
@@ -3624,14 +3628,14 @@ def _(growth_split_df, metric_dropdown, mo, pl, chosen_experiment, split_select)
         if _lacking and len(_lacking) == _have.height:
             _text = (
                 f"`{_metric}` is not in this table for **{chosen_experiment}** in "
-                f"split `{split_select.value}` — every acquisition was analysed "
+                f"split `{split_select.value}`: every acquisition was analysed "
                 f"before the column existed. {_rerun}"
             )
         elif _lacking:
             _text = (
                 f"`{_metric}` is blank for {len(_lacking)} of {_have.height} "
                 f"acquisitions of **{chosen_experiment}** in split "
-                f"`{split_select.value}` ({', '.join(_lacking)}) — they were analysed "
+                f"`{split_select.value}` ({', '.join(_lacking)}). They were analysed "
                 "before the column existed and are left out of this metric's "
                 f"panels. {_rerun}"
             )
@@ -4061,7 +4065,7 @@ def _(
             f"No non-phase rows with matched {DOSE_SHORT}=0 controls available for "
             "Greulich fitting."
             if DOSE_NUMERIC else
-            "No dose to fit — dose-response fitting does not apply."
+            "No dose to fit: dose-response fitting does not apply."
         )
         _dose_chart = (
             alt.Chart(pl.DataFrame({"x": [0.0], "y": [0.0], "msg": [_msg]}))
@@ -4202,9 +4206,9 @@ def _(
                         pl.col("strain"),
                         pl.lit("\nhalf-inhibition dose="), _half_text, _half_tag,
                         pl.lit("\nIC50*="), _num("IC50", 3),
-                        pl.lit(" ± "), _num("IC50_se", 2),
+                        pl.lit(" ± "), _num("IC50_se", 2), pl.lit(" (SE)"),
                         pl.lit("\nρ=λ0*/λ0="), _num("lambda0_star", 3),
-                        pl.lit(" ± "), _num("lambda0_star_se", 2),
+                        pl.lit(" ± "), _num("lambda0_star_se", 2), pl.lit(" (SE)"),
                         pl.lit("\nR²="), _num("R2", 3),
                     ]).alias("label"),
                     pl.Series("_note", _notes, dtype=pl.String),
@@ -4296,20 +4300,30 @@ def _(
         "growth_rate_biomass_weighted_positive_only": "positive_only_biomass_weighted",
         "growth_rate_biomass_weighted_all_windows": "all_windows_biomass_weighted",
     }.get(_metric)
+    #: What the ± in a box is. The runner's figure prints its profile-likelihood
+    #: 95% intervals there; this fit has no such interval and the aggregate
+    #: carries none, so the box keeps the standard error and says so.
+    _se_is = (
+        "The ± in each fit's box is one standard error of this fit, not a "
+        "confidence interval"
+    )
     if not DOSE_NUMERIC:
         _fit_source = mo.md("")
     elif _stored_fit_token:
         _fit_source = mo.md(
             f"_The notebook fits `{_metric}` itself; each member's own "
             f"`growth_model` fit of this metric is its "
-            f"`greulich_model_results_{_stored_fit_token}*.csv`._"
+            f"`greulich_model_results_{_stored_fit_token}*.csv`. {_se_is}: the "
+            "95% intervals, which can be lopsided or open at one end, are that "
+            "table's `IC50_ci95_low` / `IC50_ci95_high` and "
+            "`lambda0_star_ci95_low` / `lambda0_star_ci95_high`._"
         )
     else:
         _fit_source = mo.md(
             f"_The notebook fits `{_metric}` itself. **`growth_model` has no fit "
             "for this metric**: the runner fits only the two reported rates and "
             "their biomass-weighted twins, so there is no stored verdict to set "
-            "this curve against._"
+            f"this curve against. {_se_is}._"
         )
     # The acquisitions without a positive level-0 mean are named: by the fit's
     # own door, or, when the normalise toggle already took them out of the
@@ -4547,7 +4561,7 @@ def _(
         if not _found:
             _blocks.append(mo.md(
                 f"_No Dunnett tables under `{_scope}/growth_significance_multi/` "
-                f"for split `{split_select.value}` and `{_token}` — re-run "
+                f"for split `{split_select.value}` and `{_token}`. Re-run "
                 "`friendchip growth-significance-multi` to get Dunnett._"))
         else:
             #: Grouped by CELL TYPE before the positions are averaged, as the
@@ -5182,19 +5196,13 @@ def _(
             )
     gtime_panel = mo.vstack([
         mo.md("""
-        The whole chamber's mean growth rate frame by frame, from each member's
-        `growth_time_analysis`. Each acquisition's positions are averaged first
-        (positions are technical replicates), then the bold line is the mean
-        across acquisitions with a 95% CI; the faint lines are the acquisitions.
-        The configuration, cell types and metric are the sidebar's; the chambers
-        the Growth tab leaves out (data quality, sparse, coupled, declared)
-        leave here too.
+        The whole chamber's mean growth rate frame by frame, for the sidebar's
+        configuration, cell types and metric. The bold line is the mean across
+        acquisitions with a 95% CI. The faint lines are the acquisitions, each
+        averaged over its positions.
 
-        **Stitched**, every split is placed on one axis in the order it was
-        acquired, each in its shaded band; each split stays its own trace and
-        its own mean, never averaged across a medium switch. Unticked, the panel
-        shows the sidebar's split alone. Lines break wherever nothing was
-        measured, and the axis keeps that gap at its real size.
+        Chambers the Growth tab leaves out are left out here too. Every split
+        keeps its own line, also stitched.
         """),
         mo.hstack([gtime_axis_select, gtime_bin_select, gtime_stitch_toggle],
                   justify="start", align="center"),

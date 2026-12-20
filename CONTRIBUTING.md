@@ -4,12 +4,10 @@
 
 Thank you for wanting to improve FriendChip. Outside contributions go through **issues**:
 
-- **Open an issue** on the repository's issue tracker for a bug, a wrong or unclear page, or a
-  proposed change, and before starting anything large. A patch or a branch link in the issue is
-  welcome: it is the clearest way to show what you mean.
-- **A pull request cannot be merged directly.** When a change is accepted, the maintainer
-  re-applies it and it appears in the next public release. So please open an issue rather than
-  a pull request; this is how the project is published, not a judgement on your change.
+- **Open an issue** for a bug, a wrong or unclear page, or a proposed change, and before starting
+  anything large. A patch or a branch link in the issue is welcome.
+- **A pull request cannot be merged directly.** The maintainer re-applies an accepted change, and it
+  appears in the next public release. Please open an issue instead.
 - **Licence.** FriendChip is released under the MIT licence ([`LICENSE`](LICENSE)). By
   contributing, you agree that your contribution is licensed under the same terms.
 
@@ -17,37 +15,34 @@ Checks you can run on a public checkout before proposing a change:
 
 ```bash
 pixi run -e bioio smoke                # the package imports, the CLI starts, one tiny stage runs
-pixi run -e bioio lint                 # ruff check
+pixi run -e bioio lint                 # ruff check, ruff format --check
 pixi run -e bioio typecheck            # ty check src/
 ```
 
-and, for a change to what a stage does, a run on the sample experiment:
-[`examples/README.md`](examples/README.md) says how to fetch it and which commands to run. The
-maintainers' test suite is not part of the public copy; the smoke test is its check that an
-install works.
+For a change to what a stage does, also run the sample experiment
+([`examples/README.md`](examples/README.md)). The maintainers' test suite is not part of the public
+copy; the smoke test checks there that an install works.
 
 **Adding or removing a dependency** (in `pixi.toml`, `pyproject.toml` or a notebook template's
 script header) also adds or removes its line in section 5 of
-[`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES), with the licence the package itself declares (its
-conda metadata in `pixi.lock`, or its wheel's metadata).
+[`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES). Give the licence the package itself declares: its
+conda metadata in `pixi.lock`, or its wheel's metadata.
 
 ## Numbered invariants
 
 Comments, docstrings and test names cite these by tag (`[INV-11]`, `[INV-21]`, ...). Each live
-invariant has at least one regression test in the maintainers' test suite, which is not part of
-the public copy; the maintainers' copy of this table names each test in a column of its own. A
-retired number is kept so an old citation still resolves, and is never reused. A rule in the
-suite holds this table to the maintainers' engineering contract, so the two cannot drift, and
-checks that every test the maintainers' copy names exists.
+invariant has at least one regression test in the maintainers' test suite, which is not part of the
+public copy. A retired number stays in the table and is never reused. A rule in the suite holds this
+table to the maintainers' engineering contract.
 
 | # | Invariant |
 |---|---|
 | [INV-01] | `save_config` always writes `last_updated` (UTC ISO 8601), atomically (a temp file, then `os.replace`). |
-| [INV-02] | A config is only ever written to `<source_directory>/friendchip_config.json`: the CLI refuses any other path and `save_config` raises; a relative `source_directory` is relative to the config file's own directory, and a relative spelling the file holds is kept. |
+| [INV-02] | A config is only ever written to `<source_directory>/friendchip_config.json`: the CLI refuses any other path and `save_config` raises. A relative `source_directory` is relative to the config file's own directory, and a relative spelling the file holds is kept. |
 | [INV-03] | The webapp refuses to save when `config_path` does not match `source_directory`, and restores the in-memory config. |
 | [INV-04] | Bio2TIFF writes only `Tiff/PosNN/<Channel>/<file>.tif` under the source directory, plus its two records at the `Tiff/` root (`_bio2tiff_export.json`, `_frame_times.json`). The layout is immutable. |
 | [INV-05] | *(retired)* Crop and stabilisation once wrote their regions to sidecar files (`crop.json`, `stabilisation.json`); the regions are now read from the config and applied on the fly, and only the computed shifts are cached. |
-| [INV-06] | A position's crop and stabilisation rectangles do not overlap and lie inside the frame: the webapp rejects either, and `denoising`, `segmentation`, paired `optical_flow`, `movies` (every layout and the raw-file source), `lineage` and `data_quality` refuse the position at use (an unknown frame size is not a refusal), as they refuse a chamber whose crop overlaps another chamber's of its image. On a turned image a rectangle must also stay off the corners the turn leaves empty, an unreadable angle refuses the position, and so does a turned image with no crop rectangle. |
+| [INV-06] | A position's crop and stabilisation rectangles do not overlap and lie inside the frame. The webapp rejects either fault, and `denoising`, `segmentation`, paired `optical_flow`, `movies` (every layout and the raw-file source), `lineage` and `data_quality` refuse the position at use. An unknown frame size is not a refusal. The same stages refuse a chamber whose crop overlaps another chamber's of its image. On a turned image a rectangle must also stay off the corners the turn leaves empty. An unreadable angle refuses the position, and so does a turned image with no crop rectangle. |
 | [INV-07] | `src/` never imports code from outside the repository. |
 | [INV-08] | `apply_config_patch` deep-merges only the keys it is given. |
 | [INV-09] | Bio2TIFF position-group names come from the file's own metadata (Mark-and-Find, ND2 scenes), never a `GLOBAL` placeholder. |
@@ -64,10 +59,10 @@ checks that every test the maintainers' copy names exists.
 | [INV-20] | Sizing reads the allocation (SLURM, cgroup, CPU affinity), not the node: within the shared runner helpers `os.cpu_count(` appears only in `allocation.py`, and every sizer goes through its ceilings. |
 | [INV-21] | "Already done" is decided from a manifest inside the output directory, validated against disk (count, parameters, input fingerprint), never from a sibling checkpoint or presence alone; no runner reads `.friendchip/reports/` to decide work. |
 | [INV-22] | A figure never names a factor the experiment is not grouped by: with an axis declared, wording for the default drug axis on another axis raises in `_apply_plot_style`, and the axis is cleared between stages. |
-| [INV-23] | A runner change is verified only once its outputs have been walked on real data (by the maintainers' output-tree audit, optionally against a baseline) and a sample of its figures looked at; a missing output needs a stated reason. |
+| [INV-23] | A runner change is verified only once its outputs have been walked on real data and a sample of its figures looked at. The maintainers' output-tree audit does the walk, optionally against a baseline. A missing output needs a stated reason. |
 | [INV-24] | A runner that accepts `test=` writes under `Verifications/`, or carries a `test-output-exempt: <reason>` comment (`accessory_masks`, which writes in place by contract). |
 | [INV-25] | A worker death costs one job, and the driver can say which; an exited worker gets a grace period to drain its result before its job counts as failed. Only the shared parallel layer starts a process. |
-| [INV-26] | A newly processed experiment is reported done only after its `data_quality` montage has been looked at (the lowest- and highest-growth strips of every channel in every split) and the look recorded with `friendchip montage-review`; `friendchip status` warns until it is. |
+| [INV-26] | A newly processed experiment is reported done only after its `data_quality` montage has been looked at: the lowest- and highest-growth strips of every channel in every split. The look is recorded with `friendchip montage-review`; `friendchip status` warns until it is. |
 
 ## Continuous integration
 

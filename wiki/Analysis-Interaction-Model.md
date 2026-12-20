@@ -2,150 +2,132 @@
 
 **Stage:** `interaction_model` · **Env:** `bioio` · **Output:** `Growth_rates_analysis/whole_chamber/interaction_model/`
 
-A **mechanistic** model of cross-feeding. Where [[Analysis Radius Correlation]] reads a **peak
-radius** off an empirical correlation profile, this analysis fits a **screening length ℓ_s** from a
-*physical diffusion model* — the model-based counterpart to that stage's model-free length.
+This stage fits a **mechanistic** model of cross-feeding. The model describes a compound that one strain
+releases, that spreads by diffusion, and that cells take up on the way. Its main result is the
+**screening length ℓ_s**: how far the compound reaches, in µm. [[Analysis Radius Correlation]] is its
+model-free counterpart, and reads a **peak radius** off a correlation profile.
 
-**ℓ_s is half of the headline amount × distance readout**, with the annulus sweep
-of [[Analysis Radius Correlation]]: every partner is counted, weighted by its distance. The
-interface scopes of [[Analysis Growth Analysis]] are a partner-rich subset of cells, not a distance
-result.
+ℓ_s and the annulus sweep of [[Analysis Radius Correlation]] together describe growth by amount of partner
+and by distance. In the model every partner cell counts, weighted by its distance. The interface scopes of
+[[Analysis Growth Analysis]] are a partner-rich subset of cells, not a distance result.
+
+**The annulus peak is not a validation of ℓ_s.** Agreement between the two does not confirm either one
+(*The length cross-check*, under Reference).
 
 ## What you do with it
 
-You have a co-culture and want a mechanistic reach for the partner's influence: how far a compound
-released by the cells of one strain would spread before it is used up (the screening length ℓ_s,
-in µm), and how a cell's growth depends on how much of it arrives.
+You have a co-culture. You want to know how far the partner's influence reaches, and how a cell's growth
+depends on how much of the partner's compound arrives. Below, a **donor** is a cell of the other strain, a
+**receiver** is the cell whose growth is fitted, and the **field** is the amount the model predicts at the
+receiver.
 
-- Run the `interaction_model` stage after `growth_radius_analysis`, as `reanalyse` does, so the
-  length cross-check has the radius analysis' range table to read (*The length cross-check*, under
-  Reference).
-- In `interaction_model_summary.csv`, read `identifiable` and `fit_status` first, then
-  `saturation_status` and `ell_s_support`, and only then ℓ_s, A and g0.
-- To ask whether donor emission changes with dose, read `interaction_model_emission_scaling.csv`:
-  `joint_status`, then `emission_confounded_by_amplitude`, then `delta_r_squared`, and only then
-  `emission_scale`.
-- Read ℓ_s as a length in µm, never as the growth rate λ (*ℓ_s is not λ*, under Reference).
+1. Run `interaction_model` after `growth_radius_analysis`, as `reanalyse` does. The length cross-check
+   reads the radius analysis' range table.
+2. In `interaction_model_summary.csv`, read `identifiable` and `fit_status` first, then
+   `saturation_status` and `ell_s_support`. Only then read ℓ_s, A and g₀.
+3. To ask whether donor emission changes with dose, read `interaction_model_emission_scaling.csv` in this
+   order: `joint_status`, `emission_confounded_by_amplitude`, `delta_r_squared`, then `emission_scale`.
+4. Read ℓ_s as a length in µm, never as the growth rate λ (*ℓ_s is not λ*, under Reference).
 
 ## Reading the figures
 
-The figures are written into `whole_chamber/interaction_model/[<split>/]`, each name ending
-`_whole_chamber[_<split>]` before its extension. The `_vs_<axis>` figures need a numeric grouping
-axis.
+The figures are in `whole_chamber/interaction_model/[<split>/]`. Each name ends
+`_whole_chamber[_<split>]` before its extension. The `_vs_<axis>` figures are drawn only when the grouping
+factor is numeric, such as a dose.
 
 | Figure | What it shows | How to read it |
 |---|---|---|
-| `interaction_model_screening_length_vs_<axis>.png` | ℓ_s ± SE against the level, both channels | Faded markers are fits that are not identifiable; a hollow, unconnected point is a weakly identified length (`ell_s_support = weak`). The bar is the precision of the fit only, not the error between chambers |
-| `interaction_model_params_vs_<axis>.png` | The fitted parameters against the level, scaled to the identifiable fits only | A panel with no usable fit draws nothing and says so, with the count of refused points |
-| `interaction_model_monod_<channel>.png` | The binned growth against the field, with the fitted Monod curves | A curve drawn dashed and faded, `(fit not identifiable)` in the legend, is not a measurement; the binned data points stay readable |
-| `interaction_model_emission_scaling_vs_<axis>.png` | `E_c`, donor emission at each level relative to the reference level, each line labelled with the strain that receives it | A channel is drawn as evidence only when `joint_identifiable` is 1 and the row is not confounded. The dashed line is E = 1, the reference level; with every fit refused it is all the panel draws |
-| `interaction_model_length_cross_check.png` | ℓ_s against the peak radius of [[Analysis Radius Correlation]] on a 1:1 plot | A description of the arrangement, not a check: agreement does not validate ℓ_s. A hollow point has nothing to compare |
+| `interaction_model_screening_length_vs_<axis>.png` | ℓ_s ± SE against the level, for both channels | Filled, joined points are measurements. Hollow, faded points are not: the legend says *not identifiable* or *flat profile: length weakly identified* (`ell_s_support = weak`). The bar is the precision of the fit, not the error between chambers |
+| `interaction_model_params_vs_<axis>.png` | Three panels against the level: the baseline g₀, the amplitude A and the half-saturation K_m | A hollow point is a refused value. A panel with no usable value draws no points: it gives the number of refused fits and the cause |
+| `interaction_model_monod_<channel>.png` | Binned growth against the field, with the fitted Monod curve of each level | A dashed, faded curve marked `(fit not identifiable)` is not a measurement. The binned points are data in every case |
+| `interaction_model_emission_scaling_vs_<axis>.png` | `E_c`: donor emission at each level, relative to the reference level. Each line is labelled with the strain that receives | A solid line is evidence. A dashed, faded line is a refused or confounded fit, and the legend says which. The grey dashed line is E = 1, the reference level. It stands alone when every fit is refused |
+| `interaction_model_length_cross_check.png` | ℓ_s against the peak radius of [[Analysis Radius Correlation]], with a 1:1 line | A description of the arrangement, not a check. A hollow point has nothing to compare |
 
-What a refused fit leaves off a figure's axis is counted on the figure, never dropped silently.
+The axes are scaled to the usable fits. A refused fit can fall outside them, and the figure then counts
+what is off the axis (*N not-identifiable point(s) off scale*).
+
+The cause on an empty panel is `not identifiable`, or `A, K_m not separable`. The second means that the
+Monod curve is linear or degenerate, and amplitude and half-saturation trade off against each other.
+
+The x-axis of the Monod figure, *Field Σ K₀(d/ℓ_s)*, is the field at each receiver, summed over its donors,
+in arbitrary units.
 
 ## How to interpret
 
-1. **Check `identifiable` / `fit_status` before anything else.** A flat field (growth that does not change with it) gives no
-   identifiable ℓ_s — the optimiser rails ℓ_s to a grid bound and R² ≈ 0. Such fits are reported for
-   transparency but are **not measurements**. Only treat `identifiable=1`, `fit_status=ok` fits as real.
-   Both figures carry the flag: the ℓ_s-vs-dose plot
-   (`interaction_model_screening_length_vs_<axis>.png`, both channels, ± SE) fades their markers, the
-   `interaction_model_params_vs_<axis>.png` panels are SCALED to the identifiable fits only (so an
-   unidentifiable A of, say, 11 021 h⁻¹ cannot own the axis and flatten the real dose response onto
-   zero). A panel in which **no** fit is usable (amplitude and K_m: not identifiable, or A and K_m
-   not separable in the linear regime) draws nothing and says so, with the count of refused points,
-   rather than drawing them hollow at their own scale. The emission-scaling
-   figure does the same when no series is evidence. The stored values stay in the table. The
-   `interaction_model_monod_<channel>.png` curves are drawn **dashed and faded** with
-   `(fit not identifiable)` in the legend, so an `identifiable=0` fit is never shown as a confident
-   Monod curve. The binned data points are unaffected and stay fully readable.
-   The ℓ_s-vs-dose plot, the emission-scaling plot and the Monod plots are scaled the same way, and
-   what a refused fit leaves off the axis is counted on the figure (*N not-identifiable point(s) off
-   scale*), never dropped silently; a figure with no identifiable fit still draws and says so.
-   Then read **`saturation_status`**: `saturation_unconstrained` means A and K_m are not
-   measurements (read A/K_m), though ℓ_s stands; `saturation_degenerate` (a negative amplitude, or K_m
-   far below the field) means there is no uptake curve to read. `delta_r2_field_beyond_depth` is a flag to look at,
-   not a verdict. `ell_s_support = weak` says the profile of the fit over ℓ_s is nearly flat, so the fit cannot
-   tell that length from a field that is flat across the chamber: read it as weakly identified, not as a
-   screening length.
-   A panel's "no usable value" names each cause its points have: `not identifiable`, or
-   `A, K_m not separable` (the Monod fit is linear or degenerate, so amplitude and half-saturation
-   trade off). The ℓ_s error bar is the fit's precision with cell-frames taken as independent; the
-   spread between chambers is much larger (*What the standard error of ℓ_s covers*).
-   The emission-scaling figure is one joint fit across the levels, sharing ℓ_s, A and K_m, with
-   each level's emission `E_c` its own.
-2. **ℓ_s = mechanistic interaction range.** A small ℓ_s means the metabolite is consumed quickly
-   (short range); a large ℓ_s means it spreads far. The comparison against the model-free lengths
-   from [[Analysis Radius Correlation]] is **done for you** — see *The length cross-check* below.
-3. **A vs g0.** A large A relative to g0 means cross-feeding is a big contributor to growth; A ≈ 0 means
-   no detectable benefit. A is the most growth the field can add: the Monod curve rises from g0
-   towards g0 + A (the *Amplitude A* panel of `interaction_model_params_vs_<axis>.png`). The
-   Monod figure's x-axis, *Field Σ K₀(d/ℓ_s)*, is the field the model predicts at each receiver,
-   summed over its donors, in arbitrary units.
-4. **Per (channel, dose).** You're asking which strain is the *receiver* and how the interaction changes
-   with drug dose.
+1. **Check `identifiable` and `fit_status` before anything else.** Only a row with `identifiable` 1 and
+   `fit_status` `ok` is a measurement. When growth does not change with the field, the fit drives ℓ_s to the
+   edge of its search window and R² is near 0. The table keeps the row and flags it.
+2. **Then read `saturation_status`.** With `saturation_unconstrained`, A and K_m are not measurements: read
+   their ratio A/K_m. ℓ_s still stands. With `saturation_degenerate` (a negative amplitude, or K_m far below
+   the field) there is no uptake curve to read.
+3. **Then read `ell_s_support`.** `weak` means the fit is almost as good with a field that is flat across the
+   chamber. The length is weakly identified: do not report it as a screening length.
+4. **Then read ℓ_s.** In the model, a small ℓ_s means the compound is used up close to its source. A large
+   ℓ_s means it spreads far.
+5. **Compare A with g₀.** g₀ is the growth without any field, and A is the most that the field can add. A
+   large A beside g₀ means the field accounts for much of the growth. An A near 0 means no detectable benefit.
+6. **Read one (channel, level) at a time.** The channel is the receiver. Compare levels within one split.
+7. **Look at `delta_r2_field_beyond_depth`.** A value near 0 says the field explains nothing beyond the cell's
+   depth in the chamber. It is a flag to follow up, not a verdict.
+8. **Do not read the ℓ_s error bar as the error between chambers.** The spread between chambers is much larger
+   (*What the standard error of ℓ_s covers*).
 
-> **Realistic outcome.** Where the medium already supplies what the receiver needs, most fits can
-> flag `low_r2` — i.e. **no identifiable interaction length exists at single-cell resolution**. That is an honest
-> negative result, not a failure of the analysis. The identifiability flags exist precisely so a
-> non-result isn't misread as a measured ℓ_s.
+> **A common outcome.** Where the medium already supplies what the receiver needs, most fits can read
+> `low_r2`: the single cells show no identifiable interaction length. That is a negative result, not a
+> failure of the analysis.
 
 ## Next step
 
-- For the model-free peak radius and the partner↔growth correlation profiles, see
+- For the model-free peak radius and the partner–growth correlation profiles, see
   [[Analysis Radius Correlation]].
-- The model has no depth term: for growth against depth itself, see [[Analysis Chamber Depth]].
-- To read the same tables with a plain-English verdict, open the Interaction Model tab of
-  [[Command explore]]; to compare across dates, see [[Command growth-database]].
-- For why replication across experiments is what carries inference, see
-  [[Analysis Growth Significance]].
+- For growth against depth, which the model has no term for, see [[Analysis Chamber Depth]].
+- To read the same tables with a verdict in words, open the Interaction Model tab of [[Command explore]].
+- To compare across dates, see [[Command growth-database]].
+- For why a claim rests on replication across experiments, see [[Analysis Growth Significance]].
 
 ## Background
 
 ### What question it answers
 
-*If a compound released by the cells of one strain spreads by diffusion and is taken up on the
-way, how far does it reach before it is used up, and how does a cell's growth depend on how much
-of it arrives?* The stage answers with one fitted **screening length ℓ_s** per (receiver channel,
-level), the reach of that compound, plus a saturating growth response to the predicted amount.
-The joint across-dose fit asks a second question of the same model: does donor emission differ
-between levels of the grouping factor?
+*How far does a compound released by one strain reach before cells take it up, and how does a cell's growth
+depend on how much of it arrives?*
+
+The stage answers with one screening length ℓ_s per (receiver channel, level), and a saturating growth
+response to the predicted amount. The joint across-dose fit asks a second question of the same model: does
+donor emission differ between levels of the grouping factor?
 
 ### Where the method comes from
 
-The model is FriendChip's own, assembled from textbook pieces; no single paper fits it in this
-form.
+The model is FriendChip's own, assembled from textbook pieces. No single paper fits it in this form.
 
 | Piece | Origin |
 |---|---|
-| A diffusing compound with first-order uptake (screened diffusion, the modified Helmholtz equation ∇²c − c/ℓ_s² = −source); in two dimensions its steady state around a point source is the modified Bessel function K₀(d/ℓ_s) | standard mathematics of the steady-state diffusion equation with a decay term |
+| A diffusing compound with first-order uptake (screened diffusion, the modified Helmholtz equation ∇²c − c/ℓ_s² = −source). In two dimensions its steady state around a point source is the modified Bessel function K₀(d/ℓ_s) | The standard mathematics of the steady-state diffusion equation with a decay term |
 | A saturating (hyperbolic) growth response g₀ + A·f/(K_m + f) | Monod-form saturation, after Monod (1949), *Annu. Rev. Microbiol.* |
-| The idea that the reach of a cell's influence is set by uptake against diffusion | Dal Co et al. (2020), *Nat. Ecol. Evol.*, whose reaction-diffusion model ties the interaction range to the ratio of uptake to diffusion |
+| The idea that uptake against diffusion sets the reach of a cell's influence | Dal Co et al. (2020), *Nat. Ecol. Evol.*: their reaction-diffusion model ties the interaction range to the ratio of uptake to diffusion |
 
-The input to the Monod form is a dimensionless field sum, not a measured concentration, and the
-code estimates neither a diffusion constant nor an uptake rate: ℓ_s stands for √(D/k) without
-separating D from k.
+The Monod form is applied to a dimensionless sum, not to a measured concentration. ℓ_s stands for √(D/k),
+where D is the diffusion constant and k the uptake rate. The fit separates neither D nor k.
 
 ### Why it is used here
 
-[[Analysis Radius Correlation]] reads a length off a correlation profile, which describes how the
-strains are arranged but carries no mechanism. Here every donor counts, weighted by a kernel that
-falls with distance, so a cell surrounded by many distant donors and one with a few close ones can
-receive the same field, as diffusion would make them. The fit is per receiver channel, so it
-assumes no direction between the strains: each channel's growth is fitted against the other
-channel's field. The identifiability checks (`fit_status`, `saturation_status`, `ell_s_support`)
-exist because the per-cell signal is weak, and a flat field must read as no measurement rather
-than as a length.
+A correlation profile describes how the strains are arranged, and carries no mechanism. Here every donor
+counts, with a weight that falls with distance. A cell with many distant donors can receive the same field
+as a cell with a few close ones, as it would under diffusion.
+
+The fit assumes no direction between the strains: each channel's growth is fitted against the other
+channel's field. The signal in a single cell is weak, and the status columns (`fit_status`,
+`saturation_status`, `ell_s_support`) mark a fit that holds no measurement.
 
 ### The mathematics
 
-**Notation**, for one receiver cell-frame *i* of the fitted channel:
+For one receiver cell-frame *i* (one cell in one frame) of the fitted channel:
 
-- j = a donor: a cell of the other channel in the same position and frame. Every such centroid in
-  the lineage table counts, whether or not that donor has a growth rate.
-- dᵢⱼ = the centroid distance in µm (pixels × `growth_analysis.pixel_size_um`).
-- gᵢ = the receiver's `growth_rate_sliding_window` (h⁻¹); only receivers with a finite rate and at
-  least one donor within r_max are fitted.
+- j = a donor: a cell of the other channel in the same position and frame. Every centroid in the lineage table
+  counts, whether or not that donor has a growth rate.
+- dᵢⱼ = the distance between the two centroids, in µm (pixels × `growth_analysis.pixel_size_um`).
+- gᵢ = the receiver's `growth_rate_sliding_window`, in h⁻¹. A receiver is fitted only with a finite rate and at
+  least one donor within r_max.
 
 ```
 Field           fᵢ(ℓ_s) = Σⱼ K₀( max(dᵢⱼ, _MIN_DISTANCE_UM) / ℓ_s )     over every donor with dᵢⱼ ≤ r_max
@@ -167,7 +149,7 @@ fit_status, first failing check: no finite ℓ_s or R² → no_fit;  R² < _MIN_
   pinned below 0.556 µm and above 98 µm);
   SE(ℓ_s) missing or ≥ ℓ_s → unidentified_se;  else ok
 
-Diagnostics beside fit_status (they change no fitted value)
+Diagnostics beside fit_status (they change no fitted value; p5 and p95 are percentiles of the field)
   saturation_degenerate     A < 0, or K_m ≤ _SATURATION_DEGENERATE_RATIO · p5(f)
   saturation_unconstrained  K_m > _SATURATION_UNCONSTRAINED_RATIO · p95(f)   (then only A/K_m is identified)
   delta_r2_field_beyond_depth   R²(g ~ 1 + depth + f) − R²(g ~ 1 + depth), ordinary least squares
@@ -193,51 +175,116 @@ Joint across-dose fit, levels c = 1 … n in order, c = 1 (the lowest fitted lev
   joint_status: the fit_status checks on the shared ℓ_s and R², overridden by amplitude_negative when A < 0
 ```
 
-The fit's tools and fixed numbers, what the standard error of ℓ_s covers and how far the donor
-sum reaches are under Reference (*The fit in detail*).
+The capitalised names are constants (*The fit in detail*, under Reference).
 
 ### What it cannot tell you
 
-- **Whether the chamber matches the model.** The field is the free-space steady state in two
-  dimensions: no walls, no opening that flushes the compound out, and donors and receivers paired
-  in the same frame. The model has no depth term; `delta_r2_field_beyond_depth` says how much the
-  field adds beyond depth, and [[Analysis Chamber Depth]] measures depth itself.
-- **D and k, or a concentration.** ℓ_s is one length; the field is in arbitrary units.
-- **Emission per donor**, unless the refit says so: the base field assumes every donor emits the
-  same amount (*The emission-sensitivity term*), and the joint fit's `E_c` is usually confounded
-  with the receiver's own ceiling (*Why `E_c` usually cannot be read as emission*).
-- **Between-chamber uncertainty.** Every SE and R² here treats cell-frames as independent
-  (*The fit in detail*, under Reference).
-- **That a length validates another.** ℓ_s beside the peak radius is a description, not a
-  check (*The length cross-check*).
+- **Whether the chamber matches the model.** The field is the steady state in free two-dimensional space. It
+  has no walls and no opening that flushes the compound out, and it pairs donors and receivers in the same
+  frame. The model has no depth term: [[Analysis Chamber Depth]] measures depth itself.
+- **D, k or a concentration.** ℓ_s is one length, and the field is in arbitrary units.
+- **Emission per donor.** The base field assumes that every donor emits the same amount (*The
+  emission-sensitivity term*). The joint fit's `E_c` is usually confounded with the receiver's own ceiling (*Why
+  `E_c` usually cannot be read as emission*).
+- **Uncertainty between chambers.** Every SE and R² here treats cell-frames as independent (*What the standard
+  error of ℓ_s covers*).
+- **That one length validates another.** ℓ_s beside the peak radius is a description, not a check (*The length
+  cross-check*).
 
 ## Reference
 
 ### ℓ_s is not λ
 
-> **ℓ_s is not λ.** In FriendChip **λ is a growth rate**, h⁻¹ (the Greulich fit in
-> [[Analysis Growth Model]] reports ρ = λ₀\*/λ₀, dimensionless). **ℓ_s** (this page) is the physical
-> screening length √(D/k), in µm. Output from an older FriendChip version calls it
-> `lambda_microns`, a name it then shared with the radius analysis' since-retired correlation
-> length ξ, which invites reading the two as one measurement.
+In FriendChip **λ is a growth rate**, in h⁻¹. The Greulich fit of [[Analysis Growth Model]] reports
+ρ = λ₀\*/λ₀, a number without a unit. **ℓ_s** is the physical screening length √(D/k), in µm.
+
+### What it reports
+
+The files are in `whole_chamber/interaction_model/[<split>/]`. Every name except `_job.json` ends
+`_whole_chamber[_<split>]` before its extension (*Splits*).
+
+| File | Written when |
+|---|---|
+| `interaction_model_summary.csv` | At least one (channel, level) was fitted. One row per fit, with the columns below |
+| `interaction_model_screening_length_vs_<axis>.png` | The grouping axis is numeric (`<axis>` is the bound factor's short name, such as `cm` or `antibiotic`) |
+| `interaction_model_params_vs_<axis>.png` | The grouping axis is numeric |
+| `interaction_model_monod_<channel>.png` | The channel has at least one fit |
+| `interaction_model_emission_scaling.csv` | The joint across-dose fit ran (*The joint across-dose emission fit*) |
+| `interaction_model_emission_scaling_vs_<axis>.png` | The joint fit gave an `E_c`, on a numeric grouping axis |
+| `interaction_model_length_cross_check.csv` | The split has a radius range table (*The length cross-check*) |
+| `interaction_model_length_cross_check.png` | The cross-check table has a group with both lengths |
+| `_job.json` | Every position and range table of the split could be read. It records the files and settings that `verify` reads |
+
+Every table names its level column after the bound factor: `cm_concentration` on the default `Cm` axis or with
+nothing bound, and otherwise the factor's short name (`medium`, for example). A pooled run has `pooled`.
+
+#### The columns of `interaction_model_summary.csv`
+
+**The fit**
+
+| Column | Meaning |
+|---|---|
+| `screening_length_um`, `screening_length_se` | ℓ_s and its standard error, µm |
+| `baseline_growth` | g₀, the growth without any field, h⁻¹ |
+| `amplitude` | A, the amplitude of the growth response to the field, h⁻¹ |
+| `half_saturation` | K_m, the field at which half of A is reached |
+| `r_squared` | R² of the fit |
+| `converged` | 1 when the refine step converged. 0 when there is no fit, or when the refine failed and the row holds the grid's best ℓ_s. A grid row has no standard error and is never `identifiable` |
+| `n_cells`, `n_positions` | The receiver cell-frames in the fit, and the chambers those cells came from |
+| `n_positions_requested` | The receiver chambers the group started with |
+| `n_positions_excluded_no_donors` | Chambers with no usable receiver: no donor within r_max, or no finite receiver growth |
+| `n_positions_excluded_subsample` | Chambers with no cell left after the subsample to `_MAX_FIT_CELLS` |
+| `field_share_beyond_256_donors` | The share of the field, at the fitted ℓ_s, that comes from beyond the `_MAX_DONORS_PER_CELL` nearest donors. The fit counts those donors too (*Output from an older FriendChip version*) |
+
+**Is the length a measurement?**
+
+| Column | Meaning |
+|---|---|
+| `identifiable` | 1 only when `fit_status` is `ok` |
+| `fit_status` | The first check that fails names the row (table below) |
+| `saturation_status` | Whether A and K_m can be read (table below). It does not change `fit_status` or `identifiable` |
+| `half_saturation_over_field_p95`, `half_saturation_over_field_p5` | K_m divided by the 95th and by the 5th percentile of the field at the fitted receivers |
+| `amplitude_over_half_saturation` | A/K_m, the quantity that stays identified in the linear regime |
+| `ell_s_support` | `weak` when `delta_r2_ell_s_vs_100um` is below `_ELL_S_WEAK_DELTA_R2`, else `ok`. `no_fit` without a finite ℓ_s. It speaks about the length only, and changes no other column |
+| `delta_r2_ell_s_vs_100um` | The R² that the fit loses when ℓ_s is set to `_ELL_S_REFERENCE_UM`, a field that is flat across the chamber. NaN without a finite ℓ_s. Advisory |
+| `delta_r2_field_beyond_depth` | R² of growth on field and depth, minus R² of growth on depth alone. Linear fits on the same receivers, with depth from the true opening. NaN where the depth cannot be resolved. Advisory |
+
+| `fit_status` | Meaning |
+|---|---|
+| `no_fit` | No finite ℓ_s or R² |
+| `low_r2` | R² is below `_MIN_FIT_R2` |
+| `screening_length_pinned_low` | ℓ_s lies within `_LAMBDA_BOUND_TOL` of the lower bound, on a log scale |
+| `screening_length_pinned_high` | ℓ_s lies within `_LAMBDA_BOUND_TOL` of the upper bound, on a linear scale |
+| `unidentified_se` | The standard error of ℓ_s is missing, or at least as large as ℓ_s |
+| `ok` | None of these. Read `saturation_status` and `ell_s_support` next |
+
+| `saturation_status` | Meaning | What to read |
+|---|---|---|
+| `saturation_degenerate` | A is negative, or K_m is at or below `_SATURATION_DEGENERATE_RATIO` × the field's 5th percentile. Every receiver is already saturated | Neither A nor K_m. The legend says "degenerate Monod" |
+| `saturation_unconstrained` | K_m is above `_SATURATION_UNCONSTRAINED_RATIO` × the field's 95th percentile. The response is linear | A/K_m, not A or K_m alone. ℓ_s still stands. The legend says "linear regime" |
+| `ok` | Neither | A and K_m |
+| `no_fit` | There is no fit to judge | Nothing |
+
+The refused A and K_m stay in the table. The figures do not present them as measurements.
+
+**Do slower donors emit more?** (*The emission-sensitivity term*)
+
+| Column | Meaning |
+|---|---|
+| `emission_beta`, `emission_beta_se` | The emission weight β and its standard error |
+| `screening_length_weighted`, `r_squared_weighted` | ℓ_s and R² of the emission-weighted refit |
+| `emission_status` | `ok`, `beta_unresolved`, `beta_pinned`, `no_variation` (the donors' growth does not vary), `refine_failed` or `not_fitted` |
 
 ### The fit in detail
 
-The fits use SciPy (`curve_fit` for least squares, `k0` for the Bessel function). The
-`_MIN_DISTANCE_UM` floor is about one cell width: K₀ diverges at zero, and the floor changes the
-field only for a donor centroid closer than that. `r_max` is explained under *Every donor in range counts* below. One
-emission scale shared by every donor of a level cannot be seen by that level's own fit, because
-`A·E·f/(K_m + E·f) ≡ A·f/(K_m/E + f)`: that is why the emission-sensitivity refit reweights donors
-within a level and the joint fit shares the saturation curve across levels (see *The
-emission-sensitivity term* and *The joint across-dose emission fit*).
-
-The model's fixed numbers are module constants, checked against the code; the text names them:
+The fits use SciPy: `curve_fit` for least squares and `k0` for the Bessel function. The table holds the model's
+fixed numbers, which have no config key.
 
 | Constant | Value |
 |---|---|
-| `friendchip.runners.interaction_model._MIN_DISTANCE_UM` | 1.0 µm (the donor distance floor) |
+| `friendchip.runners.interaction_model._MIN_DISTANCE_UM` | 1.0 µm (the donor distance floor, about one cell width) |
 | `friendchip.runners.interaction_model._NEIGHBOUR_DISTANCE_FACTOR` | 3.0 (× `screening_length_max_um`: r_max) |
-| `friendchip.runners.interaction_model._MAX_DONORS_PER_CELL` | 256 (donors; the older cap, now only reported) |
+| `friendchip.runners.interaction_model._MAX_DONORS_PER_CELL` | 256 (donors; reported on, not a cap) |
 | `friendchip.runners.interaction_model._HALF_SATURATION_FLOOR` | 0.000000001 (the lower bound on K_m) |
 | `friendchip.runners.interaction_model._SCREENING_GRID_POINTS` | 24 (log-spaced ℓ_s grid points) |
 | `friendchip.runners.interaction_model._REFINE_LOWER_MULT` | 0.5 (× the grid's lower end) |
@@ -261,364 +308,275 @@ The model's fixed numbers are module constants, checked against the code; the te
 | `friendchip.runners.interaction_model._SCREENING_LENGTH_FLOOR_UM` | 0.001 µm (the lowest ℓ_s window end read) |
 | `friendchip.runners.interaction_model._SCREENING_LENGTH_MAX_FALLBACK_MULT` | 10.0 (× the lower end) |
 
-**What the standard error of ℓ_s covers.** It comes from the fit and treats cell-frames as
-independent. Measured on 8 experiments, it matches the spread between random subsamples (seed SD
-over SE, median 0.89), but it does not cover differences between chambers: leaving one chamber out
-at a time gave an error about 10 times larger (median 9.6; 16 of 17 groups above 2), about the size
-of the scatter across dates. Read it as the fit's precision, not as the error of ℓ_s. The
-ℓ_s-vs-level and ℓ_s cross-check figures say so on their foot: "Error bars: fit precision only,
-not chamber-to-chamber spread."
+#### Which cells are fitted
 
-**Every donor in range counts.** The field sums every donor within
-`r_max` (`_NEIGHBOUR_DISTANCE_FACTOR` × the largest ℓ_s scanned) in the receiver's position and
-frame. Counting only the `_MAX_DONORS_PER_CELL` nearest donors (as an older FriendChip version did) biases ℓ_s **upward** when donors are dense and ℓ_s long: on planted
-chambers (60 × 48 µm, donor fraction 0.8) such a fit read ×1.42 / 3.4 / 6.3 the planted ℓ_s of
-8 / 12 / 16 µm, and the full sum reads ×1.01 / 0.96 / 1.09. The distances are collected for the receivers the
-fit actually samples (at most `_MAX_FIT_CELLS` per group, see *Notes*); a fit takes
-about twice as long as with the cap and ~3 GB at peak. `field_share_beyond_256_donors` reports, at the fitted ℓ_s,
-the share of the field the `_MAX_DONORS_PER_CELL`-donor cap would drop. On real data most groups barely move
-(in one example, ℓ_s 2.81 / 6.89 / 7.43 → 2.76 / 5.56 / 7.21 µm), but a group
-whose best fit is a long, chamber-wide field can move a lot: in one example 5.8 → 47 µm
-(R² 0.063 → 0.089), where 51% of that field lies beyond the 256 nearest donors.
+- A (channel, level) group is fitted only with at least `_MIN_CELLS_FOR_FIT` receiver cell-frames.
+- A larger group than `_MAX_FIT_CELLS` is subsampled to that number. The joint fit subsamples again, to
+  `_JOINT_MAX_CELLS_PER_LEVEL` per level.
+- Each group draws its own cells, and a chamber removed from one group changes no other group's draw. The draw
+  does not depend on track ids: the same masks tracked again give the same cells.
+- Every donor within r_max counts, however many there are. Memory peaks at about 3 GB in a fit.
 
-### What it reports
+#### What the standard error of ℓ_s covers
 
-Files, in `whole_chamber/interaction_model/[<split>/]`, each name except `_job.json` ending
-`_whole_chamber[_<split>]` before its extension (see *Splits*):
+The standard error comes from the fit and treats cell-frames as independent. It does not cover differences
+between chambers. In a test on 8 experiments, leaving out one chamber at a time gave an error about 10 times
+larger, about the size of the scatter across dates.
 
-| File | Written when |
+Read the standard error as the precision of the fit. The figures that draw it say so at their foot: "Error bars:
+fit precision only, not chamber-to-chamber spread."
+
+#### Chambers left out of the fits
+
+| Which chamber | What leaves | Named in |
+|---|---|---|
+| **Sparse**: a position × channel with a `cells_per_frame_median` below `growth_analysis.min_cells_per_frame` (default 20, `0` = off) in the whole chamber's `growth_data.csv`, in that split | That channel's cells as receivers, from the per-level and the joint fit. They stay donors to the other channel | The log, the stage message and `details.sparse_excluded` |
+| **Coupled**: a prototroph + auxotroph pair in a declared dose split, with either strain below that threshold ([[Analysis Growth Analysis]] → *A pair leaves together, and the gain is also read at a stricter count*) | The whole chamber, donors included | The stage message, the foot of each figure and `details.coupled_excluded` |
+| **Declared**: a position in `growth_analysis.excluded_positions`, with its reason ([[Analysis Growth Analysis]] → *A position you exclude, with a reason*) | The whole chamber, donors included | Every figure, the split's `_job.json` and `details.declared_excluded` |
+
+A coupled or declared chamber cannot stay as a donor, because each donor's growth enters the emission score of
+every other donor. A level whose only receivers are sparse is skipped with a log line. Without a
+`growth_data.csv` the sparse check cannot run, and `details.sparse_gate_notes` says so.
+
+### The emission-sensitivity term
+
+The base model assumes that **every donor emits the same amount**. A second fit tests this by weighting each
+donor with `w = max(0, 1 + emission_beta × suppression)`. Suppression is the donor's growth rate, standardised
+within the group and with its sign reversed: a slow donor scores positive.
+
+| Result | Meaning |
 |---|---|
-| `interaction_model_summary.csv` | always: one row per (channel, level), the table below |
-| `interaction_model_screening_length_vs_<axis>.png` | a numeric grouping axis (`<axis>` is the bound factor's slug) |
-| `interaction_model_params_vs_<axis>.png` | a numeric grouping axis |
-| `interaction_model_monod_<channel>.png` | one per channel with at least one fit |
-| `interaction_model_emission_scaling.csv` | the joint across-dose fit ran (see below) |
-| `interaction_model_emission_scaling_vs_<axis>.png` | that, on a numeric grouping axis |
-| `interaction_model_length_cross_check.csv`, `.png` | the split has a radius range table (see *The length cross-check*) |
-| `_job.json` | always: the record of this run's files and settings that `verify` reads |
+| `emission_beta` above 0 | Slower donors emit more |
+| `emission_beta` below 0 | Slower donors emit less |
+| `emission_beta` near 0 | Emission is uniform, and the base model is adequate |
+| `emission_status` = `beta_unresolved` | The standard error is at least as large as the estimate. Not a measurement |
+| `emission_status` = `beta_pinned` | The estimate is at the ±`_EMISSION_BETA_BOUND` bound. Not a measurement |
 
-Every table this stage writes names its level column after the bound factor: `cm_concentration`
-on the default `Cm` axis (or with nothing bound), the factor's slug otherwise (`medium`, …),
-`pooled` on a pooled run. No written table has a column called `level`.
+Check `emission_status` first. The columns ℓ_s, g₀, A, K_m and R² are always those of the uniform fit, and you
+can compare the two fits directly.
 
-| Quantity | Meaning |
-|---|---|
-| **ℓ_s (+SE)** | the fitted interaction length |
-| g0 | baseline (field-free) growth |
-| A | amplitude of the growth response to the field |
-| Km | half-saturation field level |
-| R² | fit quality |
-| converged (0/1) | 1 when the 4-parameter refine converged; 0 on a `no_fit` row, and when the refine failed and the row reports the grid scan's best ℓ_s instead. A grid-fallback row has no standard error, so it is never `identifiable`: its `fit_status` is the first failing check, or `unidentified_se` |
-| **identifiable** (0/1) | whether the fit is a real measurement |
-| **n_cells**, **n_positions** | the receiver cell-frames the fit used, and the chambers **those cells came from** |
-| n_positions_requested | the receiver chambers the group started with, before donor pairing |
-| n_positions_excluded_no_donors | chambers whose receivers all lost their donors (no donor within `r_max`, or no finite receiver growth) |
-| n_positions_excluded_subsample | chambers dropped by the `_MAX_FIT_CELLS`-receiver subsample (each (channel, level) group draws its own cells, seeded from the channel name and level label, so a chamber removed from one group moves no other group's draw; the draw is made over the cells sorted by position, channel, frame and centroid, never in the order the lineage tables list them, so re-tracking the same masks draws the same cells) |
-| **fit_status** | `ok` / `low_r2` / `screening_length_pinned_low` / `screening_length_pinned_high` / `unidentified_se` / `no_fit`. The checks run in this order, and the first that fails names the row: `no_fit` = no finite ℓ_s or R²; `low_r2` = R² below `_MIN_FIT_R2`; then the two pinned cuts; `unidentified_se` = the standard error on ℓ_s is missing or at least as large as ℓ_s. Pinned low = within `_LAMBDA_BOUND_TOL` of the fit range on a log scale; pinned high = within `_LAMBDA_BOUND_TOL` of the linear range (the values with the default window are under *The mathematics*). `ok` means the estimate is not at a bound, nothing more |
-| **saturation_status** | beside `fit_status`, never part of it: `saturation_degenerate` when the amplitude is negative or K_m is at or below `_SATURATION_DEGENERATE_RATIO` × the 5th percentile of the field (`half_saturation_over_field_p5`; the Monod term is saturated for every receiver, so A is collinear with the baseline), else `saturation_unconstrained` when K_m is more than `_SATURATION_UNCONSTRAINED_RATIO` times the 95th percentile of the field the fit's receivers see (`half_saturation_over_field_p95`), else `ok`; `no_fit` when there is no fit to judge. The term is then linear and only **A/K_m** (`amplitude_over_half_saturation`) is identified, not A or K_m alone; ℓ_s is still identified, so `fit_status` and `identifiable` do not move. The raw A and K_m stay in the table, and the kinetics panels and the Monod legend do not present them as measurements. The measured ratios are gapped (at most 10.3, or at least 1.4e4), so the cut value does not matter. A degenerate row has no A or K_m to read either; the same panels refuse it, and its legend says "degenerate Monod" |
-| delta_r2_field_beyond_depth | ADVISORY, gates nothing: R² of growth ~ field + depth minus growth ~ depth (linear, on the fit's own receivers, depth from the true opening). The model has no depth term; a value near 0 says the field adds nothing beyond where in the chamber the cell sits. NaN where the depth cannot be resolved |
-| delta_r2_ell_s_vs_100um | ADVISORY, gates nothing: the R² the fit loses when ℓ_s is sent to `_ELL_S_REFERENCE_UM` µm (a field that is flat across the 60 µm chamber), both evaluated by the runner's own inner Monod fit on the fit's own receivers. NaN where there is no finite ℓ_s |
-| **ell_s_support** | beside `fit_status`, never part of it: `weak` when `delta_r2_ell_s_vs_100um` is below `_ELL_S_WEAK_DELTA_R2` (the profile is nearly flat, so the printed length is weakly identified even when its iid interval is bounded), else `ok`; `no_fit` when there is no finite ℓ_s. A weak row stays in the table and the ℓ_s figure draws it hollow and unconnected, labelled "flat profile: length weakly identified". It is a statement about the screening length only. Measured on 11 fits in a drug split: the five printing 39-64 µm lose 0.0002-0.0020, the six under ~15 µm lose 0.009-0.154. `fit_status`, `identifiable`, `saturation_status` and every fitted value do not move |
-| field_share_beyond_256_donors | the share of the field (at the fitted ℓ_s, uniform emission) that a cap on the `_MAX_DONORS_PER_CELL` nearest donors (an older FriendChip version's) drops; where it is large, an ℓ_s from that version was biased |
-| **emission_beta** (+SE) | do *suppressed* donors emit more? See below |
-| screening_length_weighted, r_squared_weighted | ℓ_s and fit quality of the emission-weighted refit |
-| **emission_status** | `ok` / `beta_unresolved` / `beta_pinned` / `no_variation` / `refine_failed` / `not_fitted` |
-
-A record from an older FriendChip version without the `saturation_status`,
-`delta_r2_field_beyond_depth` and `ell_s_support` columns reads stale in `verify` until the stage
-is re-run.
-
-**A chamber too sparse to be a replicate is not a receiver population**: a position ×
-channel whose `cells_per_frame_median` in the whole chamber's `growth_data.csv` (that split's row) is
-below `growth_analysis.min_cells_per_frame` (default 20, `0` = off) leaves that channel's per-level
-fit and the joint across-dose fit as receivers, before the subsample. Its cells stay **donors** to the
-other channel in the same chamber — the field is physics in that chamber. It is named in the log, the
-stage message and `details.sparse_excluded`; a level whose only receivers are sparse is skipped with a
-log line. Measured on one experiment's drug split: one chamber's 2 mCherry cells per frame were 147 of
-72,194 dose-0 receiver cell-frames (0.2%) but grew at 0.35 h⁻¹ against 0.005; on the same 20,000-cell
-draw they carried half to three quarters of the fit's R² (0.0061 → 0.0028 without them over four
-draws), the baseline level of the joint fit. The threshold is recorded in each split's `_job.json`
-(*Which splits a re-run redoes*, below).
-With no `growth_data.csv` the gate cannot run, and `details.sparse_gate_notes` says so.
-
-Where the coupled gate is armed (a prototroph + auxotroph pair in a declared dose split) a pair with either strain below the threshold leaves the chamber whole: unlike a lone sparse strain it does not stay a donor, because the chamber is not a replicate of the co-culture at all and a donor's growth enters every donor's standardisation. Named in `details.coupled_excluded`, the stage message and the foot of each figure; each split's `_job.json` covers which positions it took, so a change in them redoes the split ([[Analysis Growth Analysis]] → *A pair leaves together*).
-
-A position the user **declared excluded** (`growth_analysis.excluded_positions`, with its reason) leaves as a receiver of **both** channels. Unlike a lone sparse strain it does not stay a donor either: every donor's growth enters the within-group standardisation of every donor's suppression score (the emission term below), so a chamber kept as a donor would still move the emission fit of every other chamber. The whole chamber leaves every fit. Named with its reason in `details.declared_excluded`, on every figure, and in each split's `_job.json` ([[Analysis Growth Analysis]] → *A position you exclude*).
-
-#### The emission-sensitivity term
-
-The base model assumes **every donor emits the same amount**. A slower-growing donor may emit
-more or less than a fast one, and the uniform model cannot tell. The extension weights each donor by
-`w = max(0, 1 + emission_beta × suppression)`, where suppression is the donor's growth rate
-standardised within the group and negated — a slow donor scores positive.
-
-- `emission_beta > 0` — slower donors emit more; `< 0` — they emit less.
-- `emission_beta ≈ 0` — emission is uniform; the base model was adequate.
-- Check `emission_status` first, exactly as with `fit_status`. `beta_unresolved` means the standard
-  error swallows the estimate; `beta_pinned` means it hit the ±`_EMISSION_BETA_BOUND` bound. Neither is a measurement.
-
-The refit is **additive**: ℓ_s, g0, A, Km and R² are the uniform fit and are never altered by it, so the
-two are directly comparable.
-
-> **Scope limit worth knowing.** Because each (channel, dose) group is fitted separately, only
-> *donor-to-donor* variation within one dose is identifiable. A dose-level emission change is exactly
-> degenerate with `Km` (`A·Ef/(Km+Ef) ≡ A·f/(Km/E+f)`), so this column cannot test "does the drug
-> change emission". That question is answered by the **joint across-dose fit** below instead.
+**This term cannot say whether the drug changes emission.** It compares donors within one level. One emission
+factor shared by a whole level cannot be told from K_m in that level's own fit, because
+`A·E·f/(K_m + E·f) ≡ A·f/(K_m/E + f)`. The joint across-dose fit asks that question.
 
 ### The joint across-dose emission fit
 
-`interaction_model_emission_scaling.csv` (+ `interaction_model_emission_scaling_vs_<axis>.png` on
-a numeric dose axis, where `<axis>` is the bound factor's slug — `cm`, `antibiotic`, …) answers the one question no per-dose fit can: **does donor emission change with
-dose?** Each `channel` row is the **receiver's** fit, so the figure titles it *Partner emission*
-and labels each line with the strain that receives it ("Received by Auxotroph (mCherry)").
+`interaction_model_emission_scaling.csv` asks: **does donor emission change with dose?** On a numeric axis,
+`interaction_model_emission_scaling_vs_<axis>.png` draws the answer. Each `channel` row is the **receiver's**
+fit. The figure is therefore titled *Partner emission*, and labels each line with the strain that receives
+("Received by Auxotroph (mCherry)").
 
-The degeneracy above is a property of fitting one dose at a time. It disappears the moment the
-*saturation curve* is shared, so every level that had enough receivers for its own per-level fit
-(see *Notes*) is fitted **at once**:
+Every level with enough receivers for its own fit is fitted **at once**, with one saturation curve for all:
 
 ```
-growth = g0_c + A · (E_c · field(ℓ_s)) / (Km + E_c · field(ℓ_s))
+growth = g0_c + A · (E_c · field(ℓ_s)) / (K_m + E_c · field(ℓ_s))
 ```
 
-with **ℓ_s, A and Km common to every level** and only the emission scale `E_c` and baseline `g0_c`
-free per level. One global scale is still un-anchored, so the **lowest level with enough receivers
-is the reference** with `E ≡ 1`, and every other `E_c` reads as *emission relative to that reference
-level*. A level whose receivers were too few, or all from sparse chambers, is not in the joint fit, so
-when the lowest dose drops out the next one up becomes the reference; on a categorical axis the
-levels are taken in sort order of their labels. Read `reference_level` rather than assuming it. Above 1, donors at
-that level emit more than at the reference; below 1, less. Read it **in the receiver's fit**. Either
-direction, or none, is a result, not a failure.
+ℓ_s, A and K_m are common to every level. Only the emission scale `E_c` and the baseline `g0_c` are free per
+level. The **lowest fitted level is the reference**, with `E ≡ 1`, and every other `E_c` is the emission
+relative to it. Above 1, donors at that level emit more than at the reference. Below 1, they emit less.
+
+Read `reference_level`, and do not assume it. When the lowest dose has too few receivers, or only sparse
+chambers, the next level is the reference. On a categorical axis the levels are taken in the sort order of
+their labels. The table is written there too; only the figure needs a numeric axis.
 
 | Column | Meaning |
 |---|---|
-| **emission_scale** (+SE) | `E_c` — donor emission at this level ÷ at the reference level |
-| **is_reference** | 1 for the reference level, the lowest one in the fit (`E = 1` by construction, no SE) |
-| **emission_differs_from_reference** | 1 when the ±`_EMISSION_DIFFERS_SE` SE interval on `E_c` clears 1 |
-| emission_scale_pinned | 1 when `E_c` hit the `_EMISSION_SCALE_MIN`–`_EMISSION_SCALE_MAX` bound — not a measurement |
-| reference_level | which level `E` is measured against |
-| n_cells | the receiver cell-frames of this level in the joint fit (at most `_JOINT_MAX_CELLS_PER_LEVEL`, see *Notes*) |
-| n_levels | how many levels the joint fit held |
-| baseline_growth | `g0_c`, free per level |
-| screening_length_um (+SE), amplitude, half_saturation | the **shared** parameters |
-| **r_squared** vs **r_squared_uniform_emission** | the fit, and its nested null with every `E_c` = 1 |
-| **r_squared_free_amplitude** | the equal-parameter *rival* reading (see below) |
-| **emission_confounded_by_amplitude** | 1 when the rival buys back at least **`_EMISSION_RIVAL_TOL`** of the model's gain over the uniform-emission null — `E_c` is then not evidence about emission. Also 1 when letting emission vary buys nothing (no gain over the null), or when the null or the rival fit failed |
-| delta_r_squared | how much letting emission vary buys. The honest headline number |
-| **joint_status** | `ok` / `amplitude_negative` / `low_r2` / `screening_length_pinned_*` / `unidentified_se` / `single_level` / `refine_failed` / `no_fit` |
-| joint_identifiable (0/1) | the joint fit's own gate: 1 only when `joint_status` is `ok`. The emission-scaling figure draws a channel as evidence only when this is 1 and the row is not confounded |
+| `emission_scale`, `emission_scale_se` | `E_c` and its standard error |
+| `is_reference` | 1 for the reference level (`E = 1` by construction, no standard error) |
+| `emission_differs_from_reference` | 1 when `E_c` lies more than `_EMISSION_DIFFERS_SE` standard errors from 1 |
+| `emission_scale_pinned` | 1 when `E_c` is at its `_EMISSION_SCALE_MIN`–`_EMISSION_SCALE_MAX` bound. Not a measurement |
+| `reference_level` | The level that `E` is measured against |
+| `n_cells` | The level's receiver cell-frames in the joint fit (at most `_JOINT_MAX_CELLS_PER_LEVEL`) |
+| `n_levels` | How many levels the joint fit held |
+| `baseline_growth` | `g0_c`, free per level |
+| `screening_length_um`, `screening_length_se`, `amplitude`, `half_saturation` | The **shared** parameters, and the standard error of ℓ_s |
+| `r_squared` | R² of the joint fit |
+| `r_squared_uniform_emission` | R² of the null fit, with every `E_c` = 1 |
+| `delta_r_squared` | The difference between the two: how much variation in emission explains |
+| `r_squared_free_amplitude` | R² of the rival fit: emission uniform, amplitude free per level |
+| `emission_confounded_by_amplitude` | 1 when `E_c` is not evidence about emission (*Why `E_c` usually cannot be read as emission*) |
+| `joint_status` | `ok`, `amplitude_negative`, `low_r2`, `screening_length_pinned_low`, `screening_length_pinned_high`, `unidentified_se`, `single_level`, `refine_failed` or `no_fit` |
+| `joint_identifiable` | 1 only when `joint_status` is `ok` |
 
 **How to read it**
 
-1. **`joint_status` first**, same discipline as `fit_status`. `single_level` means only one level
-   had enough receivers for a fit, so there is nothing to compare against. `amplitude_negative` means the fit found *more*
-   field going with *less* growth — whatever that is it is not cross-feeding, so it is refused
-   regardless of R² (domain before fit quality).
-2. **`emission_confounded_by_amplitude` second, and it is the one that usually bites.** See below.
-3. **`delta_r_squared` before any individual `E_c`.** The free-emission model is nested in the
-   uniform one, so this is a like-for-like "did the extra freedom explain anything". A `delta` near
-   zero means emission is flat across doses whatever the individual `E_c` look like.
-4. **Only then the per-level `E_c`,** and only where `emission_differs_from_reference = 1`. That
-   column says the ±`_EMISSION_DIFFERS_SE` SE interval clears 1 — it does *not* say the magnitude is precise; read the
-   SE beside it, and treat `emission_scale_pinned = 1` as no value at all.
-5. **Read the SEs as relative, not as inference.** Both they and R² treat cell-frames as
-   independent; cells sharing a chamber are not. See [[Analysis Growth Significance]] for why
-   between-experiment replication is what carries inference here.
+1. **`joint_status` first.** `single_level` means that only one level had enough receivers, and there is nothing
+   to compare. `amplitude_negative` means that more field went with *less* growth. That is not cross-feeding, and
+   the fit is refused whatever its R².
+2. **`emission_confounded_by_amplitude` second.** It is the flag most often set.
+3. **`delta_r_squared` before any single `E_c`.** The null is the same model with every `E_c` fixed at 1. A
+   value near 0 means that emission is flat across the levels, whatever each `E_c` looks like.
+4. **Then `E_c`,** only where `emission_differs_from_reference` is 1 and `emission_scale_pinned` is 0. A
+   difference from 1 does not make the size precise: read the standard error beside it.
+5. **Do not use the standard errors for inference.** They and R² treat cell-frames as independent, and cells that
+   share a chamber are not ([[Analysis Growth Significance]]).
+
+**Where else to read it.** The Interaction Model tab of [[Command explore]] shows the table with a `verdict` column
+in words, and draws refused fits dashed. [[Command growth-database]] holds it as `interaction_model_emission`.
+Its view `v_emission_across_dates` averages only usable rows, and gives `n_usable` beside `n_rows`.
 
 #### Why `E_c` usually cannot be read as emission
 
-`A` is **shared by assumption** — it and `E_c` both scale the response (`A` the plateau, `E_c` the
-onset), so freeing both would reintroduce the exact confound this fit exists to remove. If the drug
-also lowers the *receiver's* growth ceiling, that lands in `E_c` instead. (`g0_c` is free precisely
-for the same reason at the other end: when both strains are drug-sensitive, a shared
-baseline would push the receiver's own decline into `E_c` and **invert** the result.)
+The fit **assumes** that A is the same at every level. If the drug also lowers the *receiver's* growth ceiling,
+that change lands in `E_c`. Letting both vary would bring back the confound that the joint fit removes.
+(`g0_c` is free per level for the same reason: a fall in the receiver's own baseline must not read as emission.)
 
-So the runner fits the rival explicitly: emission uniform, `A_c` free per level. It adds the same
-number of parameters to the same null, so the two gains over that null compare directly — and if the
-rival buys back **≥ `_EMISSION_RIVAL_TOL`** of the same improvement, `emission_confounded_by_amplitude = 1` (it is also 1
-when the emission model gains nothing over the null, or a comparison fit failed).
+The stage therefore also fits a rival, with uniform emission and an amplitude `A_c` free per level. Both fits add
+the same number of parameters to the same null, and their gains compare directly.
+`emission_confounded_by_amplitude` is 1 in any of these cases:
 
-> **On one example experiment this refuses everything, and that is the result.** Across its six
-> (channel × split) fits, five fail `joint_status` outright (four on a negative
-> amplitude, one on R²) and **all six** are flagged confounded. The one clean fit is one
-> receiver in the drug split: its `E_c` ≈ 0.01 is the
-> lower bound of the `_EMISSION_SCALE_MIN`–`_EMISSION_SCALE_MAX` box, and a value within `_LAMBDA_BOUND_TOL` of a bound is flagged `emission_scale_pinned`,
-> not a measurement: it is not a 100× drop in emission. The rival buys back **99% of
-> the model's own improvement over the same null** (ΔR² 0.0125 vs 0.0126). Two mechanisms explaining
-> the same variance equally well means the data does not discriminate between them, and the
-> receiver's own per-dose amplitude spans 56× over those doses.
-> **Do not report a dose-dependent emission number from such an experiment.** Separating the two needs a
-> design change — a monoculture receiver arm, or a receiver strain whose own growth the dose does not
-> change, which holds the receiver's ceiling fixed by construction.
+- the rival wins back at least `_EMISSION_RIVAL_TOL` of the emission model's gain over the null;
+- the emission model gains nothing over the null;
+- the null or the rival fit failed.
 
-This view is a per-level statistic, so it is written on a **categorical** grouping axis too (`E`
-then reads against the reference *medium*, the first label in sort order that had enough receivers). Only the `_vs_<axis>.png` plot is dose-gated.
-
-**Where else to read it.** The **Interaction Model** tab of [[Command explore]] renders the same
-table with a plain-English `verdict` column and draws refused fits dashed, and
-[[Command growth-database]] ingests it as `interaction_model_emission` with a
-`v_emission_across_dates` view that averages **only usable rows** and reports `n_usable` beside
-`n_rows`. Both *report* the runner's own flags and never re-derive the gate — a second
-implementation of it in a reader is how a refused number comes to be believed.
+> **Do not report a dose-dependent emission from a confounded fit.** Two mechanisms then explain the same
+> variation, and the data cannot choose between them. Separating them needs another design: a monoculture of the
+> receiver at each dose, or a receiver strain whose own growth the dose does not change.
 
 ### The length cross-check
 
-This stage's **ℓ_s** and [[Analysis Radius Correlation]]'s model-free peak radius look like
-independent routes to the same physical scale — one fits a screened-diffusion Green's function to cell positions, the
-other reads a length off an empirical correlation profile — so it is worth putting them side by side.
-Measured on planted chambers, they are **not** the same quantity: the peak radius
-rises with ℓ_s sublinearly and is shifted by the single-strain patch scale, so the cross-check
-describes the data; it does not validate ℓ_s.
+`interaction_model_length_cross_check.csv` and `interaction_model_length_cross_check.png` put ℓ_s beside the peak
+radius of [[Analysis Radius Correlation]]. **The comparison describes the data. It does not validate ℓ_s.** The
+two are different quantities: the peak radius rises more slowly than ℓ_s, and it shifts with the size of the
+single-strain patches.
 
-The peak radius comes from the radius analysis' interaction-range table,
-`whole_chamber/radius_analysis/[<split>/]<prefix>_interaction_range_whole_chamber[_<split>].csv`.
-That table is an input here: `growth_radius_analysis` writes it, and this stage reads it and
-never rewrites or removes it. The table is found by its name, whatever the prefix. Each radius run
-removes from its split folder a range table written under another
-`growth_radius_analysis.output_prefix` (or an older spelling without the scope and split), so after
-one the folder holds only the current prefix's table. A folder the radius analysis has not
-re-run since its prefix changed can still hold two, and this stage reads the first in
-alphabetical order.
-
-`interaction_model_length_cross_check.csv` and `interaction_model_length_cross_check.png` put them
-side by side, ℓ_s against the peak radius on a 1:1 plot. (A second panel and its columns, ℓ_s
-against the radius analysis' exponential correlation length ξ, went with ξ: it was comparable in
-0 of 24 groups on one example experiment. An older run's table keeps those columns until this
-stage runs again.)
+On simulated chambers with a known ℓ_s, the two agreed within a factor of two in 81–86% of cases at ℓ_s of
+2–4 µm, and in 69% at 8 µm. Agreement is therefore common whatever the true ℓ_s.
 
 | Column | Meaning |
 |---|---|
-| level column (`cm_concentration`, or the bound factor's slug) | the level the row describes, taken from whichever side supplied it (see rule 2) |
-| `screening_length_um`, `screening_length_se` | this stage's ℓ_s |
-| `peak_radius_microns` | the radius of the most positive partner↔growth annulus correlation; blank when the group has none (see [[Analysis Radius Correlation]], `peak_status`) |
-| `model_identifiable`, `model_fit_status`, `model_r_squared` | this stage's quality gate (see above) and its R² |
-| `length_ratio_screening_over_peak`, `peak_comparable`, `agree_with_peak_within_2x` | ℓ_s vs the peak radius; `peak_comparable` is 1 only when the model passed its gate and the group has a peak, the agreement blank otherwise |
+| level column (`cm_concentration`, or the bound factor's short name) | The level, taken from whichever of the two stages supplied it |
+| `screening_length_um`, `screening_length_se` | This stage's ℓ_s and its standard error |
+| `peak_radius_microns` | The radius of the most positive annulus correlation. Blank when the group has no positive peak (`peak_status` on [[Analysis Radius Correlation]]) |
+| `model_identifiable`, `model_fit_status`, `model_r_squared` | This stage's `identifiable`, `fit_status` and `r_squared` |
+| `length_ratio_screening_over_peak` | ℓ_s divided by the peak radius |
+| `peak_comparable` | 1 only when the model's fit is identifiable and the group has a peak |
+| `agree_with_peak_within_2x` | 1 when the ratio lies between 0.5 and 2. Blank when `peak_comparable` is 0 |
 
-Read it with three rules:
+1. **`peak_comparable` 0 means there is nothing to compare.** The row is kept, its agreement is blank, and its
+   point is hollow.
+2. **A group that only one stage produced is kept too**, with its level. For example, this stage skips a level
+   with too few receivers, while the radius analysis still has a row for it.
+3. **The factor of two is a coarse bar.** Both lengths are orders of magnitude from different models of the same
+   cells.
 
-1. **The comparison is a description — not a check.** The peak radius needs no fit and exists
-   wherever a profile has a positive one (a group with no positive peak has none, never a weighted
-   mean or a constant). On one example experiment the peak was comparable in 3 groups, with **2 of 3
-   agreeing within 2×** (ℓ_s 7.03 µm vs peak 11.7; 6.67 vs 9.1; and 3.26 vs 9.1 at ratio 0.36).
-   **That agreement does not validate ℓ_s.** On planted chambers with a
-   known ℓ_s the annulus peak rises with ℓ_s only sublinearly and is shifted by the size of the
-   single-strain patches; within-2× agreement happens in 81–86% of cases at ℓ_s 2–4 µm (69% at
-   8 µm) whatever the true value. Read it as a description of the arrangement, not as a check.
-2. **A `0` in `peak_comparable` means there is nothing to compare** — the model refused its own
-   fit, or the group has no peak. Agreement is deliberately blank there and the point is drawn hollow. A
-   refused fit is a result; the row is kept, never dropped. The peak comparison is gated on the
-   **model's** flag alone, because a peak carries no fit and so no fit quality. A group only *one*
-   side produced — this stage skips a level for too few receiver cell-frames while the radius
-   analysis, which runs independently, still has a range row for it — is kept too, and **names its
-   level**: the two sides' labels are coalesced after the join, so an A1-only row is not an
-   anonymous blank. Where both sides matched, the mechanistic spelling is the one shown.
-3. **The bar is a factor of two**, not a percentage. These are order-of-magnitude length scales
-   from different models on the same cells; three decimals would be suspicious. Even 2× does not
-   discriminate: on planted chambers ℓ_s and the peak agree within 2× in 81–86% of cases at
-   ℓ_s 2–4 µm and 69% at 8 µm whatever the true ℓ_s.
-The view works on a **categorical** grouping axis too: both axes are lengths in µm, so it carries
-no dose gate, unlike the ℓ_s-vs-dose plot.
+The peak radius comes from the radius analysis' range table (`*_interaction_range*.csv`):
 
-It is written only when the range table exists for the split. `growth_radius_analysis` runs before
-this stage in `reanalyse`, so a full run always has it; running `interaction_model` alone on an
-experiment that never had a radius analysis logs a skip and writes nothing.
+```
+whole_chamber/radius_analysis/[<split>/]<prefix>_interaction_range_whole_chamber[_<split>].csv
+```
+
+This stage reads the table under any prefix. If a folder holds two, because the radius analysis has not run
+since `growth_radius_analysis.output_prefix` changed, the stage reads the first in alphabetical order. Without a
+range table the stage logs a skip and writes no cross-check. Run `growth_radius_analysis` first to get one.
+
+The figure has a length on both axes, and is drawn on a categorical grouping axis too.
 
 ### Splits
 
-A multi-split timelapse is analysed **separately per split**, into
-`interaction_model/<split>/` subfolders, and each file carries the split token after its scope token
-(`interaction_model_summary_whole_chamber_starved.csv`) — the one `<analysis>/<split>/<name>_<scope>_<split>.ext` layout every split-aware
-analysis uses. The subdirectory keeps the analysis directory's name constant so a glob, a
-verifier and the database can all name it without a wildcard; the suffix keeps a file
-self-describing once it leaves that directory. An unsplit experiment drops only the split folder
-and the split token; its names keep `_whole_chamber`.
-Whole chamber only (every donor counts): the tree is `whole_chamber/<analysis>/`, every name carries `_whole_chamber` before the split (`interaction_model_summary_whole_chamber_starved.csv`), and a copy an older FriendChip version left at the `Growth_rates_analysis/` root is never read by the stages or the warehouse: re-run the stage. The `explore` notebook does not read it either.
+Each split is fitted **separately**, into `interaction_model/<split>/`. Splits are sequential switches of medium:
+never pool them. Every file carries the scope and the split in its name
+(`interaction_model_summary_whole_chamber_starved.csv`). An experiment without splits has no split folder and no
+split ending, and its names keep `_whole_chamber`.
 
-Splits are sequential **media switches**, so never pool them.
+The stage writes the whole chamber only, because every donor counts.
 
 ### Which splits a re-run redoes
 
-A split whose outputs are current is kept as it stands, and only the others are fitted again. The
-joint across-dose fit is across the levels of one split, so no file here holds two splits. The log
-says which, and why (`Skipping interaction model, split 'starved' — complete`,
-`Running interaction model, split 'starveddrug' — inputs changed`), the stage's message counts them
-(`1 of 2 split(s) unchanged since the last run, outputs kept`), and `details.splits_reused` names
-them. The rest of the report covers a kept split too: its fits are counted, and the positions with
-data and those the gates left out are named as in the run that fitted it.
+A split whose outputs are current is kept, and only the others are fitted again. The log says which, and why:
 
-Each split's directory holds a record, `_job.json`, of what its files were made from. The split is
-redone when any of this differs, or when a file the record lists is gone:
+- `Skipping interaction model, split 'starved' — complete`
+- `Running interaction model, split 'starveddrug' — inputs changed`
+
+The stage message counts the kept splits (`1 of 2 split(s) unchanged since the last run, outputs kept`), and
+`details.splits_reused` names them. The message and the report cover a kept split as they did in the run that
+fitted it.
+
+Each split's `_job.json` records what its files were made from. The split is redone when a file it lists is gone,
+or when any of this differs:
 
 | What | When it changes |
 |---|---|
-| The split's own tables | a position's `_updated.csv` was rewritten (by name, size and modification time), appeared or went; so too the interaction-range table of `growth_radius_analysis` for this split, which the ℓ_s cross-check reads |
-| The positions | another `positions.selected`, or a position with new tracking output |
-| The levels | a position moved to another level, or the fits are grouped by another column of the sample sheet |
-| What the gates left out | `growth_analysis.min_cells_per_frame`, `growth_analysis.excluded_positions` or its reasons, `analysis.factors.dose_splits`, or a chamber of **this** split that crossed the cell count |
-| The chamber | the chamber depth, or a crop or stabilisation rectangle that moves the opening or the crop's height (`delta_r2_field_beyond_depth` reads the depth) |
+| The split's own tables | A position's `_updated.csv` was rewritten (by name, size and modification time), appeared or went. The same holds for the split's range table from `growth_radius_analysis` |
+| The positions | Another `positions.selected`, or a position with new tracking output |
+| The levels | A position moved to another level, or the fits are grouped by another column of the sample sheet |
+| What was left out | `growth_analysis.min_cells_per_frame`, `growth_analysis.excluded_positions` or its reasons, `analysis.factors.dose_splits`, or a chamber of **this** split that crossed the cell count |
+| The chamber | The chamber depth, or a crop or stabilisation rectangle that moves the opening or the crop's height |
 | The other settings | `frame_stride`, the ℓ_s search window, the pixel size, the channels |
-| The figures' look | a strain's colour or name, a chamber's shown name |
+| The figures' look | A strain's colour or name, or a chamber's shown name |
 
-A change to another split's rows in the sample-wide tables does not redo this one. A split is also
-redone when a position or the interaction-range table could not be read in it last time, and once
-after an upgrade from a FriendChip version that recorded less. A split with nothing to fit (one
-strain alone, or too few cells) leaves no record, so it is read again every time. `--test` and
-`--force` redo every split. Use `--force` after changing the code that writes these files.
+These splits are redone too:
 
-**A position whose lineage table cannot be read is reported, never dropped quietly.** It is
-missing from that split's fits; the log and the stage message name it,
-`details.failed_positions_by_split` lists it per split, the split writes no `_job.json`, and the
-stage returns rc=1, never the "no co-cultured position" skip. It is not also listed in
-`details.positions_without_data`.
+- a split in which a position or the range table could not be read last time;
+- a split with nothing to fit (one strain alone, or too few cells), because it leaves no record;
+- every split under `--test` and `--force`. Use `--force` after changing the code that writes these files.
 
-`verify` asks the same question of each split's record, so it calls stale exactly the splits a
-re-run would redo, and output from an older FriendChip version until the stage has run once.
+A change to another split's rows in the sample-wide tables does not redo this one. `verify` reads the same record,
+and calls stale the splits that a re-run would redo.
 
 ### Re-running: superseded files are removed
 
-Each run clears its own previous output files from each split's directory it is about to write into,
-then writes the new set. Without this, anything that changes an output *name* — the grouping
-axis's slug (`…_vs_cm.png` → `…_vs_antibiotic.png`), a metric token, a split suffix — would leave
-BOTH spellings on disk, the old one indistinguishable from the current result except by its
-timestamp. `friendchip status` cannot see it: a verifier asks only whether the files it
-expects are present, and has no opinion about extra ones.
+Each run clears this stage's own earlier files from a split's folder, then writes the new set. Otherwise a
+changed name (`…_vs_cm.png` to `…_vs_antibiotic.png`, after another factor was bound) would leave an old figure
+beside the current one.
 
-Only this analysis's own file families are touched — a file you put in the directory yourself
-is left alone — and the clear runs only once the run has something to write, so a run that
-produces nothing never deletes a previous good one.
+Only this stage's own files are cleared: a file you put in the directory yourself is left alone. The clear starts
+only once the run has something to write, so a run that produces nothing never deletes a previous good one.
+
+### Exit codes
+
+| Case | Exit code | What the stage says |
+|---|---|---|
+| No position holds two co-cultured channels, in any split | 0 | A skip with no output. An experiment with one strain per position is a skip too, because donors are summed within one position |
+| Co-cultured positions, but no level with enough receivers in any split | 1 | Which splits had too little data |
+| A position's lineage table cannot be read | 1 | The position is missing from that split's fits. The log, the message and `details.failed_positions_by_split` name it, and the split writes no `_job.json` |
+| `positions.selected` names no tracked position | 1 | The selection, and no output |
+| Only some positions have a level in the sample sheet | 1 | Which positions lack one. Add it to the sample sheet and run again |
 
 ### Config
 
-Set in the webapp's interaction-model settings (*Frame stride*, *Screening length range*; the colour
-preset under *Cell types*) or in the `interaction_model` section of the config file:
+Set these in the webapp's interaction-model settings (*Frame stride*, *Screening length range*; the colour preset
+is under *Cell types*), or in the `interaction_model` section of the config file:
 
 | Key | Default | Effect |
 |---|---|---|
-| `interaction_model.screening_length_min_um` | `1.0` | Lower end of the ℓ_s scan, in µm |
-| `interaction_model.screening_length_max_um` | `50.0` | Upper end of the ℓ_s scan, in µm. It also sets `r_max`, the donor radius of the field: `_NEIGHBOUR_DISTANCE_FACTOR` × this value (150 µm with the defaults) |
-| `interaction_model.frame_stride` | `10` | Only frames whose absolute frame number is a multiple of N are used, for donors and receivers alike, so at `10` one frame in ten enters every fit; `1` = every frame. Values below 1 are read as 1. A smaller stride gives each fit more cell-frames to draw from and costs more time. It is in each split's `_job.json`, so changing it makes `verify` call the split stale until the stage is re-run |
-| `interaction_model.expt_config` | blank | Colour/label preset of the figures: which channel carries which cell type (`ProtAux`, `AuxProt`, `AuxAux`, `AuxAuxSwapped`). Blank: `general.experiment_type`, then the sample sheet. A value that contradicts the sample sheet is used, with a warning in the log. Figures only: no table changes |
+| `interaction_model.screening_length_min_um` | `1.0` | Lower end of the ℓ_s scan, µm |
+| `interaction_model.screening_length_max_um` | `50.0` | Upper end of the ℓ_s scan, µm. It also sets r_max, the reach of the donor sum: `_NEIGHBOUR_DISTANCE_FACTOR` × this value (150 µm by default) |
+| `interaction_model.frame_stride` | `10` | Only frames whose number is a multiple of this value are used, for donors and receivers alike. `1` = every frame, and lower values are read as 1. A smaller stride gives each fit more cell-frames and takes longer |
+| `interaction_model.expt_config` | blank | Colour and label preset of the figures: which channel carries which cell type (`ProtAux`, `AuxProt`, `AuxAux`, `AuxAuxSwapped`). Blank: `general.experiment_type`, then the sample sheet. A value that contradicts the sample sheet is used, with a warning in the log. No table changes |
 
-The scan is a `_SCREENING_GRID_POINTS`-point log-spaced grid between the two; the refine that follows may move ℓ_s from
-`_REFINE_LOWER_MULT` × the lower end to `_REFINE_UPPER_MULT` × the upper end, and `fit_status` calls an ℓ_s that lands at either end of
-that box *pinned* (see *What it reports*). If many groups are pinned high, raise the upper end; a
-larger upper end also widens `r_max`, so each fit sums more donors and takes longer. A lower end below
-`_SCREENING_LENGTH_FLOOR_UM` (zero and negative values included) is read as `_SCREENING_LENGTH_FLOOR_UM`, and an upper end not above the lower one as `_SCREENING_LENGTH_MAX_FALLBACK_MULT` times it.
+The refine step may move ℓ_s from `_REFINE_LOWER_MULT` × the lower end to `_REFINE_UPPER_MULT` × the upper end. An
+ℓ_s at either end of that box is *pinned*. If many groups are pinned high, raise the upper end. Each fit then sums
+more donors and takes longer.
 
-### Notes
+A lower end below `_SCREENING_LENGTH_FLOOR_UM`, zero and negative values included, is read as that floor. An upper end
+that is not above the lower one is read as `_SCREENING_LENGTH_MAX_FALLBACK_MULT` × the lower end.
 
-- **Fixed group sizes, no config key.** A (channel, level) group is fitted only with at least
-  `_MIN_CELLS_FOR_FIT` receiver cell-frames (`_TEST_MIN_CELLS_FOR_FIT` under `--test`); a group with
-  more than `_MAX_FIT_CELLS` is subsampled to `_MAX_FIT_CELLS` before the fit, and the joint
-  across-dose fit subsamples again to `_JOINT_MAX_CELLS_PER_LEVEL` per level. Both draws depend on
-  the cells alone (where and when each cell-frame is), not on the track ids, so a re-track of the
-  same masks fits the same cells; `_job.json` records the method as `subsample_method`, and a record
-  from an older method reads stale.
-- **`--positions` narrows this stage.** `positions.selected` (which `--positions` sets for one run) picks the tracked positions it reads, and every pooled table and figure in `whole_chamber/interaction_model/` is rebuilt from those alone; a later run over every position replaces them. When the selection leaves a tracked position out, the stage message says *Narrowed by positions.selected (--positions) to …*, `details.positions_selected` lists the positions read, and each split's `_job.json` records them, so `verify` and `friendchip status` call the output of a narrowed run stale under a config selecting other positions, and a full run's output stale under the narrowed one. A selection naming every tracked position (as the one `bio2tiff` saves does) records nothing. A selected position with no lineage rows in any split is named in the message and in `details.positions_without_data`, whatever the outcome; a selection naming no tracked position stops the stage with exit code 1. `--test` then reads the first `_TEST_MAX_POSITIONS` of the selected positions.
-- Reads the lineage CSV centroids (x, y, growth) directly; position-parallel; dose-grouped (fails fast
-  on partial dose metadata).
-- **Single-channel-safe:** `run()` returns rc=0 (skip, no output) when no **position** holds two
-  co-cultured channels, so it never breaks a single-channel experiment in `reanalyse`. The question
-  is asked per position because that is where the pairing happens — donors are summed within one
-  position and frame — so an experiment mixing a GFP-only and an mCherry-only position has two
-  channels and no donors anywhere, and is a skip, not a failure. A split that *does* hold co-cultured positions and simply has too little data is
-  still a failure, and the message names which splits were which.
+### Narrowing the stage to some positions
+
+`positions.selected` picks the tracked positions the stage reads, and `--positions` sets it for one run. Every table
+and figure in `whole_chamber/interaction_model/` is then rebuilt from those positions alone. A later run over every
+position replaces them.
+
+- When the selection leaves a tracked position out, the stage message says *Narrowed by positions.selected
+  (--positions) to …* and `details.positions_selected` lists the positions read.
+- Each split's `_job.json` records the selection. `verify` and `friendchip status` call the output stale under a
+  config that selects other positions.
+- A selection that names every tracked position records nothing.
+- A selected position with no lineage rows in any split is named in the message and in
+  `details.positions_without_data`.
+- `--test` reads the first `_TEST_MAX_POSITIONS` of the selected positions.
+
+## Edge cases
+
+### Output from an older FriendChip version
+
+| What you have | What to know |
+|---|---|
+| A column called `lambda_microns` | The old name of ℓ_s, in µm. It is not a growth rate |
+| A summary without `saturation_status`, `delta_r2_field_beyond_depth` or `ell_s_support` | `verify` calls it stale until the stage is run again |
+| An ℓ_s from a version that counted only the `_MAX_DONORS_PER_CELL` nearest donors | It was biased **upward** where donors are dense and ℓ_s is long. Run the stage again. `field_share_beyond_256_donors` says how much of the field that version left out |
+| A cross-check table with columns for the correlation length ξ | ξ is retired. The columns go when the stage runs again |
+| A copy of the stage's folder directly under `Growth_rates_analysis/` | No stage reads it, nor do the warehouse and the `explore` notebook. Run the stage again |
+| Records from before an upgrade | Each split is redone once |

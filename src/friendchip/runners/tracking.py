@@ -7,6 +7,7 @@ cells between frames by mask overlap, centroid distance and orientation, with di
 calls, a momentum term and GPU arrays. Written for FriendChip from a behaviour
 specification; see THIRD_PARTY_NOTICES.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -252,7 +253,9 @@ def _ensure_cupy() -> bool:
     ):
         try:
             m = importlib.import_module(mod_path)
-            if _set_backend(getattr(m, attr, None), "CuPy detected – GPU tracking enabled"):
+            if _set_backend(
+                getattr(m, attr, None), "CuPy detected – GPU tracking enabled"
+            ):
                 return True
         except Exception as exc:  # noqa: BLE001 — backend probe; any failure → next
             logger.debug("scatter_add probe %s.%s failed: %s", mod_path, attr, exc)
@@ -511,24 +514,21 @@ def _apply_motion_prior(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Pull each moving mother towards the daughters ahead of it.
 
-    ``distances`` / ``coverage`` are the (mothers x daughters) centroid
-    distances and coverage percentages in rank order; ``daughter_xy`` the
-    daughters' (x, y) centroids; ``mother_ids`` the mothers' labels;
-    ``previous`` the table written at the previous timepoint.
+    ``distances`` and ``coverage`` (percent) are (mothers x daughters), in rank order.
+    ``previous`` is the previous timepoint's table.
 
-    A mother is moving when the row of its label in ``previous`` (the first
-    such row) records a previous displacement (own centroid minus its mother's,
-    in float64) of at least 1 px. Its unit heading and the alignment
-    (cosine) of every daughter seen from the mother's recorded centroid then
-    shrink the distance (alignment > 0.6) and boost the coverage
-    (alignment > 0.4) by a strength of ``min(|heading| / 10, 1) * weight``. The
-    heading is already unit length, so the strength is ``weight / 10`` within an
-    ulp and the speed enters only through the 1 px cut; kept exactly so. All of the pair arithmetic is float32, one rounding per step.
+    A mother is moving when the first row of its label in ``previous`` records a
+    displacement from its own mother of at least 1 px. The alignment is the cosine
+    between that heading and the line to a daughter. The distance is multiplied by
+    ``1 - s * alignment`` where the alignment is above 0.6, and the coverage by
+    ``1 + 1.2 * s * alignment`` where it is above 0.4.
 
-    Returns the two input objects themselves when nothing can move: no or an
-    empty ``previous``, no mothers or no daughters, or no moving mother. Otherwise
-    two new float32 arrays, every value rounded (so ``weight=0`` still turns
-    float64 inputs into float32). The inputs are never written to.
+    The strength ``s`` is ``weight / 10`` within an ulp, whatever the speed; keep its
+    arithmetic exactly so. The pair arithmetic is float32, one rounding per
+    step.
+
+    Returns the two input objects themselves when nothing can move, otherwise two new
+    float32 arrays, even at ``weight=0``. The inputs are never written to.
     """
     if previous is None or len(previous) == 0:
         return distances, coverage
@@ -601,32 +601,20 @@ def _apply_motion_prior(
 
 
 def _warmup_gpu_kernels() -> bool:
-    """Compile the CuPy/nvrtc kernels once, single-threaded, before the pool.
+    """Compile the CuPy kernels once, on the main thread, before the worker pool starts.
 
-    Defense-in-depth around the per-timepoint GPU path, which JIT-compiles CuPy
-    kernels on first use inside the position×channel worker threads. Running the
-    CuPy kernels the hot path uses — label-pair counts, daughter coverage,
-    centroid distances, the ``ix_`` gather and the copy to the host, with the
-    hot path's dtypes (CuPy compiles per dtype signature) — once here, in the
-    main thread:
+    CuPy compiles a kernel on its first use, once per dtype signature. This function
+    runs the hot path's kernels with the hot path's dtypes, so that no two workers
+    compile at the same time: label-pair counts, daughter coverage, centroid distances,
+    the ``ix_`` gather and the copy to the host.
 
-    * forces every hot-path kernel to compile a single time before the pool
-      starts, so workers never first-compile concurrently, and
-    * if the GPU path genuinely does not work, disables CuPy up front
-      (deterministically) and returns ``False`` so the whole run falls back to
-      CPU cleanly rather than flipping the global disable flag mid-flight.
+    Returns True when they all ran. If one fails, CuPy is disabled and the function
+    returns False. The whole run then uses the CPU from the start, instead of switching
+    partway. It also returns False when CuPy is absent.
 
-    Momentum is not warmed: it runs in numpy on both paths. The GPU momentum
-    implementation this used to compile was retired from the hot path and is
-    gone. Centroids here come from the CPU helper, where the hot
-    path uses cuCIM; that path falls back to skimage per frame, so it needs no
-    warm-up to fail safely.
-
-    (The originally-observed "failed to open libnvrtc-builtins.so.13.0" failure
-    on 2026-06-21 was *not* a race — it was the eager RTLD_GLOBAL preload of
-    libnvrtc in ``_prepare_cuda_toolkit_env``, now removed. This warmup is the
-    belt-and-suspenders that turns any future GPU breakage into a clean,
-    up-front CPU fallback.)
+    Two steps are not warmed. Momentum runs in numpy on both paths. The hot
+    path's cuCIM centroids fall back to scikit-image per frame and need no warm-up to
+    fail safely.
     """
     if _cp is None or _scatter_add is None:
         return False
@@ -1001,21 +989,18 @@ def _is_second_daughter(
     max_angle: int,
     size_band: tuple[float, float] | None,
 ) -> bool:
-    """The division test for a mother, its first daughter and a candidate second.
+    """Decide whether a candidate is a mother's second daughter.
 
-    Angle: the line from the first daughter to the candidate must lie within
-    ``max_angle`` degrees (strict) of the mother's major axis — a double cone
-    around the axis, whatever the cell's orientation. Both are axial angles
-    (a line and its reverse are one value in [-90, 90]), so they are compared
-    modulo 180: +89 against -89 is 2 degrees apart. The Applet originally
-    compared the raw difference, which cut the cone of every mother within
-    ``max_angle`` of the +/-90 seam; FriendChip fixed that first and
-    the Applet later made the same fix (2026-10-21), so this is no departure. The
-    centroid differences are float32 subtractions, the rest double.
+    Angle: the line from the first daughter to the candidate must lie strictly within
+    ``max_angle`` degrees of the mother's major axis. Both are axial angles in [-90,
+    90], where a line equals its reverse. They must be compared modulo 180: +89 and -89
+    are 2 degrees apart. The centroid differences are float32 subtractions,
+    and the rest is double.
 
     Size: with a band ``(lo, hi)``, the two daughters' pixel counts must sum to
-    ``lo..hi`` (both inclusive) times the mother's, which must be non-zero.
-    ``sizes`` is ``(mother, first daughter, candidate)``.
+    ``lo..hi`` (both inclusive) times the mother's, which must be above zero.
+    ``size_band=None`` applies the angle test only. ``sizes`` is
+    ``(mother, first daughter, candidate)``.
     """
     dx = float(candidate_xy[0] - first_xy[0])
     dy = float(candidate_xy[1] - first_xy[1])
@@ -1244,21 +1229,21 @@ def _process_tp(
 ) -> bool:
     """Write ``tracking_table_time{tp}.csv``: link frame ``tp``'s cells to ``tp-1``'s.
 
-    ``tp`` is the 0-based position within the split's ``files``; ``state`` is
-    one dict per split, carried across its timepoints in sequence. Timepoint 0
-    starts every cell as its own track. After that, each daughter cell of frame
-    ``tp`` is linked to at most one mother cell of frame ``tp-1`` (overlap pass,
-    then distance pass, division test for a second daughter), or written as an
-    unlinked row. ``state["previous_table"]`` is always the table just written;
-    the motion prior reads it at the next timepoint.
+    ``tp`` is the 0-based position in the split's ``files``. ``state`` is one dict per
+    split, passed along its timepoints. ``state["previous_table"]`` is always the table
+    just written, which the motion prior reads at the next timepoint.
 
-    The GPU path runs when ``options["use_gpu"]`` is set and CuPy is up; any
-    device failure disables CuPy for the process and redoes this timepoint on
-    the host. The two paths are NOT expected to print identical tables
-    (float32 against float64 matrices, cuCIM against scikit-image angles).
+    Timepoint 0 starts every cell as its own track. After that, each cell of frame
+    ``tp`` is linked to at most one mother in frame ``tp-1`` (`_link_daughters`) or
+    written as an unlinked row.
 
-    Returns False, writing nothing, when ``tp`` is past the end or a frame at
-    ``tp >= 1`` cannot be read. A malformed option raises before anything.
+    The GPU path runs when ``options["use_gpu"]`` is set and CuPy works. A device
+    failure disables CuPy for the process and redoes this timepoint on the host. The two
+    paths are not expected to print identical tables (float32 against float64 matrices,
+    cuCIM against scikit-image angles).
+
+    Returns False, writing no table, when ``tp`` is past the end or a frame cannot be
+    read at ``tp >= 1``. A malformed option raises before anything is written.
     """
     use_gpu = bool(options.get("use_gpu", True))
     use_momentum = bool(options.get("use_momentum", True))
@@ -1382,8 +1367,11 @@ def _collect_mask_files(
             seen.add(f)
 
     for sub in sorted(
-        d for d in channel_dir.iterdir()
-        if d.is_dir() and d.name not in SPLIT_EXCLUDE_DIRS and not d.name.startswith(".")
+        d
+        for d in channel_dir.iterdir()
+        if d.is_dir()
+        and d.name not in SPLIT_EXCLUDE_DIRS
+        and not d.name.startswith(".")
     ):
         for f in sorted(sub.glob("*_cp_masks.tif")):
             if not f.name.startswith(".") and f not in seen:
@@ -1433,16 +1421,12 @@ def _collect_mask_files(
                         assigned = name
                         break
             groups.setdefault(assigned, []).append(f)
-        # When split_ranges is defined it IS the categorisation: a frame outside
-        # every range is intentionally excluded (e.g. a settling gap between a
-        # 1-27 and a 75-382 split), NOT tracked as a root group. That holds for
-        # every file with a parseable absolute frame number, WHATEVER directory
-        # it sits in: a legacy/imported nested ``<channel>/<split>/`` tree (a
-        # fresh segmentation run writes flat) still holds the frames of the
-        # split's OLD range, so reclaiming by directory name would put the
-        # frames an inset or removed split excluded straight back.
-        # The directory is consulted only for a file with NO parseable frame
-        # number, which no range can place — the legacy unnumbered fallback.
+        # With split_ranges defined, a numbered frame outside every range is excluded on
+        # purpose (e.g. a settling gap between two splits) and is not tracked as a root
+        # group. That holds whatever folder the file sits in. A legacy nested
+        # ``<channel>/<split>/`` tree still holds the split's old range, so sorting by
+        # folder name would bring excluded frames back. Only a file with no
+        # parseable frame number is placed by its folder.
         unassigned = groups.pop("", [])
         dropped = 0
         for f in unassigned:
@@ -1497,26 +1481,23 @@ def _process_split(
     worked: list[str] | None = None,
     span: tuple[int, int] | None = None,
 ) -> bool:
-    """Process all timepoints for one split. Writes per-tp CSVs + manifest.
+    """Track one split: one CSV per timepoint, then the manifest.
 
-    ``span`` is the declared split span this group covers when it is the
-    channel's one tracking over it (`io.splits.tracked_span`): the
-    record then carries the whole-movie layout marker and the span, from the
-    first table written, and the span is part of the resume decision.
+    With ``resume``, a split whose manifest still describes its outputs is skipped and
+    returns True. Returns False when there are no files or a timepoint fails.
 
-    ``worked`` (optional) gets this split's label appended when it was NOT resumed
-    — the run's "did any output change", reporting only.
+    The manifest must say ``completed: false`` before the first table is written, and
+    the complete one is written last. A run that stops partway then leaves no record
+    that vouches for a mixture of old and new tables.
 
-    When ``resume`` is set and the manifest beside the outputs still describes
-    them, the split is skipped. On successful completion a manifest is written
-    LAST, so a cancelled run cannot leave a record vouching for partial work —
-    and before the FIRST table is touched an explicitly incomplete record
-    replaces any older one, so a recompute that fails partway cannot leave the
-    previous generation's manifest standing over a mixture of two.
+    ``span`` is the declared split span, given when this group is the channel's one
+    tracking over it (`io.splits.tracked_span`). The manifest then carries
+    the whole-movie layout marker and the span from its first write, and the span is
+    part of the resume decision.
 
-    ``progress_offset``/``progress_total`` let the caller report one continuous
-    dashboard bar across a channel's root + named splits; alone, a split would
-    restart the bar at 0.
+    ``worked``, when given, gets the split's label if it was not resumed, for reporting
+    only. ``progress_offset`` and ``progress_total`` give one dashboard
+    bar across a channel's groups.
     """
     # Resume from the manifest CO-LOCATED with the outputs, validated against
     # them — never from the sibling checkpoint file, which outlived a deletion of
@@ -1559,34 +1540,35 @@ def _process_split(
                 stale.unlink()
                 logger.info(
                     "Removed stale timepoint table %s (split now has %d frame(s))",
-                    stale.name, len(files),
+                    stale.name,
+                    len(files),
                 )
 
-    # Invalidate BEFORE the first mutation. The timepoint CSVs are overwritten
-    # one at a time and the completion manifest is written last, which is enough
-    # for a FIRST run — but not for a recompute over an already-complete split:
-    # the old manifest survived, so finishing with settings A, failing partway
-    # through a recompute at B, then restoring A left A's manifest describing a
-    # mixture of A and B tables, with matching count and fingerprint. Deleting it
-    # is NOT enough: `verify_tracking_outputs` consults the manifest only when the
-    # file EXISTS (legacy trees have none), so absence reads as "nothing to
-    # object to". An explicit `completed: false` is what both paths reject.
+    # Invalidate before the first write. The timepoint CSVs are overwritten one at a
+    # time, so after a recompute that fails partway the old manifest would describe a
+    # mixture of old and new tables. Deleting it is not enough:
+    # `verify_tracking_outputs` consults the manifest only when the file exists, because
+    # legacy trees have none. Run and verify both reject an explicit `completed: false`.
     in_progress_path = output_dir.parent / TRACKING_MANIFEST_NAME
     # The layout marker from the first write: the tree being written is the
     # whole-movie one, complete or not (`tracked_layout(of="tracking")`).
     marker = (
         {LAYOUT_KEY: WHOLE_MOVIE_LAYOUT, SPAN_KEY: [int(span[0]), int(span[1])]}
-        if span is not None else {}
+        if span is not None
+        else {}
     )
-    save_json_atomic(in_progress_path, {
-        "completed": False,
-        "in_progress": True,
-        "split_label": split_label,
-        **marker,
-        "num_files": len(files),
-        "tracking_output_dir": str(_best_relative(output_dir, source_dir)),
-        "last_updated": _now_utc(),
-    })
+    save_json_atomic(
+        in_progress_path,
+        {
+            "completed": False,
+            "in_progress": True,
+            "split_label": split_label,
+            **marker,
+            "num_files": len(files),
+            "tracking_output_dir": str(_best_relative(output_dir, source_dir)),
+            "last_updated": _now_utc(),
+        },
+    )
 
     state: dict[str, Any] = {}
 
@@ -1594,9 +1576,13 @@ def _process_split(
     for tp in range(len(files)):
         report_job_progress(progress_offset + tp + 1, bar_total)
         ok = _process_tp(
-            tp, files, output_dir,
-            state=state, options=options,
-            max_dist=max_distance, max_angle=max_angle,
+            tp,
+            files,
+            output_dir,
+            state=state,
+            options=options,
+            max_dist=max_distance,
+            max_angle=max_angle,
         )
         if not ok:
             logger.warning("Failed at tp=%s for split %s", tp, split_label or "(root)")
@@ -1607,9 +1593,7 @@ def _process_split(
         "split_label": split_label,
         **marker,
         "num_files": len(files),
-        "files_processed": [
-            str(_best_relative(f, source_dir)) for f in files
-        ],
+        "files_processed": [str(_best_relative(f, source_dir)) for f in files],
         "tracking_output_dir": str(_best_relative(output_dir, source_dir)),
         "inputs_fingerprint": fingerprint_inputs(files),
         "params_sha256": fingerprint_params(
@@ -1672,9 +1656,7 @@ def _tracking_limit(tracking: Mapping[str, Any], key: str, *, warn: bool) -> int
         raise ConfigRefusedError(problem)
     whole = int(value)
     if warn and whole != value:
-        logger.warning(
-            "tracking.%s=%r is used as %d (whole %s)", key, raw, whole, unit
-        )
+        logger.warning("tracking.%s=%r is used as %d (whole %s)", key, raw, whole, unit)
     return whole
 
 
@@ -1811,7 +1793,7 @@ def _split_is_complete(
             False,
             f"{len(missing)} timepoint table(s) missing (e.g. {missing[0]})",
         )
-    present = (n_expected or 0)
+    present = n_expected or 0
 
     # R5 — the inputs must still be the ones these outputs were computed from.
     # Re-segmenting a position and re-running tracking used to skip: the outputs
@@ -1880,7 +1862,9 @@ def _resolve_mask_groups(
     span = tracked_span(split_ranges, frame_range)
     if span is not None:
         groups = _collect_mask_files(
-            channel_dir, [(_SPAN_GROUP, *span)], frame_range=frame_range,
+            channel_dir,
+            [(_SPAN_GROUP, *span)],
+            frame_range=frame_range,
         )
         # A file with no frame number cannot be placed in the span; the legacy
         # by-folder fallback would make it a split of its own.
@@ -1888,12 +1872,16 @@ def _resolve_mask_groups(
         if unplaced:
             logger.warning(
                 "%s: %d mask file(s) with no frame number left out of the tracked "
-                "span %d-%d", channel_dir, unplaced, *span,
+                "span %d-%d",
+                channel_dir,
+                unplaced,
+                *span,
             )
         groups = {"": groups[_SPAN_GROUP]} if groups.get(_SPAN_GROUP) else {}
     else:
         groups = _collect_mask_files(
-            channel_dir, split_ranges,
+            channel_dir,
+            split_ranges,
             frame_range=frame_range,
         )
     if not groups:
@@ -1973,7 +1961,8 @@ def _process_channel(
         return False
 
     groups = _resolve_mask_groups(
-        channel_dir, split_ranges,
+        channel_dir,
+        split_ranges,
         frame_range=frame_range,
         test_frame_count=test_frame_count,
     )
@@ -2059,23 +2048,18 @@ def verify_tracking_outputs(
     frame_ranges: Mapping[str, tuple[int, int] | None] | None = None,
     test_frame_count: int | None = None,
 ) -> dict[str, Any]:
-    """Verify every expected per-split timepoint CSV exists (mirrors run scope).
+    """Verify every expected timepoint CSV exists, over the run's own scope.
 
-    [INV-11]: rather than accepting any single ``tracking_table_time0.csv`` (which
-    passed even when a run crashed after frame 0), this re-derives the exact
-    per-split frame scope from the masks via the shared ``_resolve_mask_groups``
-    and checks ``tracking_table_time{0..N-1}.csv`` for each split — the same files
-    ``_process_channel`` writes.
+    [INV-11]: ``_resolve_mask_groups`` gives each split's frames from the masks, as in
+    the run, and each split must have ``tracking_table_time{0..N-1}.csv``. One file
+    would not be enough, because a run that stopped after the first frame leaves one.
 
-    That count is still derived from the MASKS, so it cannot tell this run's CSVs
-    from a previous run's — and a mask deleted alongside its output moves both
-    sides together. So each split's ``tracking_manifest.json`` is consulted too,
-    through the same ``_split_is_complete`` the resume path uses, which adds the
-    one check no re-derivation can make: the masks these CSVs were computed from
-    are still the masks on disk (re-segmenting a position leaves the tracking
-    output valid-looking and wrong). A split with NO manifest is a tree written
-    before the stage recorded one and is not reported — failing every
-    already-processed experiment would be a reporting regression, not a finding.
+    The masks cannot tell this run's files from an earlier run's. Each split's
+    ``tracking_manifest.json`` is therefore read too, through ``_split_is_complete``,
+    which resuming also uses. It finds a position that was segmented again after it was
+    tracked.
+
+    A split without a manifest is older than the manifests and is not reported.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); the
@@ -2089,10 +2073,9 @@ def verify_tracking_outputs(
             `<root>/<position>/<channel>/`.
         masks_root: The `Segmentation_masks/` root the expected per-split frame scope is
             derived from.
-        split_ranges: `(label, start frame, end frame)` per split, as
-            `_resolve_split_ranges` returns them; `None` or empty groups the masks by
-            the split subdirectory they sit in (masks directly in the channel directory
-            are the unsplit group).
+        split_ranges: `(label, start frame, end frame)` per split, from
+            `_resolve_split_ranges`. `None` or empty groups the masks by the split
+            subdirectory they are in.
         frame_ranges: Position -> the experiment's `(start, end)` frame range there; a
             position absent or mapped to `None` takes every mask.
         test_frame_count: In test mode, how many frames are kept: the last N mask frames
@@ -2115,7 +2098,9 @@ def verify_tracking_outputs(
     # channel the metadata DECLARES and the tree does not hold is a dropped
     # acquisition that run() fails on, so it is reported here rather than
     # quietly left out of the scope it would otherwise shrink.
-    jobs, _not_acquired, missing_declared = resolve_channel_scope(config, positions, channels)
+    jobs, _not_acquired, missing_declared = resolve_channel_scope(
+        config, positions, channels
+    )
     for label in missing_declared:
         missing.append(f"{label}: images missing for a declared multi-strain channel")
     if not jobs:
@@ -2127,7 +2112,8 @@ def verify_tracking_outputs(
         channel_dir = masks_root / pos / channel
         frame_range = (frame_ranges or {}).get(pos)
         groups = _resolve_mask_groups(
-            channel_dir, split_ranges or [],
+            channel_dir,
+            split_ranges or [],
             frame_range=frame_range,
             test_frame_count=test_frame_count,
         )
@@ -2143,17 +2129,22 @@ def verify_tracking_outputs(
             label = f"{pos}/{channel}" + (f"/{split_name}" if split_name else "")
             n_expected = len(files)
             n_present = sum(
-                1 for tp in range(n_expected)
+                1
+                for tp in range(n_expected)
                 if (out_dir / f"tracking_table_time{tp}.csv").exists()
             )
             entry = f"{label}: {n_present}/{n_expected} timepoint CSV(s)"
             if n_present == n_expected:
                 found.append(entry)
             else:
-                missing.append(entry + _per_split_note(
-                    channel_output, split_name, bool(split_ranges)
-                ))
-            if limits is not None and (out_dir.parent / TRACKING_MANIFEST_NAME).is_file():
+                missing.append(
+                    entry
+                    + _per_split_note(channel_output, split_name, bool(split_ranges))
+                )
+            if (
+                limits is not None
+                and (out_dir.parent / TRACKING_MANIFEST_NAME).is_file()
+            ):
                 # Same params run() would use, so verify and run cannot disagree
                 # about whether these outputs match the CURRENT settings ([INV-11]).
                 root_span = span if split_name == "" else None
@@ -2190,9 +2181,7 @@ def _per_split_note(channel_output: Path, split_name: str, declared: bool) -> st
     return f"; {PER_SPLIT_TRACKING_NOTE}"
 
 
-def preview_resume(
-    config: Mapping[str, Any], *, test: bool = False
-) -> ResumePreview:
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
     """How many splits a re-run would SKIP, and how many it would redo.
 
     Read by ``friendchip plan``. Asks :func:`_split_is_complete`, the same
@@ -2201,10 +2190,9 @@ def preview_resume(
     do not call per job. An absent masks tree is ``unknown`` with a note, not "redo all".
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `paths.source_directory`, the position selection, tracking's channel
-            selection, the split ranges, each position's frame range and the `tracking`
-            section are read.
+        config: The experiment config: the source directory, position selection,
+            tracking's channel selection, split ranges, frame ranges and the `tracking`
+            section.
         test: Preview the test-mode run (the highest-numbered position, the last 10 mask
             frames across all splits, under `Tracking/Verifications/`) instead of the
             full one.
@@ -2221,7 +2209,9 @@ def preview_resume(
 
     positions = _test_reduce_positions(_resolve_positions(config), test=test)
     channels = _resolve_channels(config, "tracking")
-    tracking_root = src / "Tracking" / VERIFICATIONS_DIR_NAME if test else src / "Tracking"
+    tracking_root = (
+        src / "Tracking" / VERIFICATIONS_DIR_NAME if test else src / "Tracking"
+    )
     split_ranges = _resolve_split_ranges(config)
     frame_ranges = _frame_ranges(config, positions)
     test_frame_count = TEST_FRAME_COUNT if test else None
@@ -2232,7 +2222,9 @@ def preview_resume(
         return ResumePreview("tracking", note=f"tracking would refuse to run: {exc}")
     options = _tracking_options(config)
 
-    jobs, _not_acquired, missing_declared = resolve_channel_scope(config, positions, channels)
+    jobs, _not_acquired, missing_declared = resolve_channel_scope(
+        config, positions, channels
+    )
 
     skip = redo = unknown = 0
     reasons: list[str] = []
@@ -2246,7 +2238,8 @@ def preview_resume(
             )
     for pos, channel in jobs:
         groups = _resolve_mask_groups(
-            masks_root / pos / channel, split_ranges or [],
+            masks_root / pos / channel,
+            split_ranges or [],
             frame_range=frame_ranges.get(pos),
             test_frame_count=test_frame_count,
         )
@@ -2260,9 +2253,12 @@ def preview_resume(
             out_dir = _split_output_dir(tracking_root / pos / channel, split_name)
             root_span = span if split_name == "" else None
             decision = _split_is_complete(
-                out_dir, expected=len(files), inputs=list(files),
+                out_dir,
+                expected=len(files),
+                inputs=list(files),
                 params=_tracking_job_params(*limits, options, span=root_span),
-                force=force_recompute(config), span=root_span,
+                force=force_recompute(config),
+                span=root_span,
             )
             if decision.complete:
                 skip += 1
@@ -2284,13 +2280,11 @@ def verify_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str
     """Thin wrapper so registry.verify_stage can call verification with just config.
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `paths.source_directory`, the position selection, tracking's channel
-            selection, the split ranges and each position's frame range are read,
-            and the `tracking` section for the stale-record check.
-        test: Check what a `test=True` run writes (the highest-numbered position, the
-            last 10 mask frames across all splits, under `Tracking/Verifications/`)
-            instead of the full run's outputs; the scope is `run()`'s own ([INV-11]).
+        config: The experiment config: the source directory, position selection,
+            tracking's channel selection, split ranges, frame ranges and the `tracking`
+            section.
+        test: Check what a `test=True` run writes (under `Tracking/Verifications/`)
+            instead of the full run's outputs. The scope is `run()`'s own ([INV-11]).
     """
     src = Path(source_directory(config)).expanduser()
     positions = _resolve_positions(config)
@@ -2302,7 +2296,11 @@ def verify_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str
         src / "Tracking" / VERIFICATIONS_DIR_NAME if test else src / "Tracking"
     )
     return verify_tracking_outputs(
-        config, positions, channels, tracking_root, masks_root,
+        config,
+        positions,
+        channels,
+        tracking_root,
+        masks_root,
         split_ranges=_resolve_split_ranges(config),
         frame_ranges=_frame_ranges(config, positions),
         test_frame_count=TEST_FRAME_COUNT if test else None,
@@ -2471,10 +2469,8 @@ def run(
         config: The experiment config (the loaded `friendchip_config.json`);
             `paths.source_directory`, the position and channel selections, the split
             ranges, the frame ranges and the `tracking` section are read.
-        test: Test mode (`--test`): only the highest-numbered position and the last
-            10 mask frames of what a full run tracks (the split span's last frames);
-            reads the real `Segmentation_masks/` and writes under
-            `Tracking/Verifications/` instead of `Tracking/`, and never resumes.
+        test: Test mode (`--test`): the highest-numbered position and the last 10 mask
+            frames a full run tracks, under `Tracking/Verifications/`. Never resumes.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -2491,13 +2487,19 @@ def run(
     positions = _resolve_positions(config)
     channels = _resolve_channels(config, "tracking")
     if not positions:
-        return StageResult("tracking", 1, "No positions selected in config (positions.selected)")
+        return StageResult(
+            "tracking", 1, "No positions selected in config (positions.selected)"
+        )
     if not channels:
-        return StageResult("tracking", 1, "No channels selected in config (channels.selected)")
+        return StageResult(
+            "tracking", 1, "No channels selected in config (channels.selected)"
+        )
 
     masks_root = source_dir / SEGMENTATION_DIR_NAME
     if not masks_root.is_dir():
-        return StageResult("tracking", 1, f"Segmentation masks directory not found: {masks_root}")
+        return StageResult(
+            "tracking", 1, f"Segmentation masks directory not found: {masks_root}"
+        )
 
     split_ranges = _resolve_split_ranges(config)
     # Refused here, before anything is written or probed: a bad value used to be
@@ -2517,7 +2519,9 @@ def run(
         test_frame_count = TEST_FRAME_COUNT
         logger.info(
             "Test mode: position=%s, max_frames=%d, output=%s",
-            positions[0], test_frame_count, tracking_root,
+            positions[0],
+            test_frame_count,
+            tracking_root,
         )
     else:
         tracking_root = source_dir / "Tracking"
@@ -2554,16 +2558,18 @@ def run(
         with contextlib.suppress(Exception):
             _cp.get_default_memory_pool().free_all_blocks()
 
-
     # A co-culture experiment may contain monoculture positions. Tracking a
     # channel that was never acquired there is "does not apply", not "failed" —
     # the full cross product made five such positions abort the whole stage.
-    jobs, not_acquired, missing_declared = resolve_channel_scope(config, positions, channels)
+    jobs, not_acquired, missing_declared = resolve_channel_scope(
+        config, positions, channels
+    )
     if missing_declared:
         # Declared multi-strain but the images are absent: a dropped acquisition,
         # not a monoculture. Loud, per the guard's own contract.
         return StageResult(
-            "tracking", 1,
+            "tracking",
+            1,
             "Images missing for position/channel(s) the metadata declares "
             f"multi-strain: {', '.join(missing_declared)}",
             details={"missing_but_declared": missing_declared},
@@ -2578,7 +2584,8 @@ def run(
             progress_callback(f"Skipping position/channel(s): {skip_note}")
     if not jobs:
         return StageResult(
-            "tracking", 1,
+            "tracking",
+            1,
             "No position/channel has source images to track "
             f"({len(positions)} position(s) × {len(channels)} channel(s) all absent)",
         )
@@ -2608,20 +2615,27 @@ def run(
     # Momentum is numpy on both paths (see _apply_motion_prior), so it is
     # NOT switched off with the GPU: a CPU-only box must track the same way.
     compute_label = (
-        "GPU (CuPy)" if plan.on_gpu
-        else "CPU (tracking.use_gpu=false)" if not gpu_requested
+        "GPU (CuPy)"
+        if plan.on_gpu
+        else "CPU (tracking.use_gpu=false)"
+        if not gpu_requested
         else f"CPU (GPU visible; backend={requested_backend} / allocation plans the "
-        "CPU fallback)" if gpu_available
+        "CPU fallback)"
+        if gpu_available
         else "CPU"
     )
 
     logger.info(
         "Tracking: compute=%s, momentum=%s, max_dist=%d, max_angle=%d, "
         "backend=%s, %s=%d",
-        compute_label, options.get("use_momentum", False), max_distance, max_angle,
+        compute_label,
+        options.get("use_momentum", False),
+        max_distance,
+        max_angle,
         backend or "native",
         # The CPU fallback's cap is a CPU worker count, not GPU jobs.
-        "gpu_jobs" if plan.on_gpu else "cpu_jobs", plan.cap,
+        "gpu_jobs" if plan.on_gpu else "cpu_jobs",
+        plan.cap,
     )
     if progress_callback:
         progress_callback(
@@ -2675,7 +2689,11 @@ def run(
     finally:
         try:
             torch_mod = sys.modules.get("torch")
-            if torch_mod and hasattr(torch_mod, "cuda") and torch_mod.cuda.is_available():
+            if (
+                torch_mod
+                and hasattr(torch_mod, "cuda")
+                and torch_mod.cuda.is_available()
+            ):
                 torch_mod.cuda.empty_cache()
         except Exception:  # noqa: BLE001 - cleanup
             pass
@@ -2683,7 +2701,11 @@ def run(
 
     elapsed = time.monotonic() - t_start
     verification = verify_tracking_outputs(
-        config, positions, channels, tracking_root, masks_root,
+        config,
+        positions,
+        channels,
+        tracking_root,
+        masks_root,
         split_ranges=split_ranges,
         frame_ranges=frame_ranges,
         test_frame_count=test_frame_count,
@@ -2693,7 +2715,9 @@ def run(
         msg = f"Tracking failed for: {', '.join(failed)}"
         logger.warning(msg)
         return StageResult(
-            "tracking", 1, msg,
+            "tracking",
+            1,
+            msg,
             details={
                 "failed": failed,
                 "elapsed_s": round(elapsed, 1),
@@ -2721,7 +2745,9 @@ def run(
         msg += f", {skip_note}"
     logger.info(msg)
     return StageResult(
-        "tracking", 0, msg,
+        "tracking",
+        0,
+        msg,
         details={
             "elapsed_s": round(elapsed, 1),
             "compute_device": compute_label,

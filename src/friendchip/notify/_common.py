@@ -30,24 +30,20 @@ log = logging.getLogger(__name__)
 
 
 class _TopicRouting(enum.Enum):
-    """Where a stage notification should land when per-experiment threads are on.
+    """Where a stage notification goes when per-experiment threads are on.
 
-    ``TOPIC``   — a thread id resolved; post into the per-experiment thread.
-    ``GENERAL`` — post into the channel/chat root. Used both when threads are
-                  *off* and when they are *impossible* here (a definitive vendor
-                  rejection: the chat is not a forum, the bot can't manage topics,
-                  the Discord webhook points at a plain text channel — HTTP 4xx or
-                  an ``ok:false`` create response).
-    ``SKIP``    — threads are requested and the channel *could* support them, but
-                  the id could not be resolved due to a *transient* failure
-                  (create timed out, a network blip, an HTTP 5xx, a rate limit
-                  that outlived its retries). Drop this one message rather than
-                  misfiling it into the root — the pre-create caches the thread,
-                  so the next stage resolves it. This is what stops stage messages
-                  from appearing in *both* the thread and the root across a run.
+    * ``TOPIC``: a thread id resolved. Post into the experiment's thread.
+    * ``GENERAL``: post into the channel or chat root. Threads are off, or the vendor
+      definitively rejected them: the chat is not a forum, the bot cannot manage topics,
+      or the webhook points at a plain text channel (an HTTP 4xx other than 429, or an
+      ``ok:false`` create response).
+    * ``SKIP``: threads are on, but a transient failure kept the id from resolving (a
+      timeout, a network fault, an HTTP 5xx, or a rate limit that outlived its retries).
+      Drop this one message. The pre-create caches the thread, so the next stage
+      resolves it.
 
-    Three values, not two, and the SKIP state is load-bearing: collapsing it is
-    the bug this code was already fixed for once.
+    Keep ``SKIP`` apart from ``GENERAL``: merging them puts one run's messages in both
+    the thread and the root.
     """
 
     TOPIC = "topic"
@@ -167,22 +163,16 @@ def captured_error_body(exc: BaseException) -> bytes:
 
 @contextlib.contextmanager
 def _urlopen(req: urllib.request.Request, timeout: int) -> Any:
-    """``urlopen``, capturing then closing the response body on an HTTP error.
+    """Open a URL; on an HTTP error, capture the response body, close it and re-raise.
 
-    On 4xx/5xx ``urlopen`` raises ``HTTPError``, itself a file-like object, so the
-    ``with`` never runs and the body leaks as ``ResourceWarning`` noise.
-    Closing it fixed the leak and **destroyed the diagnosis**: every later reader,
-    ``describe_http_error`` included, got ``ValueError: I/O operation on closed
-    file``, swallowed it, and reported an empty body. So the Cloudflare
-    ``1010`` branch — the one that distinguishes an edge refusal from the vendor's
-    own 403, which is the single hardest notification fault to diagnose — was
-    unreachable through the production path, and its test passed only because it
-    builds a fresh open ``HTTPError`` and calls the formatter directly.
+    On a 4xx or 5xx, ``urlopen`` raises an ``HTTPError`` that is itself an open
+    response, and the ``with`` never closes it.
 
-    Capturing before closing keeps both properties: the socket is released here,
-    and the body is still there to read — which is also how Discord's ``_execute``
-    reads a 429's ``retry_after`` (``captured_error_body``) since it came through
-    here too.
+    Capture the body before closing. A closed response cannot be read, and
+    ``describe_http_error`` would then report an empty body. It needs the body to tell a
+    Cloudflare refusal (``1010``) from the vendor's own 403. Readers take
+    the body from ``captured_error_body``; Discord's ``_execute`` reads a 429's
+    ``retry_after`` that way.
     """
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -199,7 +189,8 @@ def _post_json(
     """POST a JSON payload and return the parsed response ({} if unparseable)."""
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
-        url, data=data,
+        url,
+        data=data,
         headers=_with_default_headers({"Content-Type": "application/json"}),
         method="POST",
     )
@@ -258,7 +249,8 @@ def _post_multipart(
     """POST multipart/form-data with text fields and binary file attachments."""
     data, content_type = _multipart_body(fields, files)
     req = urllib.request.Request(
-        url, data=data,
+        url,
+        data=data,
         headers=_with_default_headers({"Content-Type": content_type}),
         method="POST",
     )
@@ -370,7 +362,9 @@ def describe_http_error(exc: BaseException) -> str:
         elif exc.code in (401, 403):
             hint = " — credentials refused, or the edge refused the client"
         elif exc.code == 404:
-            hint = " — the URL/endpoint does not exist (a revoked webhook looks like this)"
+            hint = (
+                " — the URL/endpoint does not exist (a revoked webhook looks like this)"
+            )
         elif exc.code == 429:
             hint = " — rate limited"
         return f"HTTP {exc.code}{hint}{(': ' + body) if body else ''}"
@@ -409,7 +403,9 @@ def _experiment_topic_name(config: Mapping[str, Any]) -> str:
     thread-name limit once the backend trims further.
     """
     bio = config.get("bio2tiff")
-    ref = str(bio.get("reference_file") or "").strip() if isinstance(bio, Mapping) else ""
+    ref = (
+        str(bio.get("reference_file") or "").strip() if isinstance(bio, Mapping) else ""
+    )
     name = Path(ref).stem if ref else ""
     if not name:
         exp = config.get("experiment")

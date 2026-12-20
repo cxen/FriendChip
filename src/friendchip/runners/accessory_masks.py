@@ -140,7 +140,8 @@ def _collect_mask_files(
 
     def _masks_in(directory: Path) -> list[Path]:
         return [
-            p for p in sorted(directory.iterdir())
+            p
+            for p in sorted(directory.iterdir())
             if p.is_file() and p.name.lower().endswith(suffix)
         ]
 
@@ -234,6 +235,7 @@ def _process_mask(mask_path: Path) -> tuple[dict[str, str], list[str], list[str]
                 else:
                     # JPEG: pixels brighter than 240 (in uint8) are outlines
                     from skimage.util import img_as_ubyte
+
                     outline_img = img_as_ubyte(outline_img)
                     outline_mask = outline_img > 240
 
@@ -346,16 +348,26 @@ def _process_position(
 ) -> dict[str, Any]:
     pos_dir = seg_dir / pos_name
     if not pos_dir.is_dir():
-        return {"pos": pos_name, "ok": False, "error": f"directory not found: {pos_dir}"}
+        return {
+            "pos": pos_name,
+            "ok": False,
+            "error": f"directory not found: {pos_dir}",
+        }
 
-    candidate_dirs = sorted(d for d in pos_dir.iterdir() if d.is_dir() and d.name != "meta")
+    candidate_dirs = sorted(
+        d for d in pos_dir.iterdir() if d.is_dir() and d.name != "meta"
+    )
     if selected_channels:
         channel_dirs = [d for d in candidate_dirs if d.name in selected_channels]
     else:
         channel_dirs = candidate_dirs
 
     if not channel_dirs:
-        return {"pos": pos_name, "ok": False, "error": "no matching channel directories"}
+        return {
+            "pos": pos_name,
+            "ok": False,
+            "error": "no matching channel directories",
+        }
 
     masks_processed = 0
     binary_written = 0
@@ -468,11 +480,9 @@ def run(
         config: The experiment config (the loaded `friendchip_config.json`);
             `paths.source_directory`, the position and channel selections and each
             position's frame range are read.
-        test: Test mode (`--test`): only the highest-numbered position, and only the
-            first mask of each channel directory there, whatever the frame range. The
-            masks are still written in place beside segmentation's (this stage's output
-            contract, the one exception to writing under `Verifications/`), and no
-            `_accessory_masks_job.json` is written, so the full run's record stays.
+        test: Test mode (`--test`): the highest-numbered position, first mask per
+            channel. Written in place beside segmentation's masks, not under
+            `Verifications/`, and without a job record.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -497,7 +507,9 @@ def run(
     positions = _resolve_positions(config)
     if not positions:
         return StageResult(
-            "accessory_masks", 1, "No positions configured (positions.selected is empty)"
+            "accessory_masks",
+            1,
+            "No positions configured (positions.selected is empty)",
         )
 
     seg_dir, selected_channels, jobs = _resolve_jobs(config, test=test)
@@ -543,9 +555,7 @@ def run(
     # in-scope mask contributed nothing and used to be counted among the
     # "N position(s)" the message claims.
     positions_without_data = [
-        str(r["pos"])
-        for r in results
-        if r.get("ok") and not r.get("masks_processed")
+        str(r["pos"]) for r in results if r.get("ok") and not r.get("masks_processed")
     ]
     if positions_without_data:
         logger.warning(
@@ -611,33 +621,24 @@ def run(
 def verify_accessory_masks_outputs(
     config: Mapping[str, Any], *, test: bool = False
 ) -> dict[str, Any]:
-    """Check that expected binary mask files exist alongside each input mask.
+    """Check that the expected binary mask files exist beside each input mask.
 
-    Existence alone would get strictly MORE permissive with time: nothing here
-    clears a previous run's binary/shadow masks, so last week's outputs answer
-    this week's verifier — including after the masks they were derived from were
-    re-segmented, which is the one staleness that matters for a stage whose
-    output is fully determined by its input. So each output directory also
-    carries this run's own record (`_accessory_masks_job.json`, deliberately NOT
-    `segmentation`'s `_job.json` in the same directory) and it is checked against
-    what is on disk plus a fingerprint of the masks it was built from ([INV-21]).
-    A directory with no record predates it and is not reported — an absent
-    manifest is not a contradiction.
+    Nothing here clears an earlier run's masks, so a check for files alone would also
+    pass masks whose inputs were segmented again since. Each folder's record
+    (`_accessory_masks_job.json`, not `segmentation`'s `_job.json` beside it) is
+    therefore compared with the disk and with a fingerprint of the masks it was built
+    from ([INV-21]). A folder without a record is older than the records and is not
+    reported.
 
-    [INV-11] Shares ``run()``'s scope via ``_resolve_jobs`` — same positions
-    (with the same test-mode reduction) and per-position ``frame_range`` — so it cannot drift and flag a successful run as ``ok=False``
-    with spurious missing files (the result is embedded in
-    ``StageResult.details["verification"]`` and surfaced by the CLI/webapp verify
-    buttons).
+    The scope is ``run()``'s own, through ``_resolve_jobs`` ([INV-11]): the same
+    positions, test mode included, and the same ``frame_range`` per position.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`);
             `paths.source_directory` and the position, channel and frame-range
             selections are read.
-        test: Check what a `test=True` run writes (the highest-numbered position, the
-            first mask of each channel) instead of the full run's outputs, and compare
-            no record, since a test run writes none; the scope is `run()`'s own
-            ([INV-11]).
+        test: Check what a `test=True` run writes instead of the full run's outputs. No
+            record is compared, since a test run writes none.
     """
     try:
         reason = accessory_masks_not_needed(config)
@@ -674,8 +675,10 @@ def verify_accessory_masks_outputs(
             continue
         masks_in_position = 0
         channel_dirs = [
-            d for d in sorted(pos_dir.iterdir())
-            if d.is_dir() and d.name != "meta"
+            d
+            for d in sorted(pos_dir.iterdir())
+            if d.is_dir()
+            and d.name != "meta"
             and (not selected_channels or d.name in selected_channels)
         ]
         for channel_dir in channel_dirs:

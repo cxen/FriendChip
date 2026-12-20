@@ -7,6 +7,7 @@ between job completions, so a killed run keeps everything drained so far. The
 worker also mirrors records to stderr at ``driver_console_level`` (env override
 ``FRIENDCHIP_WORKER_CONSOLE_LEVEL``), no propagation. Inert without a stage log.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -254,7 +255,9 @@ class WorkerLogRelay:
                     stream.write(text)
                     stream.flush()
             except (OSError, ValueError):  # closed / full — cosmetic, never fatal
-                logger.debug("[worklog] could not write to the stage log", exc_info=True)
+                logger.debug(
+                    "[worklog] could not write to the stage log", exc_info=True
+                )
             finally:
                 handler.release()
 

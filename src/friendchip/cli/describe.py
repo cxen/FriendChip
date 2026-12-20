@@ -1,27 +1,19 @@
-"""`friendchip describe --json`: the tool's own description, derived.
+"""`friendchip describe --json`: the tool's own description.
 
-An agent driving FriendChip (the plugin skill, a later MCP server) asks the CLI
-what exists instead of reading a list someone wrote down, because a written list
-goes stale and this one cannot: every section is read from the registry it
-describes.
+Every section is read from the registry it describes, so it cannot go out of date as a
+written list would. The Claude Code plugin reads it.
 
-- ``stages``: the stage registry (``STAGES``) with each stage's env, its place in
-  ``run_pipeline.sh`` / ``reanalyse`` order, its upstream directory and the stages
-  it reads (``STAGE_CONSUMES``), the stages it reads only under a setting
-  (``reads_when``: upstream to the setting, ``CONDITIONAL_CONSUMES``) and where
-  it writes (``output_root``, declared on the registry entry and held to the
-  runner's own constants by a test).
-- ``commands``: the argparse tree, so a flag added to the parser is described.
-- ``config_keys``: every leaf of ``default_config()`` with its default, and the
-  ``help`` entries that explain it.
-- ``parameter_help``: the webapp's ``PARAM_HELP`` text as plain text, keyed by
-  the webapp CONTROL it explains: what it does (``text``) and why it is there
-  (``why``), with the ``config_keys`` that control writes.
-  The join is the ``data-config-key`` attribute beside each ``data-param-help``
-  button in ``index.html`` — declared there, never read out of Python.
-- ``layout``: the scope / split naming constants.
+- ``stages``: each stage's environment, its place in the pipeline and ``reanalyse``, the
+  stages it reads (``reads_when`` for those read only under a setting), and where it
+  writes (``output_root``).
+- ``commands``: the argparse tree.
+- ``config_keys``: every key of ``default_config()`` with its default and its help.
+- ``parameter_help``: the webapp's help texts, keyed by control: what it does
+  (``text``), why (``why``) and the ``config_keys`` it writes. ``index.html`` joins the
+  two through ``data-config-key``.
+- ``layout``: the names of scopes and splits.
 
-Reads no experiment and imports no runner: it must stay cheap enough to run first.
+It reads no experiment and imports no runner, so it starts fast.
 """
 
 from __future__ import annotations
@@ -36,8 +28,12 @@ from typing import Any
 #: Bumped when a field is renamed, removed or changes meaning; adding one does not.
 DESCRIBE_JSON_SCHEMA = "friendchip.describe/1"
 
-_PARAM_HELP_JS = Path(__file__).resolve().parents[1] / "webapp" / "static" / "js" / "param-help.js"
-_INDEX_HTML = Path(__file__).resolve().parents[1] / "webapp" / "templates" / "index.html"
+_PARAM_HELP_JS = (
+    Path(__file__).resolve().parents[1] / "webapp" / "static" / "js" / "param-help.js"
+)
+_INDEX_HTML = (
+    Path(__file__).resolve().parents[1] / "webapp" / "templates" / "index.html"
+)
 #: A help button and the config keys it explains, in either attribute order.
 _BUTTON_RE = re.compile(r"<button\b[^>]*>")
 _ATTR_RE = re.compile(r'\b(data-param-help|data-config-key)="([^"]*)"')
@@ -107,15 +103,17 @@ def parameter_help(
         while (field := _FIELD_RE.match(source, pos)) is not None:
             fields[field.group(1)] = _js_concat(field.group(2))
             pos = field.end()
-        entries.append({
-            "key": match.group(1),
-            "icon": match.group(2),
-            "title": _plain(fields.get("title", "")),
-            "text": _plain(fields.get("body", "")),
-            # Plain text by the help file's contract, so no tag is stripped.
-            "why": " ".join(fields.get("why", "").split()),
-            "config_keys": joins.get(match.group(1), []),
-        })
+        entries.append(
+            {
+                "key": match.group(1),
+                "icon": match.group(2),
+                "title": _plain(fields.get("title", "")),
+                "text": _plain(fields.get("body", "")),
+                # Plain text by the help file's contract, so no tag is stripped.
+                "why": " ".join(fields.get("why", "").split()),
+                "config_keys": joins.get(match.group(1), []),
+            }
+        )
     return entries
 
 
@@ -155,13 +153,18 @@ def config_keys() -> list[dict[str, Any]]:
             return
         parts = prefix.split(".")
         helps = [
-            h for i in range(len(parts), 0, -1)
+            h
+            for i in range(len(parts), 0, -1)
             for h in by_key.get(".".join(parts[:i]), [])
         ]
-        out.append({
-            "key": prefix, "default": node, "type": _json_type(node),
-            "help": list(dict.fromkeys(helps)),
-        })
+        out.append(
+            {
+                "key": prefix,
+                "default": node,
+                "type": _json_type(node),
+                "help": list(dict.fromkeys(helps)),
+            }
+        )
 
     _walk(default_config(), "")
     return out
@@ -214,16 +217,15 @@ def _argument(action: argparse.Action) -> dict[str, Any]:
 
 
 def commands(parser: argparse.ArgumentParser) -> list[dict[str, Any]]:
-    sub = next(
-        a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
-    )
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     helps = {a.dest: a.help for a in sub._choices_actions}
     return [
         {
             "name": name,
             "help": helps.get(name),
             "arguments": [
-                _argument(a) for a in p._actions
+                _argument(a)
+                for a in p._actions
                 if not isinstance(a, argparse._HelpAction)
             ],
         }

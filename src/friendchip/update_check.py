@@ -1,50 +1,24 @@
 """Say when a newer FriendChip release exists.
 
-One question, asked of GitHub at most once a day per user: what is the latest
-published release of :data:`RELEASES_REPO`? The answer is kept in a per-user
-cache, ``~/.cache/friendchip/update_check.json`` (beside the webapp's busy
-markers), so every webapp and every command a user runs on a box, and every box
-sharing a home, reads one file instead of asking GitHub again; a cluster that
-shares one address stays far under GitHub's sixty unauthenticated requests an
-hour.
+It asks GitHub at most once a day per user for the latest release of
+:data:`RELEASES_REPO`, and keeps the answer in
+``~/.cache/friendchip/update_check.json``.
 
-The rules, each kept here so no caller can forget one:
+- **It never gets in the way.** The request has a :data:`CHECK_TIMEOUT_S` timeout, and
+  runs in the background where a user waits. A failure is a debug log line, and is
+  remembered for :data:`CACHE_TTL_S` too.
+- **Only the version is sent**, as ``User-Agent: FriendChip/<version>``.
+- **Off** under ``FRIENDCHIP_NO_UPDATE_CHECK=1``, ``DO_NOT_TRACK=1`` and in a SLURM job
+  (:func:`disabled_reason`).
+- **Only a higher version is offered.** An answer given to another install, about a
+  release older than this one, is asked again.
+- **The release text is shown as plain text**, and links are built from
+  :data:`RELEASES_REPO`.
 
-- **Never in the way.** The request runs with a :data:`CHECK_TIMEOUT_S` timeout,
-  from a background thread wherever a user is waiting, and any failure (offline,
-  a 404 while the repository is private, a 403 rate limit, a body that is not the
-  JSON expected) is silence: a debug log line, never an exception, never a
-  question. A failed attempt is recorded like a successful one, so a check that
-  cannot succeed is still made at most once per :data:`CACHE_TTL_S`.
-- **Nothing but the version is sent**: the request carries the header
-  ``User-Agent: FriendChip/<version>`` and no other identifying header.
-- **Off when asked, and where nobody reads it**: ``FRIENDCHIP_NO_UPDATE_CHECK=1``
-  or ``DO_NOT_TRACK=1`` turns it off, and so does running inside a SLURM
-  allocation. These are settings of the install, not of an experiment, so they
-  are environment variables and never keys of ``friendchip_config.json``: the
-  config key lifecycle does not apply. :func:`disabled_reason` is the one gate.
-- **Newer means newer**: a release is offered only when its version is greater
-  than the installed one by ``packaging.version.Version``, so a development
-  checkout ahead of the last tag is never told to update.
-- **An answer older than the install is asked again**: the kept
-  answer names the installed version it was given to, and one naming a release
-  older than this install, given to another install (or kept before the answer
-  named one), is asked again and never shown, so an install updated within the
-  day is not told an older number is the latest release. When that second
-  request fails, the old answer is dropped, not repeated: the number is left out
-  for the rest of the day.
-- **The release text is shown, never trusted**: the notice reads the release
-  body's ``### Highlights`` block as plain text, and every link it shows is built
-  here from :data:`RELEASES_REPO` and the version, never taken from the response.
+The webapp, ``friendchip status`` and ``friendchip --version`` show the notice. No
+stage, batch run or machine-readable output does.
 
-Callers: the webapp starts :func:`start_background_check` when it starts and
-serves :func:`notice_payload`; ``friendchip status`` and ``friendchip --version``
-read the cache; ``friendchip self-update`` reads a release's Highlights with
-:func:`parse_highlights` and asks nothing. No stage, batch run or machine-readable output reaches this
-module.
-
-Standard library only at import (``packaging`` is imported where a version is
-compared), so the read-only CLI keeps importing without an array library.
+Imports only the standard library.
 """
 
 from __future__ import annotations
@@ -359,16 +333,23 @@ def _is_fresh(cache: dict[str, Any], now: float) -> bool:
     return 0 <= now - checked < CACHE_TTL_S
 
 
+def _second_ask_failed(cache: dict[str, Any]) -> bool:
+    """Whether the last request was the second ask for an `_outdated` answer, and
+    failed. The record counts only for the request it was written with, so an
+    answer written since, by any install, is judged anew."""
+    failed = cache.get("second_ask_failed_at")
+    return failed is not None and failed == cache.get("checked_at")
+
+
 def latest_release() -> ReleaseInfo | None:
     """The latest published release, from the cache, or asked of GitHub when
     the cache is older than :data:`CACHE_TTL_S`.
 
     A kept answer older than this install and given to another one is asked
     again within the day (`_outdated`). A failed request keeps the release the
-    cache already held, unless that one is outdated, which is dropped, and
-    records the attempt, so it is not repeated within the day. ``None`` while
-    the check is off (:func:`disabled_reason`) or when no release is known.
-    Never raises.
+    cache already held, for every install it still holds for, and records the
+    attempt, so it is not repeated within the day. ``None`` while the check is
+    off (:func:`disabled_reason`) or when no release is known. Never raises.
     """
     if disabled_reason() is not None:
         return None
@@ -376,10 +357,11 @@ def latest_release() -> ReleaseInfo | None:
     kept = _cached_release(cache)
     # A kept entry that gives no release: outdated (or unreadable).
     unusable = kept is None and isinstance(cache.get("release"), dict)
-    if _is_fresh(cache, time.time()) and not unusable:
+    if _is_fresh(cache, time.time()) and (not unusable or _second_ask_failed(cache)):
         return kept
     release = _fetch()
-    changes: dict[str, Any] = {"checked_at": time.time()}
+    now = time.time()
+    changes: dict[str, Any] = {"checked_at": now}
     if release is not None:
         changes["release"] = {
             "version": release.version,
@@ -389,7 +371,8 @@ def latest_release() -> ReleaseInfo | None:
             "installed": __version__,
         }
     elif unusable:
-        changes["release"] = None
+        # The entry stays: an older install sharing this home may still read it.
+        changes["second_ask_failed_at"] = now
     _write_cache(changes)
     return release if release is not None else kept
 

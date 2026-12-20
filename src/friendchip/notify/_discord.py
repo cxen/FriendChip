@@ -1,41 +1,18 @@
-"""The Discord notification backend — webhook-only, with per-experiment threads.
+"""The Discord backend: a webhook, with a thread per experiment.
 
-Why webhook-only. The whole reason this backend exists is setup friction: a
-Discord webhook is *right-click channel → Integrations → New Webhook → copy URL*,
-against Telegram's BotFather → add bot to group → hunt for the chat id. The
-moment a bot application and a token come back, that argument evaporates — so
-this backend never asks for one, and the per-experiment threads below are built
-out of the webhook-execute payload alone.
+A webhook needs no bot and no token. Create it on a **forum** channel: only there can a
+webhook open a thread (``thread_name``). On a text channel the messages go to the
+channel itself (``GENERAL``).
 
-**The setup instruction is not "make a webhook", it is "make a webhook on a FORUM
-channel".** ``thread_name`` requires the webhook's channel to be a forum or media
-channel; on an ordinary text channel there is no webhook thread creation at all.
-A webhook pointed at a text channel therefore degrades to ``GENERAL`` (post to
-the channel root) rather than failing — wrong channel type is a *definitive*
-answer, exactly like Telegram's "this chat is not a forum".
-
-**The parent-id trap.** ``?wait=true`` returns the created message, whose
-``channel_id`` is documented only as "the channel the message was sent in". Every
-source says that is the NEW thread for a ``thread_name`` execute, and it is the
-only reading that makes ``?wait=true`` useful here — but if it were ever the
-parent forum channel instead, caching it would post every experiment into the
-forum root and *look like it worked*. So this backend does not trust it: it reads
-the webhook object once (a plain GET on the webhook URL returns its
-``channel_id``) and refuses to cache an id equal to the parent. See
-``_thread_id_from_execute``.
-
-**Every request must carry a User-Agent.** Discord is behind Cloudflare, which
-403s a default-library UA before the API sees the request. See ``_USER_AGENT``.
-
-Differences from Telegram that change the code, not just the constants:
-
-* content caps at **2000** chars (Telegram: 4096), so a long stage message is
-  split across messages rather than truncated by the API;
-* one multipart POST carries up to **10** attachments — no sendPhoto /
-  sendMediaGroup split;
-* the webhook rate limit (roughly 5 requests / 2 s) is answered with **HTTP 429 +
-  retry_after**, which must be honoured or plot batches silently drop. Telegram's
-  limits never bit, so ``notify.py`` had no backoff before this.
+* The thread's id is the ``channel_id`` in the reply to ``?wait=true``. An id equal to
+  the webhook's own channel is never stored, because every experiment would then post
+  into the forum's root without an error (``_thread_id_from_execute``).
+* Every request carries a User-Agent (``_USER_AGENT``). Without one, Discord's front end
+  answers 403.
+* A message holds 2000 characters, so a longer one is sent in parts.
+* One request carries up to 10 attachments.
+* Above about 5 requests in 2 seconds Discord answers 429 with ``retry_after``, which is
+  waited for. Otherwise figures would be lost.
 """
 
 from __future__ import annotations
@@ -290,7 +267,8 @@ def _execute(
         # before closing it — so a refusal's reason reaches the log instead of a
         # bare "HTTP 400".
         req = urllib.request.Request(
-            url, data=data,
+            url,
+            data=data,
             headers=_with_default_headers(dict(headers, **{"User-Agent": _USER_AGENT})),
             method="POST",
         )
@@ -425,7 +403,9 @@ def resolve_topic_routing(
         # The webhook's channel is not a forum/media channel (or the webhook was
         # deleted). Threads are impossible here, so the channel root is the
         # correct, only home — and retrying cannot change that.
-        log.debug("Discord thread creation rejected (%s); posting to the channel root.", exc)
+        log.debug(
+            "Discord thread creation rejected (%s); posting to the channel root.", exc
+        )
         _remember_threads_unavailable(sidecar, fingerprint)
         return None, _TopicRouting.GENERAL
     except _RejectedError as exc:
@@ -433,7 +413,8 @@ def resolve_topic_routing(
         # channel refusal. Skip this message; the next stage tries again.
         log.warning(
             "Discord refused the request (%s) — check the webhook URL is current. "
-            "Not caching this as a channel refusal.", exc,
+            "Not caching this as a channel refusal.",
+            exc,
         )
         return None, _TopicRouting.SKIP
     except _TransientError as exc:
@@ -512,14 +493,11 @@ def send(
     trailing = chunks[-1] if chunks else ""
 
     batches = [
-        plots[i : i + _MAX_ATTACHMENTS]
-        for i in range(0, len(plots), _MAX_ATTACHMENTS)
+        plots[i : i + _MAX_ATTACHMENTS] for i in range(0, len(plots), _MAX_ATTACHMENTS)
     ]
     for batch_index, batch in enumerate(batches):
         payload: dict[str, Any] = {
-            "attachments": [
-                {"id": i, "filename": p.name} for i, p in enumerate(batch)
-            ]
+            "attachments": [{"id": i, "filename": p.name} for i, p in enumerate(batch)]
         }
         if batch_index == 0 and trailing:
             payload["content"] = trailing
@@ -554,18 +532,23 @@ def probe(config: Mapping[str, Any], notif: Mapping[str, Any]) -> LiveProbe:
     try:
         obj = _get_json(url, timeout=_TIMEOUT, headers={"User-Agent": _USER_AGENT})
     except Exception as exc:  # noqa: BLE001 - probe
-        return LiveProbe(NAME, [ProbeCheck("webhook reachable", False,
-                                           describe_http_error(exc))])
+        return LiveProbe(
+            NAME, [ProbeCheck("webhook reachable", False, describe_http_error(exc))]
+        )
     name = str(obj.get("name") or "?")
     channel_id = str(obj.get("channel_id") or "").strip()
     if channel_id:
-        checks.append(ProbeCheck("webhook reachable", True,
-                                 f"{name!r} -> channel {channel_id}"))
+        checks.append(
+            ProbeCheck("webhook reachable", True, f"{name!r} -> channel {channel_id}")
+        )
     else:
-        checks.append(ProbeCheck(
-            "webhook reachable", False,
-            f"HTTP 200 but the response carries no channel_id: {obj!r}"[:200],
-        ))
+        checks.append(
+            ProbeCheck(
+                "webhook reachable",
+                False,
+                f"HTTP 200 but the response carries no channel_id: {obj!r}"[:200],
+            )
+        )
         return LiveProbe(NAME, checks)
 
     # `obj["type"]` is the WEBHOOK type (1=Incoming, 2=Channel Follower,
@@ -573,12 +556,16 @@ def probe(config: Mapping[str, Any], notif: Mapping[str, Any]) -> LiveProbe:
     # type (`GET /channels/{id}` needs a bot token), so thread support is not
     # answerable here and the probe says so.
     webhook_type = obj.get("type")
-    checks.append(ProbeCheck(
-        "webhook is an Incoming webhook", webhook_type == 1,
-        "type 1 (Incoming)" if webhook_type == 1 else
-        f"type {webhook_type!r} — a Channel Follower (2) or Application (3) "
-        "webhook does not accept the payloads FriendChip sends",
-    ))
+    checks.append(
+        ProbeCheck(
+            "webhook is an Incoming webhook",
+            webhook_type == 1,
+            "type 1 (Incoming)"
+            if webhook_type == 1
+            else f"type {webhook_type!r} — a Channel Follower (2) or Application (3) "
+            "webhook does not accept the payloads FriendChip sends",
+        )
+    )
 
     # Read exactly as the send path reads it (`notify_switch`): an absent
     # key is OFF there, so a probe that defaulted it to ON would report a fault
@@ -601,35 +588,39 @@ def _thread_capability_check(config: Mapping[str, Any], url: str) -> ProbeCheck:
     source_dir = _resolve_source_dir(config)
     if source_dir is None:
         return ProbeCheck(
-            "per-experiment threads", True,
+            "per-experiment threads",
+            True,
             "not determinable here — this config names no experiment directory, "
-            "so there is no cached verdict to read", advisory=True,
+            "so there is no cached verdict to read",
+            advisory=True,
         )
     sidecar = source_dir / ".friendchip" / "discord_thread.json"
     try:
         cached = json.loads(sidecar.read_text())
     except (OSError, ValueError):
         return ProbeCheck(
-            "per-experiment threads", True,
-            "not yet attempted for this experiment — the first stage that "
-            "notifies will try to create a forum post and cache the outcome. "
-            "Whether a channel can host threads cannot be read from a webhook.",
+            "per-experiment threads",
+            True,
+            "not yet tried for this experiment: the first stage that notifies "
+            "tries to create a forum post and records the outcome.",
             advisory=True,
         )
     if str(cached.get("webhook")) != _webhook_fingerprint(url):
         return ProbeCheck(
-            "per-experiment threads", True,
+            "per-experiment threads",
+            True,
             "the cached verdict belongs to a different webhook; it will be "
-            "re-tried on the next notification", advisory=True,
+            "re-tried on the next notification",
+            advisory=True,
         )
     thread_id = str(cached.get("thread_id") or "").strip()
     if thread_id:
         return ProbeCheck("per-experiment threads", True, f"thread {thread_id}")
     return ProbeCheck(
-        "per-experiment threads", False,
-        "Discord refused thread creation for this channel, so every experiment "
-        "posts to the channel root. Move the webhook to a FORUM or MEDIA channel "
-        "and delete .friendchip/discord_thread.json, or set discord_threads=false "
-        "so the config states what actually happens.",
+        "per-experiment threads",
+        False,
+        "Discord refused to create a thread, so every experiment posts to the "
+        "channel itself. Move the webhook to a FORUM or MEDIA channel and delete "
+        ".friendchip/discord_thread.json, or set discord_threads=false.",
         advisory=True,
     )

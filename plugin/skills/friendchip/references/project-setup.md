@@ -1,9 +1,8 @@
 # Setting up a project
 
-Everything FriendChip and a later Claude session need in order to work on someone's experiments,
-in the order a new user makes it. Each item is the **user's** content: you lay it out and ask, you
-never fill it from names. The tool's own contracts are in the wiki pages named below; quote them,
-don't re-derive them.
+What FriendChip and a later Claude session need to work on someone's experiments, in the order a new
+user makes it. Each item is the **user's** content: lay it out and ask, and never fill it from names.
+The tool's own rules are in the wiki pages named below; quote them.
 
 | # | What | Where | Made by | Read by |
 |---|---|---|---|---|
@@ -37,9 +36,8 @@ Position;Species;Culture;Channel;Medium;Antibiotic;Antibiotic_uM;Replicate
   `" + "` (space, plus, space), never a bare `+`, which can occur inside a real name.
 - **Packed columns pair by order**: the i-th `Species` entry is the i-th `Culture` entry and the
   i-th channel; a column with one value applies to every strain. A count that disagrees is
-  never guessed: the run logs a warning naming the position, the column and both counts (kept in
-  `factors.json` `warnings`) and goes on, and that position gets no per-channel value for that
-  column. If the column is `Species`, `Culture` or `Channel`, the position also gets no cell
+  never guessed: the run warns with the position, the column and both counts (kept in `factors.json`
+  `warnings`), and that position gets no per-channel value for that column. If the column is `Species`, `Culture` or `Channel`, the position also gets no cell
   identity (its channels are labelled by fluorophore), and `friendchip validate` reports that as
   an error with the fix.
 - Columns both strains share (`Medium`, `Carbon`, `Antibiotic` or `Inducer` and its dose,
@@ -114,8 +112,7 @@ not read it. Draft it from the user's lab book and their answers; every line nam
 ## Sources: lab-book page + date, or "<user>, <date>"
 ```
 
-Don't copy what the tool already records (frame times, splits, the config): a copy goes stale.
-Point to it instead. Where the lab book and the data disagree, ask the user; don't fix either side.
+Point to what the tool already records (frame times, splits, the config); don't copy it. Where the lab book and the data disagree, ask the user; don't fix either side.
 
 ## 6. Studies: which experiments are replicates
 

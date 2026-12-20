@@ -24,8 +24,8 @@ full paths):
 - `growth_analysis`: the table `whole_chamber/growth_data.csv` and the figures in
   `whole_chamber/plots/[<split>/]`.
 - `single_cell_analysis`: everything in `whole_chamber/single_cell/[<split>/]`. Each file name there
-  ends in `_whole_chamber[_<split>]` before its extension; this guide leaves that ending out. The
-  circularity view is also written for each interface scope, under `<scope>/single_cell/`.
+  ends in `_whole_chamber[_<split>]` before its extension; this guide leaves that ending out. Circularity
+  and cell length are also written for each interface scope, under `<scope>/single_cell/`.
 
 ## The four questions
 
@@ -50,11 +50,10 @@ things follow from that.
   at the same specific rate reads the same λ as before. The area rate goes up or down only if the
   specific rate itself changes.
 
-What *can* move the reported rate is how cells are weighted. A position's rate
-(`growth_rate_all_windows`) is the mean over its windows, one window per cell-frame. A long cell
-holding the area of several short ones still counts once. So if long cells grow at a different
-specific rate from short ones, the weighting steers the reported rate. Question 1 checks whether it
-does.
+How cells are weighted *can* move the reported rate. A position's rate (`growth_rate_all_windows`) is
+the mean over its windows, one window per cell-frame. A long cell holding the area of several short
+ones still counts once. If long cells grow at a different specific rate from short ones, this
+weighting moves the reported rate. Question 1 checks whether it does.
 
 ## 1. Is my area growth rate inflated by long cells?
 
@@ -106,7 +105,7 @@ cells per frame. It is drawn for completeness, but its mean is not a replicate.
   Before you trust the long bins, look at a few long masks against the images yourself.
 - **Neither rate is the right one.** The reported rate is the mean over cell-frames; the
   biomass-weighted rate is what a bulk measurement would see. The check says whether the difference
-  matters for your data, not which number to quote. The reported rate stays the headline.
+  matters for your data, not which number to quote. Quote the reported rate.
 - **The bins read fewer rows than the position rate.** The growth-by-length rows are the
   cell-frames before each track's first area jump, so the bins need not average to the position's
   `growth_rate_all_windows`.
@@ -160,24 +159,24 @@ cells are long. Two outputs show that case:
   sit above the others while its slope is near zero has settled at a new size. "Long" is an
   absolute length, `single_cell_analysis.long_cell_threshold_um` (default 4.08 µm); set it for your
   organism. Two more rows per level (`threshold_basis`) repeat every share at fixed multiples of a
-  reference median cell length ([Fixed numbers](#fixed-numbers)), so you can see how much the
-  answer depends on the threshold.
-- `singlecell_size_over_time.png` follows median and 95th-percentile length, the long-cell share,
-  median and 95th-percentile area and median width, one curve per level, against hours since the
-  last medium switch (or since the split start, where no switch is recorded). A curve that rises and then flattens means the cells lengthened and then held
-  that size. A curve still rising at the end means the elongation is ongoing.
+  reference median cell length ([Fixed numbers](#fixed-numbers)). They show how much the answer
+  depends on the threshold.
+- `singlecell_size_over_time.png` follows median and 95th-percentile length and area, the long-cell share
+  and median width, one curve per level. Time runs in hours since the last medium switch, or since the split start where no switch is
+  recorded. A curve that rises and then flattens means the cells lengthened and then held that size. A
+  curve still rising at the end means the elongation is ongoing.
 
 [[Analysis Growth Over Time]] also draws the cell-number rate frame by frame, with the
-whole-channel biomass rate beside it, so you can see when in a split the two part.
+whole-channel biomass rate beside it. The figure shows when in a split the two part.
 
 **What it cannot tell you.**
 
 - **It is the mean cell *area*, not length.** A rising mean area can be cells getting wider. Check
   the width (question 4).
-- **A merged mask counts as one cell.** It lowers the count and raises the mean area, so merges
-  look like elongation. The size-over-time figure draws a dashed twin of each length and area curve
-  from the cell-frames before each track's first area jump; where the solid curve sits above the
-  dashed one, post-jump masks (which may be merges) are lifting it.
+- **A merged mask counts as one cell.** It lowers the count and raises the mean area, and merges then
+  look like elongation. The size-over-time figure draws a dashed twin of each length and area curve,
+  from the cell-frames before each track's first area jump. Where the solid curve sits above the dashed
+  one, post-jump masks (which may be merges) are lifting it.
 - **It is a population mean.** A few filaments among many normal cells can raise the mean area.
   Compare `long_cell_fraction_cells` with `long_cell_fraction_biomass` to see how few cells hold how
   much area.
@@ -196,9 +195,8 @@ whole-channel biomass rate beside it, so you can see when in a split the two par
   growth per division. `<axis>` in a file name is the grouping factor's short name (`cm` for the
   default dose factor).
 
-The tracker can record divisions that did not happen. So `single_cell_analysis` checks every
-recorded division against the mask stack (the daughters must lie inside the mother, the smaller one
-must persist, and the two must not merge again; [[Analysis Single-Cell Physiology]] → *Division
+The tracker can record divisions that did not happen. `single_cell_analysis` therefore checks every
+recorded division against the mask stack ([[Analysis Single-Cell Physiology]] → *Division
 validation*). `division_keep_fraction` is the share of checked divisions that pass.
 
 **How to read it.**
@@ -216,8 +214,7 @@ validation*). `division_keep_fraction` is the share of checked divisions that pa
   - **Below 1/ln 2:** more divisions than the growth supports. Either the counted divisions include
     artefacts, or the cells are dividing down to a smaller size (compare question 2).
   - **Blank, with a `growth_per_division_note`:** λ is below the growth rate under which a
-    population counts as not growing ([Fixed numbers](#fixed-numbers)), so the ratio would be
-    noise.
+    population counts as not growing ([Fixed numbers](#fixed-numbers)). The ratio would be noise.
 - **The count against the cell-number rate.** The figure's second row plots
   `k_div_over_cell_number` and `k_div_validated_over_cell_number`: divisions per cell-hour divided
   by the cell-number rate of question 2. A value of 1 means the division count agrees with how fast
@@ -235,24 +232,24 @@ read, and `division_status_reason` says why in words.
 | `unvalidated` | the divisions could not be checked: no mask stack beside the lineage table, or no mask-label or bounding-box columns in it |
 
 The floor, the share and the fewest checkable divisions are under [Fixed numbers](#fixed-numbers).
-The reference (`reference_level`, `reference_keep_fraction`) is level 0 of a numeric grouping axis,
-the untreated control. On an axis without a level 0 it is the channel's best-kept level, and a
-single level is judged on the floor alone. A refused level has `k_div_pooled`,
-`k_div_validated_pooled`, both growth-per-division ratios, `rate_split`, `rate_split_validated`,
-`rate_interdiv` and `median_generation_time_h` blank. The last two are also blank at an
-`unvalidated` level, and wherever `generation_time_status` is not `ok`, with the reason in
-`generation_time_reason` ([[Analysis Single-Cell Physiology]], view 2). A refused level's counts, its keep fraction and the two
-`…_over_cell_number` ratios are still written, as the evidence.
+The reference level (`reference_level`, `reference_keep_fraction`) is the zero level of a numeric axis,
+or else the channel's best-kept level.
+
+A refused level has its division rates, its generation time and both growth-per-division ratios blank.
+Its counts, its keep fraction and the two `…_over_cell_number` ratios are still written, as the
+evidence. [[Analysis Single-Cell Physiology]] → *The refusal* lists the columns. The generation time
+(`median_generation_time_h`) and `rate_interdiv` can be blank for other reasons too, which
+`generation_time_status` and `generation_time_reason` give.
 
 **When divisions are refused, use the cell-number rate.** It uses no division calls, so question 2
 still has an answer: whether the cells divided as fast as they grew.
 
 **What it cannot tell you.**
 
-- **`ok` does not make a validated rate a measured division rate.** Validation is a lower bound on
-  artefact removal: a mother that is two merged cells passes it, and segmentation deletes masks
-  close to the crop border. Every output with a validated rate says so. Read k_div as a trend
-  across levels, and check it against the cell-number rate.
+- **`ok` does not make a validated rate a measured division rate.** Validation removes only the
+  artefacts its criteria catch: a mother that is two merged cells passes. A real division at the crop
+  border can fail, because segmentation deletes masks there. Read k_div as a trend across levels, and
+  check it against the cell-number rate.
 - **The ratios are pooled per level, with no error bar.** Each position's own ratio is in
   `singlecell_division_validation.csv` and is drawn as a small dot beside the pooled marker.
 - **The first hours after a medium switch** can hold reductive divisions. Growth per division is
@@ -293,9 +290,8 @@ A good order for one split:
 1. **Start with the cell-number agreement figure** (question 2). On the identity line, the cells
    divided as fast as they grew. Below it, the mean cell got bigger. Above it, the cells got
    smaller.
-2. **If below, check the width** (question 4) to know whether the cells got longer or wider, and
-   the growth-by-length figure (question 1) to know whether long cells grow as fast for their size
-   as short ones.
+2. **If below, check the width** (question 4): did the cells get longer, or wider? Then check the
+   growth-by-length figure (question 1): do long cells grow as fast for their size as short ones?
 3. **If on the line but the cells look long**, compare the levels' lengths in
    `singlecell_filamentation_summary.csv` and the curves of `singlecell_size_over_time.png`. A flat
    curve at a higher length is a new steady size, not ongoing elongation.

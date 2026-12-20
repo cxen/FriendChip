@@ -1,17 +1,16 @@
 # Pipeline Stage Commands
 
-These are the **image-processing** stages — the core pipeline that turns raw timelapses into tracked
-lineages, plus the optional optical-flow stages. They all share the same flags
-([[CLI Common Flags]]): `--config`, `--source-dir`, `--test`, `--positions`, `--dry-run`,
-`--print-plan`, `--interactive`, `--force` and `--progress {auto,on,off}`. `bio2tiff` refuses
-`--positions` (exit code 1, nothing exported):
-it exports the positions of the Mark-and-Find groups selected on the webapp's Bio2TIFF tab
+These are the **image-processing** stages. They turn raw timelapses into tracked lineages. Two
+optional optical-flow stages are here too. The analysis stages (`growth_*`, `single_cell_analysis` and the
+rest) are on [[Analysis Stage Commands]].
+
+Every stage takes the same flags ([[CLI Common Flags]]): `--config`, `--source-dir`, `--test`,
+`--positions`, `--dry-run`, `--print-plan`, `--interactive`, `--force` and
+`--progress {auto,on,off}`. `bio2tiff` alone refuses `--positions` (exit code 1, nothing exported). It
+exports the positions selected on the webapp's Bio2TIFF tab
 (`positions.mark_and_find_groups_selection`).
 
-The analysis stages (growth_*, single_cell, etc.) are on [[Analysis Stage Commands]].
-
-> **Run each in its environment.** The env column below is mandatory — segmentation and
-> accessory_masks only work in `omnipose`, tracking/lineage only in `tracking`, the rest in `bioio`.
+> **Run each stage in its environment.** A stage works only in the environment the table names.
 
 | Stage | Env | Reads | Writes |
 |---|---|---|---|
@@ -28,30 +27,25 @@ The analysis stages (growth_*, single_cell, etc.) are on [[Analysis Stage Comman
 
 - **To process a new experiment** from the raw timelapse to tracked lineages, one stage at a time,
   checking each before the next.
-- **To re-run one stage**: after changing its settings, or for the positions where it failed
-  (`--positions`, on the stages that write a folder per position).
-- **To know what a stage reads and writes, and which environment it runs in**: the table above.
+- **To re-run one stage** after changing its settings, or for the positions where it failed
+  (`--positions`).
+- **To look up what a stage reads and writes**, and which environment it needs: the table above.
 
-The analysis stages that read the lineage tables are on [[Analysis Stage Commands]];
-[[Guide Process a New Experiment]] walks the whole sequence, settings included, and
-[[Guide Start from TIFF Files]] the one that starts without a raw file.
-
-Every stage that reads `Tiff/` takes one image per file, the frame number being the last number in
-its name. A position where two files of a channel give the same frame number, or a file holds several
-images, is refused by name, and the others run.
+[[Guide Process a New Experiment]] walks through the whole sequence, settings included.
+[[Guide Start from TIFF Files]] is for an experiment without a raw file.
 
 ## Do this
 
-1. Export the TIFFs with `bio2tiff`, then draw each position's crop and stabilisation rectangles
-   on the webapp's Crop/Stab page; the stages after it apply them as they read:
+1. Export the TIFFs with `bio2tiff`. Then draw each position's crop and stabilisation rectangles on
+   the webapp's Crop/Stab page. The later stages apply the rectangles as they read the images:
 
 ```bash
 pixi run -e bioio friendchip bio2tiff  --config <exp>/friendchip_config.json
 pixi run -e bioio friendchip configure --config <exp>/friendchip_config.json
 ```
 
-2. Run the rest in the order of the table, each in its environment. Preview each one with
-   `--test` first (it writes under `Verifications/` only), then run it in full:
+2. Run the other stages in the order of the table. Preview each one with `--test` first (it writes
+   under `Verifications/` only), then run it in full:
 
 ```bash
 pixi run -e omnipose  friendchip segmentation --config <exp>/friendchip_config.json --test
@@ -60,11 +54,12 @@ pixi run -e tracking  friendchip tracking     --config <exp>/friendchip_config.j
 pixi run -e tracking  friendchip lineage      --config <exp>/friendchip_config.json
 ```
 
-3. `denoising` is optional: run it before `segmentation` only when `segmentation.use_denoised` is
-   on. `optical_flow` and `growth_of` are an optional, flow-based growth measurement, off until
-   `optical_flow.enabled` is set; `accessory_masks` matters only before `optical_flow` in its
-   `unpaired` mode (their sections, under *Reference*).
-4. After each stage, check it finished: `friendchip status` ([[Command status]]).
+3. Run the optional stages only when you need them:
+   - `denoising`, before `segmentation`, when `segmentation.use_denoised` is on;
+   - `optical_flow` and `growth_of`, a growth measurement from optical flow, when
+     `optical_flow.enabled` is on;
+   - `accessory_masks`, before `optical_flow`.
+4. After each stage, check that it finished: `friendchip status` ([[Command status]]).
 
 ## Next step
 
@@ -75,205 +70,193 @@ pixi run -e tracking  friendchip lineage      --config <exp>/friendchip_config.j
 
 ## Reference
 
+### What every stage refuses
+
+Each refusal below fails one position by name; the other positions run. `friendchip verify` lists a
+position with refused rectangles under `refused`, with the reason, and fails.
+
+| Refused | Where | Cure |
+|---|---|---|
+| Two files of one channel give the same frame number, or a file holds several images. The frame number is the last number in the file name. | Every stage that reads `Tiff/` | Keep one image per file and one file per frame. |
+| The crop and stabilisation rectangles overlap or leave the frame, or a chamber's crop overlaps another chamber's. | `denoising`, `segmentation` (where it applies the rectangles; a denoised channel is already cut), `lineage`, `optical_flow` in `paired` mode, `movies`, `data_quality` | Redraw them on the Crop/Stab page. |
+| The image is turned and has no crop rectangle. | The same stages | Draw a crop rectangle. |
+
 ### `bio2tiff`
 
 ```bash
 pixi run -e bioio friendchip bio2tiff --config <exp>/friendchip_config.json
 ```
 
-Exports the raw Leica `.lif` / Nikon `.nd2` timelapse to a standard TIFF tree
-(`Tiff/PosNN/<Channel>/filename.tif`). Position group names come from real file metadata (Leica
-Mark-and-Find names, ND2 scene headers).
+Exports the raw Leica `.lif` or Nikon `.nd2` timelapse to one TIFF per frame. Position group names come
+from the file's own metadata (Leica Mark-and-Find names, ND2 scene headers).
 
-**Outputs.** One TIFF per frame,
-`Tiff/PosNN/<Channel>/<source stem>_<PosNN>_<start>-<end>_<Channel>_<frame>.tif`, where
-`<start>-<end>` is the configured frame range of the position's group and `<frame>` has at least
-three digits (`sample_Pos01_1-400_Phase_001.tif`). Two records sit at the `Tiff/` root:
-`_bio2tiff_export.json` (what was exported, with which settings) and `_frame_times.json` (each
-frame's acquisition time); [[Command validate plan verify]] → *verify bio2tiff* describes both. A
-re-export with a **different frame range deletes** that position and channel's TIFFs of the old
-range. `--test` exports the first frame of one position into `Tiff/Verifications/`.
+**When to use:** the first stage of every experiment. Run it again after changing the exported
+positions or the frame range. The webapp's Bio2TIFF tab runs it too.
 
-**Export settings.** Two keys decide the pixel values, for every channel. Both are recorded with the
-export, so changing either re-exports every frame of the channels it affects at the next run.
+**Outputs.**
 
-- `acquisition.digitizer_bits` (default `"16"`; `8`, `12` or `16`, anything else fails the
-  stage before it writes): 8- and 12-bit data are multiplied up to the 16-bit range (×257 and
-  ×16.004, saturating at 65535); 16-bit data are written as read. The webapp offers all three.
-- `acquisition.contrast_adjustment` (default `false`; a config holding `true` keeps it, but
-  `configure --template` does not copy it into a new config) stretches **each frame on its
-  own**: a fluorescence frame from its 0.1th to its 99.9th percentile onto the full 16-bit range;
-  a Phase frame the same way on the percentiles of its centre third, then gamma 0.6. A stretched
-  fluorescence frame no longer holds the camera's intensities, and two frames' values cannot be
-  compared. `acquisition.fluorescence_is_expression` turns it off (below).
-- With `contrast_adjustment` off the TIFFs hold the camera's counts, and segmentation (Omnipose's
-  input and the identity rule's fluorescence), stabilisation, denoising, optical flow and the
-  Crop/Stab page's click and seeding apply the same stretch to each whole frame as they read it,
-  as do movies from the TIFFs, their preview and the data-quality montage. They see exactly what
-  a stretched export holds, so an experiment segments and looks the same either way.
-  Which kind a channel's TIFFs are is read from the export record (`Tiff/_bio2tiff_export.json`),
-  never from the setting; a tree without a record is read as stretched, and a channel whose record
-  holds both kinds stops the stage with its name (re-export it). Nothing is stretched on read under
-  `fluorescence_is_expression`. `lineage` reads the TIFFs as they are (its `intensity_mean`, and
-  the stack `single-track-movie` draws). With the setting off, TIFFs the record does not stamp (exported before it existed) are
-  exported again rather than reused, since they are read as stretched.
+- `Tiff/PosNN/<Channel>/<source stem>_<PosNN>_<start>-<end>_<Channel>_<frame>.tif`, for example
+  `sample_Pos01_1-400_Phase_001.tif`. `<start>-<end>` is the configured frame range of the position's
+  group. `<frame>` has at least three digits.
+- `Tiff/_bio2tiff_export.json`: what was exported, with which settings.
+- `Tiff/_frame_times.json`: when each frame was acquired.
 
-**What it refuses, clamps and assumes.**
+[[Command validate plan verify]] describes the two records. A re-run exports only what is missing.
+`--test` exports the first frame of one position into `Tiff/Verifications/`.
 
-- Every `.lif`/`.nd2` at the top level of the source directory is exported, each with the same
-  Mark-and-Find selection; the scan builds that selection from the first file it can read. A
-  selected position a file does not have is skipped for that file.
-- Two source files with one stem (`sample.lif` and `sample.nd2`) would write the same TIFF names,
-  so the stage refuses before writing anything and names them (`source_conflicts`).
-- A frame range that ends past a file's last frame is cut there (the file names keep the
-  configured end, so a re-run still finds them); one that starts past it fails that position.
-- With `channels.selected` empty, every channel that has a name is exported, a channel the sample
-  sheet declares absent included.
-- A successful full run sets `positions.selected` to every position of the exported groups,
-  replacing a narrower selection made in Pipeline Settings or by hand: narrow it again after a
-  re-export. A `--test` run, or one that fails, leaves it as it was.
+> **A re-export with a different frame range deletes** that position and channel's TIFFs of the old
+> range.
 
-**Channel names are yours, never the microscope's.** Microscopes are set up with
-eukaryotic fluorophore names, and the protein in the bacterium is often a different one with similar
-ex/em, so a filter label (FITC, TRITC, 488, Texas Red, a channel index) is never turned into a
-fluorophore name. Each raw channel is named, in order, by:
+#### Export settings
 
-1. your declaration, `acquisition.channel_names` (`[{"raw": "<file's name>", "name": "<fluorophore>"}]`,
-   or the *Stored as* column of the Bio2TIFF step's *Channels* table);
-2. Phase, for brightfield/phase contrast;
-3. the sample sheet: the raw channel's colour (green for FITC/488, red for TRITC/Texas Red/561, …)
-   matched to the **one** fluorophore of that colour the strain names spell — a strain named `StrainB-mTomato` names a
-   TRITC channel `mTomato`. The colours are coarse on purpose (yellow counts as green, orange as red);
-4. for an experiment exported by an older FriendChip version, the folder it already wrote: a raw
-   channel whose old automatic name (`GFP`, `mCherry`) is an existing channel folder keeps that
-   name, and the start line asks you to declare it.
+These two keys decide the pixel values, for every channel. Changing either exports every frame of the
+channels it affects again at the next run.
 
-The mapping used is printed at the start (`TRITC → mTomato (red, from the sample sheet)`). A channel
-none of these names (the sheet names no fluorophore of its colour, or two) is not exported; if a
-selected channel needs it, the export stops before writing anything and says which raw channel to
-name. Two raw channels cannot take one name: the second is left unnamed, with that reason. A
-channel the sample sheet declares holds no strain needs no name. `friendchip migrate` writes an
-older experiment's mapping into `acquisition.channel_names` only when its config still holds the
-per-channel pixel-size map of older versions, the one place the raw names were kept; otherwise
-declare them yourself.
+| Key | Default | What it does |
+|---|---|---|
+| `acquisition.digitizer_bits` | `"16"` | The camera's bit depth: `8`, `12` or `16`. Any other value fails the stage before it writes. 8-bit data are multiplied by 257 and 12-bit data by 16.004, up to 65535. 16-bit data are written as read. |
+| `acquisition.contrast_adjustment` | `false` | `true` stretches **each frame on its own**. `configure --template` does not copy `true` into a new config. `acquisition.fluorescence_is_expression` turns the stretch off (below). |
 
-**Naming a channel after the scan selects it.** The scan (`friendchip configure`, or
-the webapp's Scan) selects only the channels it can name, and records the raw channels it could not
-in `bio2tiff.unnamed_raw_channels`. Declare one of those in `acquisition.channel_names` afterwards and
-its name is added to `channels.selected` — at the next stage run (in memory, said in a warning),
-and in the file at the next `friendchip migrate` or webapp start. The same holds when a later
-**sample-sheet** edit makes one nameable (the sheet now names the one fluorophore of its family):
-Bio2TIFF selects and exports it, says `channels.selected: added …`, and a full run writes the
-selection back. A `--test` run exports it too but leaves the config as it was, and says so instead
-(`… is exported in this test run …; a full run adds it to channels.selected`).
-A channel the scan *did* name and you
-then deselected is never re-selected. Bio2TIFF also says, per file, any channel it can name but will
-not export because it is not selected (`channel FITC is named Green but Green is not in
-channels.selected, so it is NOT exported`). Without that word such a channel would be left out
-silently, and every two-channel stage after it would skip.
-Reads frames lazily and sizes reader concurrency to the storage type (few readers on a network share,
-more on local SSD) — so it is fast and won't run a shared box out of RAM. A position that fails is
-named in the result and the other positions still export; re-running exports only what is missing.
+The stretch maps a fluorescence frame's 0.1th to 99.9th percentile onto the full 16-bit range. A Phase
+frame uses the percentiles of its centre third, then gamma 0.6. A stretched fluorescence frame no
+longer holds the camera's intensities, and values of two frames cannot be compared.
 
-**A fluorescence frame the microscope did not acquire is not exported.** Every fluorescence
-plane read is checked before it is written (Phase is exempt): a plane with one value everywhere
-(all zero included) is *blank*, and one byte-identical to the previous frame of the same channel is
-*repeated*. A camera frame is never either.
+**With the stretch off,** the TIFFs hold the camera's counts. Segmentation, stabilisation, denoising,
+optical flow, the Crop/Stab page, movies and the data-quality montage apply the same stretch as they
+read each frame. An experiment therefore segments and looks the same with either setting. `lineage`
+reads the TIFFs as they are, and nothing is stretched under `fluorescence_is_expression`.
 
-- **A repeated plane is a slot the microscope skipped, and is left out.** A Nikon (NIS) timelapse
-  that takes fluorescence only every Nth loop stores every channel at every loop and, on the loops
-  it skips, saves the last fluorescence image again, with the same timestamp as that loop's Phase
-  image (seen on a real file; nothing in the file's metadata records the cadence). So the export
-  writes Phase at every frame and the fluorescence channel only at the frames it really acquired:
-  `Tiff/Pos01/Phase/` holds frames 1-7, `Tiff/Pos01/GFP/` frames 1, 3, 5, 7. Frame numbers are never
-  renumbered. The log and the stage report (`not_acquired_planes`) say it per position and channel
-  (`…:Pos01/GFP: acquired every 2nd frame (4 of 7 frames); frames 2, 4, 6 hold no image of
-  their own …`), or that the repeats are irregular. The skipped frames are recorded in
-  `Tiff/_bio2tiff_export.json` (`not_acquired` on the channel's entry), so a re-run neither reads
-  them again nor counts them as missing, and `friendchip verify bio2tiff` expects only the acquired
-  frames. A range that starts on a skipped loop is caught too: the frame before the range is read
-  as its neighbour. Frame times stay one list per position: every channel of a loop carries that
-  loop's time.
-  **What the later stages do with it:** in a two-colour co-culture, `segmentation` calls each cell
-  on the frames with colour and carries its strain along Phase onto the others, so both strain
-  channels have a mask on every Phase frame and tracking and growth run on the Phase clock
-  ([[Segmentation and Identity]] → *Carried identity*). Paired `optical_flow` compares a channel's
-  acquired frames; `lineage` leaves the intensity columns empty on the skipped loops and says so.
-  A `movies` composite draws only the frames every enabled channel has, and says how many it
-  dropped. The webapp counts the skipped frames as exported.
-- **A blank plane stops its position.** Nothing of the position is exported (any TIFFs it already
-  had are removed, Phase included), the stage fails naming the channel, the frames and why
-  (`sample.lif:Pos03: refused, nothing exported for this position: mCherry frame 4 blank …`), and
-  the other positions export as usual. The refusal is kept in `Tiff/_bio2tiff_export.json` under
-  `refused_positions`, so `friendchip verify bio2tiff` names the position and why until it exports
-  cleanly. If only the last frames are blank, an acquisition stopped before its last loop left the
-  slot unfilled; the message gives the frame to end the range at.
+Each stage learns from `Tiff/_bio2tiff_export.json` whether a channel was stretched, never from the
+setting. A channel whose record holds both kinds stops the stage with its name: export it again.
 
-Frames reused from an earlier export are not re-read, so a tree exported before this check is
-checked only for the frames a run reads again (`--force` reads them all, and removes a TIFF an older
-export wrote for a skipped loop).
+#### What the export covers
 
-**When to use:** the very first stage of every experiment. Re-run if you change the exported
-position set or frame range. Can also be run from the webapp's Bio2TIFF tab.
+- **Files.** Every `.lif`/`.nd2` at the top level of the source directory is exported with the same
+  position selection. The scan builds the selection from the first file it can read. A selected
+  position that a file does not have is skipped for that file.
+- **Two files with one stem** (`sample.lif` and `sample.nd2`) would write the same TIFF names. The
+  stage refuses before writing anything and names them (`source_conflicts`).
+- **Frame range.** A range that ends past a file's last frame is cut there, and the file names keep the
+  configured end. A range that starts past the last frame fails that position.
+- **Channels.** With `channels.selected` empty, every channel that has a name is exported, including
+  one the sample sheet declares absent. Otherwise a selected channel that the sheet declares absent at
+  a position is not exported there.
+- **`positions.selected` is overwritten.** A successful full run sets it to every position of the
+  exported groups. Narrow it again after a re-export. A `--test` run or a failed run leaves it as it was.
+- **A position that fails** is named in the result, and the other positions are exported.
+
+#### Channel names
+
+A filter label (FITC, TRITC, 488, Texas Red, a channel index) says nothing certain about the protein in
+the bacterium. FriendChip never turns one into a fluorophore name. Each raw channel takes its name
+from the first of these that gives one:
+
+1. **Your declaration**, `acquisition.channel_names`
+   (`[{"raw": "<file's name>", "name": "<fluorophore>"}]`, or the *Stored as* column of the Bio2TIFF
+   page's *Channels* table).
+2. **`Phase`**, for brightfield or phase contrast.
+3. **The sample sheet.** The raw channel's colour is matched to the **one** fluorophore of that colour
+   in the strain names. A strain named `StrainB-mTomato` names a TRITC channel `mTomato`. Green covers
+   FITC, 488 and yellow labels; red covers TRITC, Texas Red, 561 and orange labels.
+4. **An earlier export's folder** (*Edge cases* below).
+
+The start of the run prints the mapping (`TRITC → mTomato (red, from the sample sheet)`).
+
+| Case | What happens |
+|---|---|
+| Nothing names the channel (the sheet has no fluorophore of its colour, or two). | It is not exported. If a selected channel needs it, that raw file is refused, and the message says which channel to name. Other raw files are exported. |
+| Two raw channels would take one name. | The second stays unnamed, with that reason. |
+| The sample sheet declares that the channel holds no strain. | It needs no name. |
+| The channel has a name and is not in `channels.selected`. | It is not exported, and the run says `channel FITC is named Green but Green is not in channels.selected, so it is NOT exported`. |
+
+**Naming a channel after the scan selects it.** The scan records the raw channels it could not name in
+`bio2tiff.unnamed_raw_channels`. When you later name one, its name joins `channels.selected`: in
+memory at the next stage run, with a warning, and in the file at the next `friendchip migrate` or
+webapp start. A channel that the scan did name and you deselected is never selected again.
+
+A later sample-sheet edit can name such a channel too. `bio2tiff` then exports it and says
+`channels.selected: added …`. A full run saves the new selection. A `--test` run does not, and says
+so.
+
+#### Frames the microscope did not acquire
+
+Every fluorescence plane is checked before it is written. Phase is not checked.
+
+**A repeated plane is left out.** A Nikon (NIS) timelapse that takes fluorescence only every Nth loop
+saves the last fluorescence image again on the loops it skips. A plane identical to the previous frame
+of its channel is such a copy. The export then writes Phase at every frame, and the fluorescence channel
+only at the frames it acquired. Frame numbers never change: `Tiff/Pos01/Phase/` holds frames 1–7 and
+`Tiff/Pos01/GFP/` frames 1, 3, 5, 7.
+
+- The log and the stage report (`not_acquired_planes`) say so for each position and channel:
+  `…:Pos01/GFP: acquired every 2nd frame (4 of 7 frames); frames 2, 4, 6 were not acquired …`,
+  or that the repeats are irregular.
+- The skipped frames are recorded in `Tiff/_bio2tiff_export.json` (`not_acquired`). Neither a re-run
+  nor `friendchip verify bio2tiff` counts them as missing, and the webapp counts them as exported.
+
+| Later stage | What it does on the skipped frames |
+|---|---|
+| `segmentation` | In a two-colour co-culture, carries each cell's strain along Phase, and both strain channels get a mask on every Phase frame ([[Segmentation and Identity]] → *Carried identity*). |
+| `lineage` | Leaves the intensity columns empty and says so. |
+| `optical_flow`, `paired` | Compares only the frames the channel acquired. |
+| `movies` | A composite shows only the frames that every enabled channel has, and the run says how many it dropped. |
+
+**A blank plane stops its position.** A plane with one value everywhere is blank. Nothing is exported
+for the position, **and any TIFFs it already had are removed, Phase included**. The stage fails and
+names the channel, the frames and the reason
+(`sample.lif:Pos03: refused, nothing exported for this position: mCherry frame 4 blank …`). The other
+positions are exported. `Tiff/_bio2tiff_export.json` keeps the refusal under `refused_positions`, and
+`friendchip verify bio2tiff` names the position until it exports cleanly. When only the last frames
+are blank, the acquisition stopped early: the message gives the frame at which to end the range.
+
+A re-run does not read a frame that is already exported, and does not check it. `--force` reads and
+checks them all, and removes a TIFF written earlier for a skipped loop.
 
 #### When fluorescence measures expression
 
-By default a fluorescence channel labels a strain, and each cell is assigned to one channel. That
-is wrong for one strain whose every cell carries the reporters (say a promoter fused to GFP and
-another to mCherry): it makes two false strains, and a cell that switches promoter leaves its track.
-Tick **Fluorescence is expression** beside *Contrast adjustment*
-(`acquisition.fluorescence_is_expression`). Keep every channel selected; then:
+By default a fluorescence channel labels a strain, and each cell is assigned to one channel. That is
+wrong for one strain whose every cell carries the reporters, such as one promoter fused to GFP and
+another to mCherry. Each cell would be given one of two false strains, and a cell that switches
+promoter would leave its track.
 
-- `bio2tiff` writes every channel, Phase included, without the contrast stretch, whatever
-  `contrast_adjustment` says, because that setting stretches each frame on its own percentiles and
-  erases the level you want to measure. The digitizer scaling still applies, so the TIFFs hold the
-  camera's counts only at `digitizer_bits` 16 (8- and 12-bit counts are multiplied up, above).
-  This is the only change the option makes to pixels on disk; movies scale their own frames.
-- `segmentation`, `tracking` and `lineage` work on Phase only, whatever the `segmentation.derive_*`
-  keys and `<stage>.channels` say, and every growth analysis reads Phase, like a label-free
-  experiment. Proximity, interface scopes and the interaction model have no partner to read.
-- `lineage` adds five columns per reporter to `track_output_strack.csv`, carried into
-  `track_output_strack_updated.csv`: `intensity_mean_<channel>` (the cell's mean raw counts) and four
-  backgrounds, nothing subtracted. A frame the microscope left all-zero reads NaN,
-  never 0. There is no bleed-through correction.
-  - `background_gap_<channel>`: the median over in-crop pixels no segmented cell covers. Neighbours'
-    light lands in those gaps, so it rises with the signal and can hide a real difference between
-    conditions.
-  - `background_outside_<channel>`: the median of the uncropped frame beyond the crop rect plus 40 px
-    (NaN with no crop rect). It misses anything filling the chamber, so a cell dimmer than its
-    surroundings can still read as positive.
-  - `background_local_<channel>`: per cell, the mean of the cell-free pixels in a square of side
-    `REPORTER_LOCAL_BOX_UM` around each of the cell's pixels (the frame's edge adds nothing). The other
-    two are one number per frame, so a field that brightens along the chamber (uneven illumination, a
-    glow from outside the field) reads as expression that rises with depth; this one follows the
-    field. Only cell-free pixels inside the chamber's footprint count: a pixel some cell covered in at
-    least `REPORTER_LOCAL_FOOTPRINT_SHARE` of the frames since a cell first covered it, so a box at the
-    opening does not take in the medium channel and one at a wall does not take in the PDMS. Part of
-    a steep gradient near the opening still stays. Like the gap background it collects the
-    neighbours' light, and more locally: a bright cell's spill raises the background of the cells
-    around it. That cleans a dim cell's reading beside a bright one, but a bright cell among bright
-    cells reads low, so a share of bright cells counted on this background is too small where they
-    cluster. Read such a share against the gap background too. A cell whose box holds fewer than
-    `REPORTER_LOCAL_MIN_FREE_PIXELS` cell-free pixels on average (a packed neighbourhood) reads NaN.
-    A crop that holds two chambers still mixes them where a box crosses the wall between them.
-  - `background_band_<channel>`: per cell, the median of the cell-free pixels inside the chamber's
-    footprint (as for the local background) in a band `REPORTER_BAND_UM` high, centred on the
-    cell's centroid row, across the whole chamber. The chamber's depth runs along the rows, so like
-    the local background it follows a field that varies along the chamber; unlike it, it is taken
-    over the whole width of the chamber and is a median, so one bright cluster's spill is a small
-    share of it and a bright cell among bright cells is not read low. The other side of that: a dim
-    cell beside a bright one keeps its neighbour's spill in its own reading (the band does not
-    take it out, the local background does), so a dim neighbour of a bright cell reads above its
-    true level. It does not follow a field that varies ACROSS the chamber at one depth. A band with too few cell-free pixels (as for the gap
-    background) reads NaN.
+For such an experiment, tick **Fluorescence is expression** beside *Contrast adjustment*
+(`acquisition.fluorescence_is_expression`) and keep every channel selected, Phase included. After
+changing the option, run again from `bio2tiff`.
 
-  Read the four together, and keep a condition where the reporter should be off as your control.
+| Stage | What changes |
+|---|---|
+| `bio2tiff` | Writes every channel without the contrast stretch, whatever `acquisition.contrast_adjustment` says. The bit-depth scaling still applies, and the TIFFs hold the camera's own counts only at `digitizer_bits` 16. |
+| `segmentation`, `tracking`, `lineage` | Work on Phase only, whatever the `segmentation.derive_*` keys and `<stage>.channels` say. With only reporters in `channels.selected`, `segmentation` stops with rc=1 before writing, and `plan` and `verify` say the same: add Phase. |
+| `lineage` | Adds the reporter columns below. It refuses TIFFs exported with the contrast stretch, and names the channel. |
+| The growth analyses | Read Phase, as in a label-free experiment. Proximity, the interface scopes and the interaction model have no partner to read. |
+| `single_cell_analysis`, `lineage_selection` | Read each reporter minus each of the four backgrounds, side by side, whatever `single_cell_analysis.intensity_analysis` and `lineage_selection.intensity_phenotype` say. See [[Analysis Reporter Expression]] and [[Analysis Lineage Selection]]. |
 
-  A lineage table measured before the local or the band background is measured again on the next
-  `lineage` run (its record names the backgrounds, the box and the band), and until then every
-  reporter analysis refuses it.
-- `lineage` refuses to run on TIFFs exported with contrast scaling, naming the channel, so changing
-  the option means re-running from `bio2tiff`.
+**The reporter columns.** `lineage` adds these five columns per reporter to `track_output_strack.csv`,
+and `growth_analysis` carries them into `track_output_strack_updated.csv`. All hold raw counts, with
+nothing subtracted. There is no bleed-through correction. A frame the microscope left all-zero is
+NaN, never 0.
+
+| Column | What it is | Where it misleads |
+|---|---|---|
+| `intensity_mean_<channel>` | The cell's mean. | Includes every background below. |
+| `background_gap_<channel>` | One number per frame: the median over the pixels of the crop that no cell covers. | Neighbours' light lands in the gaps. This background rises with the signal and can hide a real difference between conditions. |
+| `background_outside_<channel>` | One number per frame: the median of the uncropped frame beyond the crop rectangle plus 40 px. NaN with no crop rectangle. | It misses anything that fills the chamber. A cell dimmer than its surroundings can still read as positive. |
+| `background_local_<channel>` | One number per cell: the mean of the cell-free pixels in a square of side `REPORTER_LOCAL_BOX_UM` around each of the cell's pixels. | It collects the neighbours' light locally. A bright cell among bright cells reads low. |
+| `background_band_<channel>` | One number per cell: the median of the cell-free pixels in a band `REPORTER_BAND_UM` high across the whole chamber, centred on the cell's row. | A dim cell beside a bright one keeps its neighbour's spill and reads high. It does not follow light that varies across the chamber at one depth. |
+
+- **Which backgrounds follow uneven light.** Light that brightens along the chamber reads as expression
+  that rises with depth against the gap and outside backgrounds. The local and band backgrounds follow
+  such light. Part of a steep gradient near the opening still stays.
+- **Cell-free pixels** for the local and band backgrounds are only those inside the chamber: a pixel that
+  some cell covered in at least `REPORTER_LOCAL_FOOTPRINT_SHARE` of the frames since a cell first
+  covered it. Where a crop holds two chambers, a box that crosses the wall mixes them.
+- **NaN.** The local background is NaN for a cell whose box holds fewer than
+  `REPORTER_LOCAL_MIN_FREE_PIXELS` cell-free pixels on average. The gap, outside and band backgrounds
+  are NaN when too few pixels are free.
+
+**How to read them.** No background is established as the right one. Read the four together, and keep a
+condition where the reporter should be off as your control. A share of bright cells counted on the
+local background is too small where bright cells cluster: check it against the gap background.
 
 | Constant | Value |
 |---|---|
@@ -282,22 +265,13 @@ Tick **Fluorescence is expression** beside *Contrast adjustment*
 | `friendchip.runners.lineage.REPORTER_LOCAL_MIN_FREE_PIXELS` | 10 (cell-free pixels a cell's box must hold on average, or it reads NaN) |
 | `friendchip.runners.lineage.REPORTER_BAND_UM` | 4.0 (µm, the height of the band background's band of chamber depth; an odd pixel count at the experiment's pixel size) |
 
-`single_cell_analysis` and `lineage_selection` read the reporters, not `intensity_mean` (which is
-Phase brightness here), whatever `single_cell_analysis.intensity_analysis` and
-`lineage_selection.intensity_phenotype` say: each reporter's cell minus the gap, the outside, the
-local and the band background, side by side everywhere, because none is established as right. There is no
-bleed-through correction, and a lineage table written without all four backgrounds is refused
-(rc=1, run `lineage` again). See [[Analysis Single-Cell Physiology]] view 7b and
-[[Analysis Lineage Selection]].
-
 ##### A position whose reporter readout is wrong but whose growth is fine
 
-A defect can reach the fluorescence and not Phase: a glow over one field in the reporter channels,
-say, raises every background and varies across the crop by more than the cells' signal, while the
-segmentation, the tracks and the growth stay as good as the other positions'. Declaring that
-position in `growth_analysis.excluded_positions` would throw away its growth too. Declare it in
-**`acquisition.reporter_excluded_positions`** instead (Pipeline Settings → Growth analysis →
-*Reporter-only exclusions*, one `Pos02: reason` per line; default `[]`):
+A defect can reach the fluorescence and not Phase, such as a glow over one field in the reporter
+channels. The position's segmentation, tracks and growth are still good. Declaring the position in
+`growth_analysis.excluded_positions` would lose its growth too. Declare it in
+**`acquisition.reporter_excluded_positions`** instead (default `[]`; Pipeline Settings → Growth analysis →
+*Reporter-only exclusions*, one `Pos02: reason` per line):
 
 ```json
 "acquisition": {
@@ -308,65 +282,60 @@ position in `growth_analysis.excluded_positions` would throw away its growth too
 }
 ```
 
-- A reason is required. An entry with no reason, no position, a position named twice or one the
-  experiment does not select is refused, by the webapp (400) and by every stage that reads it
-  (rc=1, nothing written), as for `growth_analysis.excluded_positions`.
-- The position's **reporter readout** (each reporter minus either background, and its promoter
-  activity) leaves every pooled reporter statistic: `single_cell_analysis`'s view 7b,
-  `lineage_selection`'s expression phenotypes, and the group medians of `growth_depth_analysis`'s
-  reporter and promoter-activity maps and their peak depths (and `data_quality`'s steady-state
-  record for those panels, so it describes the panel drawn). Every per-level reporter figure names it
-  on its foot caption with the reason ("Pos02 reporter readout left out (declared): …").
-- **Nothing else changes.** Its growth rate, tracks, growth maps, growth edges and every
-  non-reporter statistic keep it. Its own rows stay in the per-position tables, flagged
-  `reporter_excluded` (the depth x time map, and the edge tables' peak rows). The `movies` side tool
-  still paints its cells (`paint: cell`): that movie is per position, and shows the reason.
-- Each of those stages names the exclusion with its reason in its message and in
-  `details.reporter_excluded`, and `friendchip status` lists it and any of them that ran under
-  another set ([[Command status]]). Read only with `fluorescence_is_expression` on; re-run those
-  stages after changing it.
+The setting is read only with `fluorescence_is_expression` on. After changing it, re-run the stages of
+the first row below.
 
-**`lineage` names a position whose outside background is raised.** Per reporter, lineage takes each
-position's outside background (the median of `background_outside_<channel>` over its frames) and its
-cell signal (the median over its cell-frames of `intensity_mean_<channel>` minus that background).
-The experiment's **floor** is the `REPORTER_GLOW_FLOOR_PERCENTILE` percentile (the lower quartile)
-over positions of the outside backgrounds, taken as the position at or below it, never a value
-between two, because a glow only adds to the camera's floor and the clean positions are the low
-tail. The
-**typical cell signal** is the median over positions of the cell signals. A position whose outside
-background exceeds the floor by more than `REPORTER_GLOW_SIGNAL_MULTIPLE` times the typical cell
-signal is named: a WARNING line in the stage log, the stage message ("Reporter background raised …
-Pos10 mCherry 792 vs 420 (+372 > 40)"), and `details.reporter_background_raised`, one entry per
-position and reporter with `position`, `reporter`, `outside_background`, `floor`, `excess` and
-`typical_signal`. A run `--positions` narrows is judged against the experiment: its positions are
-compared with the lineage tables the other positions the config file selects already have, and every
-raised position is named, theirs as well as its own, so the stage report `friendchip status` reads
-still names a position an earlier run named. A `--test` run is judged the same way: its one
-position, built under `Verifications/`, is compared with the other positions' real tables, which it
-reads and never writes. It compares like for like: it builds only the first split, its first
-`lineage.TEST_RUN_FRAMES` frames, so each other position enters the floor and the typical cell signal only
-through its first split's tables, each over its own first `TEST_RUN_FRAMES` frames (counted from the
-split's first frame, whatever its number), never over the whole movie, and its later splits' tables are not
-read. A full run and a narrowed one read every split whole. An earlier table whose record says it was built under other settings (another crop or
-stabilisation rect, another `lineage` setting or reporter set) is left out of the comparison; one
-with no record is read. `details.reporter_background_check` gives per reporter the `floor`,
-`typical_signal`, `threshold` and number of `positions` it used, with
-`positions_from_earlier_runs` naming those it read from an earlier run's tables (empty unless
-narrowed or `--test`), or `not_assessed` with the reason:
-fewer than `REPORTER_GLOW_MIN_POSITIONS` positions with an outside background (as under `--test`
-before the other positions have tables, or without a crop rect), or no positive typical cell
-signal. Either way it carries `earlier_tables_left_out`, each earlier table left out as
-`PosNN/<channel>/<split>: <reason>` (empty when none was; `friendchip status` names each as not
-re-checked, so a position an earlier run named raised stays in view), and `compared_window`, the window it
-read: `GLOW_WINDOW_WHOLE_MOVIE` ("every split, whole movie") for a full or narrowed run,
-`GLOW_WINDOW_TEST_RUN` ("first split, first … frames of each table (a --test run)") under `--test`,
-which the stage message repeats beside a raised position, so a test verdict is not read as the
-experiment's. It is advisory: nothing is
-dropped and the return code does not change. Look at that position's reporter frames; if a glow
-covers the field, declare it in `acquisition.reporter_excluded_positions` above. With about three
-quarters of the positions or more raised, the floor itself is raised and the check names too few.
-With four positions or fewer the floor is their lowest outside background, so one position reading
-below the others sets it; with more it does not.
+| Effect | Where |
+|---|---|
+| **Leaves the position out** | Every pooled reporter statistic: `single_cell_analysis`'s reporter views ([[Analysis Reporter Expression]]), `lineage_selection`'s expression phenotypes, the group medians and peak depths of `growth_depth_analysis`'s reporter and promoter-activity maps, and `data_quality`'s steady-state record for those panels. |
+| **Keeps the position** | Its growth rate, tracks, growth maps and growth edges, and every statistic that reads no reporter. |
+| **Flags it** | Its rows stay in the per-position tables with `reporter_excluded` (the depth × time map and the peak rows of the edge tables). |
+| **Names it, with the reason** | The caption of every per-level reporter figure ("Pos02 reporter readout left out (declared): …"), each stage's message and `details.reporter_excluded`. `friendchip status` lists it, and any stage that ran under another set ([[Command status]]). |
+| **Refuses the list** | An entry with no reason or no position, a position named twice, or one the experiment does not select. The webapp answers 400; a stage stops with rc=1 and writes nothing. |
+
+A `movies` run with `paint: cell` still paints the position's cells, and shows the reason.
+
+##### When `lineage` names a raised reporter background
+
+`lineage` compares each position's background outside the chamber with the other positions'. A raised
+background often means a glow over that field. The check is advisory: nothing is dropped and the return
+code does not change.
+
+| Quantity, per reporter | How it is computed |
+|---|---|
+| Outside background of a position | The median of `background_outside_<channel>` over its frames. |
+| Cell signal of a position | The median over its cells and frames of `intensity_mean_<channel>` minus that background. |
+| `floor` | The outside background of the position at the `REPORTER_GLOW_FLOOR_PERCENTILE` percentile of all positions (always one position's own value). |
+| `typical_signal` | The median over positions of the cell signals. |
+| Raised | A position whose outside background exceeds the floor by more than `REPORTER_GLOW_SIGNAL_MULTIPLE` times the typical signal. |
+
+**What to do.** Look at the named position's reporter frames. If a glow covers the field, declare the
+position in `acquisition.reporter_excluded_positions` (above).
+
+**Where a raised position is named.** A WARNING in the stage log, the stage message
+("Reporter background raised … Pos10 mCherry 792 vs 420 (+372 > 40)") and
+`details.reporter_background_raised`. Each entry there has `position`, `reporter`, `outside_background`,
+`floor`, `excess` and `typical_signal`.
+
+**When the check can miss a position.** With about three quarters of the positions or more raised, the
+floor itself is raised, and the check names too few. With four positions or fewer the floor is their
+lowest outside background, and one low position sets it.
+
+**What a partial run compares.** A run narrowed with `--positions` reads the lineage tables that the
+other selected positions already have. It names every raised position, theirs included. A `--test` run
+does the same over a short window: the first split, its first `lineage.TEST_RUN_FRAMES` frames, for
+every position. An earlier table built under other settings (another crop or stabilisation rectangle,
+`lineage` setting or reporter set) is left out.
+
+`details.reporter_background_check` records the comparison for each reporter:
+
+| Field | Meaning |
+|---|---|
+| `floor`, `typical_signal`, `threshold`, `positions` | The numbers used, and how many positions gave them. |
+| `positions_from_earlier_runs` | Positions read from an earlier run's tables. |
+| `not_assessed` | Why there was no check: fewer than `REPORTER_GLOW_MIN_POSITIONS` positions with an outside background, or no positive typical signal. |
+| `earlier_tables_left_out` | Each earlier table left out, as `PosNN/<channel>/<split>: <reason>`. `friendchip status` names each as not re-checked. |
+| `compared_window` | `GLOW_WINDOW_WHOLE_MOVIE` ("every split, whole movie"), or under `--test` `GLOW_WINDOW_TEST_RUN` ("first split, first … frames of each table (a --test run)"). |
 
 | Constant | Value |
 |---|---|
@@ -375,137 +344,98 @@ below the others sets it; with more it does not.
 | `friendchip.runners.lineage.REPORTER_GLOW_FLOOR_PERCENTILE` | 25 (the percentile of the positions' outside backgrounds taken as the floor) |
 | `friendchip.runners.lineage.TEST_RUN_FRAMES` | 5 (frames a `--test` run builds per table, and reads of each other position's first split) |
 
----
-
 ### `denoising`
 
 ```bash
 pixi run -e bioio friendchip denoising --config <exp>/friendchip_config.json
 ```
 
-Denoises the exported frames (wavelet — the default — / TV / bilateral / NL-means; **CPU only**).
-Writes to `Denoised_images/<method>_<params>/PosNN/<Channel>/`: the directory is named by the method
-and every one of its parameters (the default is `wavelet_strength_5_wavelet_mode_hard/`), so
-changing the method or a parameter writes a **new** sibling set and leaves the old one on disk
-(with one exception, an NL-means `fast_mode` once quoted as `"false"`, below). A
-`--test` run writes under `<that directory>/Verifications/PosNN/<Channel>/`.
-This output is **only consumed if** `segmentation.use_denoised = true`;
-otherwise every downstream stage reads the raw `Tiff/` and the denoised images are unused.
-With it on, segmentation reads the set the **current** `denoising.method` + `params` name, and
-refuses (rc=1, naming what it found) when that set is missing but another denoising is there —
-it never reads a different method's frames. No `Denoised_images/` at all falls back to the raw
-`Tiff/`, with a warning; the start line names the denoised set it read. A position whose denoised
-frames were cut under other rectangles (or another turn) than the config holds now is refused by
-name, saying what moved: run denoising again. The other positions run, and `plan` and `verify`
-say the same; a set denoised by a version from before its record carried the geometry is read as
-before.
+Denoises the exported frames, on the CPU only.
 
-Each frame written is already **cropped and stabilised** (smaller than its `Tiff/` frame). The
-stage processes the position's exported frame range and **deletes** any other TIFF in a channel
-directory it writes (frames an earlier, wider run left there). Of the other method directories it
-deletes from one only, below.
+**When to use:** when segmentation struggles on noisy raw frames.
 
-**A `fast_mode` once given as the quoted string `"false"`.** Before the stage refused it, an NL-means
-run given `"fast_mode": "false"` ran with fast mode **on** but wrote its frames to the
-`..._fast_mode_false/` directory, the one a genuine `false` names too. Before it writes, a real run
-with `denoising.method = nl_means` (fast mode on or off) looks in that directory and, for each
-channel whose `_job.json` shows it was written with the quoted string, deletes the TIFFs that record
-lists and the record, then the directories left empty, up to and including the method directory.
-The name alone never decides: a channel written with a genuine `false` stays as it is; one with no
-record, or a record that matches neither, is kept and named; a file the record does not list is
-kept and named. A deletion that fails stops the run before it writes (rc=1), naming what it had
-already deleted. The run names the directory in its log and message and reports it as
-`details.mislabelled_folder` (`folder`, `switch`, `removed`, `undetermined`, `files_left`,
-`folder_removed`, and `error` when a deletion failed). A `--test` run leaves the directory as it is.
+**Three settings make a stage read the denoised images.** Without them every stage reads the raw
+`Tiff/`.
 
-**Methods and `denoising.params`.** `denoising.method` takes `wavelet` (also `speckle`),
-`tv_chambolle` (also `tv`, `tvchambolle`), `bilateral` or `nl_means` (also `nlmeans`,
-`nl-means`). `denoising.params` defaults to `null`, which runs the method's defaults; set it to
-an object to override them. A key the method does not use is ignored, and a key left out keeps its
-default. A value the stage cannot use is refused by both the webapp's save and the stage: a
-NaN or infinite number, a value that does not read as a number, and the floors in the table. The
-stage refuses it before reading a frame (rc=1, nothing written), naming `denoising.params.<name>`
-and the value, so a hand-edited config is held to what the webapp saves. `plan` and `verify` refuse
-it too: `plan` gives the refusal as the stage's `count_note`, and `verify` judges no output.
+- `segmentation.use_denoised = true`, for `segmentation`.
+- `optical_flow.denoised_method`, for `optical_flow` ([[Analysis Optical Flow]]).
+- The `crop_stab_denoised` source, for a movie ([[Command movies and single-track-movie]]).
 
-| Method | Parameters (default) |
+> **Denoised fluorescence is not quantitative.** Every method first stretches each frame on its own
+> (the 1st to 99th percentile of its non-zero pixels). Two frames' values cannot be compared. The
+> wavelet method also equalises contrast locally (CLAHE), and a cell's brightness then depends on its
+> neighbours. Use denoised images for segmentation only.
+
+With `segmentation.use_denoised = true`, the strain calls and `assignment_confidence` come from the
+denoised fluorescence, and are no longer fluorescence measurements. Reporter readouts
+(`acquisition.fluorescence_is_expression`) always read the raw `Tiff/`. Both stages warn when a
+fluorescence channel is denoised (`details.quantification_warning`), and the webapp shows the warning
+beside both controls.
+
+**Outputs.** `Denoised_images/<method>_<params>/PosNN/<Channel>/`, where the directory name holds the
+method and all its parameters (by default `wavelet_strength_5_wavelet_mode_hard/`). Each frame is already
+**cropped and stabilised**, and is smaller than its `Tiff/` frame. `--test` writes under
+`<that directory>/Verifications/PosNN/<Channel>/`.
+
+- Changing the method or a parameter writes a **new** set beside the old one, which stays on disk.
+- **The stage deletes** any TIFF outside the position's exported frame range in a channel directory it
+  writes.
+
+**Methods and `denoising.params`.** `denoising.method` takes a name below. `denoising.params` defaults to
+`null`, the method's own defaults. Set it to an object to change some of them: a parameter left out keeps
+its default, and one the method does not use is ignored.
+
+| Method (other names) | Parameter | Default | Accepted values |
+|---|---|---|---|
+| `wavelet` (`speckle`) | `strength` | 5 | A whole number, at least 0. At 0 only the contrast steps run. |
+| | `wavelet_mode` | `hard` | `hard` or `soft`. Another value warns and runs `hard`. |
+| `tv_chambolle` (`tv`, `tvchambolle`) | `weight` | 0.1 | Above 0 |
+| | `eps` | 2e-4 | A number |
+| `bilateral` | `sigma_color` | 0.05 | A number |
+| | `sigma_spatial` | 3.0 | Above 0 |
+| `nl_means` (`nlmeans`, `nl-means`) | `h` | 0.1 | A number |
+| | `patch_size` | 5 | A whole number, at least 1 |
+| | `patch_distance` | 6 | A whole number, at least 1 |
+| | `fast_mode` | `true` | `true` or `false`, without quotes |
+
+**`denoising.channels`**
+
+| Setting | What the stage does |
 |---|---|
-| `wavelet` | `strength` (5; a whole number, at least 0: the filter squares it, so a negative one would denoise as its positive value does; at 0 the filter changes nothing and the contrast steps after it still run), `wavelet_mode` (`hard`; `hard` or `soft`, in any case; another value warns and runs `hard`, in the webapp's save and the stage alike) |
-| `tv_chambolle` | `weight` (0.1; must be above 0, or every frame fails), `eps` (2e-4) |
-| `bilateral` | `sigma_color` (0.05), `sigma_spatial` (3.0; must be above 0, or every frame gets NaN pixels) |
-| `nl_means` | `h` (0.1), `patch_size` (5; at least 1), `patch_distance` (6; at least 1: at 0 the frames come out unchanged, below 0 as NaN), `fast_mode` (`true`; `true` or `false`, unquoted: a quoted `"false"`, a `0` or a `null` is refused by the stage and the webapp's save alike) |
+| `"*"` (default) | Denoises every selected channel. |
+| A partial list, such as `["GFP"]` | Denoises the listed channels. Copies the others to `Denoised_images/` with the crop and stabilisation applied, and segmentation still finds every channel. |
+| `[]` (every box unticked) | **Skips the stage**: nothing read, nothing written, `rc=0`. |
+| A bare name, such as `"GFP"` | Reads it as `["GFP"]`. |
+| A blank string | Reads it as `"*"`. |
+| Anything else | Reads it as `"*"`, with a warning. |
 
-`strength`, `patch_size` and `patch_distance` are whole numbers: one given with a fraction, such as
-a strength of 5.7, is refused by the stage and the webapp's save alike, never rounded (`5.0` is 5).
-A value that does not read as a number is refused by both too; a box cleared on the Pipeline
-Settings page saves as the default.
+A channel you ask for that the stage cannot reach is named in the message (*Left out, not written:
+GFP (…)*) and in `details.channels_left_out`. The channel is a reporter, or is not in
+`channels.selected`. Draw its movie with `crop_stab`, because `crop_stab_denoised` has no frames for it.
+When `channels.selected` holds only reporters, the stage denoises nothing and ends with `rc=0`
+(`details.skipped`, reason `reporters_only`). An empty `channels.selected` reads every channel folder.
 
-A frame the filter turns NaN anywhere is refused, not written, and the run fails naming the
-parameters it ran with. The bilateral filter does this on some frames when both `sigma_spatial`
-and `sigma_color` are small, where a pixel has no neighbour close enough in both space and
-brightness to average; whether it happens depends on the frame and on both sigmas, so no floor
-on either one alone rules it out. Raise one of them.
+**What fails or is refused.**
 
-**When to use:** when segmentation struggles on noisy raw frames. For clean data you can skip it
-(leave `segmentation.use_denoised = false`).
+| Case | What happens | Cure |
+|---|---|---|
+| A parameter outside the table: not a number, NaN, infinite, a fraction for a whole number, a quoted or numeric `fast_mode`. | rc=1 before a frame is read, naming `denoising.params.<name>` and the value. The webapp's save, `plan` and `verify` refuse it too. | Correct the value. A cleared box saves as the default. |
+| The filter turns part of a frame into NaN. | The frame is not written and the run fails. | With `bilateral`, raise `sigma_spatial` or `sigma_color`: both small together cause it. |
+| No frame at all in scope. | The run fails and names the scope it asked for. | Export the positions, or correct the scope. |
+| A requested position with no TIFF directory or no frame. | Named by the run and by `verify` (`missing_positions`, `positions_without_data`). | Export it. |
 
-**Denoised fluorescence is not quantitative.** Every method first stretches each frame on its own
-(the 1st to 99th percentile of its non-zero pixels onto 0–1) and writes the result back over the
-image type's full range (a float frame stays in 0–1), so one frame's values no longer compare with
-another's. The wavelet method then adds CLAHE, a local contrast equalisation, so a cell's brightness
-also depends on its neighbours. Use denoised images for segmentation only. With
-`segmentation.use_denoised = true`, the identity derivation reads its red/green ratio from the
-denoised fluorescence, so strain calls and `assignment_confidence` stop being fluorescence
-measurements. Reporter readouts (`acquisition.fluorescence_is_expression`) always read the raw
-`Tiff/`. The stage logs a warning (and `details.quantification_warning`) whenever it denoises a
-fluorescence channel, segmentation does the same when `use_denoised` reads one, and the webapp shows
-it beside both controls.
+**When `segmentation.use_denoised` is on,** segmentation reads the set that the current
+`denoising.method` and `denoising.params` name, and its start line names the set.
 
-**`denoising.channels` — mind the difference between empty and partial:**
-
-| Setting | Behaviour |
+| On disk | What segmentation does |
 |---|---|
-| `"*"` (default) | every selected channel is denoised; the webapp draws it as every box ticked and saves every box ticked as `"*"` |
-| a partial list, e.g. `["GFP"]` | listed channels are denoised; the rest are still **mirrored** to `Denoised_images/` with crop/stab applied, so downstream gets a complete channel set |
-| `[]` (untick everything in the webapp) | **the stage is skipped outright** — nothing read, nothing written, `rc=0` |
-| a bare channel name, e.g. `"GFP"` | read as the one-item list `["GFP"]`; the webapp draws it as that one box ticked |
-| a blank string | read as `"*"`, silently |
-| anything else (a number, a mapping, `true`) | read as `"*"`, with a warning in the stage log naming the value |
+| The named set | Reads it. |
+| Only another set | Refuses with rc=1 and names what it found. |
+| No `Denoised_images/` at all | Reads the raw `Tiff/`, with a warning. |
+| A position denoised under other rectangles or another turn | Refuses that position and says what moved: run `denoising` again. |
 
-Denoising nothing while still mirroring every frame would be a multi-hour write over a network
-share that nothing consumed, hence the skip. A partial list is still not free: the untargeted channels are
-mirrored by design.
-
-**A channel the stage leaves out is named.** A channel `denoising.channels` asks for (by name, or
-through `"*"`) that the stage never reaches is neither denoised nor mirrored, and the run says so in
-the log, the message (*Left out, not written: GFP (…)*) and `details.channels_left_out` (channel →
-why). Two reasons: a reporter under `acquisition.fluorescence_is_expression`, which is measured from
-the exported TIFFs and never worked on as a channel, and a listed name that `channels.selected` does
-not hold. A `crop_stab_denoised` movie then has no frames for that channel; draw it with `crop_stab`.
-When `channels.selected` holds only reporters, the stage has no channel left: it denoises nothing,
-names each reporter the same way, and ends `rc=0` (`details.skipped`, reason `reporters_only`);
-`verify` owes nothing. A denoised folder an earlier run wrote is left where it is. An empty
-`channels.selected` is different: it reads every channel folder.
-
-**Verification covers the geometry, not only the method.** The stage APPLIES the crop ROI and the
-stabilisation shifts to every frame it writes, so `Denoised_images/` is a product of
-`crop_stabilisation` as much as of `denoising`. Each channel's `_job.json` therefore records both,
-and `friendchip verify denoising` (and the run's own `details.verification`) reports a channel as
-stale when the crop or stabilisation rectangle has moved since
-the images were written — checking only the denoising method and its parameters would let images
-left in the old coordinate system (the crop re-drawn, the stage not re-run) pass every check. `segmentation` consumes a denoised channel as ALREADY transformed, so nothing downstream can
-repair that; it refuses such a position instead, read against this record. A record from an older FriendChip version carries no `params_scope` marker; it is read against the
-narrower contract it was written under, so already-denoised experiments do not report as stale.
-
-**An empty scope is reported, not certified.** A requested position with no TIFF directory, and one
-whose channels hold no frame, are named in the run message and by `friendchip verify denoising`
-(`missing_positions` / `positions_without_data`) instead of being skipped silently; a run that
-finds no frame at all in scope fails with the scope it asked for rather than reporting "complete, 0 frames".
-
-**Rectangles the stage refuses.** A position whose crop and stabilisation rectangles overlap or
-leave the frame, or whose image is turned with no crop rectangle, fails by name before a frame is
-written; the other positions run. `friendchip verify denoising` lists it under `refused`, with why,
-and fails, rather than checking what an earlier run left there.
+`friendchip verify denoising` also reports a channel as stale when its crop or stabilisation rectangle has
+moved since the images were written.
 
 ### `segmentation`
 
@@ -513,308 +443,143 @@ and fails, rather than checking what an earlier run left there.
 pixi run -e omnipose friendchip segmentation --config <exp>/friendchip_config.json
 ```
 
-Omnipose cell segmentation (GPU with CPU fallback). Produces per-frame label masks in
-`Segmentation_masks/`.
+Outlines the cells with Omnipose and decides which strain each cell is.
+**[[Segmentation and Identity]]** explains the outlines, the identity rule and its settings, and the
+records that show what the rule did. This section lists the command's settings, files and refusals.
 
 > **Omnipose is for non-commercial use.** This stage calls Omnipose as a library, and Omnipose is
 > under the Omnipose NonCommercial License (University of Washington). FriendChip's MIT licence
 > does not change that: running this stage is use of Omnipose and carries its non-commercial
 > limit. See [THIRD_PARTY_NOTICES](https://github.com/cxen/FriendChip/blob/main/THIRD_PARTY_NOTICES).
 
-Also decides which strain each cell is, from Omnipose's outlines on the colour images and a
-calibrated colour ratio. **[[Segmentation and Identity]]** walks through every step, guard and
-filter and why each is needed; this section is the reference for its settings and files.
+**When to use:** after `bio2tiff`, and after `denoising` if you use it.
 
-**`segmentation.derive_gfp_from_phase` (default `true`).** On, Phase is segmented and the
-green-family channel's masks are the Phase cells the identity rule calls green; off, every
-fluorescence channel is segmented directly by Omnipose and nothing is derived
-(`derive_mcherry_from_phase` then has no effect). While it is on, a run warns at the start when a
-position has exported green-channel TIFFs but no red channel and the sample sheet does not declare
-that position free of a red strain, since the green channel cannot be derived there and gets no
-masks: `derive_gfp_from_phase is ON but N position(s) with GFP images have no mCherry (Pos02, …), so
-GFP cannot be derived there and gets no masks.` It then suggests exporting the red channel there
-if its strain is in the chamber, declaring those positions' strains in the sheet if it is not, or
-setting `segmentation.derive_gfp_from_phase=false`. The default
-two-colour run, with both channels exported, is not warned; neither is a declared monoculture,
-which derives the green channel from Phase alone.
+**Outputs.** In `Segmentation_masks/PosNN/<Channel>/`, for segmented and derived channels alike:
 
-**Outputs.** Per frame, in `Segmentation_masks/PosNN/<Channel>/`: `<stem>_cp_masks.tif` (uint16
-labels, 0 = background) and `<stem>_cp_outlines.tif` (each cell's boundary pixels, carrying its
-label), for segmented and derived channels alike; the identity rule's Omnipose evidence goes to
-`<Channel>_omnipose/` (below). Each directory holds the record of what wrote it: `_job.json` for
-Omnipose, `_derived_job.json` for a derivation. Every tracked mask goes through Omnipose's
-boundary cleaning, which deletes masks within a fixed few pixels of the frame edge (a pixel value, like the
-smallest object: [[Configuration and the Webapp]] → *Settings that are in pixels*). When Omnipose fails at the
-configured settings because a frame is too sparse or too small for them, it retries with tiling
-off, then resampling off, then clustering off, and a frame too sparse for clustering is retried on
-its own so its neighbours keep the configured settings; any other error fails the channel. A frame every step fails on gets a **blank mask**: it is logged as an error, the stage
-still succeeds, and every track through that frame breaks. Each frame that ran off the configured
-settings, blank or not, is listed under `off_settings_frames` in the channel's `_job.json`.
+| File | What it holds |
+|---|---|
+| `<stem>_cp_masks.tif` | One frame's cells: uint16 labels, 0 = background. |
+| `<stem>_cp_outlines.tif` | Each cell's boundary pixels, carrying its label. |
+| `_job.json` | The record of what Omnipose segmented. `off_settings_frames` lists the frames that ran off your configured settings. |
+| `_derived_job.json` | The record of a derived channel. |
+| `identity_frames.json`, `identity_confidence.json` | What the identity rule did, per frame and per cell ([[Segmentation and Identity]] → *Records you can check*). |
 
-**Which channels the derivation uses.** "GFP" and "mCherry" below are the two
-*roles*, not the words: the derived channel is the one **green-family** channel among
-`channels.selected`, the input whose Omnipose masks decide identity is the one **red-family**
-channel. A channel's family is what its own name spells (`GFP`, `sfGFP`, `Green` → green;
-`mCherry`, `mTomato`, `Red` → red), else what the raw acquisition name it was declared from in
-`acquisition.channel_names` spells (`Ch1` ← `FITC` → green). Output directories keep your names
-(`Segmentation_masks/PosNN/Ch1/`, `Ch2_omnipose/`). When `derive_gfp_from_phase` is on and no
-single green + red pair resolves — a channel neither name places, or two channels of one family —
-the run **warns** at start and in its result (`details.derivation_warning`), naming each channel
-and why. What happens then depends on what did resolve: with no single green-family channel,
-nothing is derived and every fluorescence channel is segmented directly; with the green channel
-resolved but no single red source, that green channel **gets no masks** (it is neither segmented
-nor derived) and every other channel is segmented directly. A Phase-only experiment is not warned.
-Beside **each** derived channel's masks (GFP, and mCherry when it is derived) it also writes
-`identity_confidence.json`: per frame and label, the raw share of the called colour
-(`share`) and the same share in the calibrated signal (`calibrated`), with the frame's references.
-Under `plane` the score uses the same per-frame calibration as `validated`, not the plane's
-position references. Under `mask_only` the file says `measured: false` and why — the rule reads no
-fluorescence, so no number is written. A frame whose fluorescence is missing (`unmeasured`), or
-with too few mask-confirmed mCherry cells to set a reference (`uncalibrated`), is recorded with the
-reason. Each sidecar is named in the `_derived_job.json` beside it, so deleting one fails
-verification. `lineage`
-merges the calibrated share from `identity_confidence.json` (see below). The legacy
-`gfp_assignment_confidence.json` is not written, and a derivation deletes one an older
-version left beside its masks.
+The evidence masks go to `<Channel>_omnipose/`. They are never tracked.
 
-There is no separate intensity check: a rule thresholding on a whole-frame percentile is defeated
-by the bleed halo around a mCherry colony, which clears the percentile and flips a band of
-genuinely-GFP interface cells out of BOTH channels' tracking. Catching genuinely missed mCherry is
-the ratio check's job, which is robust to the halo — but not to the mCherry channel's **field
-glow**, nor to bleed of a very bright mCherry cell into GFP, because a raw ratio has no background
-term and no channel scale. So a cell the mCherry mask covers by **less than half** (a partly
-covered one included) is decided on a *calibrated* ratio: each channel as a fraction of what a mask-confirmed cell of that channel shows in the same
-frame, above the crop's dark floor; it flips when that ratio exceeds `calibrated_ratio_threshold`
-(default 0.75: on a dim-cell control set, 0.85 left 16 of 19 unmasked auxotrophs in GFP while 0.75
-flips no dim prototroph).
+#### Which channels are segmented and which are derived
 
-The flip is refused for a cell dark in both channels (calibrated mCherry + GFP below 0.04) in a
-frame where under 10% of the Phase cells carry a majority mCherry mask: once the auxotroph washes
-out, the frame's dark floor lands inside the dimmest prototrophs, their calibrated GFP reads 0, and
-a trace of mCherry alone gives a ratio near 1 (on one position, without the guard, 22-27
-prototrophs a frame were called mCherry). `identity_frames.json` records the guard and the cells
-it kept per frame (`a3_dark_kept`).
+| Key | Default | What it does |
+|---|---|---|
+| `segmentation.derive_gfp_from_phase` | `true` | On: Phase is segmented, and the green channel's masks are the Phase cells the identity rule calls green. Off: Omnipose segments every fluorescence channel directly, and nothing is derived. |
+| `segmentation.derive_mcherry_from_phase` | `true` | On: the red channel's masks are the Phase cells called red, plus red objects that touch no Phase cell. Off: the red channel's masks are Omnipose's own, cleaned at the edge. No effect when `derive_gfp_from_phase` is off. |
+| `segmentation.use_denoised` | `false` | On: reads the denoised images (`denoising` above). |
 
-**GFP evidence.** Under `validated` the GFP channel is segmented by Omnipose too, as evidence
-only, into `<GFP>_omnipose/` (uncleaned, never tracked; the GFP directory keeps the derived masks),
-and the rule reads it three ways, each scored on held-out hand-labelled sets:
+**GFP and mCherry are roles.** The derived "GFP" is the one **green-family** channel in
+`channels.selected`. "mCherry" is the one **red-family** channel. A channel's own name gives its family
+(`GFP`, `sfGFP`, `Green`; `mCherry`, `mTomato`, `Red`). Otherwise the raw name it was declared from in
+`acquisition.channel_names` gives it (`Ch1` from `FITC` is green). Output folders keep your names.
 
-- a cell GFP evidence covers by at least half is **not** flipped red by the calibrated ratio
-  (13 errors fixed, none broken; on another set, 12 of 12 human-labelled GFP);
-- a cell under **both** evidence masks is GFP only when GFP evidence covers at least 95% of it,
-  else red (8 of 10 green at ≥ 0.95 against 2 without the evidence; between 0.80 and 0.95
-  the labels split, so those stay red);
-- an object under 1.1 µm² that **no** evidence covers (no red, no GFP, not under a dropped blob) is
-  **unassigned**, in neither channel (debris unassigned, no real cell lost).
+| At a position | What is segmented |
+|---|---|
+| One green and one red channel | Both are derived from Phase. Omnipose's own colour masks are the evidence. |
+| The sheet declares no red strain | Every Phase cell is green. |
+| The sheet declares no green strain | Nothing is derived. The red channel is segmented directly, and an earlier `<red channel>_omnipose/` is removed. |
+| No single green channel (a channel neither name places, or two of one family) | Every fluorescence channel is segmented directly. The run **warns** (`details.derivation_warning`) and names each channel and why. |
+| A green channel and no single red one | The green channel **gets no masks**, with the same warning. The other channels are segmented directly. |
 
-An object of any size that no evidence covers is unassigned too when its calibrated red share lies
-between 0.5 and 0.9, the colour band where neither channel shows decisively (on one held-out set,
-both pairings, 0.75–0.90: 30 debris or dead objects, 3 real mCherry cells, no GFP; on another,
-swapped pairing, 0.5–0.75: 15 debris and 2 merged outlines, 1 real mCherry cell, no GFP); the
-wash-out guard's dark cells keep their call. The size is read in `growth_analysis.pixel_size_um`.
-A frame whose GFP evidence is missing or unreadable runs the rule without it: there, only a cell
-the flip would move and whose Phase area is under 1.1 µm² is unassigned. `identity_frames.json`
-counts each per frame (`gfp_evidence`, `gfp_evidence_veto`, `both_masks_to_gfp`,
-`no_evidence_small_unassigned`, `no_evidence_band_unassigned`, `a3_debris_unassigned`) and states
-the numbers once (`gfp_evidence_guard`, with `no_evidence_band`, with `frames_without_evidence`);
-`verify` and `plan` check the evidence directory's own record. `mask_only` and `plane` read no GFP
-evidence, and a position whose sheet declares the red strain absent segments none.
+**A green channel without its red partner.** A position can have green TIFFs, no red TIFFs, and no
+declaration in the sheet that the red strain is absent. The run then warns at the start:
+`derive_gfp_from_phase is on but N position(s) with GFP images have no mCherry (Pos02, …), so GFP gets no masks there.`
+Export the red channel if its strain is in the chamber. If not, declare those positions' strains in the
+sheet, or set `segmentation.derive_gfp_from_phase=false`.
 
-The GFP side of the calibration is the median of unmasked low-ratio cells; a frame with fewer than
-five of them takes the position's **last** such reference, not the median of every cell. That
-median assumes GFP is the majority: with an mCherry prototroph and a GFP auxotroph, once the
-auxotroph washes out it is the prototroph's GFP bleed, every cell reads GFP-bright and the
-prototrophs the mCherry mask missed stay GFP. `identity_frames.json` says per frame where the
-reference came from (`gfp_reference`: `frame`, `carried`, or `every_cell` when there is nothing yet
-to carry).
+**A channel with no strain at a position.** When the sheet's `Species` column declares a strain absent
+at a position, its channel is skipped there, and **masks already written for that channel are deleted**.
+A position the sheet does not cover is segmented as usual. For positions that are already complete, use
+`friendchip cleanup --config <config> --apply`.
 
-The whole rule is one switch, `gfp_derivation.identity_rule`: `validated` (default), `mask_only`
-(mCherry where the mCherry mask covers more than 80% of the cell, else GFP; kept for comparison), or
-`plane` — identity assignment v2, selectable but scored behind `validated` on the dim-cell control
-set: both channels in absolute terms against per-channel floors (`plane_floor`, default 0.35), an
-**unassigned** class instead of a default channel, and a per-frame corroboration
-(`min_corroborated_cells`, default 3). A cell clearing both floors is mCherry when its calibrated
-mCherry share exceeds `calibrated_ratio_threshold`, GFP below 1 − that, and in between mCherry when
-the mCherry mask covers at least half of it, else GFP. An unrecognised `identity_rule` warns and
-runs `validated`. The corroboration applies under EVERY rule: a frame with fewer called cells of a
-colour than that admits no Omnipose orphan into that channel (under `plane` the stragglers are
-unassigned too; under `validated` they keep their call), and every rule writes the per-frame
-identity record with each strain's presence window to `identity_frames.json`, beside the
-green-family channel's derived masks only. Per frame it counts the Phase cells (`phase`), the cells
-called each colour (`gfp`, `mcherry`), the `unassigned` ones and the Omnipose objects admitted on no
-Phase evidence (`orphans`), with `gfp_present` / `mcherry_present`; the top level gives the rule,
-`min_corroborated_cells`, each strain's `presence` window (`first`, `last`, `n_frames`) and the
-settings of every guard that ran. That record also says whether the declared rule could be APPLIED
-to each frame (`rule_applied`, `missing_signal`, and the run-level `rule_unavailable_frames`): under
-`plane` a frame whose fluorescence is missing, unreadable or the wrong shape is refused rather than
-quietly classified by mask overlap — its cells stay unassigned, in neither channel. The older keys
-`ratio_threshold`, `overlap_threshold`, `intensity_verify`, `ratio_verify` and
-`mcherry_percentile_threshold` are dropped by `friendchip migrate` and never read.
+#### Omnipose settings
 
-Under `validated`, any cell the mCherry mask covers by half or more is mCherry on the mask alone,
-unless the GFP evidence takes it (above); on a frame whose fluorescence it cannot read, the rule
-falls back to the `mask_only` call (more than 80%). The mCherry calibration reference is the cells
-the mask covers by more than 80%, under every rule. The rule as first fixed (half coverage with a
-calibrated bar of 0.85, before the GFP evidence) made no error on 231 hand-labelled cells from two
-microscopes; the bar is 0.75 since, and the GFP evidence rules above were scored on later
-hand-labelled sets. With fewer than five confirmed mCherry
-cells in the frame nothing unmasked flips. A flip on an unmasked cell is a *deletion* — the
-derivation never adds to the mCherry masks — and without the calibration 40–75% of a GFP-only
-chamber's late frames vanished from both channels on one microscope, while a raw bar that fixed
-that relabelled unsegmented auxotrophs as prototrophs on the other.
+Set these **per experiment**, under `segmentation.omnipose`. They apply only to the channels that
+`channels` lists; Omnipose runs every other channel at the defaults.
 
-With `segmentation.derive_mcherry_from_phase` (default on) the **mCherry masks are derived from the
-Phase geometry too** (at a position whose sheet declares the green strain absent, nothing is
-derived there: the red channel is segmented directly into `PosNN/mCherry/` and boundary-cleaned,
-and a `mCherry_omnipose/` an earlier run left there is removed): the Phase cells the assignment
-calls mCherry, plus Omnipose objects touching no Phase cell; Omnipose's mCherry masks move to
-`PosNN/mCherry_omnipose/` and remain the evidence. The evidence is saved without Omnipose's boundary
-cleaning (the tracked masks keep it): the cleaning deletes every mask touching the frame edge, and a
-red cell's fluorescence mask reaches the edge before its Phase cell does, so it would read as
-unmasked and be called GFP. A red mask covering four or more Phase cells is a blob, not a cell, and
-the derivation does not read it as evidence: the cells under it are called by their own colour
-ratio (`identity_frames.json` counts them per frame as `evidence_blobs_dropped`). Under a dropped
-blob, a cell the ratio leaves green but whose own colour leans red (calibrated ratio above 0.5)
-goes to the sheet's prototroph channel when the prototroph is the red strain (a swapped pairing;
-per frame `blob_role_to_prototroph`). With `derive_mcherry_from_phase` off the mCherry channel is
-not derived, but the evidence is still kept uncleaned in `PosNN/mCherry_omnipose/` while
-`PosNN/mCherry/` holds a boundary-cleaned copy of the same masks for tracking (two writes per
-frame); a `mCherry/` written by an older version is re-segmented once, not moved. So every Phase
-cell is in at most one channel (an unassigned object is in neither) and an interface auxotroph
-the fluorescence segmentation missed or fragmented is tracked as a whole cell.
+| Key | Default | What it does |
+|---|---|---|
+| `mask_threshold` | `-2.0` | How readily a pixel joins a cell. A lower value fills more. |
+| `tile` | `true` | Whether Omnipose works on the frame in tiles. |
+| `presmooth_sigma` | `0.0` | A Gaussian blur, in pixels, on the image Omnipose sees. 0 is off. A value outside 0–3 is clamped. The identity rule reads the unblurred image. |
+| `min_size` | `30` | The smallest object kept, as an area in pixels. 0 keeps every object. |
+| `flow_threshold` | `0` | Above 0, drops a mask whose shape disagrees with the flow field it was drawn from by more than this. 0 is off. |
+| `model_phase` | blank | The network for Phase. Blank is `bact_phase_omni`. |
+| `model_fluorescence` | blank | The network for fluorescence. Blank is `bact_fluor_omni`. It does nothing until a fluorescence channel is in `channels`; the run says so (`details.unused_models`). |
+| `channels` | `["Phase"]` | The channels these settings apply to. Blank means the default. |
 
-The ratio pass (and the `plane` rule) read the raw fluorescence **registered to the masks** — the
-same stabilisation shift and crop the Phase masks were made with; skipping the shift, at a median
-6–8 px, would sample every per-cell mean a cell over. A channel with **no strain at that position**
-is skipped rather than segmented: Omnipose asked to find cells in background returns objects that
-are not cells, and on one monoculture position it crashed outright and failed the whole experiment.
-The question is asked per position, because an experiment can mix monoculture and co-culture, and it
-is keyed on the sheet's `Species` column — never on what is on disk, so a position the sheet does
-not cover is segmented as usual. The same declaration gates **`bio2tiff`**: a declared-absent
-channel among `channels.selected` is not exported for that position at all, so the mask-side skip is
-a backstop rather than the first line — and the declaration is read from the sheet whether or not
-the channel has a TIFF directory, so a position whose partner was never exported still derives from
-Phase and its stale masks are still swept. The converse fails loudly: a position whose partner the
-sheet declares PRESENT but which was not segmented makes the stage `rc=1`. Masks already written for
-a declared-absent channel are deleted; for positions that are already complete and will not be
-re-segmented, use `friendchip cleanup --config <config> --apply`. Positions run multi-process with
-VRAM admission; concurrency auto-sizes to the card. With no usable GPU (none found, or an allocation
-that grants none), or with `compute.backend` set to `thread` or `serial`, the stage runs in-process
-on the CPU even when a GPU is visible, at most min(half the allocated cores, 4) positions at once
-(`serial`: one); the start line says which.
+**What to try when the masks fail:**
 
-**When to use:** after bio2tiff (and denoising, if you use it). The `omnipose` environment is
-mandatory; `accessory_masks` is the only other stage that runs there.
+| Symptom in the Phase masks | Try |
+|---|---|
+| A patch of cells has no mask in one frame and is back in the next. | `mask_threshold: -4` with `tile: false`. |
+| Whole frames collapse every few frames, or the patches survive `-4`. | `presmooth_sigma: 0.7`. |
 
-**Resuming.** A channel that is already segmented is skipped, so an interrupted run picks up where
-it left off instead of recomputing the whole stage. The decision is read from a `_job.json` written
-inside each channel's mask directory and checked against what is on disk, so deleting masks — or
-the directory — forces a re-run, and changing the source TIFFs, the segmentation settings or the
-crop/stabilisation rects re-segments the channels they affect. The run log names every skip and
-every re-run with its reason. To force a full re-run, use `--force` (or delete `Segmentation_masks/`).
-A position whose crop and stabilisation rectangles overlap or leave the frame, or whose image is
-turned with no crop rectangle, is refused by name before any of its channels is segmented (where a
-channel has the rectangles applied on the way in; a denoised channel is already cut); `plan` counts
-it as a re-run that is refused, and `friendchip verify segmentation` lists it under `refused`, with
-why, and fails.
-A source frame that cannot be read is skipped, named in the run message, and leaves its channel
-without a resume record, so the next run retries it.
+A `mask_threshold` of `-5` masks the empty chamber, and a `presmooth_sigma` of 1.0 merged neighbouring
+cells on one microscope. Keep `mask_threshold` and `tile` at the defaults on a fluorescence channel: on
+an empty frame, `-4` without tiling drew one label over the whole field.
 
-The derived channels (GFP, and mCherry under `derive_mcherry_from_phase`) **resume too**, through
-their own record: each derived mask directory gets a `_derived_job.json` naming the files that
-derivation wrote (the masks, outlines and the identity sidecars written there), its parameters
-including the crop/stabilisation it registered the fluorescence with, everything it read — the
-Phase/mCherry masks and, under the `validated`/`plane` rules, the mCherry/GFP frames — and how many
-frames in scope it could not derive (a prerequisite mask missing, unreadable or the wrong shape). A
-re-run skips the derivation only when all of that is unchanged and no frame was skipped, so it does
-not rewrite every derived mask, which would make tracking, and everything after it, re-run on an
-unchanged tree. A record from an older FriendChip version (no `input_schema`) re-derives once. It is
-a separate file from Omnipose's `_job.json`, because the two stages can share a directory. `verify
-segmentation` checks the derived masks against it — the exact frame set, file size, and any mask the
-current record does not claim — instead of only asking "does any mask exist here". A channel derived
-by a version that wrote no such record has none, and keeps the presence check.
+Leave `min_size`, `flow_threshold` and the models alone unless your images need another value. No other
+value has been shown to give better masks here. On 12 crowded frames a `flow_threshold` of 0.4 was no
+better for tracking and took 80% longer.
 
-**Omnipose eval knobs — `segmentation.omnipose.mask_threshold` (default `-2.0`) and `.tile`
-(default `true`).** A config without the block segments at these defaults. Set them **per experiment** when the
-Phase masks show single-frame dropouts — a whole patch of cells with no mask in one frame and
-back in the next, so every track through the region breaks at the same frame. Measured on
-one position of a drug split: the defaults lost 16% of the masked area at one frame and 6% at two others;
-`-4` alone left one such frame, tiling off alone left one, and **`-4` / `tile: false` left none**
-at +3–5% mask area and +0.3–0.5% merged labels on four other positions (no cells invented in the
-empty chamber). `-5` masks the empty chamber — too far. A constant mask-area scale cancels in the
-log-area growth slope, so experiments segmented at different thresholds compare. Changing either
-key re-segments: the pair is part of the resume record whenever it differs from the defaults (and
-only then, so adding the block at its defaults does not re-run Omnipose anywhere).
+**Choosing a model.** Give one of these:
 
-**`segmentation.omnipose.presmooth_sigma` (default `0.0` = off; a value outside 0–3 is clamped to
-that range)** is a Gaussian blur, in pixels, on the image Omnipose sees. It is applied before
-Omnipose's own normalisation, and nothing else reads the blurred image: the GFP/mCherry derivation
-uses raw intensities. Use it when whole **frames** collapse every few frames, or when the patch
-dropout above survives `-4`. The measurements used the runner's own code, which reproduces the masks
-on disk pixel for pixel:
-
-- **One position on `scope1`, 17 frames.** The defaults collapsed 7 of 17 frames to 5k–72k
-  masked pixels against ~138k, on frames that are dimmer and grainier than their neighbours.
-  **σ 0.7** held every frame at 137k–141k with good frames unchanged (683 vs 677 labels,
-  merged labels 60.8 vs 62.9, slivers 3.5 vs 7.2). `-4` / untiled only partly helped.
-- **The patch-dropout position above, on `scope2`.** σ 0.7 closed the hole completely (169.9k vs
-  170.1k in the neighbouring frames), where `-4` / untiled still leaves −2.5%. **σ 1.0 is too far**
-  on `scope2`: merged labels +21%, labels −4%.
-
-Set it per experiment. It is scoped by `omnipose.channels` like the pair, and it enters the
-resume record only when non-zero, so an experiment tuned to `-4` / untiled without it
-keeps its manifests. Changing it re-segments.
-
-**`segmentation.omnipose.model_phase` and `.model_fluorescence` (default blank)** choose the network
-Omnipose runs on each kind of image. Blank is its bacterial model for that kind, `bact_phase_omni` or
-`bact_fluor_omni`. Otherwise give either:
-
-- **a built-in's name:** `bact_phase_omni`, `bact_fluor_omni`, `worm_omni`, `worm_bact_omni`,
-  `worm_high_res_omni` or `cyto2_omni`. These are Omnipose's two-channel 2D networks with a boundary
-  output, the kind this stage is written for. Omnipose downloads a built-in the first time it is
-  used, so a computer with no internet access needs it in `~/.cellpose/models/` beforehand;
-- **the path of a model file** saved by Omnipose's own training. `~` works, and a relative path
-  starts at the folder holding `friendchip_config.json`, so a model kept inside the experiment
-  moves with it. (*Work locally* copies the raw files and the config but no model: use an absolute
-  path, or copy the file over yourself.) It must be a 2D network; its numbers of input channels and
-  output classes are read from the file.
+- **A built-in's name:** `bact_phase_omni`, `bact_fluor_omni`, `worm_omni`, `worm_bact_omni`,
+  `worm_high_res_omni` or `cyto2_omni`. Omnipose downloads a built-in the first time it is used. A
+  computer with no internet access needs the file in `~/.cellpose/models/` beforehand.
+- **The path of a model file** that Omnipose's own training saved. The model must be a 2D network. `~`
+  works, and a relative path starts at the folder holding `friendchip_config.json`. *Work locally* does
+  not copy a model: use an absolute path, or copy the file yourself.
 
 Only the two default networks have been checked with this pipeline.
 
-**`segmentation.omnipose.min_size` (default `30`)** is the smallest object kept, an area in pixels
-that is not scaled by the pixel size; `0` keeps every object.
-**`segmentation.omnipose.flow_threshold` (default `0` = off)** makes Omnipose drop a mask whose shape
-disagrees with the flow field it was drawn from by more than the value. Measured on 12 frames of one
-position, about 1,175 cells each: `0.4` left 12.9 merged pairs per frame against 13.4 and 5.5
-one-frame blips against 4.4, for 80% more time.
+**Refused values.** The run stops before it reads a frame and names the setting. `plan`,
+`friendchip verify segmentation` and the webapp's save refuse the same values:
 
-These four are refused, with the setting named and before any frame is read, rather than run at
-another value: a model that is neither of the names above nor a file that can be read, a number in
-quotes, a number below 0, and a `min_size` with a fraction. `plan` and `friendchip verify
-segmentation` refuse the same, and so does the webapp's save, with one exception: a stored model the
-save leaves as it was is kept even when the computer running the webapp cannot read it, since the
-path may be right where the stage runs. A line under the model boxes then names it.
+- a model that is neither a name above nor a readable file;
+- a `min_size` or `flow_threshold` that is in quotes, is not a number or is below 0;
+- a `min_size` with a fraction;
+- a `mask_threshold` or `presmooth_sigma` that is not a number;
+- a `tile` that is not `true` or `false`.
 
-The four enter the resume record only when they differ from the defaults, so adding them to a config
-re-segments nothing. A changed one re-segments the channels it applies to. A model file is recorded by its content: retraining it in
-place re-segments, moving or renaming it does not. A frame too sparse for the configured settings is
-still retried with its own clustering and tiling, but with the same model and the same two numbers.
+The webapp's save keeps a stored model it cannot read when you did not change it, because the path may
+be right on the computer that runs the stage.
 
-**`segmentation.omnipose.channels` (default `["Phase"]`)** names the
-channels all the settings above apply to; every other channel Omnipose segments runs at the
-defaults. A `model_fluorescence` therefore does nothing until its channel is listed here, and the
-run warns when a model is set that no listed channel uses (`details.unused_models`). The
-sweep above evaluated the Phase model only. Applied to the fluorescence model that produces
-`mCherry_omnipose` (the mask evidence of the identity rule), `-4` / untiled emitted **one label
-covering the whole field** on an empty mCherry frame, and the mask-majority rule then called
-every Phase cell mCherry on that frame — 398 such frames on two positions of one experiment
-whose auxotroph had died out, with every track in both channels broken twice per flip.
-The record is per channel: a Phase-scoped pair never re-segments mCherry, and adding a channel
-to the scope re-segments exactly that channel. Independently of the scope, **a label covering
-more than a quarter of the field is dropped** in every channel before the masks are saved, and
-again when the derivation reads a mCherry mask back — so masks written by an older version are
-covered by a re-derivation alone, without re-running Omnipose. Blank = the default scope, never
-"nowhere".
+#### What fails, and what only warns
+
+| Case | What happens |
+|---|---|
+| A selected channel has no frame: an empty folder, no frame in the frame range, or no folder where the sheet declares the strain. | The channel gets no masks and the run goes on. The message names it ("No frames to segment in Pos01/GFP: no masks were made there.") and `details.channels_without_frames` says which of the three it was. Export the channel or correct the frame range, then segment again. |
+| That channel is the derived one (GFP). | Nothing is derived at the position, and by default the red strain has no tracked masks there either. |
+| Phase has no frame, or the red channel has none where the sheet declares the red strain. | The position fails: "Pos01: Phase: no TIFF files in …/Tiff/Pos01/Phase, so GFP and mCherry cannot be derived". `friendchip verify` says the same. |
+| A source frame cannot be read. | The frame is skipped and named (`details.unreadable_sources`). The next run tries the channel again. |
+| A frame is too sparse or too small for your settings. | Omnipose tries it alone with tiling off, then resampling off, then clustering off. The other frames keep your settings. |
+| Every one of those tries fails. | The frame gets a **blank mask** and an error in the log, and the stage still succeeds. Every track through the frame breaks. |
+| Any other Omnipose error. | The channel fails. |
+
+**GPU and CPU.** Positions run side by side, as many as the card's memory allows. The stage uses the CPU
+when no GPU is usable, or when `compute.backend` is `thread` or `serial`. At most 4 positions then run
+at once, and never more than half the allocated cores (`serial`: one). The start line says which device
+it uses.
+
+#### Resuming and verifying
+
+- **What is skipped.** A channel already segmented or derived is skipped, and the log names every skip
+  and re-run with its reason.
+- **What runs again.** Deleting masks, or changing the source TIFFs, the settings or the rectangles,
+  segments the channels they affect again. A model file is recognised by its content: moving or renaming
+  it changes nothing.
+- **Adding a setting at its default** re-runs nothing.
+- **To force everything,** use `--force` or delete `Segmentation_masks/`.
+- **`friendchip verify segmentation`** checks each derived channel against its `_derived_job.json`: the
+  exact frames, the file sizes, and any mask the record does not claim.
 
 ### `accessory_masks`
 
@@ -822,63 +587,37 @@ covered by a re-derivation alone, without re-running Omnipose. Blank = the defau
 pixi run -e omnipose friendchip accessory_masks --config <exp>/friendchip_config.json
 ```
 
-Writes a `<stem>_binary.tif` beside every `<stem>_cp_masks.tif` of the selected positions and
-channels (every split subdirectory included, within each position's frame range), plus a
-`<stem>_shadow.tif` where an outline file exists. Segmentation's own files stay as they are: it
-writes or overwrites only its `_binary` / `_shadow` files, and removes a shadow whose outline is
-gone (below) — despite the name, nothing is cleaned up or repaired. `binary` is
-`(cp_masks > 0) x 255`; `shadow` is that minus the outline pixels, so touching cells are separated.
-The outline is a legacy `<stem>_outlines.jpeg` when one exists (pixels brighter than 240), else
-segmentation's `<stem>_cp_outlines.tif` (any non-zero pixel).
+Writes the binary masks that `optical_flow` reads, beside segmentation's masks. Segmentation's own files
+stay as they are.
 
-**When to use:** before `optical_flow` in **`unpaired`** mode, which is the one consumer these
-masks have. There the mask IS the image handed to Farneback, and Farneback assumes brightness
-constancy — a 0/255 mask satisfies that, while a label image does not (a cell's "intensity" is its
-arbitrary label, and two touching cells labelled 7 and 203 make a large false gradient at a border
-the real image does not have). Measured on one position, `binary` and `cp_masks` differ over 24.7%
-of the field and 1.7x in median flow there.
+| File | Content |
+|---|---|
+| `<stem>_binary.tif` | 255 inside a cell, 0 outside. One beside every `<stem>_cp_masks.tif` of the selected positions and channels, within each position's frame range. |
+| `<stem>_shadow.tif` | The binary minus the outline pixels, which separates touching cells. Written where an outline file exists: `<stem>_cp_outlines.tif` (any non-zero pixel), or a legacy `<stem>_outlines.jpeg` when there is one (pixels brighter than 240). |
+| `_accessory_masks_job.json` | The record: what the run wrote, and the masks and outlines it read. |
 
-**In `paired` mode** (the default) the flow comes from each selected channel's own images and the
-mask only picks a threshold, so `binary` and `cp_masks` give byte-identical results (verified). But
-`optical_flow.mask_types` (default `["binary"]`) asks for binary masks, so run this stage before
-`optical_flow` in either mode, or set `mask_types` to `["cp_masks"]`, which needs nothing extra.
-`optical_flow` fails a job by name when the mask type it asks for has not been generated.
+**When to use:** before `optical_flow`, in either mode. `optical_flow.mask_types` (default `["binary"]`)
+asks for these masks, and `optical_flow` fails a job by name when the type it asks for is missing.
 
-**It runs only when optical flow reads its masks.** With `optical_flow.enabled` off, or
-`optical_flow.mask_types` naming neither `binary` nor `shadow`, the stage returns at once (exit 0)
-and writes nothing, so the pipeline can run it on every experiment. A switch that is not `true` or
-`false` is refused by name.
+- In **`unpaired`** mode the mask is the image the flow is computed from, and `binary` is the one to use.
+  A label image gives false gradients where two touching cells have different labels.
+- In **`paired`** mode (the default) the mask only sets a threshold. `cp_masks` gives the same result as
+  `binary`. Set `mask_types` to `["cp_masks"]` to do without this stage.
 
-**Verification.** A binary mask is fully determined by the mask it came from, so "the file is
-there" cannot tell a current output from one built before the position was re-segmented. Each
-directory therefore carries an `_accessory_masks_job.json` recording what the run wrote and a
-fingerprint of the inputs it read; `friendchip verify accessory_masks` (and the run's own
-`details.verification`) reports a directory whose inputs have moved since as
-stale. It is a *separate* file from segmentation's `_job.json` in the same directory, and neither
-stage's record affects the other. A directory written by an older version has no record and
-is verified by presence alone. A `--test` run writes its one frame in place (it is byte-identical to a full
-run's) but **no record**, so it leaves the full run's record — and its verdict — as it was.
+**It runs only when optical flow reads its masks.** With `optical_flow.enabled` off, or with neither
+`binary` nor `shadow` in `optical_flow.mask_types`, the stage returns at once (exit 0) and writes
+nothing. A switch that is not `true` or `false` is refused by name.
 
-**Only the binaries are required.** A shadow that fails to write (its outline unreadable, say)
-does not fail the position or the run: its error is listed under `details.results[].errors`, the
-run message's shadow count comes out lower than the binary count, and verification checks a
-shadow only when the record lists it. Using `shadow` masks in `optical_flow`, check those details.
+**Re-run it after segmenting again.** Nothing does so automatically.
+`friendchip verify accessory_masks` reports a directory as stale when its masks or outlines have changed
+since.
 
-The **outline is one of those inputs**: the shadow is the binary minus the outline, so re-drawing
-one, adding one to a frame that had none, or deleting one all change what this stage should
-produce. A record from an older FriendChip version fingerprints the masks alone (it carries no
-`inputs_scope` marker) and is still compared against that narrower set, so an already-processed
-experiment does not report as stale. A `<stem>_shadow.tif` whose outline has since been deleted is
-**removed** by the next run — a derived output may not outlive the input that defines it.
-
-**An empty scope is reported, not certified.** Every split subdirectory is processed. A channel
-directory holding no in-scope mask and a configured position with no segmentation directory are
-each named in the run message and by `friendchip verify accessory_masks` (`missing_positions` /
-`positions_without_data`). A run that finds no mask at all in scope fails with the scope it asked
-for, instead of reporting "complete: 0 binary + 0 shadow".
-
-**Re-run it after re-segmenting.** Nothing does so automatically, and the binaries left behind are
-otherwise indistinguishable from current ones.
+- **A shadow is optional.** A shadow that cannot be written does not fail the run. Its error is in
+  `details.results[].errors`. Read that list when you use `shadow` masks.
+- **A shadow whose outline was deleted** is removed by the next run.
+- **Nothing in scope.** A run that finds no mask at all fails. A channel or position without masks is
+  named by the run and by `verify` (`missing_positions`, `positions_without_data`).
+- **`--test`** writes its one frame in place and no record. The frame is identical to a full run's.
 
 ### `tracking`
 
@@ -886,173 +625,124 @@ otherwise indistinguishable from current ones.
 pixi run -e tracking friendchip tracking --config <exp>/friendchip_config.json
 ```
 
-STRACK cell tracking (CuPy GPU / CPU). Links masks across frames into tracks, handles splits, and
-calls divisions. Builds on the ideas of STrack (Todorov, Miguel Trabajo and van der Meer 2023,
-*mSphere* 8(2):e00658-22, [doi:10.1128/msphere.00658-22](https://doi.org/10.1128/msphere.00658-22))
-and the Image Analysis Applet (A. Vaidyanathan); see
-[THIRD_PARTY_NOTICES](https://github.com/cxen/FriendChip/blob/main/THIRD_PARTY_NOTICES). **The GPU
-and CPU paths are not device-independent**: the GPU computes overlap and distances in float32
-and orientation with cuCIM, the CPU in float64 with scikit-image. With momentum on (the default)
-the CPU's distances and coverage are rounded to float32 whenever a mother moved at least 1 px, so
-in practice both link on float32 values and differ in the geometry. Compare each device against
-its own baseline. Measured over a whole parity workspace the difference is one
-link in 5.9 million: it comes from a cell whose inertia tensor is an
-exact tie (equal row and column spread), where cuCIM and scikit-image return the orientation with
-opposite signs; the float width changed nothing measurable.
+Links each cell's masks from frame to frame into tracks, and calls divisions. It builds on the ideas of
+STrack (Todorov, Miguel Trabajo and van der Meer 2023, *mSphere* 8(2):e00658-22,
+[doi:10.1128/msphere.00658-22](https://doi.org/10.1128/msphere.00658-22)) and the Image Analysis Applet
+(A. Vaidyanathan); see
+[THIRD_PARTY_NOTICES](https://github.com/cxen/FriendChip/blob/main/THIRD_PARTY_NOTICES).
 
-**Outputs.** Per position and channel, one table per frame in
-`Tracking/PosNN/<Channel>/tracking_output/tracking_table_time<N>.csv`, `N` counting from 0.
-With splits declared (`splits.split_ranges`) a position and channel is tracked **once**, from the
-first split's start to the last split's end, the frames between splits included (so each medium
-switch is tracked through), within the position's exported frame range: one tree per channel, the
-**whole-movie layout**. `growth_analysis` cuts each split out of it later
-([[Analysis Stage Commands]] → *Splits on a whole-movie tree*). Each table has nine columns: `Timepoint`, `Mask_nb` (the cell's label in that frame's mask),
-`Centroid_x`, `Centroid_y`, `Mother_mask` (the linked cell's label in the previous frame, 0 when
-unlinked), `Pctg_matching` (the overlap percentage of an overlap link, 0 for a distance link),
-`Centroid_x_mother`, `Centroid_y_mother` and `Distance_to_mother`. Beside `tracking_output/`,
-`tracking_manifest.json` reads `completed: false` while the channel is being tracked; when it is
-done it lists the masks tracked, with fingerprints of them and of the tracking settings, and the
-channel re-tracks when either changes or the mask count differs. In the whole-movie layout it also
-holds `layout: whole_movie` and the `span` tracked (first and last frame): moving a split inside the
-span re-tracks nothing, and changing the span (a split added before the first or after the last)
-re-tracks the movie. A run deletes the tables an earlier, longer run left. `--test` writes under
-`Tracking/Verifications/PosNN/<Channel>/…`.
+**When to use:** after `segmentation`.
 
-**An experiment tracked per split.** Tracking from before this layout wrote one tree per split,
-`Tracking/PosNN/<Channel>/<split>/tracking_output/` (the **per-split layout**). Every later stage
-still reads such a tree as it is. The next tracking run re-tracks the channel into the whole-movie
-layout and leaves the split folders where they are; lineage then names them superseded and builds
-none. Once lineage has built the new tree, `friendchip cleanup --config <config> --apply` removes them,
-and `friendchip status` names them with their size ([[CLI Common Flags]] → *`friendchip cleanup`*).
-`friendchip status`, `friendchip verify` and
-`friendchip plan` say of such a channel `tracked per split (the older layout): re-track to get the
-whole-movie layout`. The stage
-report gives the device (`compute_device`), the pairs it skipped (`not_acquired`, `declared_absent`)
-and whether any table was rewritten (`outputs_changed`).
+**Outputs.** One table per frame,
+`Tracking/PosNN/<Channel>/tracking_output/tracking_table_time<N>.csv`, with `N` counting from 0. `--test`
+writes under `Tracking/Verifications/PosNN/<Channel>/…`.
 
-A position × channel pair the stage cannot apply to is **skipped, not failed**, and there
-are two such cases. A channel whose images were never acquired there is the obvious one. The
-other is a channel the sheet declares holds **no strain** at that position: the fluorescence
-images *are* acquired, so the acquisition test cannot see it, and since segmentation writes no
-masks for such a channel, tracking would otherwise read the pair as "images but no masks" — its
-definition of a real failure. A position the metadata declares multi-strain whose images are
-absent stays a loud failure: that is a dropped acquisition, not a monoculture.
+| Column | Meaning |
+|---|---|
+| `Timepoint` | The table's `N`. |
+| `Mask_nb` | The cell's label in that frame's mask. |
+| `Centroid_x`, `Centroid_y` | The cell's centroid. |
+| `Mother_mask` | The label of the linked cell in the previous frame; 0 when unlinked. |
+| `Pctg_matching` | The overlap percentage of an overlap link; 0 for a distance link. |
+| `Centroid_x_mother`, `Centroid_y_mother`, `Distance_to_mother` | The linked cell's centroid, and the distance to it. |
 
-**Forcing the CPU path.** `tracking.use_gpu` (Pipeline Settings → Tracking & Lineage → *Use GPU*,
-default `true`) is a *request*, ANDed with the CuPy probe: `false` tracks on the CPU even on a box
-with a card, and the log reads `compute=CPU (tracking.use_gpu=false)`. Use it as a reproducibility
-check — the tables agree except where a cell's orientation is an exact tie (above) — not as a
-quality setting; CPU tracking measured ~5× slower. It is not part of the resume fingerprint, so switching
-device never invalidates finished splits. On the CPU path (this setting, no usable GPU, an
-allocation that grants none, or `compute.backend` set to `thread` or `serial`) at most 4
-position × channel jobs run at once, and the log's `cpu_jobs=` gives that CPU worker count; on the
-GPU, the log reads `gpu_jobs=` and `tracking.max_gpu_jobs` caps the jobs per card
-([[Configuration and the Webapp]] → *Per-stage GPU ceilings*). If the GPU path fails at a frame,
-that frame is redone on the CPU and the worker stays on the CPU for the rest of its jobs (logged
-`tp=N: GPU tracking failed (…); redoing this timepoint on the CPU`). The stage report still names
-the planned device, and the split counts as complete; re-run with `--force` if every table must
-come from one device.
+`tracking_manifest.json`, beside `tracking_output/`, lists the masks tracked and the settings used. It
+reads `completed: false` while the channel is being tracked.
 
-**How far a cell may move.** Links are made in two passes: first between masks that overlap in
-consecutive frames, then by distance for what is left. `tracking.max_distance` (Pipeline Settings →
-Tracking & Lineage → *Max distance*; default 50 px) bounds that second pass: a cell overlapping
-nothing in the next frame links only to a cell closer than this, in pixels: it is not scaled by the
-pixel size ([[Configuration and the Webapp]] → *Settings that are in pixels*). Raise it if fast-moving
-cells lose their tracks; lower it if distant cells are being joined. It is in the resume
-fingerprint, so changing it re-tracks. `max_distance` and `max_angle` are whole numbers: a fraction
-is cut down (50.7 → 50), with a warning in the log. A value that is not a number ≥ 0 (negative,
-text, `null`, `true`) refuses the stage before any job starts, naming the key and the value.
-`max_distance: 0` turns the distance pass off; `max_angle: 0` never gives a mother a second
-daughter.
+#### Settings
 
-**The division rule, and the area band that tightens it.** STRACK gives a mother a second
-daughter when a second cell lies along the mother's long axis (`tracking.max_angle`, default 30°).
-In a packed column of parallel rods the cell along that axis is usually the *neighbour*, so the
-angle rule alone calls a division on a mother that did not divide: measured on one
-co-culture (8 positions × 401 frames, prototroph channel), **43% of the "daughters"
-were more than 0.8× the mother's area**, every such call ended the mother's track, and the median
-track was 3 frames. **`tracking.division_area_band`** (Pipeline Settings → Tracking & Lineage →
-*Division area band*; blank = off) adds the check a division should pass anyway: the two
-daughters' areas must sum to `[lo, hi]` × the mother's. At `0.7, 1.3` link recall against the
-mask-derived truth went 87.7 → 91.6%, births per frame 19 → 10%, the median track 3 → 9 frames
-and the share of cell-frames on a track long enough for a growth window 75 → 92%, at −1.7 points
-of link precision; `max_angle` and the momentum settings moved none of these. Re-run through the
-whole pipeline on that experiment, the per-level growth means moved under 1% and no ANOVA or
-ordering changed, so **it is on by default (`[0.7, 1.3]`)**; blank turns it off
-(the angle-only rule). It is part of the resume fingerprint, so an experiment tracked under the
-angle-only rule re-tracks. A malformed band (not two numbers, or not 0 < lo < hi) refuses the
-stage before any job starts, naming the key.
+| Key | Default | What it does |
+|---|---|---|
+| `tracking.channels` | `[]` | The channels to track. Empty means the **strain channels**: Phase is left out unless it is the only channel. Add Phase for one track set of all cells in the Tracking Viewer. A name that is not selected is dropped with a warning. |
+| `tracking.max_distance` | `50` | The farthest a cell that overlaps nothing in the next frame may move, in pixels. Raise it when fast cells lose their tracks; lower it when distant cells are joined. 0 turns distance links off. |
+| `tracking.max_angle` | `30` | The division cone, in degrees (below). 0 means no mother gets a second daughter. |
+| `tracking.division_area_band` | `[0.7, 1.3]` | The allowed sum of the two daughters' areas, as a multiple of the mother's. Blank turns the check off. |
+| `tracking.use_momentum` | `true` | Favours a daughter that lies ahead of a moving mother (below). |
+| `tracking.momentum_weight` | `0.5` | How strongly it does so. |
+| `tracking.use_gpu` | `true` | `false` tracks on the CPU even when a GPU is there. |
+| `tracking.max_gpu_jobs` | `12` | The most jobs at once on one GPU ([[Configuration and the Webapp]] → *Per-stage GPU ceilings*). |
 
-**The division cone is the same for every cell orientation.**
-`max_angle` is the half-angle of a double cone around the mother's long axis: the line from the
-first daughter to a candidate second daughter must lie within it. It limits nothing about ordinary
-frame-to-frame links. Both angles are stored as axial values in [−90°, 90°] (a line and its
-reverse are one value). Subtracting them directly would, for a mother within 30° of ±90° — in a
-typical crop, a cell lying across the chamber — cut off the part of the cone across the seam
-(+85° against −88° would read as 173° apart instead of 7°). FriendChip compares them modulo 180°.
-Measured on 6 positions of two experiments against direct subtraction: divisions
-139,755 → 141,882 (+1.5 %), unlinked daughters 30,339 → 29,363 (−3.2 %), links changed 0.06 %;
-growth rates moved ≤ 0.00015 h⁻¹, no significance verdict and no Greulich status changed. The
-divisions only direct subtraction records pass the pipeline's division validation at 0.06, the
-ones only the modulo rule records at 0.40. The rule is in the resume fingerprint, so an experiment
-tracked by an older version re-tracks once.
+`max_distance` is not scaled by the pixel size ([[Configuration and the Webapp]] → *Settings that are in
+pixels*). `max_distance` and `max_angle` are whole numbers: a fraction is cut down (50.7 → 50) with a
+warning. Changing `max_distance`, `max_angle`,
+`division_area_band` or a momentum setting tracks every channel again.
 
-**Momentum strength.** With `tracking.use_momentum` on, a mother that moved at least 1 px since
-the previous frame shortens the distance to a daughter ahead of it (alignment > 0.6) by up to
-`momentum_weight` ÷ 10, and raises that daughter's coverage by up to 1.2 × `momentum_weight` ÷ 10
-(alignment > 0.4): at the default 0.5 that is at most 5 % and 6 %, at 1.0 at most 10 % and 12 %.
-The speed does not scale it: the strength is a fixed `momentum_weight` ÷ 10 for any mother that
-moved ≥ 1 px (a speed-scaled rule, when tested, changed growth rates by ≤ 0.6 % and no
-whole-chamber verdict). `momentum_weight: 0` still rounds the CPU tables to float32,
-so it is not byte-identical to `use_momentum: false`.
+**How cells are linked.** Masks that overlap in consecutive frames are linked first. Cells left over are
+then linked by distance.
 
-**When to use:** after segmentation. The `tracking` environment is mandatory. Supports time
-"splits" (e.g. analysing frames 200–600 separately) configured in the config. Tracking always
-covers every split: `tracking.selected_splits` and the diagnostic `tracking.save_high_momentum_visuals`
-/ `high_momentum_threshold` / `high_momentum_max_cells` are not read (a run that finds
-`selected_splits` in a config says it is ignored, and `friendchip migrate` removes all four). Restrict
-the analyses instead, with `growth_analysis.selected_splits`. With `splits.split_ranges` set, a
-frame before the first split or after the last is **not tracked**, so it has no tracks, lineage or
-growth rates. A frame between two splits is tracked, which links each cell across the switch, but
-it belongs to no split, so no split's analysis reads it. Tracking also keeps to each position's
-exported frame range. How a split is written: [[Configuration and the Webapp]] → *Timelapse splits*.
-Split names must name distinct folders: `treatment A` and `treatment_A`, `starved_drug` and
-`starved-drug`, or `starvedDrug` and `starveddrug` would share one output directory (the later
-split would overwrite the earlier one's tables), so the webapp's Splits save and every stage
-reading `splits.split_ranges` refuse them. A split's folder keeps the name as you typed it
-(`Tracking/PosNN/<Channel>/lineage/splits/starvedDrug/`, or a per-split tree's
-`Tracking/PosNN/<Channel>/starvedDrug/`; it keeps letters, digits, `.`, `_`, `+` and `-`, and any
-other run of characters becomes `_`), and the analyses write a lower-cased token
-(`starvedDrug` → `starveddrug/`, `…_starveddrug.csv`) in which every run of characters other than
-ASCII letters, digits, `+` and `-` (spaces, `_`, `.`, accented or Greek letters) becomes one `-`,
-dropped at either end: `starved Drug` → `starved-drug`, `Glucose µM` → `glucose-m`. A name with no ASCII
-letter or digit is refused. In both
-a `+` or `-` you typed is **kept**: `+CA` is tracked in `+CA/` and analysed as `+ca`, `-CA` in
-`-CA/` as `-ca`, so `+CA`, `-CA` and `CA` are three different splits (were they one, two
-experiments' opposite conditions would be the same split in every aggregate), and
-`growth_analysis.selected_splits: ["+CA"]` finds it. A directory starting with `-` needs `--`
-before it in a shell (`ls -- -ca`). A per-split tracking written by an older FriendChip dropped
-the `+` (`+CA` was tracked into `CA/`). Lineage and the analyses name such a folder as stale and do
-not read it (see `lineage` below), so that split has no results under either name, and
-`friendchip status` names each one (`Pos01/Phase: 'CA' -> '+CA'`, see [[Command status]]):
-rename it (`mv CA +CA` in each channel folder) to read it as that split, or re-track to get the
-whole-movie layout, and then re-run the analyses, whose old `ca/` outputs belong to no split any
-more. A split may not be stored in a folder whose name is reserved, in
-any letter case:
-`lineage`, `tracking_output`, `tracking_output_backup`, `masks`, `meta` or `Verifications` (where
-a `--test` run writes). No stage reads such a folder as a split, so a split named `Verifications`,
-`verifications` or `tracking output` is refused the same way.
+**How a division is called.** A mother gets a second daughter when both conditions hold:
 
-**Which channels.** Tracking runs once per channel, and on a co-culture `channels.selected` is
-`["Phase", "GFP", "mCherry"]` — so a third of the jobs are Phase, which no growth analysis reads
-(measured on one 20-position experiment: 60 of 180 jobs, and again in `lineage`). Phase cannot
-simply be deselected: it is the stabilisation reference and the segmentation source GFP is derived
-from. So **`tracking.channels`** (Pipeline Settings → Tracking & Lineage → *Channels*) left empty —
-the default — means the **strain channels**: Phase is left out, unless it is the only channel (a
-label-free or reporter experiment, where Phase is the growth channel). List channels there to choose them
-yourself: add Phase when you want a combined all-cells track set for the Tracking Viewer or hand
-inspection. A name the experiment does not select is dropped with a warning; when none is left,
-the default applies, with a warning too.
+- **Angle.** The line from the first daughter to the second lies within `max_angle` of the mother's long
+  axis, on either side.
+- **Area.** The two daughters' areas sum to within `division_area_band` of the mother's. In a packed column
+  the cell along the axis is usually a neighbour, and the angle alone would call a false division.
+
+**Momentum.** For a mother that moved at least 1 px since the previous frame:
+
+| A daughter ahead of the mother | Effect, at most | At the default 0.5 |
+|---|---|---|
+| Alignment above 0.6 | The distance is shortened by `momentum_weight` ÷ 10. | 5% |
+| Alignment above 0.4 | The coverage is raised by 1.2 × `momentum_weight` ÷ 10. | 6% |
+
+How fast the mother moved does not change the strength.
+
+**GPU and CPU.** The two can differ in a rare link: one in 5.9 million in a full comparison, from a cell
+whose orientation is an exact tie. Compare a re-run only with a run on the same device. The CPU was
+about 5 times slower, and runs at most 4 position and channel pairs at once. It is used with
+`use_gpu: false`, when no GPU is usable, or when `compute.backend` is `thread` or `serial`. The log
+says `compute=CPU (tracking.use_gpu=false)` for the first.
+
+If the GPU fails on a frame, that frame and the rest of that worker's jobs run on the CPU, and the log
+says so. The stage report still names the GPU (`compute_device`). Re-run with `--force` when every table
+must come from one device.
+
+#### Splits
+
+With splits declared (`splits.split_ranges`; [[Configuration and the Webapp]] → *Timelapse splits*), each
+channel is tracked **once**, from the first split's start to the last split's end. This is the
+**whole-movie layout**. `growth_analysis` later cuts each split out of it ([[Analysis Stage Commands]] →
+*Splits on a whole-movie tree*).
+
+- Frames between two splits are tracked, which links cells across a medium switch. They belong to no
+  split, and no split's analysis reads them.
+- **Frames before the first split or after the last are not tracked.** They have no tracks, lineage or
+  growth rates. Tracking also keeps to each position's exported frame range.
+- The manifest holds `layout: whole_movie` and the `span` tracked. Moving a split inside the span tracks
+  nothing again. Changing the span tracks the movie again.
+- Tracking always covers every split. To analyse only some, set `growth_analysis.selected_splits`.
+
+**How a split's name is written on disk:**
+
+| Where | Rule | `starvedDrug` | `starved Drug` | `+CA` |
+|---|---|---|---|---|
+| Tracking and lineage folders | As you typed it. Letters, digits, `.`, `_`, `+` and `-` are kept; any other run of characters becomes `_`. | `starvedDrug/` | `starved_Drug/` | `+CA/` |
+| Analysis folders and file names | Lower case. Only ASCII letters, digits, `+` and `-` are kept; any other run becomes one `-`, dropped at either end. | `starveddrug/` | `starved-drug/` | `+ca/` |
+
+- **A leading `+` or `-` is kept:** `+CA`, `-CA` and `CA` are three different splits. In a shell, put
+  `--` before a directory that starts with `-` (`ls -- -ca`).
+- **Two names may not share a folder.** `treatment A` and `treatment_A`, `starved_drug` and
+  `starved-drug`, or `starvedDrug` and `starveddrug` are refused.
+- **Refused names:** one with no ASCII letter or digit, and one whose folder would be `lineage`,
+  `tracking_output`, `tracking_output_backup`, `masks`, `meta` or `Verifications`, in any letter case.
+
+The webapp's Splits save and every stage that reads `splits.split_ranges` refuse such a name.
+
+Tracking from an older version can be in one folder per split, or in a `CA/` folder for a split named
+`+CA`. *Edge cases* below says what to do.
+
+#### What is skipped, refused or deleted
+
+| Case | What happens |
+|---|---|
+| A channel was never acquired at a position. | Skipped and named (`not_acquired`). |
+| The sheet declares that a channel holds no strain at a position. | Skipped and named (`declared_absent`). |
+| The sheet declares several strains at a position and a channel's images are missing. | **The whole stage stops** with rc=1 before tracking anything, and names each pair. |
+| `max_distance` or `max_angle` is negative, text, `null` or `true`. | Refused before any job starts, naming the key and the value. |
+| `division_area_band` is not two numbers with 0 < low < high. | Refused the same way. |
+| An earlier, longer run left tables past the last frame. | The run deletes them. |
+
+**Resuming.** A channel is tracked again when its masks or the tracking settings change. The device is not
+part of that check. `outputs_changed` in the stage report says whether any table was rewritten.
 
 ### `lineage`
 
@@ -1060,228 +750,148 @@ the default applies, with a warning too.
 pixi run -e tracking friendchip lineage --config <exp>/friendchip_config.json
 ```
 
-Reconstructs each cell's genealogy by a depth-first (pre-order) walk over the tracking tables, computes per-cell region
-properties (area, centroid, axis lengths, intensity) from the resident image/mask stacks, and exports
-the MIDAP-style HDF5 (`tracking_strack.h5`) plus the per-track CSV (`track_output_strack.csv`);
-`growth_analysis` later writes `track_output_strack_updated.csv` (every column of that table plus
-the growth fit's columns) into the same `lineage/` directory. The layout is taken from MIDAP (MIT; its notice is in
-[THIRD_PARTY_NOTICES](https://github.com/cxen/FriendChip/blob/main/THIRD_PARTY_NOTICES)), but `x` and `y` are
-swapped and frames are numbered differently, so MIDAP's own tools misread the table. Merges the identity confidence from segmentation's
-`identity_confidence.json` into both strains' tables as **`assignment_confidence`** — one
-definition on both: the **calibrated** share of the called colour. Each channel is
-taken above the frame's dark floor as a fraction of the frame's reference cell, exactly as the
-`validated` rule does; for a cell the rule flipped to mCherry on dominance it is the very number
-that crossed `calibrated_ratio_threshold`. **NaN** means *unmeasured* — the sidecar says why
-(`mask_only` reads no fluorescence; a frame's fluorescence was missing; no frame reference;
-mCherry not derived; or segmented by an older version that wrote no sidecar, which needs a re-run
-of segmentation and lineage to fill). The column is written on the derivation's two channels — the
-green- and red-family pair above, whatever they are called.
+Builds each cell's family tree from the tracking tables, and measures every cell's size, shape and
+intensity.
 
-**Which tracking folders.** On a channel tracked over the whole movie, lineage builds the
-channel's `tracking_output/` once, into the channel's `lineage/`, whose `lineage_manifest.json`
-carries the same `layout` and `span`. Split folders an earlier per-split run left beside it are
-superseded: named in the message and in `details.superseded_split_folders`, never built. A
-whole-movie tracking over another span than the splits now declare is a named loss: re-run
-tracking. The rest of this paragraph is about a per-split tree.
-Without splits declared (`splits.split_ranges` empty), lineage builds
-every tracking output it finds under a channel: the unsplit `tracking_output/` and each split
-folder's. With splits declared, only the declared splits' folders are built, matched as the
-analyses match a split name (case and separators ignored, `+` and `-` kept). A folder of a split
-the config no longer declares (one since renamed) and the channel's own `tracking_output/` (an
-unsplit run from before the splits were added) are an earlier run's, since tracking writes neither
-while splits are declared: lineage names each, as `PosNN/<Channel>/<folder>` (the unsplit one as
-`(root)`), in its message and in `details.stale_split_folders`, and builds none, without changing
-the return code. Delete them, or re-run tracking. A channel whose only tracking output is such a
-folder is named as a position/channel that produced no job. A folder an older tracking wrote a
-`+` split into without its sign (`CA/` for `+CA`, see `tracking` above) is named and left unbuilt
-in the same way, unless another declared split owns that name (a real `CA` split beside `+CA`):
-rename it to the signed spelling and it is that split's folder (`friendchip status` lists
-each rename, and lineage's log gives it per folder). A folder another split owns is still left
-unbuilt when its `tracking_manifest.json` records the `+` split: an older tracking wrote `+CA`
-there, whatever `CA` now means.
+**When to use:** after `tracking`. Every growth, single-cell, interaction and selection analysis reads the
+lineage tables, and none runs without them.
 
-**Outputs**, in `Tracking/PosNN/<Channel>/[<split>/]lineage/`:
+**Outputs**, in `Tracking/PosNN/<Channel>/lineage/`:
 
-- `track_output_strack.csv`: one row per cell per frame (columns below).
-- `tracking_strack.h5`: `images` (the cropped, stabilised raw frames divided by the job's brightest
-  pixel), `labels` (the masks relabelled to `trackID`) and, when the masks' frame numbers resolve,
-  `frames` (each slot's absolute frame number).
-- `segmentations_strack.h5`: `segmentations`, the original mask stack, which the single-cell
-  division validation reads.
-- `lineage_manifest.json`: the first frame, the frame count and the row and track counts; written
-  only when the masks' frame numbers resolve.
-- `_job.json`: the resume record (below).
-- On a whole-movie tree, `splits/<split>/`: each split's two tables, cut out of the movie's by
-  `growth_analysis` ([[Analysis Stage Commands]] → *Splits on a whole-movie tree*). Lineage leaves
-  them in place when it rebuilds the movie; no stage reads a cut from an earlier movie table.
+| File | What it holds |
+|---|---|
+| `track_output_strack.csv` | One row per cell per frame (columns below). |
+| `track_output_strack_updated.csv` | The same table plus the growth fit's columns. `growth_analysis` writes it here later. |
+| `tracking_strack.h5` | `images` (the cropped, stabilised raw frames divided by the job's brightest pixel), `labels` (the masks relabelled to `trackID`) and `frames` (each slice's absolute frame number). |
+| `segmentations_strack.h5` | `segmentations`, the original masks. The division check of `single_cell_analysis` reads them. |
+| `lineage_manifest.json` | The first frame, and the numbers of frames, rows and tracks. |
+| `_job.json` | The resume record. |
+| `splits/<split>/` | With splits declared: each split's two tables, cut out of the movie's by `growth_analysis` ([[Analysis Stage Commands]] → *Splits on a whole-movie tree*). |
+
+`frames` and `lineage_manifest.json` are missing when the masks' frame numbers cannot all be read from
+their file names. The log says so.
+
+#### Columns
 
 | Column | Meaning |
 |---|---|
-| `globalID` | row number, from 1 |
-| `frame` | the absolute frame number, from the mask file names; the 0-based stack position when they cannot all be mapped (logged, and no `lineage_manifest.json`) |
-| `labelID` | the cell's label in that frame's segmentation mask |
-| `trackID`, `lineageID` | the cell's track, and its tree (the `trackID` of the tree's first track); a track ends where the cell divides or is lost |
-| `split` | 1 on the frame where the cell divides, else 0; not the name of a split (below) |
-| `trackID_d1`, `trackID_d2`, `trackID_mother` | the daughters' tracks (on every row of a track that ends in a division) and the track it came from; empty when none |
-| `first_frame`, `last_frame` | the track's first and last frame |
-| `area`, `edges_min_row`, `edges_min_col`, `edges_max_row`, `edges_max_col`, `y`, `x`, `minor_axis_length`, `major_axis_length` | size, bounding box, centroid and axes, in pixels of the cropped frame |
-| `perimeter`, `solidity` | the mask outline's length in pixels and the mask's area over its convex hull's, measured on the CPU whichever device measured the rest; single-cell analysis reads them as circularity, 4π · area / perimeter² ([[Analysis Single-Cell Physiology]], view 1d). A table built before these columns existed reads "params changed" at the next lineage run and is measured again |
-| `intensity_mean`, `intensity_min`, `intensity_max` | of the channel's own frames, divided by the brightest pixel of the whole job (one position, channel and split): 0–1, and **not comparable between jobs**. On a raw export (`acquisition.contrast_adjustment` off) that is the camera's counts on one scale per job; on a stretched export each frame was stretched on its own first, so frames of one job are not on one scale either. A Phase channel's value is brightness, not a measurement, either way |
+| `globalID` | Row number, from 1. |
+| `frame` | The absolute frame number from the mask's file name. When the numbers cannot all be read, the position in the stack from 0. |
+| `labelID` | The cell's label in that frame's segmentation mask. |
+| `trackID`, `lineageID` | The cell's track, and its family tree (the `trackID` of the tree's first track). A track ends where the cell divides or is lost. |
+| `split` | **The division flag:** 1 on the frame where the cell divides, else 0. It is not the name of a split. |
+| `trackID_d1`, `trackID_d2`, `trackID_mother` | The daughters' tracks, on every row of a track that ends in a division, and the track it came from. Empty when none. |
+| `first_frame`, `last_frame` | The track's first and last frame. |
+| `area`, `edges_min_row`, `edges_min_col`, `edges_max_row`, `edges_max_col`, `y`, `x`, `minor_axis_length`, `major_axis_length` | Size, bounding box, centroid and axes, in pixels of the cropped frame. |
+| `perimeter`, `solidity` | The outline's length in pixels, and the area over the area of the convex hull. Circularity is 4π · area / perimeter² ([[Analysis Single-Cell Physiology]], view 1d). |
+| `intensity_mean`, `intensity_min`, `intensity_max` | Intensity on the channel's own frames, divided by the job's brightest pixel: 0–1 (below). |
+| `assignment_confidence` | How strongly the cell shows the colour it was called (below). Only on the green and the red channel of the derivation. |
 
-**The `split` column is the division flag, not the split's name**: which split a table belongs to is
-said by its folder. On a whole-movie tree the same `trackID` (and the fitted table's
-`source_trackID`) appears in every split's cut, because the cut keeps the ids lineage wrote, so
-joining two splits' lineage tables and grouping by either column runs one track across a medium
-switch: add a column naming the split first and group by it too.
+With `acquisition.fluorescence_is_expression` on, the reporter columns follow, in raw counts (*The reporter
+columns* above). The table's layout is taken from MIDAP (MIT; its notice is in
+[THIRD_PARTY_NOTICES](https://github.com/cxen/FriendChip/blob/main/THIRD_PARTY_NOTICES)), but `x` and
+`y` are swapped and frames are numbered differently. MIDAP's own tools misread it.
 
-`assignment_confidence` follows on the two derived channels, and with fluorescence as expression
-the reporter columns, which are raw counts (above). `lineage.skip_cell_props` leaves out the size,
-shape and intensity columns.
+**Intensities cannot be compared between jobs.** Each is divided by the brightest pixel of its own job: one
+position and channel over the whole movie. On a raw export one job's frames are on one scale. On an export
+with `acquisition.contrast_adjustment` on, each frame was stretched on its own, and even frames of one job
+cannot be compared. A Phase channel's intensity is brightness, not a measurement.
 
-**Opening the label stacks in Fiji.** `labels` and `segmentations` are int32, which Fiji's bundled
-HDF5 plugin (HDF5_Vibez) does not open. Use the Paul Scherrer Institute's ImageJ HDF5 plugin
-instead:
+**Joining two splits' tables.** The same `trackID` (and `source_trackID` in the fitted table) appears in
+every split's cut. Add a column with the split's name and group by it too. Otherwise one track runs across
+a medium switch.
+
+**`assignment_confidence`** is the calibrated share of the called colour from `identity_confidence.json`
+([[Segmentation and Identity]] → *What `identity_confidence.json` holds*). It is **not a probability** that
+the call is right. Light from surrounding cells of the other strain lowers it. In one comparison, the
+median fell from 0.99 to 0.49 (GFP) and from 0.95 to 0.55 (mCherry) between isolated and fully surrounded
+cells, where the image showed single-colour cells. A flat cut at 0.9 therefore removes most cells at the
+strain boundary. No FriendChip stage filters on it.
+
+NaN means unmeasured, and `identity_confidence.json` gives the reason: the `mask_only` rule, a frame
+without fluorescence or without a reference, or a red channel that is not derived.
+
+#### Settings
+
+| Key | Default | What it does |
+|---|---|---|
+| `lineage.channels` | `[]` | The channels to build, as for `tracking.channels`. Empty means the strain channels. |
+| `lineage.skip_cell_props` | `false` | `true` leaves out the size, shape and intensity columns, the slowest part of the stage. Use it only to inspect tracks. |
+
+**A table built with `skip_cell_props` on** is refused by every stage that reads a cell's area or position:
+rc=1 before it writes, naming the table and the key. These stages are `proximity`, `growth_analysis`,
+`data_quality`, `growth_time_analysis`, `growth_radius_analysis`, `growth_depth_analysis`,
+`single_cell_analysis`, `interaction_model`, `lineage_selection`, `growth_movies`, `growth_radius_movies`
+and `single-track-movie`. The Tracking Viewer still shows the tracks. Turn the setting off and run
+`lineage` again to rebuild the tables.
+
+#### What fails, is refused or is named
+
+| Case | What happens | Cure |
+|---|---|---|
+| The crop was redrawn at another size after segmentation. | The position fails and both sizes are named ("the crop was redrawn after segmentation"). | Segment and track it again, or restore the crop. |
+| The position's own crop, stabilisation rectangle or turn is refused. | The position fails, **and the `lineage/` folder that lineage built for it is deleted** (below). | Redraw the rectangles and run again. |
+| A tracked mask is missing or unreadable. | The job fails and names the frame. | Segment and track again. |
+| A raw TIFF is missing. | The frame is kept blank, its cells get NaN intensities, and the frame is named (`raw_invalid_frames`). | Export the frame again. |
+| The whole-movie tracking covers another span than the splits now declare. | Not built, and named with "re-run tracking". | Run `tracking` again. |
+| `tracking_manifest.json` is missing, and the tracked frames do not start at the first mask. | Fails with "re-run tracking". Pairing the tables with the first masks would give wrong growth rates. | Run `tracking` again. |
+| A requested position or channel has no tracking output. | The stage ends with rc=0 and names it (`… requested position/channel(s) produced no job: Pos02: no tracking output.`), also in `details.requested_without_job`. `friendchip status` reads the run as partial. | Track it, then run again. |
+| A split folder whose split is no longer declared, or an unsplit `tracking_output/` from before the splits were declared. | Named in `details.stale_split_folders` and not built. | Delete it, or run `tracking` again. |
+
+A channel the sheet declares absent, or one never acquired at a position, is not counted as missing.
+
+**What the deletion removes.** When the position's own rectangles or turn are refused, the folder's tables,
+stacks, rates table, proximity table and split cuts all go, and the message names them. A folder without
+lineage's own record (`_job.json`) is kept. The tracking tables, masks and TIFFs are untouched. The folder stays
+when the refusal is for another chamber's crop or for the frame's size.
+
+#### Resuming
+
+A channel already built is skipped. It is built again when its tracking tables, masks or raw frames, the
+`lineage` settings, or the crop or stabilisation rectangle change. To rebuild everything, run
+`friendchip lineage --force`. Deleting a `lineage/` folder also deletes
+`track_output_strack_updated.csv` and `proximity_strack.csv`, and `growth_analysis` and `proximity` must
+then run again.
+
+With splits declared, run `growth_analysis` again after lineage rebuilds a channel. No stage reads a split's
+tables cut from an earlier build.
+
+The start line says `Cell properties mode: GPU` or `CPU`. The two write some values with different digits.
+Compare a re-run byte for byte only with a run on the same device.
+
+#### Opening the label stacks in Fiji
+
+`labels` and `segmentations` are int32, which Fiji's bundled HDF5 plugin (HDF5_Vibez) does not open. Use
+the Paul Scherrer Institute's ImageJ HDF5 plugin:
 
 1. Download `HDF5_Viewer-0.13.0.jar` from its
-   [0.13.0 release](https://github.com/paulscherrerinstitute/ch.psi.imagej.hdf5/releases/tag/0.13.0)
-   (its latest, from 2020; repository
-   [ch.psi.imagej.hdf5](https://github.com/paulscherrerinstitute/ch.psi.imagej.hdf5)).
-2. Quit Fiji and, as the plugin's README says, remove the bundled reader:
-   `Fiji.app/plugins/HDF5_Vibez*.jar` and `Fiji.app/jars/jhdf5-*.jar` (on macOS, right-click
-   `Fiji.app` → *Show Package Contents*). Copy the downloaded jar into `Fiji.app/plugins/` and
-   restart Fiji. The Fiji updater may put HDF5_Vibez back; remove it again if it does.
-3. **File › Import › HDF5…**, pick the `labels` dataset (or `segmentations`), and leave the
-   virtual-stack option **off**. MorphoLibJ cannot read a virtual stack: it stops with
-   `java.lang.IndexOutOfBoundsException` at `ij.ImageStack.getVoxel` (a virtual stack's window
-   title shows *(V)*). **Image › Duplicate…** with *Duplicate stack* ticked makes an in-memory copy
-   of a stack already open as virtual.
+   [0.13.0 release](https://github.com/paulscherrerinstitute/ch.psi.imagej.hdf5/releases/tag/0.13.0).
+2. Quit Fiji and remove the bundled reader: `Fiji.app/plugins/HDF5_Vibez*.jar` and
+   `Fiji.app/jars/jhdf5-*.jar`. On macOS, right-click `Fiji.app` → *Show Package Contents*.
+3. Copy the downloaded jar into `Fiji.app/plugins/` and restart Fiji. If a Fiji update puts HDF5_Vibez
+   back, remove it again.
+4. **File › Import › HDF5…**, pick `labels` (or `segmentations`), and leave the virtual-stack option
+   **off**. MorphoLibJ cannot read a virtual stack, and stops with
+   `java.lang.IndexOutOfBoundsException` at `ij.ImageStack.getVoxel`. For a stack already open as
+   virtual (its title shows *(V)*), use **Image › Duplicate…** with *Duplicate stack* ticked.
 
-**Colouring each cell by its id.** In `labels` a pixel holds its cell's `trackID`, the same value
-on every frame of the track. A division ends the mother's track and gives each daughter a new id,
-so each cell keeps one colour from birth to division. `segmentations` holds each frame's own mask
-labels, which are numbered afresh on every frame, so a colour there does not follow a cell. Two
-ways to colour them:
+A slice is a position in the stack, not a frame number: the `frames` dataset gives the frame numbers.
 
-- **[MorphoLibJ](https://github.com/ijpb/MorphoLibJ)**. To install it, start the updater with
-  **Help › Update…**, click *Manage update sites*, activate *IJPB-plugins* and close the dialog,
-  then click *Apply changes* and restart Fiji. Then **Plugins › MorphoLibJ › Label Images ›
-  Labels to RGB** with LUT *Glasbey*, background
-  *Black* and *Shuffle* ticked, or **Set Label Map** with the same options to keep the label
-  values. Every id gets its own colour, however many there are. Tick *Shuffle*: ids are handed out
-  in the order the lineage walk reaches each track, so sister daughters have consecutive ids and a
-  mother's is usually close to theirs.
-- **Fiji alone**: **Image › Lookup Tables › glasbey_on_dark**, then **Image › Adjust ›
-  Brightness/Contrast › Set** with minimum 0 and maximum 255, *Propagate to all other slices*
-  ticked (never *Auto*). Fiji spreads the display range over the table's 256 colours, so id *v*
-  gets colour *v* only with that range: every id above 255 shows the last colour, and a wider
-  range gives each colour a run of consecutive ids, so a mother and its daughters often look
-  alike. Enough for a small crop; use MorphoLibJ otherwise. **Image › Type › RGB Color** fixes the
-  colours for a saved copy; never convert the label stack itself to 8- or 16-bit, which rescales
-  the ids.
+**Colouring each cell by its id.** In `labels` a pixel holds its cell's `trackID`, and each cell keeps one
+colour from birth to division. In `segmentations` the labels start afresh on every frame, and a colour does
+not follow a cell.
 
-A slice is a stack position, not a frame number: the `frames` dataset gives each slice's absolute
-frame number.
+- **With [MorphoLibJ](https://github.com/ijpb/MorphoLibJ)** (recommended). Install it once: **Help ›
+  Update…**, *Manage update sites*, activate *IJPB-plugins*, close the dialog, *Apply changes*, and restart
+  Fiji. Then use **Plugins › MorphoLibJ › Label Images › Labels to RGB** with LUT *Glasbey*, background
+  *Black* and *Shuffle* ticked. **Set Label Map** takes the same options and keeps the label values.
+  Without *Shuffle*, sister cells get similar colours.
+- **With Fiji alone**, for a small crop. Use **Image › Lookup Tables › glasbey_on_dark**, then **Image ›
+  Adjust › Brightness/Contrast › Set** with minimum 0, maximum 255 and *Propagate to all other slices*
+  ticked (never *Auto*). Every id above 255 shows the last colour. **Image › Type › RGB Color** fixes the
+  colours for a saved copy.
 
-**Cell properties on the GPU or the CPU.** They are measured with cuCIM on the GPU when a working
-device is found, else with scikit-image on the CPU; the start line says `Cell properties mode: GPU`
-or `CPU`. The two print some intensity, centroid and axis values with different float text, so
-compare a re-run byte for byte only with a run on the same route.
-
-**Which masks a split's tables index.** Segmentation masks sit flat under
-`Segmentation_masks/PosNN/<Channel>/`, so lineage reads each split's `tracking_manifest.json`
-(written by tracking beside `tracking_output/`) to pick the masks that split tracked. A group whose
-manifest is missing runs only if it starts at the first mask on disk. A later split, a position
-whose frame range starts later, and a split `splits.split_ranges` does not name (nothing then says
-where it starts) each **fail** with "re-run tracking", because pairing its tables with the first
-frames would finish without error and give wrong growth rates.
-
-> **Meaning change.** In a lineage table written by an older FriendChip version, GFP's
-> `assignment_confidence` is the *raw* share `1 − mc / (mc + gfp)` from
-> `gfp_assignment_confidence.json`, **1.0** when unscored, and a second column
-> `assignment_confidence_calibrated` carries the calibrated share. Such a table keeps the old pair
-> until lineage re-runs.
-
-Why calibrated: the raw share carries each channel's dark floor inside the mean, so its scale is
-the microscope's, not the cell's. Measured on 20 frames of one position under the drug, where the
-GFP floor is ~6,150 counts against ~560 for mCherry: the raw mCherry share tops
-out near 0.82 (median 0.80 — every auxotroph under a 0.9 cut) while the calibrated one has a
-median of 0.95 for mCherry and 0.98 for GFP.
-
-The value is a **measurement of how strongly a label shows its colour**, not a probability of
-the call, and it drifts with the share of the other strain around a cell (optical glow):
-calibrated medians fall 0.99 → 0.49 (GFP) and 0.95 → 0.55 (mCherry) from pure to fully
-surrounded within 5 µm, although the composite shows single-colour cells there — so a flat 0.9
-cut keeps ~95% of bulk cells and ~5% of interface cells, for optical reasons, on both strains.
-No FriendChip stage filters on it.
-
-**When to use:** after tracking. **This is the gateway to all the analyses** — every `growth_*`,
-single-cell, interaction, and selection analysis reads the lineage CSVs. Nothing downstream runs
-without it.
-
-**Which channels.** `lineage.channels` narrows this stage exactly as `tracking.channels` narrows
-tracking (empty = the strain channels, Phase only when it is the only one) — lineage also runs once
-per channel and reads tracking's output.
-
-**A crop redrawn after segmentation.** Lineage measures each cell on the raw frame through the
-position's crop rectangle as it is now, and the masks were cut from the rectangle as it was at
-segmentation. When the two sizes differ, the position's job fails with both sizes named ("the crop
-was redrawn after segmentation"); segment and track the position again, or restore its crop. The
-other positions run.
-
-**Rectangles the stages refuse.** Lineage applies the crop, the stabilisation shift and the
-image's turn to every raw frame it measures, so it refuses, by name, a position whose rectangles
-overlap or leave the frame, or whose image is turned with no crop rectangle (the turn fills the
-empty corners with a mirror of the picture): the job fails before its resume check, so a table an
-earlier run built that way is not reported as done, and `verify` lists the position under
-`refused`. When the position's own geometry is refused (its own turn, crop and stabilisation
-rectangle; a refusal for a sibling chamber's crop or for the frame's size does not count) and
-lineage's own record (`_job.json`) shows it built that job's `lineage/` folder, the folder is
-removed (its tables and stacks, and the rates table, proximity table and split cuts later stages
-derived from them there), whatever geometry it was built under, since the record cannot say which:
-the message names the files, so no later stage reads a table of a position lineage refuses, and a
-file the removal could not take is named as still there. A folder with no record of lineage's is
-kept. The tracking tables, masks and TIFFs are untouched. The other positions run.
-
-**Skipping the cell properties.** `lineage.skip_cell_props` (Pipeline Settings → Tracking &
-Lineage → *Skip cell properties*; default `false`) builds the lineage tables without the
-per-cell size, shape and intensity columns, which is the slowest part of the stage. Only for
-inspecting the tracks themselves: every stage that reads a cell's area or centroid off a lineage
-table (`proximity`, `growth_analysis`, `data_quality`, `growth_time_analysis`,
-`growth_radius_analysis`, `growth_depth_analysis`, `single_cell_analysis`, `interaction_model`,
-`lineage_selection`) refuses such a table before it writes anything: rc=1, naming the table and
-`lineage.skip_cell_props`, and its `--verify` fails the same way. It reads the tables on disk, not
-the setting, so a growth-rate table an earlier run left beside a rebuilt one does not hide it.
-`single-track-movie` refuses it the same way (it scores and draws each track by its area), and so
-do `growth_movies` and `growth_radius_movies`, whose colours are the growth rates fitted from the
-area. The
-webapp's Tracking Viewer still shows the tracks and masks, from the table lineage wrote, and its
-**Fill** menu says why there is no size, intensity or growth to colour by.
-Turning the setting back off and running lineage again rebuilds the tables (the `lineage` section
-is part of the resume record).
-
-**Resuming.** Like segmentation, a position/channel/split that is already built is skipped, from a
-`_job.json` written inside its own `lineage/` directory and validated against the files there.
-Re-running tracking rebuilds it — the fingerprint reads the per-timepoint tracking tables
-themselves, not just their directory, because tracking rewrites them under the same names. Changing
-the crop or stabilisation rect rebuilds it too, since both reach the stored raw stack and every
-intensity column derived from it. To force a full rebuild, run `friendchip lineage --force`.
-Deleting a `lineage/` directory works too, but it also deletes what `growth_analysis` and
-`proximity` keep there (`track_output_strack_updated.csv`, `proximity_strack.csv`), which then need
-re-running.
-
-**A requested position or channel with no tracking output gets no job.** The stage still finishes
-with rc=0 when everything else built, but the stage message names each one with its reason
-(`… requested position/channel(s) produced no job: Pos02: no tracking output.`), and so do
-`details.requested_without_job` and `details.verification.missing`, so `friendchip status` reads
-the run as partial. A channel the sample sheet declares absent at a position, or that was never
-acquired there, is not a loss; nor is what `--test` leaves out.
-
-**Which frames.** Lineage builds exactly the frames tracking processed, read from tracking's
-manifest — for an unsplit experiment too, so the experiment's frame range is honoured. Every frame keeps
-its own slot: a tracked mask that is missing or unreadable **fails** the job, naming the frame,
-because the tracking links would otherwise land on the wrong cells; a missing raw TIFF is kept as a
-blank frame whose cells get empty (NaN) intensity columns, and the frames are named in the stage
-message and in `_job.json` (`raw_invalid_frames`).
+Never convert the label stack itself to 8- or 16-bit: the conversion rescales the ids.
 
 ### `optical_flow` *(disabled by default)*
 
@@ -1289,13 +899,12 @@ message and in `_job.json` (`raw_invalid_frames`).
 pixi run -e bioio friendchip optical_flow --config <exp>/friendchip_config.json
 ```
 
-Dense Farneback optical-flow fields between consecutive frames, over the whole frame: the
-segmentation masks set the low-speed cut and the biomass the figures average over, and do not
-clip the stored field. HDF5 output, with a `_job.json` resume record beside it. Set
-`optical_flow.enabled = true` to use it. See [[Analysis Optical Flow]].
+Computes dense Farneback optical-flow fields between consecutive frames, over the whole frame. The masks
+set the low-speed cut and the biomass that the figures average over. They do not clip the stored field.
+The output is HDF5, with a `_job.json` resume record beside it. Set `optical_flow.enabled = true` to use
+it. See [[Analysis Optical Flow]].
 
-**When to use:** an alternative, flow-based way to measure local biomass motion/growth, independent
-of the segmentation→track→lineage chain. Most users don't need it.
+**When to use:** to measure local biomass motion and growth without tracking. Most users do not need it.
 
 ### `growth_of` *(disabled by default)*
 
@@ -1303,8 +912,55 @@ of the segmentation→track→lineage chain. Most users don't need it.
 pixi run -e bioio friendchip growth_of --config <exp>/friendchip_config.json
 ```
 
-Computes biomass-flux growth rates from the optical-flow fields (single or multi ROI). Requires
-`optical_flow` output. See [[Analysis Optical Flow]].
+Computes biomass-flux growth rates from the fields of `optical_flow` (single or multi ROI). See
+[[Analysis Optical Flow]].
 
-**When to use:** to turn optical-flow fields into growth-rate numbers. Only relevant if you ran
-`optical_flow`.
+**When to use:** only after `optical_flow`, to turn its fields into growth rates.
+
+## Edge cases
+
+Outputs an older FriendChip version wrote, and what to do with them:
+
+| What you have | What happens | What to do |
+|---|---|---|
+| A `Tiff/` tree without `_bio2tiff_export.json` | Read as stretched. With `acquisition.contrast_adjustment` off, the next export writes every frame again. | Nothing, or export again. |
+| Channel folders named automatically (`GFP`, `mCherry`) | The channel keeps that name, and the start line asks you to declare it. | Declare it in `acquisition.channel_names`. `friendchip migrate` does so only when the config still holds the old pixel-size-per-channel map. |
+| Denoised frames, or their record, without the rectangles they were cut under | Read and verified as before, without the rectangle check. | Run `denoising` again if you have redrawn a rectangle. |
+| An NL-means set written with `"fast_mode": "false"` in quotes | Fast mode was **on**, but the folder says `fast_mode_false`. The next real `nl_means` run deletes the files that record lists (below). | Nothing. |
+| `gfp_assignment_confidence.json` | Read by no stage. The next derivation deletes it. | Nothing. |
+| `assignment_confidence` beside a column `assignment_confidence_calibrated` | On GFP the first column is the raw share, 1.0 when unscored. The second is today's value. | Run `lineage` again. |
+| A lineage table with empty `assignment_confidence` and no `identity_confidence.json` | Unmeasured. | Run `segmentation`, then `tracking` and `lineage`. |
+| `ratio_threshold`, `overlap_threshold`, `intensity_verify`, `ratio_verify` or `mcherry_percentile_threshold` under `gfp_derivation` | Never read. | `friendchip migrate` removes them. |
+| A derived channel whose record has no `input_schema`, or an uncleaned `mCherry/` folder with `derive_mcherry_from_phase` off | Derived, or segmented, again once. | Nothing. |
+| A derived channel with no `_derived_job.json` | `verify` checks only that masks are there. | Run `segmentation` again for the full check. |
+| An `accessory_masks` directory with no record, or a record without `inputs_scope` | Checked by presence, or against the masks alone. | Run `accessory_masks` again for the full check. |
+| Tracking made under another division rule | Tracked again once. | Nothing. |
+| `tracking.selected_splits`, `save_high_momentum_visuals`, `high_momentum_threshold` or `high_momentum_max_cells` | Not read. A run that finds `selected_splits` says so. | `friendchip migrate` removes all four. |
+| A lineage table without `perimeter` and `solidity` | Measured again at the next `lineage` run. | Run `lineage`. |
+| A reporter experiment's lineage table without the local or band background | Every reporter analysis refuses it (rc=1). | Run `lineage` again. |
+
+**Tracking with one folder per split** (the per-split layout,
+`Tracking/PosNN/<Channel>/<split>/tracking_output/`). Every later stage still reads it, with the lineage in
+`Tracking/PosNN/<Channel>/<split>/lineage/`. `friendchip status`, `verify` and `plan` say
+`tracked per split (the older layout): re-track to get the whole-movie layout`. To move to the new layout:
+
+1. Run `tracking`, then `lineage`. Lineage names the old split folders as superseded
+   (`details.superseded_split_folders`) and does not build them.
+2. Run `friendchip cleanup --config <config> --apply` to remove them
+   ([[CLI Common Flags]] → *`friendchip cleanup`*).
+
+In that layout an intensity is divided by the brightest pixel of one position, channel **and split**.
+
+**A `+` split tracked without its sign** (`CA/` for `+CA`). Lineage and the analyses name the folder as
+stale and do not read it, and that split has no results. `friendchip status` lists each rename
+(`Pos01/Phase: 'CA' -> '+CA'`). Rename the folder in each channel folder (`mv CA +CA`), or track again for
+the whole-movie layout. Then run the analyses again: their old `ca/` outputs belong to no split. When
+another declared split is really named `CA`, that split owns the folder. A `CA/` folder whose
+`tracking_manifest.json` records `+CA` is not built for either.
+
+**Cleaning up a quoted `fast_mode`.** A real `nl_means` run looks in the `..._fast_mode_false/` folder
+before it writes. For each channel whose `_job.json` shows the quoted string, it deletes the TIFFs that
+record lists, the record, and the folders left empty. A channel written with a genuine `false` stays. A
+channel without a record, and a file the record does not list, are kept and named. A deletion that fails
+stops the run (rc=1). The run reports all this as `details.mislabelled_folder` (`folder`, `switch`,
+`removed`, `undetermined`, `files_left`, `folder_removed`, `error`). A `--test` run leaves the folder as it is.

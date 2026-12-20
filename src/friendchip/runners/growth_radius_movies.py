@@ -1,40 +1,25 @@
-"""Radius-interface growth movies runner.
+"""Growth movies in which only the interface cells are coloured by growth rate.
 
-Renders one movie per (position × distance condition) in which only "interface"
-cells are colour-coded by growth rate; others carry a faint channel tint (grey with a
-hint of the channel colour, at one fixed low lightness), so identity stays legible.
-An interface cell with no growth rate at that frame draws as unmeasured
-(`GHOST_UNMEASURED`), never as non-interface.
+One movie per position and distance condition. Other cells carry a faint tint of their
+channel's colour. An interface cell with no growth rate at that frame is drawn as
+unmeasured (`GHOST_UNMEASURED`).
 
-"Interface" is the one definition every scope uses: the
-``proximity`` stage's ``partner_fraction_<R>um`` ≥ the cut at R (``interface_thresholds``), read
-through ``_helpers.interface_verdicts`` from the SAME lineage directories the label
-stack is loaded from. The condition's radius R comes from its ``manifest.json``
-(``distance/manual_<R>um/``, one R for every channel and level). Until 2026-10 the
-classification read growth_radius_analysis's raw partner-fraction table instead,
-snapped to the nearest swept radius; that table only holds cell-frames with a growth
-rate, so a rate-less interface cell drew as non-interface.
+A cell is at the interface when its ``partner_fraction_<R>um`` reaches the cut at R
+(``_helpers.interface_verdicts``), as in every scope. R comes from the condition's
+``manifest.json``, under
+``whole_chamber/radius_analysis/[<split>/]distance/manual_<R>um/``. The rates and label
+stacks come from ``Tracking/PosNN/<Channel>/[<split>/]lineage/``.
 
-Reads from:
-  <source_dir>/Growth_rates_analysis/whole_chamber/radius_analysis/[<split>/]distance/<condition>/manifest.json
-  <source_dir>/Tracking/PosNN/<Channel>/[<split>/]lineage/proximity_strack.csv
-  <source_dir>/Tracking/PosNN/<Channel>/[<split>/]lineage/tracking_strack.h5
-  <source_dir>/Tracking/PosNN/<Channel>/[<split>/]lineage/track_output_strack_updated.csv
+The movies go to ``Growth_rates_analysis/interface[_both]_<R>um/movies/[<split>/]``,
+with ``_movies_manifest.json`` beside them. Each movie spans only its own split's
+frames. When a distance leaves ``distances_microns``, ``growth_analysis`` deletes that
+scope directory with its movies.
 
-Writes to:
-  <source_dir>/Growth_rates_analysis/interface_both_<R>um/movies/[<split>/]<pos>_partner_movie_interface_both_<R>um[_<split>].mp4
-  (+ ``_movies_manifest.json`` beside them; each movie spans only its own split's
-  frame range). A movie is a SELECTION of cells — both strains' interface cells
-  at R, the ``interface_both_<R>um`` definition — so it lives in that scope, not
-  under the whole chamber's ``radius_analysis/``, which holds distance as a
-  covariate over every cell. The
-  condition directory stays the source of R. Removing a distance from
-  ``distances_microns`` makes ``growth_analysis`` delete that scope directory,
-  and its movies with it: the condition is gone too.
-  Under ``--test`` the whole subpath is mirrored beneath
-  ``Growth_rates_analysis/Verifications/`` and the real tree is never written to.
-  The per-condition interface tables and figures it used to draw are retired; a run clears what an earlier one left (``PLOT_GLOBS``).
+``--test`` writes the same layout under ``Growth_rates_analysis/Verifications/``.
+
+A run also removes the tables and figures an older version wrote here (``PLOT_GLOBS``).
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -243,6 +228,7 @@ def _radius_root(analysis_dir: Path) -> Path:
     """``<analysis_dir>/whole_chamber/radius_analysis/`` — read and written."""
     return scope_output_dir(analysis_dir, WHOLE_CHAMBER) / RADIUS_ANALYSIS_DIR
 
+
 #: The `plots/` family this stage USED to redraw per condition, now
 #: retired: growth_movies draws it per scope. The names are kept
 #: only so `PLOT_GLOBS` can clear what an earlier run left. Two variants:
@@ -257,7 +243,10 @@ INTERFACE_VARIANT = "interface"
 CHAMBER_GFP_VARIANT = "chamber_GFP_interface_mCherry"
 #: The chamber variant names the PROTOTROPH channel first; under an mCherry
 #: prototroph (preset ``AuxProt``) it is the second spelling.
-CHAMBER_VARIANTS: tuple[str, ...] = (CHAMBER_GFP_VARIANT, "chamber_mCherry_interface_GFP")
+CHAMBER_VARIANTS: tuple[str, ...] = (
+    CHAMBER_GFP_VARIANT,
+    "chamber_mCherry_interface_GFP",
+)
 
 
 #: This runner's plot/table names inside a condition directory. Scoped like
@@ -284,7 +273,9 @@ _CHAMBER_TOKEN_GLOB = "chamber_*_interface_*"
 PLOT_GLOBS: tuple[str, ...] = tuple(
     g
     for v in (
-        INTERFACE_VARIANT, *CHAMBER_VARIANTS, _CHAMBER_TOKEN_GLOB,
+        INTERFACE_VARIANT,
+        *CHAMBER_VARIANTS,
+        _CHAMBER_TOKEN_GLOB,
         *_LEGACY_PLOT_TOKENS,
     )
     for g in (
@@ -311,7 +302,6 @@ _DEFAULTS: dict[str, Any] = {
 _cm_key = level_key
 
 
-
 #: Does a re-run of this stage SKIP work that is already complete? Read by
 #: ``friendchip plan``. Declared, not inferred by symbol grep — that mis-classified
 #: ``tracking`` and ``data_quality``. Kept honest by a
@@ -329,22 +319,17 @@ PREVIEW_IS_EXPENSIVE = False
 
 
 def _movie_output_dir(mdir: Path, analysis_dir: Path, *, test: bool) -> Path:
-    """Where a condition's movies are WRITTEN — reads always use ``mdir`` (`movie_dir`).
+    """Where a condition's movies are WRITTEN; reads always use ``mdir`` (`movie_dir`).
 
-    Test mode renders 10 frames per movie of one position, so its movies must
-    never land on top of a real render: they are the right filename holding a
-    truncated movie, and because test mode also skips the resume record
-    ([INV-21]) nothing on disk says so. Measured 2026-08-16 on the 2026-08-04 experiment:
-    one ``--test --positions Pos06`` replaced four real ~2.5 MB movies with
-    ~1.4 MB 10-frame renders, and the module's own comment claimed it had
-    written to ``Verifications/``. Every sibling runner redirects (tracking,
-    movies, lineage_selection, interaction_model, denoising); this one did not.
+    Test mode renders 10 frames per movie, so its movies must never land on top of a
+    real render. They have the right filename and hold a truncated movie, and test mode
+    skips the resume record ([INV-21]), so nothing on disk would say so.
 
-    The whole ``interface_both_<R>um/movies/`` subpath is mirrored under
-    ``Verifications/``, so the split layout and the distance survive and two test
-    runs of different conditions stay distinguishable. ``mdir`` is under
-    ``analysis_dir`` by construction (`movie_dir`); a ``ValueError`` here is a real
-    bug and must surface rather than fall through to the production tree.
+    With ``test``, the whole ``interface_both_<R>um/movies/`` subpath is mirrored under
+    ``Verifications/``. The split layout and the distance survive, and test runs of
+    different conditions stay distinguishable. ``mdir`` is under ``analysis_dir`` by
+    construction. A ``ValueError`` here is a real bug and must surface, never fall
+    through to the production tree.
     """
     if not test:
         return mdir
@@ -445,9 +430,7 @@ def _interface_caption(
         src = sources.get(ch, "")
         shown = f"{ch} {r:.1f} um"
         parts.append(shown + (f" ({src})" if src else ""))
-    parts.append(
-        "per-level radius - within-level only" if is_auto else "fixed radius"
-    )
+    parts.append("per-level radius - within-level only" if is_auto else "fixed radius")
     parts.append("faint = beyond radius")
     return "  |  ".join(parts)
 
@@ -477,7 +460,8 @@ def _condition_sources(
     out: dict[str, str] = {}
     for ch in pair:
         src = next(
-            (s for (c, _lvl), s in sorted(sources.items(), key=str) if c == ch and s), ""
+            (s for (c, _lvl), s in sorted(sources.items(), key=str) if c == ch and s),
+            "",
         )
         if src:
             out[ch] = src
@@ -501,6 +485,14 @@ def _split_lineage_dir(
         if token == want:
             return lin
     return None
+
+
+def _unloaded_note(
+    channel: str, lineages: Iterable[SplitLineage], tracking_root: Path
+) -> str:
+    """Why ``channel`` has no label stack, naming the file(s) that did not load."""
+    files = sorted({str(lin.tracks_h5.relative_to(tracking_root)) for lin in lineages})
+    return f"{channel}'s label stack could not be loaded ({', '.join(files)})"
 
 
 def _interface_dicts(
@@ -639,10 +631,12 @@ def _stale_bundle_dirs(
         return set(), []
     try:
         order, stale = _split_order(
-            config, tracking_root,
+            config,
+            tracking_root,
             selected_splits=normalize_selected_splits(
                 selected, key="growth_radius_analysis.selected_splits"
-            ) or None,
+            )
+            or None,
             positions=_resolve_positions_int(config),
         )
     except ValueError:
@@ -682,7 +676,13 @@ def _interface_chunk_job(
         # 4-radius experiment, and that shipping (not the drawing) is what the
         # measured 118 s/movie was mostly spent on.
         for (
-            temp_dir, chan_a_proximal, chan_b_proximal, lo, hi, caption, window,
+            temp_dir,
+            chan_a_proximal,
+            chan_b_proximal,
+            lo,
+            hi,
+            caption,
+            window,
         ) in variants:
             # Only this variant's own split range. A condition folder belongs to
             # ONE split, but every variant used to be rendered over the whole
@@ -790,47 +790,19 @@ def _make_interface_movies(
 ) -> list[MovieOutcome]:
     """Render EVERY condition-movie for one position in a single pass over frames.
 
-    Returns one `MovieOutcome` per variant; only ``ENCODED`` means THIS call
-    wrote that movie. The fix for "Finished" logged over a movie never written closed the half an existence check can detect (an empty span
-    writes no file); the other half it cannot is a re-render that
-    FAILS over a movie already on disk, because `encode_pngs_to_mp4` preserves
-    the good previous file on purpose. The caller also checks the file. An empty
-    span is a skip (``EMPTY_SPAN``); a lost frame or a failed encode is a
-    failure, and the caller fails the position for it.
+    Returns one `MovieOutcome` per variant; only ``ENCODED`` means THIS call wrote that
+    movie. A failed re-render keeps the old file, so a file is no proof.
+    ``EMPTY_SPAN`` is a skip; for a lost frame or a failed encode the caller fails the
+    position.
 
-    ``variants`` is ``[(out_file, proximal_a, proximal_b, caption), …]`` — one
-    entry per condition. They all span the same label stack and differ only in which cells
-    are greyed, so one pass draws them all while each frame is in hand. A proximal
-    dict of ``None`` colours every cell of that slot (the default view's whole-chamber
-    prototroph); the span then comes from the other slot's keys.
-
-    Two costs collapse. The frame arrays are shipped to workers ONCE instead of
-    once per movie (12x on a 3-split, 4-radius experiment, and that shipping is
-    what the measured 118 s/movie was mostly spent on), and the per-chunk process
-    dispatch is likewise paid once. Peak memory is unchanged: the parent still
-    holds one stack and each worker still receives only its own slice.
-
-    ``frame_limit`` (test mode) caps each variant at the first N frames of ITS OWN
-    span and ships only the union of those, so a ``--test`` run exercises every
-    split instead of only the one that sorts first — see `_TEST_FRAMES_PER_MOVIE`.
-
-    ``scale_keys`` is the interface population the brightness ramp spans, which is
-    NOT the same set as ``variants`` on a partial re-render: the caller passes every
-    condition this position is compared across, including the ones resume left
-    alone. Deriving it from ``variants`` meant a single deleted movie came back on
-    its own condition's distribution while its siblings kept the previous union —
-    a colour change with every scientific input unmoved. Absent, it
-    falls back to the variants' own union, which IS the whole population on a clean
-    run.
-
-    The window is per (position, split): ``scale_keys`` may be a
-    mapping ``{split: (chan_a_keys, chan_b_keys)}`` and ``variant_splits`` names
-    each variant's split. Splits are sequential media switches with very
-    different rates, so one window over the position rendered the slow split
-    dark; the conditions of ONE split still share a window, so they stay
-    comparable. A bare pair (the shape from before the per-split window) is one population for every
-    variant. A split the mapping does not name falls back to its own variants'
-    union.
+    * ``variants``: ``(out_file, proximal_a, proximal_b, caption)`` per condition, over
+      one label stack. A proximal dict of ``None`` colours every cell of that slot.
+    * ``frame_limit`` (test mode) keeps the first N frames of each variant's OWN span.
+    * ``scale_keys``: the cells a brightness window spans, as one pair or
+      ``{split: pair}``, one window per split of ``variant_splits``. Pass
+      every condition the position is compared across, rendered now or not, or a
+      re-rendered movie changes colour. A split it does not name uses its
+      own variants' union.
     """
     if not variants:
         return []
@@ -845,16 +817,13 @@ def _make_interface_movies(
     # the full distribution when no cell is classified (the all-grey degenerate
     # case).
     splits_of = (
-        list(variant_splits) if variant_splits is not None
-        else [None] * len(variants)
+        list(variant_splits) if variant_splits is not None else [None] * len(variants)
     )
     if len(splits_of) != len(variants):
         raise ValueError("variant_splits must name one split per variant")
     windows: dict[str | None, tuple[float, float, float, float]] = {}
     for split in dict.fromkeys(splits_of):
-        keys = (
-            scale_keys.get(split) if isinstance(scale_keys, Mapping) else scale_keys
-        )
+        keys = scale_keys.get(split) if isinstance(scale_keys, Mapping) else scale_keys
         if keys is not None:
             chan_a_iface_keys = set(keys[0])
             chan_b_iface_keys = set(keys[1])
@@ -878,7 +847,13 @@ def _make_interface_movies(
         logger.info(
             "interface movie brightness windows (h^-1), split %s: "
             "%s [%.3f, %.3f], %s [%.3f, %.3f]",
-            split or "(unsplit)", pair[0], a_min, a_max, pair[1], b_min, b_max,
+            split or "(unsplit)",
+            pair[0],
+            a_min,
+            a_max,
+            pair[1],
+            b_min,
+            b_max,
         )
 
     # Each condition's frame range, read off its own interface data — the proximal
@@ -893,13 +868,17 @@ def _make_interface_movies(
         return (min(idx), max(idx)) if idx else (0, num_frames - 1)
 
     off_stack = sum(
-        1 for _o, gp, mp, _c in variants for k in (*(gp or {}), *(mp or {}))
+        1
+        for _o, gp, mp, _c in variants
+        for k in (*(gp or {}), *(mp or {}))
         if not 0 <= k[1] < num_frames
     )
     if off_stack:
         logger.warning(
             "%s: %d interface key(s) point outside the %d-frame stack — ignored",
-            Path(variants[0][0]).stem, off_stack, num_frames,
+            Path(variants[0][0]).stem,
+            off_stack,
+            num_frames,
         )
 
     spans = [_frame_span(gp, mp) for _out, gp, mp, _cap in variants]
@@ -910,9 +889,11 @@ def _make_interface_movies(
     # `_interface_chunk_job` gates each variant on its own `lo <= f <= hi`, so a
     # non-contiguous set is drawn correctly; PNGs are encoded in numeric order.
     render_indices = (
-        np.arange(num_frames) if frame_limit is None
-        else np.array(sorted({i for lo, hi in spans for i in range(lo, hi + 1)}),
-                      dtype=int)
+        np.arange(num_frames)
+        if frame_limit is None
+        else np.array(
+            sorted({i for lo, hi in spans for i in range(lo, hi + 1)}), dtype=int
+        )
     )
 
     temp_dirs = [friendchip_tempdir("frames_radius") for _ in variants]
@@ -929,13 +910,16 @@ def _make_interface_movies(
         bounds = np.array_split(render_indices, n_chunks)
         chunks = [
             (int(b[0]), [(int(i), chan_a_frames[i], chan_b_frames[i]) for i in b])
-            for b in bounds if len(b)
+            for b in bounds
+            if len(b)
         ]
         # Data-derived per-job budget, so concurrency sizes to the box instead of
         # to the core count (see _RENDER_BASE_BYTES).
         per_frame_bytes = 0
-        for arr in (chan_a_frames[0] if len(chan_a_frames) else None,
-                    chan_b_frames[0] if len(chan_b_frames) else None):
+        for arr in (
+            chan_a_frames[0] if len(chan_a_frames) else None,
+            chan_b_frames[0] if len(chan_b_frames) else None,
+        ):
             per_frame_bytes += int(getattr(arr, "nbytes", 0) or 0)
         longest_chunk = max((len(b) for b in bounds if len(b)), default=1)
         ram_per_job = _RENDER_BASE_BYTES + (
@@ -943,7 +927,9 @@ def _make_interface_movies(
         )
         logger.info(
             "Interface render: %d chunk(s), longest %d frame(s), ~%.0f MiB/worker",
-            len(chunks), longest_chunk, ram_per_job / 2**20,
+            len(chunks),
+            longest_chunk,
+            ram_per_job / 2**20,
         )
         _rep = itertools.count(1)
         _, failures = run_jobs_parallel(
@@ -990,8 +976,8 @@ def _make_interface_movies(
             if not owed:
                 # Nothing was owed: the span held no renderable frame. A skip.
                 logger.warning(
-                    "%s: the condition's span holds no renderable frame — "
-                    "not encoded", Path(out_file).name,
+                    "%s: the condition's span holds no renderable frame — not encoded",
+                    Path(out_file).name,
                 )
                 encoded.append(MovieOutcome.EMPTY_SPAN)
                 continue
@@ -999,14 +985,19 @@ def _make_interface_movies(
                 logger.warning(
                     "%s: %d of %d frame(s) failed to render (first: frame %d) — "
                     "not encoded",
-                    Path(out_file).name, len(lost), len(owed), lost[0],
+                    Path(out_file).name,
+                    len(lost),
+                    len(owed),
+                    lost[0],
                 )
                 encoded.append(MovieOutcome.FRAME_FAILED)
                 continue
             encoded.append(
                 MovieOutcome.ENCODED
                 if _encode_frames_to_mp4(
-                    temp_dir, out_file, label="radius-interface",
+                    temp_dir,
+                    out_file,
+                    label="radius-interface",
                     gpu_encode=_gpu_encode_setting(config),
                 )
                 else MovieOutcome.ENCODE_FAILED
@@ -1037,7 +1028,9 @@ def _clear_stale_movies(
     return removed
 
 
-def _clear_legacy_condition_movies(cond_dir: Path, positions: Collection[str]) -> list[str]:
+def _clear_legacy_condition_movies(
+    cond_dir: Path, positions: Collection[str]
+) -> list[str]:
     """back-compat: remove what an older run left in the CONDITION directory.
 
     Before the movies moved to their scope, they were written there.
@@ -1201,9 +1194,12 @@ class _MovieScope:
         target = movie.target
         is_auto, sources = self.condition_provenance.get(target.cond_dir, (False, {}))
         return _interface_caption(
-            target.cond_name, {ch: target.radius for ch in self.pair},
-            _condition_sources(sources, self.pair), is_auto,
-            pair=self.pair, whole_channel=movie.whole,
+            target.cond_name,
+            {ch: target.radius for ch in self.pair},
+            _condition_sources(sources, self.pair),
+            is_auto,
+            pair=self.pair,
+            whole_channel=movie.whole,
         )
 
     def movies_at(self, pos: str) -> list[_PendingMovie]:
@@ -1229,10 +1225,13 @@ class _MovieScope:
         assert self.analysis_dir is not None
         out: dict[tuple[str, str | None], list[list[Any]]] = {}
         for t in self.targets:
-            out.setdefault((t.view, t.split), []).append([
-                _condition_key(t.cond_dir, self.analysis_dir),
-                round(float(t.radius), 6), float(self.threshold[t.radius]),
-            ])
+            out.setdefault((t.view, t.split), []).append(
+                [
+                    _condition_key(t.cond_dir, self.analysis_dir),
+                    round(float(t.radius), 6),
+                    float(self.threshold[t.radius]),
+                ]
+            )
         return {key: sorted(entries) for key, entries in out.items()}
 
     def records_at(self, pos: str) -> dict[_PendingMovie, MovieRecord]:
@@ -1267,11 +1266,14 @@ class _MovieScope:
                     "scale_population": self._scale_populations[
                         target.view, target.split
                     ],
-                    "slots": shown_slots(style, {
-                        slot: lineages[ch]
-                        for slot, ch in zip(RENDERER_SLOTS, self.pair, strict=True)
-                        if ch in lineages
-                    }),
+                    "slots": shown_slots(
+                        style,
+                        {
+                            slot: lineages[ch]
+                            for slot, ch in zip(RENDERER_SLOTS, self.pair, strict=True)
+                            if ch in lineages
+                        },
+                    ),
                     "smoothing_window": self.smoothing_window,
                     "smoothing_method": self.smoothing_method,
                     "smoothing_min_obs": self.smoothing_min_obs,
@@ -1284,8 +1286,10 @@ class _MovieScope:
         """``{movie directory: its record}`` for every target."""
         return {
             t.mdir: MovieRecords(
-                t.mdir, stage="growth_radius_movies",
-                schema_version=_MANIFEST_SCHEMA, keep=keep,
+                t.mdir,
+                stage="growth_radius_movies",
+                schema_version=_MANIFEST_SCHEMA,
+                keep=keep,
             )
             for t in self.targets
         }
@@ -1299,12 +1303,22 @@ class _MovieScope:
         for spec in self.base_specs:
             for cd, r, name in spec.conditions:
                 for view in VIEWS:
-                    if view == VIEW_DEFAULT and movie_scope(r, view) not in self.default_whole:
+                    if (
+                        view == VIEW_DEFAULT
+                        and movie_scope(r, view) not in self.default_whole
+                    ):
                         continue
-                    out.append(_Target(
-                        cd, movie_dir(self.analysis_dir, r, spec.split, view), view,
-                        r, spec.split, spec.base_dir, name,
-                    ))
+                    out.append(
+                        _Target(
+                            cd,
+                            movie_dir(self.analysis_dir, r, spec.split, view),
+                            view,
+                            r,
+                            spec.split,
+                            spec.base_dir,
+                            name,
+                        )
+                    )
         return out
 
     def whole_channel(self, target: _Target, pos: str) -> str | None:
@@ -1342,10 +1356,15 @@ def _cell_props_refusal(
             if channel.lower() in pair:
                 # A split cut out of date, or not cut yet, is listed, to be
                 # named.
-                lineages.extend(channel_lineages(
-                    tracking_root / pos, channel, cuts=True, unfinished=True,
-                    declared=declared,
-                ))
+                lineages.extend(
+                    channel_lineages(
+                        tracking_root / pos,
+                        channel,
+                        cuts=True,
+                        unfinished=True,
+                        declared=declared,
+                    )
+                )
     return skipped_cell_props_refusal(
         lin.lineage_dir for lin in lineages
     ) or stale_cut_refusal(config, lineages)
@@ -1362,11 +1381,17 @@ def _resolve_movie_scope(
 
     grm_cfg = _section(config, "growth_radius_movies")
     smoothing_window = max(
-        1, int(grm_cfg.get("movie_smoothing_window", _DEFAULTS["movie_smoothing_window"]))
+        1,
+        int(grm_cfg.get("movie_smoothing_window", _DEFAULTS["movie_smoothing_window"])),
     )
-    smoothing_method = config_choice(config, "growth_radius_movies.movie_smoothing_method")
+    smoothing_method = config_choice(
+        config, "growth_radius_movies.movie_smoothing_method"
+    )
     smoothing_min_obs = max(
-        1, int(grm_cfg.get("movie_smoothing_min_obs", _DEFAULTS["movie_smoothing_min_obs"]))
+        1,
+        int(
+            grm_cfg.get("movie_smoothing_min_obs", _DEFAULTS["movie_smoothing_min_obs"])
+        ),
     )
     # The one resolver growth_analysis's interface scopes also read.
 
@@ -1399,7 +1424,7 @@ def _resolve_movie_scope(
                     f"No condition manifests under {radius_root} for the splits "
                     f"growth_radius_analysis.selected_splits names ({', '.join(selected)})."
                     " Run growth_radius_analysis first."
-                )
+                ),
             )
         if stale_folders and radius_root.is_dir():
             # Only bundles of undeclared splits: the tree is there, the declared
@@ -1411,17 +1436,22 @@ def _resolve_movie_scope(
                     "splits.split_ranges declares. Run growth_radius_analysis first."
                 ),
             )
-        legacy = sorted(
-            d.name for d in analysis_dir.glob("*") if d.is_dir() and "_r1" in d.name
-        ) if analysis_dir.is_dir() else []
+        legacy = (
+            sorted(
+                d.name for d in analysis_dir.glob("*") if d.is_dir() and "_r1" in d.name
+            )
+            if analysis_dir.is_dir()
+            else []
+        )
         hint = (
             f" Found pre-restructure radius dirs ({', '.join(legacy)}); re-run "
             "growth_radius_analysis to produce the radius_analysis/ tree."
-            if legacy else " Run growth_radius_analysis first."
+            if legacy
+            else " Run growth_radius_analysis first."
         )
         return _MovieScope(
             stale_split_folders=stale_folders,
-            error=f"No '{RADIUS_ANALYSIS_DIR}/' tree under {radius_root.parent}.{hint}"
+            error=f"No '{RADIUS_ANALYSIS_DIR}/' tree under {radius_root.parent}.{hint}",
         )
 
     base_specs: list[_BaseSpec] = []
@@ -1435,7 +1465,9 @@ def _resolve_movie_scope(
             radius = _condition_radius(radii_lookup)
             if radius is not None and radius in owner_at:
                 logger.warning(
-                    "%s: %s %s", base_dir.name, manifest.parent.name,
+                    "%s: %s %s",
+                    base_dir.name,
+                    manifest.parent.name,
                     _duplicate_radius_reason(owner_at[radius], radius),
                 )
                 continue
@@ -1445,8 +1477,9 @@ def _resolve_movie_scope(
                 except ValueError as exc:
                     # A condition at a distance the config names no cut for: a
                     # named skip, never another distance's cut.
-                    logger.warning("%s: %s skipped — %s", base_dir.name,
-                                   manifest.parent.name, exc)
+                    logger.warning(
+                        "%s: %s skipped — %s", base_dir.name, manifest.parent.name, exc
+                    )
                     continue
             if radius is None:
                 # A per-(channel, level) radius is the retired `auto` condition;
@@ -1454,7 +1487,8 @@ def _resolve_movie_scope(
                 logger.warning(
                     "%s: %s does not name one radius for every channel and level "
                     "(%d distinct) — skipped; re-run growth_radius_analysis",
-                    base_dir.name, manifest.parent.name,
+                    base_dir.name,
+                    manifest.parent.name,
                     len({round(float(r), 6) for r in radii_lookup.values()}),
                 )
                 continue
@@ -1473,7 +1507,7 @@ def _resolve_movie_scope(
                 f"No condition manifests found under {analysis_dir}/"
                 f"{RADIUS_ANALYSIS_DIR}/**/{DISTANCE_DIR}/. "
                 "Re-run growth_radius_analysis."
-            )
+            ),
         )
 
     default_whole = _default_view_scopes(
@@ -1491,7 +1525,7 @@ def _resolve_movie_scope(
                 error=(
                     f"Tracking directory not found: {tracking_root}. "
                     "Run tracking + lineage first."
-                )
+                ),
             )
         logger.info(
             "No Tracking tree at %s — nothing to render (skip_movies is set).",
@@ -1501,7 +1535,9 @@ def _resolve_movie_scope(
             _resolve_positions(config), key=lambda n: _parse_position_index(n) or 0
         )
     else:
-        positions = _discover_positions(tracking_root, _resolve_positions(config), config=config)
+        positions = _discover_positions(
+            tracking_root, _resolve_positions(config), config=config
+        )
     if test:
         positions = positions[:1]
 
@@ -1512,7 +1548,9 @@ def _resolve_movie_scope(
         position_styles={
             pos: with_figure_colours(style, expt_config)
             for pos, style in position_styles(source_dir, dict(config)).items()
-        } if getattr(expt_config, "table", None) else {},
+        }
+        if getattr(expt_config, "table", None)
+        else {},
         brightness_scale=_brightness_scale_setting(config),
         stale_split_folders=stale_folders,
         source_dir=source_dir,
@@ -1580,7 +1618,8 @@ def _effective_movie_mode(
     return _MovieMode(
         no_resume=bool(test or force_recompute(config)),
         skip_movies=config_switch(
-            config, "growth_radius_movies.skip_movies",
+            config,
+            "growth_radius_movies.skip_movies",
             default=bool(_DEFAULTS["skip_movies"]),
         ),
     )
@@ -1598,26 +1637,19 @@ def _draw_pair(config: Mapping[str, Any], expt_config: str | None) -> tuple[str,
     return (first, second)
 
 
-def preview_resume(
-    config: Mapping[str, Any], *, test: bool = False
-) -> ResumePreview:
-    """How many interface movies a re-run would SKIP, and how many re-render.
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
+    """How many interface movies a re-run would skip, and how many it would render
+    again.
 
-    Read by ``friendchip plan``. The unit is one movie —
-    (position × condition) — which is exactly the unit ``run()``'s own resume
-    pre-pass works in, and it asks the same `MovieRecords.item_is_complete` of the
-    same records (`_MovieScope.records_at`), from the scope ``_resolve_movie_scope``
-    builds for both.
+    ``friendchip plan`` reads it. The unit is one movie, as in ``run()``.
+    The decision is the same too: `MovieRecords.item_is_complete` on the records of the
+    scope that ``_resolve_movie_scope`` builds for both. Building that scope reads the
+    condition manifests and the inputs' file status, and no data table.
 
-    Building that scope reads the condition manifests and stats the inputs —
-    no data table since the raw radius table stopped being one.
-
-    A skip reason from the producer (a declared monoculture has no partner, so
-    there is nothing to render) is a NOTE, not zero movies: those are different
-    facts. So are the two modes in which ``run()`` renders regardless of any
-    record — ``--test``/``--force`` and render-nothing ``skip_movies`` — which come from
-    the shared `_effective_movie_mode`, because deciding them twice is how the
-    preview came to promise SKIP for work the run always redoes.
+    Where there is nothing to render, as for a declared monoculture without a partner,
+    the answer is a note with the reason and not a count of zero. The same holds for the
+    modes in which ``run()`` ignores every record, ``--test`` and ``--force``, and for
+    ``skip_movies``. `_effective_movie_mode` decides these for both.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
@@ -1628,7 +1660,8 @@ def preview_resume(
         mode = _effective_movie_mode(config, test=test)
     except ValueError as exc:
         return ResumePreview(
-            "growth_radius_movies", note=f"growth_radius_movies would refuse to run: {exc}"
+            "growth_radius_movies",
+            note=f"growth_radius_movies would refuse to run: {exc}",
         )
     # Both of these are properties of the RUN, decided before anything is read —
     # and each is reported the way its sibling `growth_movies` reports it, as a
@@ -1670,7 +1703,8 @@ def preview_resume(
         for (target, _whole), record in scope.records_at(pos).items():
             decision = records_by_dir[target.mdir].item_is_complete(
                 partner_movie_name(pos, target.split, target.radius, target.view),
-                record, force=mode.no_resume,
+                record,
+                force=mode.no_resume,
             )
             if decision.complete:
                 skip += 1
@@ -1705,11 +1739,9 @@ def run(
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
-        test: Test mode (`--test`): only the first (lowest-numbered) position, each
-            movie cut to `_TEST_FRAMES_PER_MOVIE` (10) frames inside its own split;
-            movies go under `Growth_rates_analysis/Verifications/`, in the real tree's
-            layout (`interface[_both]_<R>um/movies/[<split>/]`), instead of the real
-            tree, and no resume record is read or written.
+        test: Test mode (`--test`): the lowest-numbered position,
+            `_TEST_FRAMES_PER_MOVIE` frames per movie, under
+            `Growth_rates_analysis/Verifications/`. No resume record is read or written.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -1730,11 +1762,16 @@ def run(
     if stale_note:
         _emit(progress_callback, stale_note.strip())
 
-    # Positions the default view lacks because growth_analysis did not cover them
-    #: no movie is owed there, and the run says why.
-    scope_gaps = "" if scope.error or scope.source_dir is None else interface_scope_gaps(
-        config, scope.source_dir / ANALYSIS_DIR_NAME,
-        [n for p in scope.positions if (n := _parse_position_index(p)) is not None],
+    # Positions the default view lacks because growth_analysis did not cover
+    # them: no movie is owed there, and the run says why.
+    scope_gaps = (
+        ""
+        if scope.error or scope.source_dir is None
+        else interface_scope_gaps(
+            config,
+            scope.source_dir / ANALYSIS_DIR_NAME,
+            [n for p in scope.positions if (n := _parse_position_index(p)) is not None],
+        )
     )
 
     def _naming_stale(msg: str) -> str:
@@ -1746,8 +1783,10 @@ def run(
     if scope.error:
         _emit(progress_callback, scope.error) if scope.skip else None
         return StageResult(
-            "growth_radius_movies", 0 if scope.skip else 1,
-            _naming_stale(scope.error), {"stale_split_folders": stale_folders},
+            "growth_radius_movies",
+            0 if scope.skip else 1,
+            _naming_stale(scope.error),
+            {"stale_split_folders": stale_folders},
         )
     assert scope.source_dir is not None and scope.tracking_root is not None
     source_dir = scope.source_dir
@@ -1776,7 +1815,9 @@ def run(
         refusal = _cell_props_refusal(config, tracking_root, positions)
         if refusal:
             return StageResult(
-                "growth_radius_movies", 1, _naming_stale(refusal),
+                "growth_radius_movies",
+                1,
+                _naming_stale(refusal),
                 {"stale_split_folders": stale_folders},
             )
     # The brightness scale is the growth movies' key: say when its absolute
@@ -1797,7 +1838,8 @@ def run(
     targets = scope.targets
     _in_scope_movie_names = {
         partner_movie_name(p, t.split, t.radius, t.view)
-        for p in positions for t in targets
+        for p in positions
+        for t in targets
     }
 
     n_conditions = sum(len(spec.conditions) for spec in base_specs)
@@ -1817,9 +1859,11 @@ def run(
     # not by the biology. Those sets are readable within a level and not across
     # levels; the manual_* conditions pin one radius for every level and are.
     _auto_conds = sorted(
-        {n for cd, _l, n in
-         (c for spec in base_specs for c in spec.conditions)
-         if condition_provenance.get(cd, (False, {}))[0]}
+        {
+            n
+            for cd, _l, n in (c for spec in base_specs for c in spec.conditions)
+            if condition_provenance.get(cd, (False, {}))[0]
+        }
     )
     if _auto_conds:
         logger.info(
@@ -1855,28 +1899,20 @@ def run(
     #: deliberately excluded from every real-run record.
     test_rendered: list[str] = []
     failures: list[str] = []
-    # Report the losses, not just the survivors. Both of these used to be logged
-    # only (and the label skip logged from inside the position loop), so a run
-    # that skipped EVERY position still reported rc=0 with nothing to say why —
-    # measured on the 2026-08-04 experiment, where the stage message read "Wrote 0 interface
-    # movie(s)" and the checkpoint read `verified`.
-    # Keyed by the condition DIRECTORY, never by `cond_dir.name`.
-    # A standard split tree repeats every condition name — `rich/distance/auto`
-    # and `poor/distance/auto` are two directories called "auto" — so a name-keyed
-    # entry was written into the manifest of every same-named sibling. One
-    # position missing interface data under `poor/…/auto` was published as a loss
-    # under `rich/…/auto` as well, where its movie had rendered, and the verifier
-    # surfaced that false claim. The experiment-wide position unions below are
-    # deliberately unaffected: they answer "which positions produced nothing
-    # ANYWHERE", a question the directory does not enter.
-    skipped: list[tuple[str, str, str]] = []          # (cond_key, position, reason)
+    # Report the losses, not just the survivors: a run that skipped EVERY position must
+    # say why. Entries are keyed by the condition DIRECTORY, never by
+    # `cond_dir.name`. Every split repeats the condition names, so a name
+    # key would file one split's loss under its same-named siblings too. The
+    # experiment-wide position unions below answer which positions produced nothing
+    # ANYWHERE, a question the directory does not enter.
+    skipped: list[tuple[str, str, str]] = []  # (cond_key, position, reason)
     # Submitted for render whose span held no frame to draw (a SKIP).
     # A frame or encode FAILURE is not here: it goes to `failures` and fails the
     # position. Kept apart from `skipped`, whose detail key names ONE cause ("no
     # interface data"); this one is a different cause and calling it that would be
     # the same status-record lie the rest of this runner has already been fixed
     # for. Both reach the manifest, which carries a per-entry reason.
-    empty_spans: list[tuple[str, str, str]] = []       # (cond_key, position, reason)
+    empty_spans: list[tuple[str, str, str]] = []  # (cond_key, position, reason)
     #: FAILURES: a frame did not render or the encoder wrote nothing.
     movies_lost: list[str] = []
     positions_without_labels: list[str] = []
@@ -1891,6 +1927,22 @@ def run(
     # them stale. Filled at submission, emptied on success or on
     # an empty span (a skip owes nothing), so an exception leaves them in.
     owed_by_condition: dict[str, set[str]] = {}
+    # {condition_dir: [{position, movie, reason}]} - the owed movies lost with a
+    # label stack, for the directory's manifest: verify reads them there, so it
+    # fails what this run failed ([INV-11]).
+    stack_losses: dict[str, list[dict[str, str]]] = {}
+
+    def _lose_with_stack(pos: str, items: Iterable[_PendingMovie], why: str) -> None:
+        """``items`` of ``pos`` are owed and not drawn: a label stack did not load."""
+        for target, _whole in items:
+            name = partner_movie_name(pos, target.split, target.radius, target.view)
+            key = str(target.mdir)
+            owed_by_condition.setdefault(key, set()).add(name)
+            stack_losses.setdefault(key, []).append(
+                {"position": pos, "movie": name, "reason": why}
+            )
+            movies_lost.append(f"{pos}/{name} ({why})")
+
     # One record per movie directory (one per (condition, view)), kept
     # true while the run renders. Neither `--test` nor `skip_movies` writes one.
     records_by_dir = scope.open_records(keep=not (test or skip_movies))
@@ -1971,7 +2023,8 @@ def run(
                 not_rendered_skip += len(pending)
                 logger.info(
                     "%s: skip_movies is set; %d movie(s) due and not rendered",
-                    pos, len(pending),
+                    pos,
+                    len(pending),
                 )
                 if _dash is not None:
                     _dash.on_result(pos)
@@ -1986,8 +2039,18 @@ def run(
             omitted_splits: list[str] = []
             # The pair's channels with a lineage output whose stack does not load.
             unloaded: list[str] = []
+            # {split token: why}, where one split's stack does not load and the
+            # channel's others do (a tree tracked per split).
+            unloaded_splits: dict[str | None, list[str]] = {}
 
             for channel in channel_list:
+                # Which member of the resolved pair this directory IS — by
+                # name, not by fluorophore. Spelling it meant a two-channel
+                # experiment labelled anything else loaded neither stack and
+                # skipped every position as "missing labels".
+                role = next((c for c in pair if c.lower() == channel.lower()), None)
+                if role is None:
+                    continue
                 midap_dirs = channel_lineages(tracking_root / pos, channel, cuts=True)
                 if not midap_dirs:
                     continue
@@ -2007,60 +2070,87 @@ def run(
                 # `_make_interface_movies(frame_limit=...)`, against each
                 # condition's own frame span.
 
-                # Which member of the resolved pair this directory IS — by
-                # name, not by fluorophore. Spelling it meant a two-channel
-                # experiment labelled anything else loaded neither stack and
-                # skipped every position as "missing labels".
-                role = next((c for c in pair if c.lower() == channel.lower()), None)
-                if role is None:
-                    continue
                 if labels is None:
                     per_channel.pop(role, None)
                     loader_mapped.pop(role, None)
-                    files = sorted({
-                        str(lin.tracks_h5.relative_to(tracking_root))
-                        for lin in midap_dirs
-                    })
-                    unloaded.append(
-                        f"{channel}'s label stack could not be loaded "
-                        f"({', '.join(files)})"
-                    )
+                    unloaded.append(_unloaded_note(channel, midap_dirs, tracking_root))
                     continue
+                for lin in midap_dirs:
+                    # Left out of the stitched stack: asked alone, a split whose
+                    # frames are another size still loads, and is named below.
+                    if str(lin.lineage_dir) in omitted and (
+                        _load_stitched_lineage([lin], split_ranges)[0] is None
+                    ):
+                        unloaded_splits.setdefault(
+                            sanitize_split_label(lin.split) if lin.split else None, []
+                        ).append(_unloaded_note(channel, [lin], tracking_root))
                 per_channel[role] = ChannelStack(
-                    labels, sw, frames, _stitched_split_starts(loaded),
+                    labels,
+                    sw,
+                    frames,
+                    _stitched_split_starts(loaded),
                     _stitched_segment_breaks(loaded),
                 )
                 loader_mapped[role] = bool(fmap)
 
             if unloaded:
-                # A channel that has a lineage output and lost its stack is a
-                # failure named by position and channel, as in growth_movies
-                #: counted with the never-tracked skips below, a
-                # broken file read as "nothing to draw".
-                msg = f"{pos}: interface movies not rendered — " + "; ".join(unloaded)
+                # A channel that has a lineage output and lost its stack is a failure
+                # named by position and channel, as in growth_movies:
+                # counted with the never-tracked skips below, a broken file read as
+                # "nothing to draw".
+                why = "; ".join(unloaded)
+                msg = f"{pos}: interface movies not rendered — {why}"
                 logger.error(msg)
                 failures.append(msg)
+                _lose_with_stack(pos, pending, why)
                 if _dash is not None:
                     _dash.on_error(pos)
                 gc.collect()
                 continue
             if any(c not in per_channel for c in pair):
-                logger.info(
-                    "%s: skipping (missing %s labels)", pos, " or ".join(pair)
-                )
+                logger.info("%s: skipping (missing %s labels)", pos, " or ".join(pair))
                 positions_without_labels.append(pos)
                 gc.collect()
                 continue
 
+            lost_by_split = {
+                split: "; ".join(why)
+                for split, why in unloaded_splits.items()
+                if any(m.target.split == split for m in pending)
+            }
+            if lost_by_split:
+                # The same failure for the one split's movies, the others still
+                # drawn. Left to the render below they read as a skip, "no
+                # interface data", at rc=0.
+                msg = f"{pos}: interface movies not rendered — " + "; ".join(
+                    f"{split or 'unsplit'}: {why}"
+                    for split, why in lost_by_split.items()
+                )
+                logger.error(msg)
+                failures.append(msg)
+                for split, why in lost_by_split.items():
+                    _lose_with_stack(
+                        pos, [m for m in pending if m.target.split == split], why
+                    )
+                pending = [m for m in pending if m.target.split not in lost_by_split]
+                if not pending:
+                    if _dash is not None:
+                        _dash.on_error(pos)
+                    gc.collect()
+                    continue
+
             if omitted_splits:
                 logger.warning(
                     "%s: split(s) left out of the stitched stack: %s",
-                    pos, ", ".join(omitted_splits),
+                    pos,
+                    ", ".join(omitted_splits),
                 )
             alignment = _align_channel_stacks(per_channel)
             refused = alignment.refused
-            if refused is None and not alignment.frame_map and any(
-                loader_mapped.values()
+            if (
+                refused is None
+                and not alignment.frame_map
+                and any(loader_mapped.values())
             ):
                 # Unnumbered as a STACK, yet some split recorded frame numbers
                 # (a mix of old and new outputs, or overlapping splits): the CSV
@@ -2111,7 +2201,8 @@ def run(
                 # movie of another split has no say in it.
                 pending_splits = {m.target.split for m in view_pending}
                 view_scale = [
-                    m for m in scale_only
+                    m
+                    for m in scale_only
                     if m.target.view == view and m.target.split in pending_splits
                 ]
                 # Resolve every condition's interface cells FIRST, then render them
@@ -2125,16 +2216,13 @@ def run(
                 # the movie directory.
                 variant_keys: list[str] = []
                 variant_splits: list[str | None] = []
-                # The population the view's brightness ramp spans: every condition
-                # this position is compared across, not only the ones being
-                # rendered now. Accumulated from the SAME dicts the
-                # variants are built from, so the two cannot diverge. A slot drawn
-                # whole spans its every cell.
-                #
-                # PER SPLIT: a split's window spans that split's
-                # conditions only, whether a condition is rendered now or resumed,
-                # so a partial re-render of one movie draws on the window its
-                # siblings in the same split kept. Never derived from `variants`.
+                # The cells the view's brightness ramp spans: every condition this
+                # position is compared across, not only the ones rendered
+                # now. Filled from the SAME dicts the variants are built
+                # from, so the two cannot diverge, but never derived from `variants`.
+                # PER SPLIT, so a partial re-render keeps the window its
+                # siblings in that split have. A slot drawn whole spans every cell of
+                # its split.
                 scale_a_keys: dict[str | None, set[tuple[int, int]]] = {}
                 scale_b_keys: dict[str | None, set[tuple[int, int]]] = {}
                 # The stack indices a split occupies (its proximity table's
@@ -2150,9 +2238,13 @@ def run(
                     cond_radius = target.radius
                     if cond_dir not in iface_cache:
                         iface_cache[cond_dir] = _interface_dicts(
-                            tracking_root, pos, target.split,
-                            cond_radius, threshold[cond_radius],
-                            frame_map, pair=pair,
+                            tracking_root,
+                            pos,
+                            target.split,
+                            cond_radius,
+                            threshold[cond_radius],
+                            frame_map,
+                            pair=pair,
                         )
                     dicts, missing = iface_cache[cond_dir]
                     if dicts is None:
@@ -2176,7 +2268,8 @@ def run(
                     # The slot whose cells this view selects: both, or only the
                     # one the default view does not keep whole.
                     selected = [
-                        prox for ch, prox in zip(pair, dicts, strict=True)
+                        prox
+                        for ch, prox in zip(pair, dicts, strict=True)
                         if ch != item.whole
                     ]
                     if item.whole == pair[0]:
@@ -2227,9 +2320,12 @@ def run(
                     out_dir.mkdir(parents=True, exist_ok=True)
                     variants.append(
                         (
-                            str(out_dir / partner_movie_name(
-                                pos, target.split, cond_radius, target.view
-                            )),
+                            str(
+                                out_dir
+                                / partner_movie_name(
+                                    pos, target.split, cond_radius, target.view
+                                )
+                            ),
                             chan_a_proximal,
                             chan_b_proximal,
                             scope.caption(item),
@@ -2244,12 +2340,17 @@ def run(
                     lo_hi = split_span.get(sp)
                     in_split = (
                         (lambda k, lo_hi=lo_hi: lo_hi[0] <= k[1] <= lo_hi[1])
-                        if lo_hi is not None else (lambda _k: True)
+                        if lo_hi is not None
+                        else (lambda _k: True)
                     )
                     if "a" in slots:
-                        scale_a_keys[sp].update(k for k in chan_a_sw_render if in_split(k))
+                        scale_a_keys[sp].update(
+                            k for k in chan_a_sw_render if in_split(k)
+                        )
                     if "b" in slots:
-                        scale_b_keys[sp].update(k for k in chan_b_sw_render if in_split(k))
+                        scale_b_keys[sp].update(
+                            k for k in chan_b_sw_render if in_split(k)
+                        )
                 if not variants:
                     continue
                 n_variants += len(variants)
@@ -2282,25 +2383,16 @@ def run(
                             },
                             variant_splits=variant_splits,
                         )
-                    # What THIS call put on disk, per variant. Two independent
-                    # facts, and neither implies the other. A variant whose span
-                    # holds no renderable frame leaves an EMPTY temp dir and the
-                    # encoder logs and returns rather than raising, so a submission
-                    # is not an output - measured 2026-08-16 on the 2026-08-04 experiment: 8
-                    # "Finished interface movie" lines over 4 files, rc=0, no
-                    # warning. And a re-render that FAILS leaves the
-                    # PREVIOUS movie in place by design, so existence alone would
-                    # record this run's fingerprint against last run's file - the
-                    # half of that defect an existence check structurally cannot
-                    # see (same shape in `single_track_movie`).
+                    # What THIS call put on disk, per variant. Two facts are needed: an
+                    # EMPTY span writes no file and raises nothing, and a
+                    # re-render that FAILS leaves the PREVIOUS movie in
+                    # place.
                     #
-                    # THE ONE RULE: a SKIP (the span held nothing to
-                    # draw) is a named loss at rc=0; a FAILURE (a frame did not
-                    # render, the encoder wrote nothing) fails the position, rc=1,
-                    # as in `growth_movies`. Neither leaves a record.
+                    # THE ONE RULE: a SKIP (nothing to draw) is a named
+                    # loss at rc=0; a FAILURE (a lost frame, nothing encoded) fails the
+                    # position, rc=1, as in `growth_movies`. Neither leaves a record.
                     outcomes = [
-                        encoded[i] if i < len(encoded)
-                        else MovieOutcome.ENCODE_FAILED
+                        encoded[i] if i < len(encoded) else MovieOutcome.ENCODE_FAILED
                         for i in range(len(variants))
                     ]
                     produced = [
@@ -2321,7 +2413,8 @@ def run(
                         on_disk = (
                             f"; {Path(out).name} on disk is from an earlier run and "
                             "was not replaced"
-                            if Path(out).is_file() else ""
+                            if Path(out).is_file()
+                            else ""
                         )
                         if outcome is MovieOutcome.EMPTY_SPAN:
                             reason = (
@@ -2353,9 +2446,11 @@ def run(
                         # (`produced`), not `variants`: a submission count outruns
                         # its artifacts.
                         test_rendered.extend(
-                            out for (out, _g, _m, _c), ok in zip(
+                            out
+                            for (out, _g, _m, _c), ok in zip(
                                 variants, produced, strict=True
-                            ) if ok
+                            )
+                            if ok
                         )
                     else:
                         for (out, _g, _m, _c), key_v, ok in zip(
@@ -2420,49 +2515,75 @@ def run(
             before = records.extra
             old_radii = before.get("radii_microns")
             old_radii = old_radii if isinstance(old_radii, Mapping) else {}
-            records.describe({
-                "condition": cond_dir.name,
-                # The radius_analysis condition these movies were rendered
-                # from (the source of R), relative to Growth_rates_analysis/;
-                # the movies themselves live in their scope.
-                "condition_dir": _condition_key(cond_dir, analysis_dir),
-                # Which view: both strains at the interface, or
-                # the default one, whose prototroph is the whole chamber —
-                # the channel(s) it keeps whole, per position where they differ.
-                "view": target.view,
-                **(
-                    {"whole_channel": scope.default_whole.get(
-                        movie_scope(target.radius, target.view)
-                    )}
-                    if target.view == VIEW_DEFAULT else {}
-                ),
-                # The radius each movie was rendered AT. growth_radius_analysis
-                # rewrites the condition's own manifest every run, so that one names
-                # the CURRENT radii, not the ones these frames were classified with.
-                "radii_microns": {
-                    name: {ch: target.radius for ch in pair}
-                    if name in rendered else old_radii.get(name, {})
-                    for name in sorted(records.items)
-                },
-                "interface_source": "proximity_table",
-                # Both loss causes, each carrying its own reason: "no
-                # interface data at the resolved radius" and "submitted but
-                # produced no file". The verifier surfaces these instead of
-                # demanding a movie that was never rendered.
-                "skipped": [
-                    e for e in before.get("skipped") or []
-                    if isinstance(e, Mapping) and e.get("position") not in positions
-                ] + [
-                    {"position": p, "reason": r}
-                    for c, p, r in (skipped + empty_spans) if c == key
-                ],
-                "positions_without_labels": [
-                    p for p in before.get("positions_without_labels") or []
-                    if p not in positions
-                ] + positions_without_labels,
-                # This condition's cut (one per distance).
-                "partner_fraction_threshold": threshold.get(target.radius),
-            })
+            records.describe(
+                {
+                    "condition": cond_dir.name,
+                    # The radius_analysis condition these movies were rendered
+                    # from (the source of R), relative to Growth_rates_analysis/;
+                    # the movies themselves live in their scope.
+                    "condition_dir": _condition_key(cond_dir, analysis_dir),
+                    # Which view: both strains at the interface, or
+                    # the default one, whose prototroph is the whole chamber —
+                    # the channel(s) it keeps whole, per position where they differ.
+                    "view": target.view,
+                    **(
+                        {
+                            "whole_channel": scope.default_whole.get(
+                                movie_scope(target.radius, target.view)
+                            )
+                        }
+                        if target.view == VIEW_DEFAULT
+                        else {}
+                    ),
+                    # The radius each movie was rendered AT. growth_radius_analysis
+                    # rewrites the condition's own manifest every run, so that one names
+                    # the CURRENT radii, not the ones these frames were classified with.
+                    "radii_microns": {
+                        name: {ch: target.radius for ch in pair}
+                        if name in rendered
+                        else old_radii.get(name, {})
+                        for name in sorted(records.items)
+                    },
+                    "interface_source": "proximity_table",
+                    # Both loss causes, each carrying its own reason: "no
+                    # interface data at the resolved radius" and "submitted but
+                    # produced no file". The verifier surfaces these instead of
+                    # demanding a movie that was never rendered.
+                    "skipped": [
+                        e
+                        for e in before.get("skipped") or []
+                        if isinstance(e, Mapping) and e.get("position") not in positions
+                    ]
+                    + [
+                        {"position": p, "reason": r}
+                        for c, p, r in (skipped + empty_spans)
+                        if c == key
+                    ],
+                    "positions_without_labels": [
+                        p
+                        for p in before.get("positions_without_labels") or []
+                        if p not in positions
+                    ]
+                    + positions_without_labels,
+                    # This condition's cut (one per distance).
+                    "partner_fraction_threshold": threshold.get(target.radius),
+                    # Owed and lost with a label stack: demanded by verify, unlike
+                    # `skipped`. Present only when there is one.
+                    **(
+                        {"movies_lost": lost}
+                        if (
+                            lost := [
+                                e
+                                for e in before.get("movies_lost") or []
+                                if isinstance(e, Mapping)
+                                and e.get("position") not in positions
+                            ]
+                            + stack_losses.get(key, [])
+                        )
+                        else {}
+                    ),
+                }
+            )
             # back-compat: the copies an older run left in the condition directory,
             # from before the movies moved to their scope (2026-10-26),
             # once per condition.
@@ -2472,7 +2593,9 @@ def run(
     if stale_removed:
         logger.info(
             "Removed %d superseded movie(s) no longer produced at the current "
-            "radii: %s", len(stale_removed), ", ".join(stale_removed[:6]),
+            "radii: %s",
+            len(stale_removed),
+            ", ".join(stale_removed[:6]),
         )
 
     if failures:
@@ -2486,7 +2609,9 @@ def run(
                 "movies_written": len(movies_written),
                 "positions_failed": len(failures),
                 "movies_lost": sorted(movies_lost),
-                "positions_skipped_no_interface_data": sorted({p for _c, p, _r in skipped}),
+                "positions_skipped_no_interface_data": sorted(
+                    {p for _c, p, _r in skipped}
+                ),
                 "positions_no_movie_produced": sorted({p for _c, p, _r in empty_spans}),
                 "positions_without_labels": positions_without_labels,
                 "stale_movies_removed": stale_removed,
@@ -2543,10 +2668,10 @@ def run(
     # (`movies_written` is only extended when not test), so without this a
     # test-mode run reported rc=1 having rendered fine.
     if written_count == 0 and not skip_movies and not test:
-        msg = (
-            "Wrote 0 interface movie(s) — nothing could be rendered"
-            + (f" ({len(lost)} position(s) had no interface data: {', '.join(lost[:6])})"
-               if lost else "")
+        msg = "Wrote 0 interface movie(s) — nothing could be rendered" + (
+            f" ({len(lost)} position(s) had no interface data: {', '.join(lost[:6])})"
+            if lost
+            else ""
         )
         msg = _naming_stale(msg)
         _emit(progress_callback, msg)
@@ -2565,7 +2690,9 @@ def run(
         msg = _naming_stale(msg)
         _emit(progress_callback, msg)
         return StageResult(
-            "growth_radius_movies", 0, msg,
+            "growth_radius_movies",
+            0,
+            msg,
             details | {"test_movies_rendered": len(test_rendered)},
         )
 
@@ -2587,9 +2714,8 @@ def run(
             else "; skip_movies is set, and no movie was due"
         )
     if lost:
-        msg += (
-            f"; {len(lost)} position(s) produced none: {', '.join(lost[:6])}"
-            + (" …" if len(lost) > 6 else "")
+        msg += f"; {len(lost)} position(s) produced none: {', '.join(lost[:6])}" + (
+            " …" if len(lost) > 6 else ""
         )
     msg = _naming_stale(msg)
     _emit(
@@ -2604,24 +2730,22 @@ def verify_growth_radius_movies_outputs(
     *,
     test: bool = False,
 ) -> dict[str, Any]:
-    """Verify the radius_movies output against THIS run's own render manifest.
+    """Verify the movies against this run's own render manifest.
 
-    The previous implementation globbed for any
-    ``radius_analysis/**/distance/<condition>/*_partner_movie.mp4`` and passed if
-    one existed anywhere. Movies are not cleared between runs, so leftovers from
-    an earlier render satisfied it: measured on one experiment, a run whose own
-    message read *"Wrote 0 interface movie(s)"* was recorded ``verified`` against
-    28 movies rendered nine hours earlier at different radii. A verifier that a
-    previous run's artifacts can satisfy is not a verifier.
+    Movies stay on disk between runs, so a check for any movie would pass a run that
+    wrote none. The check therefore reads the ``_movies_manifest.json`` that ``run()``
+    writes beside each condition's movies (`movie_dir`, [INV-21]):
 
-    So the check is now scoped to what ``run()`` produced, via the
-    ``_movies_manifest.json`` it writes beside each condition's movies
-    (`movie_dir`, [INV-21]): every condition in scope must carry a manifest, every
-    movie the manifest names must exist, and a manifest naming no movies at all is
-    a failure — the run had nothing to say. Positions the run deliberately skipped
-    (no interface data, missing labels) are reported, not demanded. A recorded movie
-    a re-run would render again is listed under ``stale_records`` with why, and is
-    not `ok`: the run's own question ([INV-11]).
+    * every condition in scope must have a manifest;
+    * every movie that a manifest names must exist;
+    * a manifest that names no movie is a failure.
+
+    A position that the run skipped on purpose (no interface data, no labels) is
+    reported and not demanded. One whose label stack did not load is missing, with the
+    reason.
+
+    A recorded movie that a re-run would render again is in ``stale_records`` with the
+    reason, and the result is not `ok` ([INV-11]).
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
@@ -2639,7 +2763,11 @@ def verify_growth_radius_movies_outputs(
     except ValueError as exc:  # run() refuses it too
         return {"ok": False, "error": str(exc), "found": [], "missing": []}
     if skip_movies:
-        return {"ok": True, "found": ["skip_movies set — no movie output expected"], "missing": []}
+        return {
+            "ok": True,
+            "found": ["skip_movies set — no movie output expected"],
+            "missing": [],
+        }
     # What run() would refuse is not verified on an earlier run's movies, in a
     # test run too: the tables of run()'s own scope ([INV-11]).
     scope = _resolve_movie_scope(config, test=test)
@@ -2648,7 +2776,11 @@ def verify_growth_radius_movies_outputs(
         if refusal:
             return {"ok": False, "error": refusal, "found": [], "missing": []}
     if test:
-        return {"ok": True, "found": ["test mode — movie output not verified"], "missing": []}
+        return {
+            "ok": True,
+            "found": ["test mode — movie output not verified"],
+            "missing": [],
+        }
 
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
     radius_root = _radius_root(analysis_dir)
@@ -2729,10 +2861,16 @@ def verify_growth_radius_movies_outputs(
                     n_movies += 1
                 else:
                     missing.append(f"{rel}/{name}")
+            # Owed and not drawn, its label stack unreadable: run() failed it, so
+            # it is missing here too, at the positions in scope ([INV-11]).
+            missing += [
+                f"{rel}/{entry.get('movie')} ({entry.get('reason')})"
+                for entry in data.get("movies_lost") or []
+                if entry.get("position") in scope.positions
+            ]
             # A manifest from before this stage became rendering-only
-            # may still name interface
-            # plots/summary under `plots`/`summary`; those outputs are retired and
-            # cleared, so they are not demanded.
+            # may still name interface plots/summary under `plots`/`summary`; those
+            # outputs are retired and cleared, so they are not demanded.
             for entry in data.get("skipped") or []:
                 skipped.append(
                     f"{rel}: {entry.get('position')} — {entry.get('reason')}"
@@ -2755,14 +2893,15 @@ def verify_growth_radius_movies_outputs(
                 name = partner_movie_name(pos, target.split, target.radius, target.view)
                 stale_records += [
                     f"{name}: {reason}"
-                    for reason in records_by_dir[target.mdir].contradictions(
-                        {name: movie_record}
-                    ).values()
+                    for reason in records_by_dir[target.mdir]
+                    .contradictions({name: movie_record})
+                    .values()
                 ]
 
     out: dict[str, Any] = {
         "ok": not missing and not stale_records,
-        "found": found + [
+        "found": found
+        + [
             f"{n_movies} movie file(s) present",
         ],
         "missing": missing,

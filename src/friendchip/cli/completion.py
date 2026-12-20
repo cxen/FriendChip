@@ -87,13 +87,15 @@ def _command(
         if isinstance(action, (argparse._HelpAction, argparse._SubParsersAction)):
             continue
         if action.option_strings:
-            options.append(_Option(
-                flags=tuple(action.option_strings),
-                help=_short_help(action.help),
-                takes_value=action.nargs != 0,
-                choices=tuple(str(c) for c in action.choices or ()),
-                is_path=_is_path(action),
-            ))
+            options.append(
+                _Option(
+                    flags=tuple(action.option_strings),
+                    help=_short_help(action.help),
+                    takes_value=action.nargs != 0,
+                    choices=tuple(str(c) for c in action.choices or ()),
+                    is_path=_is_path(action),
+                )
+            )
         elif not choices and not files:
             if action.choices:
                 choices = tuple(str(c) for c in action.choices)
@@ -111,7 +113,9 @@ def _command(
         positional_files=files,
         subcommands=tuple(
             _command(n, helps.get(n), p, {}) for n, p in sub.choices.items()
-        ) if sub else (),
+        )
+        if sub
+        else (),
     )
 
 
@@ -177,7 +181,9 @@ def _zsh_arguments(command: _Command) -> str:
     return "_arguments -s " + " ".join(specs) if specs else "_files"
 
 
-def _zsh_case(commands: list[_Command] | tuple[_Command, ...], indent: str) -> list[str]:
+def _zsh_case(
+    commands: list[_Command] | tuple[_Command, ...], indent: str
+) -> list[str]:
     lines = [f"{indent}case ${{words[1]}} in"]
     for command in commands:
         lines.append(f"{indent}  ({command.name})")
@@ -223,7 +229,7 @@ def zsh_script(commands: list[_Command], version: str) -> str:
         "# _friendchip, everything else stays with pixi's own completer.",
         "_friendchip_pixi() {",
         "  local at=${words[(i)friendchip]}",
-        '  if (( at < CURRENT )) && [[ ${words[2]} == (run|exec) ]]; then',
+        "  if (( at < CURRENT )) && [[ ${words[2]} == (run|exec) ]]; then",
         '    words=("${(@)words[at,-1]}"); (( CURRENT -= at - 1 ))',
         "    _friendchip",
         "  elif (( $+functions[_pixi] )); then",
@@ -302,11 +308,14 @@ def bash_script(commands: list[_Command], version: str) -> str:
             for flag in option.flags:
                 value_cases.setdefault(flag, []).append(
                     f"        {_bq(key)}) "
-                    + (f'COMPREPLY=($(compgen -W {_bq(words)} -- "$cur")); return ;;'
-                       if words else "return ;;")
+                    + (
+                        f'COMPREPLY=($(compgen -W {_bq(words)} -- "$cur")); return ;;'
+                        if words
+                        else "return ;;"
+                    )
                 )
     for flag, arms in value_cases.items():
-        lines += [f"    {flag})", '      case $key in', *arms, "      esac ;;"]
+        lines += [f"    {flag})", "      case $key in", *arms, "      esac ;;"]
     lines += ["  esac", "  case $key in"]
     for key, command in flat:
         flags = " ".join(f for o in command.options for f in o.flags)
@@ -314,9 +323,9 @@ def bash_script(commands: list[_Command], version: str) -> str:
         lines.append(f"    {_bq(key)}) opts={_bq(flags)}; words={_bq(words)} ;;")
     lines += [
         "  esac",
-        '  if [[ $cur == -* ]]; then',
+        "  if [[ $cur == -* ]]; then",
         '    COMPREPLY=($(compgen -W "$opts" -- "$cur"))',
-        '  elif [[ -n $words ]]; then',
+        "  elif [[ -n $words ]]; then",
         '    COMPREPLY=($(compgen -W "$words" -- "$cur"))',
         "  fi",
         "}",
@@ -326,7 +335,7 @@ def bash_script(commands: list[_Command], version: str) -> str:
         "_friendchip_pixi() {",
         "  local i",
         "  for (( i = 2; i < COMP_CWORD; i++ )); do",
-        '    if [[ ${COMP_WORDS[i]} == friendchip ]] && [[ ${COMP_WORDS[1]} == run || ${COMP_WORDS[1]} == exec ]]; then',
+        "    if [[ ${COMP_WORDS[i]} == friendchip ]] && [[ ${COMP_WORDS[1]} == run || ${COMP_WORDS[1]} == exec ]]; then",
         '      COMP_WORDS=("${COMP_WORDS[@]:i}"); (( COMP_CWORD -= i ))',
         "      _friendchip; return",
         "    fi",
@@ -355,4 +364,6 @@ def completion_script(shell: str, parser: argparse.ArgumentParser) -> str:
         return zsh_script(commands, __version__)
     if shell == "bash":
         return bash_script(commands, __version__)
-    raise ValueError(f"no completion for {shell!r}; expected one of {', '.join(SHELLS)}")
+    raise ValueError(
+        f"no completion for {shell!r}; expected one of {', '.join(SHELLS)}"
+    )

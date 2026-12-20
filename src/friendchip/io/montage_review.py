@@ -1,29 +1,20 @@
-"""The record that someone LOOKED at an experiment's data_quality montage ([INV-26]).
+"""The record that someone looked at an experiment's data_quality montage ([INV-26]).
 
-``data_quality``'s verdict certifies the tables against the segmentation, not
-against the cells: two unrelated cells merged and split again make a valid,
-mass-conserving "division" that passes every check. So a newly processed
-experiment is done only after its montage strips have been looked at. That rule
-lived in an open standing-procedure bead and then as a written rule, and a
-written rule is skipped once nobody remembers it. This module makes the
-look a record that ``friendchip status`` can ask about.
+``data_quality``'s verdict checks the tables against the segmentation, not the cells.
+Two cells merged and split again make a valid division that passes every check. A new
+experiment is therefore done only once its montage strips have been looked at, and
+``friendchip status`` asks for this record.
 
-* **What needs a review** is declared by the artifact: ``data_quality`` writes
-  ``review_rule = INV-26`` into every montage-index row. An index without that
-  column was drawn before the rule, and counts as **checked**: the corpus
-  processed before it was looked at under the standing procedure, so it
-  does not turn ``status`` into noise (user, 2026-10-25). Nothing is written
-  into those experiments; the state is read off the index.
-* **The review** is ``_montage_review.json`` in ``whole_chamber/data_quality/``:
-  who, when, one verdict per strip (``artefact`` / ``real`` / ``unsure``, every
-  strip, user 2026-10-25), and the sha256 of each montage index it covered. A
-  re-run of ``data_quality`` that draws other strips changes an index, so the
-  review goes **stale**, never silently carries over.
-* **The sheet** ``montage_review.csv`` beside it is what a person fills in; the
-  record is only written from a sheet that gives every current strip a verdict.
+* **What needs a review**: ``data_quality`` writes ``review_rule = INV-26`` into every
+  row of the montage index. An index without it is older than the rule and counts as
+  checked.
+* **The sheet**, ``montage_review.csv``, is what a person fills in: ``artefact``,
+  ``real`` or ``unsure`` for every strip.
+* **The review**, ``_montage_review.json``, is written only from a complete sheet. It
+  holds who, when, the verdicts and the sha256 of each index. When a re-run draws other
+  strips, the review is stale.
 
-Stdlib only: ``friendchip status`` imports this, and the CLI's import cost is
-pinned by the maintainers' test suite.
+Imports only the standard library, so ``friendchip status`` starts fast.
 """
 
 from __future__ import annotations
@@ -85,27 +76,35 @@ def strip_hint(strip: Mapping[str, Any], fastest: bool) -> str:
     """
     hints = []
     if str(strip.get("segment_index") or "0") not in ("", "0"):
-        hints.append("after a sudden area jump: does the outline now cover two cells "
-                     "end to end?")
+        hints.append(
+            "after a sudden area jump: does the outline now cover two cells end to end?"
+        )
     if str(strip.get("flagged", "")).lower() == "true":
         hints.append("flagged by a QC rule: read its note")
     if str(strip.get("divided", "")).lower() == "true":
-        hints.append("it divided: are the daughters this cell's halves, not two cells "
-                     "that merged and split?")
+        hints.append(
+            "it divided: are the daughters this cell's halves, not two cells "
+            "that merged and split?"
+        )
     try:
         growth = float(strip.get("growth") or "nan")
     except ValueError:
         growth = float("nan")
     if growth == growth:  # not NaN
         if growth <= 0:
-            hints.append("shrinking or flat: two cells merged, or the outline shrinking "
-                         "back onto one?")
+            hints.append(
+                "shrinking or flat: two cells merged, or the outline shrinking "
+                "back onto one?"
+            )
         elif fastest:
-            hints.append("among the fastest: one cell lengthening, or the outline "
-                         "stretching onto a neighbour?")
+            hints.append(
+                "among the fastest: one cell lengthening, or the outline "
+                "stretching onto a neighbour?"
+            )
         else:
-            hints.append("among the slowest: a real slow cell, or a fragment / gap "
-                         "outlined?")
+            hints.append(
+                "among the slowest: a real slow cell, or a fragment / gap outlined?"
+            )
     return "; ".join(hints)
 
 
@@ -118,7 +117,9 @@ def with_hints(strips: list[dict[str, str]]) -> list[dict[str, str]]:
     by_index: dict[tuple[str, str], list[float]] = {}
     for s in strips:
         try:
-            by_index.setdefault((s["split"], s["channel"]), []).append(float(s["growth"]))
+            by_index.setdefault((s["split"], s["channel"]), []).append(
+                float(s["growth"])
+            )
         except (KeyError, TypeError, ValueError):
             continue
     out = []
@@ -131,6 +132,7 @@ def with_hints(strips: list[dict[str, str]]) -> list[dict[str, str]]:
             fastest = False
         out.append({**s, "look_for": strip_hint(s, fastest)})
     return out
+
 
 #: ``review_state(...)["state"]`` values.
 STATE_NO_MONTAGE = "no_montage"  # nothing drawn (not run, test mode, n_tracks 0)

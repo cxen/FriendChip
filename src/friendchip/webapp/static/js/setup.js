@@ -2,6 +2,7 @@
 
 import { storedOn, api, log, setTerminalLines, updateProgress, elsewhereNote, autoSave, wireAutosave, debounce, flushSave, hasUnsavedEdits } from './utils.js';
 import { state } from './state.js';
+import { updateTiffImportControls } from './tiff-import.js';
 
 let bio2tiffDiscovery = null;
 // Which experiment the cached scan above describes. Without this the discovery
@@ -26,6 +27,7 @@ export function updateBio2TiffRunControls() {
     const el = document.getElementById(id);
     if (el) el.disabled = running;
   });
+  updateTiffImportControls();
   _syncBio2TiffRunBlock();
 }
 

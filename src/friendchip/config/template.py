@@ -1,20 +1,15 @@
 """Start an experiment's config from another experiment's config.
 
-A campaign — the same design run on many dates — wants every config to carry
-the same analysis settings and to differ ONLY in what the raw file and the
-lab book say about that date. Typing the shared part into the webapp per
-experiment is how the 2026 rerun's 39 configs would have drifted; reading it
-from a template is how they do not.
+Experiments of one design should share their analysis settings and differ only in what
+the raw file and the lab book say about that day.
 
-``apply_template`` is deliberately a *subtraction*: everything in the template
-transfers EXCEPT the sections that describe one particular acquisition
-(:data:`EXPERIMENT_SPECIFIC_PATHS`, which also holds the export's contrast
-stretch: a new experiment takes the default). The acquisition's are
-re-derived from the file by ``initialise_experiment`` — the same three operations the webapp's Bio2TIFF
-**Scan** and Pipeline-Settings **Detect** buttons perform, plus the frame
-interval, which no button read before — or left for the user: the splits,
-the condition timeline and the rectangles are lab-book and eyeball facts, and
-this module cannot know them.
+``apply_template`` copies everything from the template except the sections that describe
+one acquisition (:data:`EXPERIMENT_SPECIFIC_PATHS`). Contrast stretching is among them,
+so a new experiment takes the default.
+
+``initialise_experiment`` then fills in what the raw file states, as the webapp's
+**Scan** and **Detect** buttons do, and the frame interval. The splits, the condition
+timeline and the rectangles are left for the user.
 """
 
 from __future__ import annotations
@@ -50,14 +45,14 @@ EXPERIMENT_SPECIFIC_PATHS: tuple[str, ...] = (
     "schema_version",
     "last_updated",
     "friendchip_version",
-    "experiment",                    # name / source_directory / notes
-    "paths",                         # source / origin / working directories
-    "positions",                     # what the file holds — Scan re-derives it
-    "channels",                      # idem
-    "bio2tiff",                      # idem (detected_* + reference_file)
-    "crop_stabilisation",            # hand-picked rects
-    "splits",                        # analysis windows: lab book
-    "movies.timelapse_labels",       # condition timeline: lab book
+    "experiment",  # name / source_directory / notes
+    "paths",  # source / origin / working directories
+    "positions",  # what the file holds — Scan re-derives it
+    "channels",  # idem
+    "bio2tiff",  # idem (detected_* + reference_file)
+    "crop_stabilisation",  # hand-picked rects
+    "splits",  # analysis windows: lab book
+    "movies.timelapse_labels",  # condition timeline: lab book
     "movies.frame_range",
     "movies.lif_frame_range",
     "movies.positions",
@@ -71,6 +66,11 @@ EXPERIMENT_SPECIFIC_PATHS: tuple[str, ...] = (
     # once listed here are retired; `template_patch` drops every
     # REMOVED_KEYS entry.)
     "lineage_selection.analysis_end_frame",
+    # Positions by NAME, which the next experiment reuses for other chambers: its own
+    # Pos02 left every level statistic under the old experiment's reason.
+    "growth_analysis.excluded_positions",
+    "acquisition.reporter_excluded_positions",
+    "movies.multipanel_assignments",
     # The one export POLICY here, not an acquisition fact: a template written before the
     # stretch's default turned off holds `true`, and a new experiment takes
     # the shipped default instead of inheriting it (user decision).
@@ -117,7 +117,9 @@ def template_patch(template: Mapping[str, Any]) -> dict[str, Any]:
     return patch
 
 
-def apply_template(base: Mapping[str, Any], template: Mapping[str, Any]) -> dict[str, Any]:
+def apply_template(
+    base: Mapping[str, Any], template: Mapping[str, Any]
+) -> dict[str, Any]:
     """Deep-merge the transferable part of *template* onto *base*.
 
     Args:
@@ -172,16 +174,16 @@ def initialise_experiment(
     Args:
         source_dir: The new experiment's directory (``~`` expanded, resolved); it
             must exist, and the config is written into it and nowhere else.
-        template_path: An existing experiment's ``friendchip_config.json`` whose
-            transferable keys seed the new one; ``None`` starts from the built-in
-            defaults. A named template that is missing or empty is refused.
+        template_path: An existing experiment's ``friendchip_config.json`` to start
+            from; ``None`` uses the built-in defaults. A named template that is missing
+            or empty is refused.
         discover: The Scan probe, config in, ``{"patch", "reference", "errors"}``
             out; ``None`` uses bio2tiff's ``discover_bio2tiff_inputs``.
         pixel_sizes: Reads per-channel pixel sizes from the reference raw file;
             ``None`` uses ``read_physical_pixel_sizes_per_channel``.
-        timestamps: Reads the reference raw file's frame timestamps; ``None`` uses
-            ``read_frame_timestamps``. A step in the recorded interval keeps the
-            template's or default interval instead of the file's.
+        timestamps: Reads the raw file's frame timestamps; ``None`` uses
+            ``read_frame_timestamps``. When the interval changes within the file, the
+            template's interval is kept.
     """
     source = Path(source_dir).expanduser().resolve()
     config_path = source / DEFAULT_CONFIG_FILENAME
@@ -231,7 +233,9 @@ def initialise_experiment(
         config = apply_config_patch(config, patch)
         # The webapp's selection endpoint also records which groups were taken;
         # the discovery patch does not, so add it for parity with a UI-made config.
-        detected = config.get("positions", {}).get("mark_and_find_groups_detected") or {}
+        detected = (
+            config.get("positions", {}).get("mark_and_find_groups_detected") or {}
+        )
         config.setdefault("bio2tiff", {})["selected_groups"] = list(detected)
         report.positions = len(patch.get("positions", {}).get("selected", []))
         report.frame_count = int(reference.get("frameCount") or 0)
@@ -239,7 +243,8 @@ def initialise_experiment(
         # How each raw channel was named, and the ones nobody named.
         report.channel_naming = list(reference.get("channelNaming") or [])
         report.unnamed_channels = [
-            r for r in reference.get("rawChannels") or []
+            r
+            for r in reference.get("rawChannels") or []
             if not any(str(n).startswith(f"{r} →") for n in report.channel_naming)
         ]
         ref_path = reference.get("path")
@@ -301,7 +306,9 @@ def initialise_experiment(
             report.interval_min = float(interval)
             report.interval_source = "file"
         else:
-            report.interval_min = config["growth_analysis"].get("time_between_images_min")
+            report.interval_min = config["growth_analysis"].get(
+                "time_between_images_min"
+            )
             report.interval_source = "template" if template else "default"
             if stamps.get("error"):
                 report.warnings.append(f"frame interval: {stamps['error']}")

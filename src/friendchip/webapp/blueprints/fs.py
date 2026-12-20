@@ -38,6 +38,7 @@ def _validate_file_in_source(state: srv.ServerState, raw_file: str) -> str:
         # No experiment configured yet — only allow known microscopy file types so
         # that arbitrary filesystem paths cannot be read via /api/inspect or /api/pixel-size.
         from friendchip.io.discovery import MICROSCOPY_EXTENSIONS
+
         if not any(raw_file.lower().endswith(ext) for ext in MICROSCOPY_EXTENSIONS):
             return "File type not permitted before an experiment source directory is configured"
         return ""
@@ -56,7 +57,9 @@ def api_filesystem() -> ResponseReturnValue:
     state = current_state()
     raw_path = request.args.get("path", "")
     return jsonify(
-        srv._directory_listing(raw_path or None, restrict_to_home=state.restrict_filesystem)
+        srv._directory_listing(
+            raw_path or None, restrict_to_home=state.restrict_filesystem
+        )
     )
 
 
@@ -94,6 +97,7 @@ def api_pixel_size() -> ResponseReturnValue:
     if not raw_file:
         from friendchip.config.adapters import image_source_directory
         from friendchip.io.discovery import list_microscopy_input_files
+
         # The raw image, so the IMAGE directory (the origin when staged).
         raw_dir = image_source_directory(state.config)
         image_dir = Path(raw_dir).expanduser() if raw_dir else None
@@ -101,7 +105,9 @@ def api_pixel_size() -> ResponseReturnValue:
         if files:
             raw_file = files[0]["path"]
         else:
-            return jsonify({"channels": {}, "error": "No microscopy file in source directory"}), 404
+            return jsonify(
+                {"channels": {}, "error": "No microscopy file in source directory"}
+            ), 404
     err = _validate_file_in_source(state, raw_file)
     if err:
         return jsonify({"error": err}), 403

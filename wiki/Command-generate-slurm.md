@@ -1,9 +1,7 @@
 # Command: `generate-slurm`
 
-Generate **SLURM array job scripts** so the pipeline can run cluster-parallel on an HPC system. It
-writes `submit_slurm_array.sh` and `slurm_stage.sh` into the experiment's `paths.source_directory`
-**on the machine you run it on**, pre-filled with your cluster paths and per-stage resource
-requests. It submits nothing: see *Submitting* below.
+Writes two scripts, `submit_slurm_array.sh` and `slurm_stage.sh`, that run the pipeline on a SLURM cluster with
+the positions in parallel.
 
 ```bash
 pixi run -e bioio friendchip generate-slurm \
@@ -12,41 +10,38 @@ pixi run -e bioio friendchip generate-slurm \
     --hpc-repo-dir /cluster/storage/you
 ```
 
-Runs in **`bioio`**.
+Runs in **`bioio`**. It writes the scripts into `paths.source_directory` **on the machine you run it on**, and
+submits no job. You submit (*Submitting* below).
 
 ## When to use it
 
-- You're running on a shared cluster and want positions processed in parallel as
-  array tasks rather than serially on one workstation.
-- Generate once per experiment; re-generate if your cluster paths, account, or resource needs change.
+- You work on a shared cluster and want its nodes to process positions in parallel.
+- Run it once per experiment. Run it again when your cluster paths, account or resource needs change, and after
+  an upgrade when `friendchip status` says that a script is old.
 
-> On the cluster, FriendChip sizes its in-process parallelism to the **SLURM allocation** (your
-> `--cpus-per-task` / `--mem` / GPU slice), not the physical node — so it won't oversubscribe shared
-> cores or get cgroup-OOM-killed. See the Compute section in [[Configuration and the Webapp]].
+On the cluster, FriendChip sizes its work to your job's CPUs, memory and GPU, not to the whole node
+([[Configuration and the Webapp]] → *The Compute section*).
 
 ## Do this
 
-1. Ask your cluster's documentation or admins for the CPU and GPU partition names and the GPU
-   GRES spelling, and find the SLURM account to charge (read it off one of your own jobs with
-   `sacct`; *Flags* below).
-2. In the webapp's **HPC/SLURM** tab, set the directory that **contains** the FriendChip checkout
-   on the cluster, and either the experiment's path on the cluster or the two share roots (*Share
-   roots* below), which translate every experiment's path for you. Check from inside a batch job
-   that the cluster's compute nodes can see the data.
-3. If the experiment is staged to a local working copy, finish working locally first
-   ([[Work Locally]]): the scripts land in `source_directory`, and the cluster reads the origin's
-   config.
-4. Make sure the config lists its positions (`positions.selected`): the Bio2TIFF scan in the
-   webapp, or a bio2tiff run, fills it.
-5. Generate the scripts, and read the line it prints naming which path the cluster experiment
-   path came from:
+1. Find your cluster's CPU and GPU partition names, the spelling of its GPU request (GRES), and the SLURM account
+   to charge. The cluster's documentation or admins have them. `sacct` shows the account of your own jobs.
+2. In the webapp's **HPC/SLURM** tab, set two paths:
+   - the directory on the cluster that **contains** the FriendChip checkout;
+   - the experiment's path on the cluster, or the two share roots, which translate every experiment's path for you
+     (*Share roots* below).
+3. Check from inside a batch job that the compute nodes can read the data. The login node does not prove it.
+4. If the experiment is staged to a local working copy, finish working locally first ([[Work Locally]]).
+5. Check that the config lists the positions (`positions.selected`). The webapp's Bio2TIFF scan or a `bio2tiff`
+   run fills it.
+6. Generate the scripts:
 
    ```bash
    pixi run -e bioio friendchip generate-slurm --config <exp>/friendchip_config.json
    ```
 
-6. On the cluster **login node**, with both scripts side by side and the config at the cluster
-   experiment path, submit, and watch the jobs with the `squeue -j …` line it prints:
+7. Submit on the cluster **login node**, with both scripts side by side and the config at the cluster experiment
+   path. Watch the jobs with the `squeue -j …` line it prints:
 
    ```bash
    bash submit_slurm_array.sh
@@ -54,103 +49,100 @@ Runs in **`bioio`**.
 
 ## How to judge
 
-- **The path line.** `HPC experiment path (<route>): <path>` names where the path came from:
-  `set explicitly`, `translated from paths.origin_directory` or
-  `translated from paths.source_directory` (*Share roots* below). Check that the path is the
-  directory the cluster sees. When no route gives a path, the command refuses and says what it
-  looked for.
-- **One notification per array stage.** *"segmentation: 20/20 task(s) OK"* means every task
-  finished; a list names the tasks that did not, each with its state. One failed task leaves the
-  later stages pending with `DependencyNeverSatisfied` (some sites cancel them instead): `scancel`
-  them, fix the cause (a larger `*_MEM` or `*_TIME` for that stage, for example) and submit again
-  (*Submitting* below).
-- **`friendchip status` warns that a script is behind.** The scripts were generated by an earlier
-  generator: re-generate them (*Two things the generated script handles for you* below).
+| What you see | What it means | What to do |
+|---|---|---|
+| `HPC experiment path (<route>): <path>` | Where the path came from: `set explicitly`, `translated from paths.origin_directory` or `translated from paths.source_directory`. | Check that this is the directory the cluster sees. |
+| A notification *"segmentation: 20/20 task(s) OK"* | Every task of that stage finished. | Nothing. |
+| A notification that lists tasks | Those tasks did not finish. Each has its state. The later stages stay pending with `DependencyNeverSatisfied`, or the cluster cancels them. | `scancel` the pending jobs, fix the cause (often a larger `*_MEM` or `*_TIME`), and submit again. |
+| `friendchip status` warns that a script is old | An earlier FriendChip generated it. | Generate the scripts again (*Edge cases* below). |
 
 ## Next step
 
-When `final` has finished, check the run with [[Command status]] on the experiment, then look at the
-data-quality montage ([[Command montage-review]]) before reading results
-([[Guide Process a New Experiment]]).
+When the `final` job has finished, check the run with [[Command status]]. Then look at the data-quality montage
+([[Command montage-review]]) before you read results ([[Guide Process a New Experiment]]).
 
 ## Reference
 
 ### Flags
 
-| Flag | Type | Default | What it does |
-|---|---|---|---|
-| `--config <path>` | path | `friendchip_config.json` in the directory `friendchip` runs in (under `pixi run`, the FriendChip checkout: [[CLI Common Flags]]) | Config to read existing `slurm` settings from. |
-| `--hpc-experiment-path <path>` | path | from config | The experiment directory **on the cluster** (where the data lives there). Taken from one of three sources: this flag, `slurm.hpc_experiment_path`, or the share roots (*Share roots* below). |
-| `--hpc-repo-dir <path>` | path | from config | The FriendChip checkout **on the cluster**. Required (here or in config). |
-| `--account <name>` | string | from config (blank) | SLURM **account** to charge — the allocation/group, **not your username**. Blank submits without `--account`, so SLURM charges your default account. On one of your own jobs `sacct` shows `Account=<your-account>, User=<you>`. Where `sacctmgr` is permission-denied for ordinary users, read it off one of your own jobs — or use `scontrol show assoc_mgr flags=assoc`, which reads the same tables and is often permitted. |
-| `--email <addr>` | string | none | Email for SLURM job mail. Serial jobs (setup, final) get `--mail-type ALL`; **array jobs get `FAIL` only** — see *Notifications* below. |
-| `--array-concurrency <int>` | int | from config | Max array tasks to run concurrently. **It is a ceiling, not a guarantee — your QoS may cap you far below it.** On a cluster whose QoS allows your whole group **one GPU**, any value above 1 is inert for `segmentation`/`tracking`/`lineage`: tasks pend on `QOSGrpGRES` even when a GPU node is completely idle. |
-| `--array-positions-per-task <int>` | int | `1` | How many positions **one array task** processes. `1` = one per task (the widest array). Raise it when array width cannot help: where the QoS gives your whole group **one GPU**, extra tasks pend on `QOSGrpGRES` while a fatter task lets the stage's own GPU planner pack the card (measured: `n_jobs≥8` → 6 concurrent positions on one V100, against 1 for a single-position task). Per-stage time limits scale with it. |
-| `--cuda-module <name>` | string | from config | An environment module the **GPU jobs** (`segmentation`, `tracking`, `lineage`) load before they start their stage; setup, `denoising`, `final` and the reporter jobs do not load it. **Leave it blank unless you know you need it**, because FriendChip's pixi envs supply their own CUDA runtime. On a node with no `module` command the job skips the load and says so on stderr. `nvidia-smi` runs after the load as a diagnostic; its failure (no GPU visible, or no `nvidia-smi`) does not end the job. A `module load` that fails does not end the job either: the job says `module load <name> failed; the stage runs without it` on stderr and runs its stage, so look for that line in the job's `.err` file if a GPU stage later fails for want of the module (whether a module system reports a wrong name as a failure depends on the module system). On some clusters the login node has no `module`, and a plain `#!/bin/bash` batch script does not either; **it appears only under a login shell** (`#!/bin/bash -l`), where the `cuda/…` modules are present. So check from a login shell before concluding the cluster has no module system. An empty `CUDA_MODULE=` at submission falls back to the value baked into the script; to stop the load, blank the key and re-generate. A script older than revision 10 loads it in every job, unguarded, and a revision-10 script ends a GPU job whose load fails (the revision notes under *Two things the generated script handles for you*). |
+A flag you leave out takes its value from the config's `slurm` section.
 
-Any flag you omit falls back to the corresponding value in the config's `slurm` section (set via the
-webapp's **HPC/SLURM** tab). The command errors when it ends up with no cluster experiment path
-(none of the flag, the key or the share roots gives one) or no repo dir (neither the flag nor the
-key).
+| Flag | Default | What it does |
+|---|---|---|
+| `--config <path>` | `friendchip_config.json` in the directory `friendchip` runs in ([[CLI Common Flags]]) | The config to read. |
+| `--hpc-experiment-path <path>` | from config, or the share roots | The experiment directory **on the cluster**. |
+| `--hpc-repo-dir <path>` | from config | The directory on the cluster that **contains** the FriendChip checkout. |
+| `--account <name>` | from config (blank) | The SLURM account to charge: your group's allocation, **not your username**. |
+| `--email <addr>` | from config (blank) | The address for SLURM's own job mail (*Notifications* below). |
+| `--array-concurrency <int>` | from config | The most array tasks that run at once. |
+| `--array-positions-per-task <int>` | from config | How many positions one array task processes. |
+| `--cuda-module <name>` | from config (blank) | An environment module that the GPU jobs load first (*The CUDA module* below). |
+
+**Exit code**: 0 when both scripts are written. 1 when the config is missing or has no `source_directory`, when no
+cluster experiment path or no checkout directory is set, or when a script cannot be written.
 
 #### The `slurm` config keys
 
-Each is a field of the webapp's **HPC/SLURM** tab. The generated script bakes the values in, and a
-few can still be overridden from the environment when you submit (last column):
+Each key is a field of the webapp's **HPC/SLURM** tab. The script holds the values from when you generated it. The
+last column is the variable that replaces a value when you submit.
 
-| Key | Default | Effect | Override at submit |
+| Key | Default | Meaning | Replace at submission |
 |---|---|---|---|
-| `slurm.hpc_experiment_path` | blank | `--hpc-experiment-path`; blank = derived from the share roots below | `EXPERIMENT_PATH` |
-| `slurm.hpc_repo_dir` | blank | `--hpc-repo-dir`: the directory that **contains** the FriendChip checkout (see below) | `HPC_REPO_DIR` |
-| `slurm.share_root_local` | blank | The share's mount point on this machine (see *Share roots* below) | — |
-| `slurm.share_root_hpc` | blank | The same share's mount point on the cluster | — |
-| `slurm.account` | blank | `--account` | `SLURM_ACCOUNT` |
-| `slurm.email` | blank | `--email` | — |
-| `slurm.cpu_partition` | `cpu` | The partition for the CPU jobs: setup, denoising and the final analysis job | `CPU_PARTITION` |
-| `slurm.gpu_partition` | `gpu` | The partition for segmentation, tracking and lineage | `GPU_PARTITION` |
-| `slurm.gpu_gres` | `gpu:1` | The `--gres` request of those three GPU stages, in your cluster's own spelling (some name the card type, `gpu:<type>:1`) | `SEGMENT_GRES`, `TRACK_GRES`, `LINEAGE_GRES` |
+| `slurm.hpc_experiment_path` | blank | The experiment on the cluster. Blank: worked out from the share roots. | `EXPERIMENT_PATH` |
+| `slurm.hpc_repo_dir` | blank | The directory that contains the FriendChip checkout. | `HPC_REPO_DIR` |
+| `slurm.share_root_local` | blank | Where the share is mounted on this machine. | — |
+| `slurm.share_root_hpc` | blank | Where the same share is mounted on the cluster. | — |
+| `slurm.account` | blank | Blank: SLURM charges your default account. | `SLURM_ACCOUNT` |
+| `slurm.email` | blank | The address for SLURM's job mail. | — |
+| `slurm.cpu_partition` | `cpu` | The partition for setup, denoising and the final analysis job. | `CPU_PARTITION` |
+| `slurm.gpu_partition` | `gpu` | The partition for segmentation, tracking and lineage. | `GPU_PARTITION` |
+| `slurm.gpu_gres` | `gpu:1` | The `--gres` request of those three stages, in your cluster's spelling. Some clusters name the card type, `gpu:<type>:1`. | `SEGMENT_GRES`, `TRACK_GRES`, `LINEAGE_GRES` |
 | `slurm.array_concurrency` | `2` | `--array-concurrency` | `ARRAY_CONCURRENCY` |
 | `slurm.array_positions_per_task` | `1` | `--array-positions-per-task` | `POSITIONS_PER_TASK` |
 | `slurm.cuda_module` | blank | `--cuda-module` | `CUDA_MODULE` |
 
-Ask your cluster's documentation or admins for the partition names and the GRES spelling: a
-wrong one makes the job pend or be refused at submission, not fail later.
+A wrong partition or GRES name makes the job wait for ever, or be refused when you submit.
 
-**`--hpc-experiment-path` is not a staging path.** It is consumed as a directory that already exists
-*as the cluster sees it*: nothing copies your data up and nothing copies results back. Do not confuse
-it with the webapp's **Work locally** staging (`paths.origin_directory` / `paths.working_directory`),
-which *does* move trees for you — but only between local or mounted directories via rclone, never to
-a cluster over SSH.
+**The checkout's directory.** For a checkout at `/cluster/storage/you/FriendChip`, set `/cluster/storage/you`. The
+script builds `$HPC_REPO_DIR/FriendChip/pixi.toml` from it. The command and the webapp warn when the value ends in
+`/FriendChip`. A wrong value otherwise fails later, inside a queued job, as a missing manifest.
 
-**Check whether your data is already visible there before copying anything.** On some clusters
-the microscopy share is mounted (e.g. NFS at `/cluster/storage`) on the **compute nodes**, not
-merely the login node — verify it by reading the experiment tree from inside a job. Where that
-holds, point this straight at the share and no transfer is needed at all; a 99 GB `Tiff/` tree
-never crosses the wire. Note the login node alone proves nothing: on some clusters it carries the
-mount and is not in any SLURM partition, so test from a real batch job.
+**The account.** `sacct` on one of your own jobs shows `Account=<your-account>, User=<you>`. If `sacctmgr` is not
+permitted, `scontrol show assoc_mgr flags=assoc` often is.
 
-**Run in place — do not copy to `$HOME` first.** It is tempting to export `Tiff/` onto the
-cluster's own storage on the assumption that it is a faster mount. Check that first: on one
-cluster, measured from a compute node, cluster home and the share **both** used `rsize=8192`, so the
-copy cost a copy and bought nothing per-file. With job-side write access to the share (98.6 MB/s
-there), masks, tracking and analysis land in the experiment directory where they belong.
+**Array width, or positions per task.** Your cluster may allow your whole group only one GPU. Extra tasks then wait
+with the reason `QOSGrpGRES`, even beside an idle GPU node, and a higher `array_concurrency` gains nothing. Raise
+`array_positions_per_task` instead: one task with several positions lets the stage run them together on one card.
 
-What the narrow read unit does cost is real — ~26 MB/s over many small TIFFs against 95.5 MB/s
-sequential — so prefer one big sequential read where a stage has the choice, and ask your admins to
-remount at `rsize=1048576` if this pattern dominates your runs.
+#### The CUDA module
 
-Where the data is *not* visible, stage it yourself (`rsync`/`rclone`) and point this at the copy.
+Leave it blank unless you know that you need it. FriendChip's Pixi environments bring their own CUDA libraries.
 
-**`--hpc-repo-dir` is the directory that CONTAINS the FriendChip checkout**, not the checkout
-itself: the generated script builds `$HPC_REPO_DIR/FriendChip/pixi.toml`. For a checkout at
-`/cluster/storage/you/FriendChip` the value is `/cluster/storage/you`. Getting it wrong surfaces late — as a
-missing-manifest error inside a queued job — so the command and the webapp warn if the value ends in
-`/FriendChip`.
+- Only the GPU jobs (`segmentation`, `tracking`, `lineage`) load the module.
+- On a node with no `module` command, the job skips the load and says so in its `.err` file.
+- When the load fails, the job writes `module load <name> failed; the stage runs without it` and runs the stage.
+  Look for that line if a GPU stage fails later.
+- The job then runs `nvidia-smi` for information only. Its failure does not end the job.
+- On some clusters `module` exists only in a login shell (`#!/bin/bash -l`). Check there before you conclude that
+  the cluster has none.
+- An empty `CUDA_MODULE=` at submission uses the generated value. To stop the load, blank the key and generate the
+  scripts again.
 
-#### Share roots — submit a batch without editing a path per experiment
+### The experiment's path on the cluster
 
-The point of a cluster is to queue many experiments and walk away, which a hand-edited
-`hpc_experiment_path` per experiment defeats. Set the two roots instead and leave the path blank:
+FriendChip copies no data to the cluster and no results back. The path must be a directory that the compute nodes
+can already read and write.
+
+- **Check first whether the cluster mounts your share.** If the compute nodes see it, use that path. Masks, tracks
+  and analyses then land in the experiment directory, and no transfer is needed.
+- **Do not copy to `$HOME` for speed without a test.** The cluster's home can be a network mount like the share.
+- **If the data is not visible there**, copy it yourself (`rsync` or `rclone`) and use the path of the copy.
+- The webapp's **Work locally** staging copies between local or mounted directories only, never to a cluster over
+  SSH.
+
+#### Share roots
+
+Set the two roots once, leave `hpc_experiment_path` blank, and every experiment finds its own cluster path:
 
 ```json
 "slurm": {
@@ -159,287 +151,33 @@ The point of a cluster is to queue many experiments and walk away, which a hand-
 }
 ```
 
-One network share mounted on two machines differs **only in where it is attached** — below the mount
-point the tree is byte-identical, spaces included — so swapping the prefix turns any local experiment
-path into its cluster path. Every experiment then translates itself.
+The folders below the mount point are the same on both machines, so the command swaps the first part of the path.
+It takes the first of these that applies:
 
-Which local path is translated, in order: an explicit `hpc_experiment_path` (always wins),
-then **`paths.origin_directory`**, then `paths.source_directory`. The ordering matters and is easy to
-get backwards: once an experiment is staged to a local working copy, `source_directory` is that copy
-(`/home/you/20250101`), which no cluster can see — `origin_directory` is the breadcrumb pointing back
-at the share, and it is the only value that translates.
+1. An explicit `hpc_experiment_path`, or the flag.
+2. **`paths.origin_directory`**, set while an experiment is staged to a local working copy.
+3. `paths.source_directory`.
 
-**Finish working locally before you generate for the cluster.** While an experiment is staged, two
-things are on the wrong side. The scripts land in `source_directory`, the local working copy,
-which the cluster cannot see. And the cluster reads the config at the translated path, the
-origin's `friendchip_config.json`, which does not hold anything you changed while staged: the
-Bio2TIFF scan, the crop/stab rectangles, channel and factor bindings ([[Work Locally]]). Finish
-returns the config to the origin and points `source_directory` back at it, so a `generate-slurm`
-run after it writes the scripts on the share beside the config the cluster will read. Finish does
-not carry scripts generated while staged.
-
-The command prints which route produced the path, so a wrong guess is visible rather than silent:
+The command prints the route and the path:
 
 ```
 HPC experiment path (translated from paths.origin_directory): /cluster/storage/…/StrainA+StrainB/20250101
 ```
 
-If neither path sits under the local root, it refuses and says what it looked for rather than
-inventing one.
+If neither local path lies under the local root, the command refuses and says what it looked for.
 
-### What the generated scripts do
+**Finish working locally before you generate.** While an experiment is staged:
 
-- `slurm_stage.sh` — runs one stage for one array task (its `POSITIONS_PER_TASK` position(s)) in
-  the correct Pixi environment. SLURM runs it; you do not.
-- `submit_slurm_array.sh` — submits the whole chain, with per-stage resource vars exposed as
-  `${VAR:-default}` so you can override CPU/RAM/GPU/time per stage without editing the script body.
+- the scripts land in the local working copy, which the cluster cannot see;
+- the cluster reads the origin's `friendchip_config.json`. It lacks what you changed while staged: the Bio2TIFF
+  scan, the crop and stabilisation rectangles, and the channel and factor settings.
 
-Each stage's request, and the variable that overrides it when you submit
-(`SEGMENT_MEM=96G bash submit_slurm_array.sh`):
+*Finish* returns the config to the origin, but not the scripts. Run `generate-slurm` after it ([[Work Locally]]).
 
-| Job | CPUs | Memory | Time | GRES | Partition |
-|---|---|---|---|---|---|
-| `setup` (bio2tiff) | `SETUP_CPUS` 4 | `SETUP_MEM` 32G | `SETUP_TIME` 04:00:00 | `SETUP_GRES` none | `CPU_PARTITION` |
-| `denoising`, per task | `DENOISE_CPUS` 4 | `DENOISE_MEM` 32G | `DENOISE_TIME` 04:00:00 × positions per task | `DENOISE_GRES` none | `CPU_PARTITION` |
-| `segmentation`, per task | `SEGMENT_CPUS` 20 | `SEGMENT_MEM` 64G | `SEGMENT_TIME` 08:00:00 × positions per task | `SEGMENT_GRES` = `slurm.gpu_gres` | `GPU_PARTITION` |
-| `tracking`, per task | `TRACK_CPUS` 20 | `TRACK_MEM` 64G | `TRACK_TIME` 08:00:00 × positions per task | `TRACK_GRES` = `slurm.gpu_gres` | `GPU_PARTITION` |
-| `lineage`, per task | `LINEAGE_CPUS` 20 | `LINEAGE_MEM` 64G | `LINEAGE_TIME` 08:00:00 × positions per task | `LINEAGE_GRES` = `slurm.gpu_gres` | `GPU_PARTITION` |
-| `final` (the growth analyses) | `FINAL_CPUS` 20 | `FINAL_MEM` 64G | `FINAL_TIME` 08:00:00 | `FINAL_GRES` none | `CPU_PARTITION` |
-| reporter, one per array stage | 1 | `REPORT_MEM` 2G | `REPORT_TIME` 00:15:00 | none | `CPU_PARTITION` |
+#### Reading raw data from the share, writing to the cluster
 
-An array stage's default time is its per-position time multiplied by `POSITIONS_PER_TASK` at
-submission, and capped at 10 days; the cap is fixed in the script, not read from your partition
-(`scontrol show partition` gives its `MaxTime`). A `*_TIME` you set yourself is used as given,
-never scaled. `setup` and `final` handle the whole experiment and are never scaled.
-
-The other variables you can set when you submit (every job is submitted with `--export ALL`, so it sees them too):
-
-| Variable | Default | What it is |
-|---|---|---|
-| `EXPERIMENT_PATH` | the generated cluster experiment path | Where the cluster reads `friendchip_config.json` and the data |
-| `HPC_REPO_DIR` | the generated repo dir | The directory containing the FriendChip checkout; every job starts there |
-| `FRIENDCHIP_MANIFEST` | `$HPC_REPO_DIR/FriendChip/pixi.toml` | The Pixi manifest the jobs run FriendChip from |
-| `PIXI_BIN` | `$HOME/.pixi/bin/pixi` | The `pixi` executable on the cluster |
-| `SLURM_ACCOUNT`, `CPU_PARTITION`, `GPU_PARTITION`, `ARRAY_CONCURRENCY`, `POSITIONS_PER_TASK`, `CUDA_MODULE` | the generated `slurm` values | See the config-key table above |
-| `STATE_DIR` | `$EXPERIMENT_PATH/slurm_array` | Where each submission's position list and `stage_flags.sh` go |
-| `LOG_DIR` | `$EXPERIMENT_PATH/slurm_logs` | Where every job's output goes |
-| `SUBMISSION_ID` | the submission time and the submit script's process id | Names this submission's position list |
-| `POSITIONS_FILE` | `$STATE_DIR/positions-$SUBMISSION_ID.txt` | This submission's position list; the script refuses to start if the file already exists, because queued tasks of an earlier submission may still read it |
-
-What a submission writes under the experiment directory on the cluster:
-
-| Path | What it holds |
-|---|---|
-| `slurm_array/positions-<submission id>.txt` | The positions, one per line, read from the config when you submitted. Array tasks read their slice of it when they start. Kept for diagnosis, never rewritten |
-| `slurm_array/stage_flags.sh` | Whether `denoising` is submitted, decided from the config at submission (rewritten by every submission) |
-| `slurm_logs/<stage>_<job id>.out`, `.err` | `setup` and `final` |
-| `slurm_logs/<stage>_<array job id>_<task>.out`, `.err` | One pair per array task of `denoising`, `segmentation`, `tracking`, `lineage` |
-| `slurm_logs/report_<stage>_<job id>.out`, `.err` | The per-stage reporter jobs (see *Notifications*) |
-
-The chain is `setup` (bio2tiff) -> four per-position array stages (`denoising`, `segmentation`,
-`tracking`, `lineage`) -> `final`, one serial job that runs **every** growth analysis in
-dependency order: `proximity`, `growth_analysis`, then `data_quality`, whose verdict lands
-before the statistics that rest on it.
-
-**`final`'s stage list is rendered, not written into the script.** It comes from
-`config.store.GROWTH_ANALYSIS_STAGE_ORDER`, the same list `run_pipeline.sh` and
-`friendchip reanalyse` are built from, so a cluster run and a workstation run cover the same
-analyses (thirteen today). A script generated by an older FriendChip, when there were eleven,
-spelled five of them out, and the other six — `data_quality`, `growth_depth_analysis`,
-`single_cell_analysis`, `interaction_model`, `lineage_selection`, `growth_radius_movies` — never
-run from it. That failure is
-worth knowing the shape of, because it looks like nothing: every SLURM job reports COMPLETED,
-`sacct` is clean, and `.friendchip/reports/` travels with the experiment, so a previous
-workstation run's reports for exactly the missing stages sit there reading green. A stage nobody
-asked for cannot fail. If you have such a script, `friendchip status` names
-it — re-generate.
-
-`final` ends with the three optical-flow stages (`accessory_masks`, `optical_flow`, `growth_of`).
-Each returns at once, exit 0, unless the config turns it on: `optical_flow.enabled` and
-`growth_of.enabled` ([[Analysis Optical Flow]]); `accessory_masks` runs when optical flow is on and
-its `mask_types` names `binary` or `shadow`. A script generated before revision 12 lists them
-commented, so enabling optical flow ran nothing on the cluster: re-generate.
-
-### Submitting
-
-Copy or keep both scripts **side by side** wherever the login node can run them (the submit script
-calls `slurm_stage.sh` from its own directory), make sure the up-to-date `friendchip_config.json`
-is at the cluster experiment path, then run on the cluster **login node**:
-
-```bash
-bash submit_slurm_array.sh
-```
-
-Where `generate-slurm` ran on the share the cluster mounts, the scripts are already beside that
-config. The submit script needs `sbatch` (it stops with *"sbatch not found — run this script on the
-cluster login node."* elsewhere) and a `python3` on the login node's `PATH`, which reads the config.
-It prints each job id, the `squeue -j …` line to watch them, and the log directory.
-
-**The positions must already be in the config.** The script reads `positions.selected` from
-`$EXPERIMENT_PATH/friendchip_config.json` when you submit, and with none it stops before
-submitting anything, with *"ERROR: No positions in config — run bio2tiff first."* That holds even
-though the chain's first job is `setup`, which runs bio2tiff: the array widths are fixed at
-submission. The list is filled by the Bio2TIFF scan in the webapp (or `friendchip configure
---template` / `--init-only`), by saving the Bio2TIFF page's position ranges, and by a bio2tiff run.
-Check it is there before you submit.
-
-**One failed task stops everything after it.** Every stage waits on the one before with
-`afterok`, which needs every task of the array to finish successfully. If one task fails, runs out
-of time or is killed for memory, the later stages never start: SLURM leaves them pending with the
-reason `DependencyNeverSatisfied` (some sites cancel such jobs automatically instead). The failed
-stage's reporter, which waits with `afterany`, still runs and names the task that failed. To recover,
-`scancel` the pending jobs, fix the cause (a larger `*_MEM` or `*_TIME` for that stage, for
-example), and run `bash submit_slurm_array.sh` again. A submission always starts again from
-`setup`; the stages that resume skip the work the first run finished, and
-[[Command validate plan verify]]'s `friendchip plan` shows what a re-run would skip or redo.
-
-**The array cannot be wider than your cluster allows.** SLURM refuses an array index at or above
-the cluster's `MaxArraySize`, and the tasks are numbered from 1, so at most `MaxArraySize` − 1
-tasks fit. The submit script reads `MaxArraySize` from `scontrol show config` when you run it and
-refuses to submit when the positions need more tasks, naming the ceiling and where it came from.
-When `scontrol` is not on the node or prints no value it can read, it assumes SLURM's default of
-1001 (at most 1000 tasks) and says it assumed it. Raise `POSITIONS_PER_TASK` to fit.
-
-### Notifications — why an array run does not mail per task
-
-**SLURM mails per array TASK, not per stage.** `--mail-type ALL` on a 20-position array is
-20 x (BEGIN + END) for *each* array stage — about **160 messages** for a four-stage run, which is
-what a real run produced. The generated script therefore splits the mail options:
-
-| Job | `--mail-type` | Messages per run |
-|---|---|---|
-| Serial (`setup`, `final`) | `ALL` | exactly one start and one end |
-| Array (`denoising`, `segmentation`, `tracking`, `lineage`) | `FAIL` | one per *broken* task, none otherwise |
-| Reporter | none | — |
-
-A broken task must still speak up, which is why arrays keep `FAIL` rather than `NONE`.
-
-**The per-stage cadence comes from a reporter job.** For each array stage the submit script queues a
-tiny CPU job with `--dependency=afterany:<array job id>`. It asks SLURM's own accounting how the
-array ended and sends **one** FriendChip notification for the stage — *"segmentation: 20/20 task(s)
-OK"*, or a list naming the tasks that did not complete, each with its state (the first ten, then
-*and N more*).
-
-Three details that are decisions, not accidents:
-
-- **`afterany`, not `afterok`.** The summary is most valuable exactly when a task failed, and
-  `afterok` would cancel the reporter in that case.
-- **It reads `sacct`, not FriendChip's own stage reports.** A task the OOM killer stopped writes no
-  result to its report — and that is precisely the run you want a message about. It still has a
-  `sacct` row. `friendchip status` names such a task afterwards from the stage reports: each array
-  task writes its own report shard and `status` folds them per position, so a stopped task's
-  positions read *not OK* (its shard holds only the start record) and a task that never started
-  reads *produced NO report* (see [[Command status]], *An array stage is many processes*).
-- **A failure to *measure* is reported as such.** If `sacct` is unavailable the message says the
-  outcome could not be read, rather than "0 tasks, all fine".
-
-**FriendChip's own per-stage notification is suppressed inside an array task.** It fires once per
-process, and a task knows its own position's result and nothing about its nineteen siblings — a
-message from one would be speaking for a scope it cannot see. (This is also why "let task 1 notify"
-was rejected.) Nothing changes on a workstation, where one process *is* the stage.
-
-**`denoising` is not submitted at all when `denoising.channels` is empty.** That empty list is the
-stage's off switch and the runner honours it explicitly, so the tasks completed in ~2 seconds having
-written nothing — but 20 queue entries, 20 dependency edges and 20 chances to emit a `FAIL` mail all
-described work that could not happen. `segmentation` then depends on `setup` directly. The check reads
-the config at *submit* time, so editing `friendchip_config.json` takes effect without regenerating
-anything. Note this is **not** gated on `segmentation.use_denoised`: denoised images are an output you
-may want for inspection even when segmentation reads the raw TIFFs.
-
-### Two things the generated script handles for you
-
-Both show up only on some clusters and are invisible off them.
-
-**The environment's own `libstdc++` is put ahead of the node's.** GPU compute nodes on an older
-base image (Debian 10, for example) have a system `libstdc++` with no `GLIBCXX_3.4.29`; the Pixi environment ships one that
-does. `import numpy` alone succeeds, but `import torch` **first** loads the system library and
-numpy then binds against it and fails with
-
-```
-libstdc++.so.6: version `GLIBCXX_3.4.29' not found
-```
-
-which takes down `tracking` and `lineage` at import on every GPU job. The script's `run_friendchip`
-shell function, which every stage and the reporter jobs go through, sets `LD_LIBRARY_PATH` per
-environment from that environment's own `lib`. A login or utility node with a newer base image
-runs the same environment fine, so this cannot be reproduced anywhere but the real partition — if you hit a `GLIBCXX` error, you are running an old generated script.
-
-**Pixi's package cache is left where it is.** Only `MPLCONFIGDIR` is redirected to scratch. Pixi's
-package store lives under `XDG_CACHE_HOME`, and pointing that at node-local scratch both defeats
-the hardlinks into `.pixi/envs` and can fill a small filesystem — measured, an install with the
-cache on a 20 GB tmpfs died with `ENOSPC` while `$HOME` had 61 TB free.
-
-> **Re-generate after upgrading FriendChip — and `friendchip status` will tell you when.** The
-> scripts are written into the experiment's source directory, so an existing pair keeps whatever body it was
-> generated with and nothing upgrades them. A generator change fails *silently* on an old
-> script: it runs, it just behaves like the version that generated it. A script from an older
-> FriendChip may lack the `LD_LIBRARY_PATH` line above (every GPU stage then dies at import, on the
-> real partition only); may still carry `--mail-type ALL` on its array submissions and queue no
-> reporter jobs (see *Notifications*); may leave analyses out of `final` (above); and may
-> hardcode one position per array task (no `array_positions_per_task`), which on a cluster that
-> allows you a single GPU runs segmentation about six times slower than it needs to and says
-> nothing about it. A hand-patched copy on the cluster does not survive re-generation, which is
-> exactly why these fixes live in the generator.
->
-> Each script therefore carries a `# FriendChip-generator-revision:` line, and `friendchip status`
-> warns when it is behind, rather than relying on anyone remembering which experiments predate
-> which fix.
->
-> Revision 6 gives each submission its own position manifest,
-> `slurm_array/positions-<timestamp>-<pid>.txt`. Array tasks read the list when they *start*, so
-> a revision-5 script — which rewrote one shared `positions.txt` — let a second submission
-> reassign the first one's still-queued tasks.
->
-> Revision 7 runs `data_quality` after `growth_analysis` in `final`. An earlier script ran it
-> before, so its verdict checked the `track_output_strack_updated.csv` a previous `growth_analysis`
-> had written, or on a first run the raw tracking table.
->
-> Revision 8 scales the array stages' time limits by `POSITIONS_PER_TASK` when you submit (setup
-> and `final` are not scaled). An earlier script scaled them when it was generated, so
-> `POSITIONS_PER_TASK=5` at submission gave each task five positions and the time limits of the
-> value the script was generated with.
->
-> Revision 9 runs `proximity` first in `final`. An earlier script never measures the partner
-> fractions that the interface scopes select cells by.
->
-> Revision 10 loads `CUDA_MODULE` in the GPU stages only, skips the load on a node with no `module`
-> command, and treats `nvidia-smi` as a diagnostic. An earlier script loads it in every job and
-> runs `nvidia-smi` as a command that can fail, so with `slurm.cuda_module` set, setup,
-> `denoising`, `final` and the reporter jobs end at their start on a CPU node or on a node with no
-> `module` command.
->
-> Revision 11 warns and runs the stage when a GPU job's `module load` of `CUDA_MODULE` fails. A
-> revision-10 script ends the job there, which also cancels the jobs queued behind it.
-
-### Running the read-only commands on the login node
-
-`status`, `validate`, `generate-slurm`, `plan`, `migrate` and `cleanup` run on the **login node**. They read
-JSON, write shell scripts or remove directories; none of them needs an array library, and none of them is
-worth a queue wait.
-
-`cleanup`'s reaper is stdlib-only by design — it removes temp directories and hunts no process —
-and `runners/_helpers` resolves its submodules lazily, so asking for the reaper loads no numpy, cv2,
-skimage or matplotlib (about 6 ms and 52 modules).
-
-This matters on a login node whose CPU is older than the compute nodes'. There, a command that
-imports numpy dies at import with
-
-```
-RuntimeError: NumPy was built with baseline optimizations: (X86_V2) but your machine
-doesn't support: (X86_V2).
-```
-
-because that CPU predates the x86-64-v2 baseline conda-forge's numpy is built against; the compute
-nodes do not, so the environment is not wrong — it is built for where the work runs. The read-only
-commands defer the imaging stack, so they work on any machine.
-
-**Still needs a job:** anything that actually processes data. If you hit the `X86_V2` error on a
-read-only command, you are running an older FriendChip version — the workaround is a 1-CPU / 2 GB /
-10-minute job on the CPU partition.
-
-### Reading data straight from a network share
-
-You do not have to copy an experiment into cluster home. Set both:
+You can read the raw file from a share and write every output to the cluster's own storage. Set both paths in the
+cluster's config:
 
 ```json
 "paths": {
@@ -448,16 +186,167 @@ You do not have to copy an experiment into cluster home. Set both:
 }
 ```
 
-`image_source_directory` resolves to `origin_directory or source_directory`, so the raw
-`.lif`/`.nd2` is streamed from the share while **every output derives from `source_directory`**.
-`experiment_identity_directory` also reads the origin, so the experiment keeps its real name in
-`growth_database` and in movie overlays rather than inheriting a scratch path.
+The raw `.lif` or `.nd2` is then read from `origin_directory`, and all outputs go to `source_directory`. The
+experiment keeps the name of its origin in `growth_database` and in movie labels. This helps when the share is slow
+at writing the many small files of `Tiff/`.
 
-That split matters because the two access patterns differ sharply. Measured on one cluster's share
-from a compute node: sequential reads run at **78 MB/s** (fine — the raw acquisition is streamed
-once), but small-file writes run at **93 files/s against 478 on cluster home** — 5× slower, and the
-derived `Tiff/` tree is tens of thousands of small files read again by every later stage.
+### What the generated scripts do
 
-It also avoids an orchestration problem: with no copy step there is nothing to stage, so N
-concurrent jobs are simply N configs pointing at N `source_directory` paths, with no shared state
-to coordinate and no staging races.
+- `submit_slurm_array.sh` submits the whole chain.
+- `slurm_stage.sh` runs one stage for one array task. SLURM runs it; you do not.
+
+The chain is `setup` (bio2tiff), then four array stages (`denoising`, `segmentation`, `tracking`, `lineage`), then
+`final`. `final` is one job that runs the analysis stages of [[Command reanalyse]], then `accessory_masks`,
+`optical_flow` and `growth_of`.
+
+- Those last three return at once unless the config turns them on: `optical_flow.enabled` and `growth_of.enabled`
+  ([[Analysis Optical Flow]]). `accessory_masks` runs when optical flow is on and its `mask_types` names `binary`
+  or `shadow`.
+- `denoising` is not submitted when `denoising.channels` is empty in the config at submission. `segmentation` then
+  follows `setup`. `segmentation.use_denoised` has no effect on this.
+
+#### Resources
+
+Set a variable when you submit to change a job's request: `SEGMENT_MEM=96G bash submit_slurm_array.sh`.
+
+| Job | CPUs | Memory | Time | GRES | Partition |
+|---|---|---|---|---|---|
+| `setup` (bio2tiff) | `SETUP_CPUS` 4 | `SETUP_MEM` 32G | `SETUP_TIME` 04:00:00 | `SETUP_GRES` none | `CPU_PARTITION` |
+| `denoising`, per task | `DENOISE_CPUS` 4 | `DENOISE_MEM` 32G | `DENOISE_TIME` 04:00:00 × positions per task | `DENOISE_GRES` none | `CPU_PARTITION` |
+| `segmentation`, per task | `SEGMENT_CPUS` 20 | `SEGMENT_MEM` 64G | `SEGMENT_TIME` 08:00:00 × positions per task | `SEGMENT_GRES` = `slurm.gpu_gres` | `GPU_PARTITION` |
+| `tracking`, per task | `TRACK_CPUS` 20 | `TRACK_MEM` 64G | `TRACK_TIME` 08:00:00 × positions per task | `TRACK_GRES` = `slurm.gpu_gres` | `GPU_PARTITION` |
+| `lineage`, per task | `LINEAGE_CPUS` 20 | `LINEAGE_MEM` 64G | `LINEAGE_TIME` 08:00:00 × positions per task | `LINEAGE_GRES` = `slurm.gpu_gres` | `GPU_PARTITION` |
+| `final` (the analyses) | `FINAL_CPUS` 20 | `FINAL_MEM` 64G | `FINAL_TIME` 08:00:00 | `FINAL_GRES` none | `CPU_PARTITION` |
+| reporter, one per array stage | 1 | `REPORT_MEM` 2G | `REPORT_TIME` 00:15:00 | none | `CPU_PARTITION` |
+
+- An array stage's default time is multiplied by `POSITIONS_PER_TASK` when you submit, up to 10 days. That limit is
+  fixed. Your partition's own limit is the `MaxTime` in `scontrol show partition`.
+- A `*_TIME` you set yourself is used as given.
+
+#### Other variables at submission
+
+Every job receives your environment (`--export ALL`).
+
+| Variable | Default | What it is |
+|---|---|---|
+| `EXPERIMENT_PATH` | the generated path | Where the cluster reads `friendchip_config.json` and the data |
+| `HPC_REPO_DIR` | the generated directory | The directory containing the FriendChip checkout. Every job starts there. |
+| `FRIENDCHIP_MANIFEST` | `$HPC_REPO_DIR/FriendChip/pixi.toml` | The Pixi manifest that the jobs run FriendChip from |
+| `PIXI_BIN` | `$HOME/.pixi/bin/pixi` | The `pixi` program on the cluster |
+| `STATE_DIR` | `$EXPERIMENT_PATH/slurm_array` | Where the position list and `stage_flags.sh` go |
+| `LOG_DIR` | `$EXPERIMENT_PATH/slurm_logs` | Where every job's output goes |
+| `SUBMISSION_ID` | the submission time and the script's process id | Names this submission's position list |
+| `POSITIONS_FILE` | `$STATE_DIR/positions-$SUBMISSION_ID.txt` | This submission's position list. The script refuses to start if the file exists, because queued tasks may still read it. |
+
+`SLURM_ACCOUNT`, `CPU_PARTITION`, `GPU_PARTITION`, `ARRAY_CONCURRENCY`, `POSITIONS_PER_TASK` and `CUDA_MODULE`
+replace the config keys in the table above.
+
+#### What a submission writes
+
+These files go under the experiment directory on the cluster:
+
+| Path | What it holds |
+|---|---|
+| `slurm_array/positions-<submission id>.txt` | The positions, one per line, read from the config when you submitted. Each task reads its part when it starts. The file is kept. |
+| `slurm_array/stage_flags.sh` | Whether `denoising` is submitted. Every submission rewrites it. |
+| `slurm_logs/<stage>_<job id>.out`, `.err` | The output of `setup` and `final` |
+| `slurm_logs/<stage>_<array job id>_<task>.out`, `.err` | One pair per task of `denoising`, `segmentation`, `tracking` and `lineage` |
+| `slurm_logs/report_<stage>_<job id>.out`, `.err` | The reporter jobs (*Notifications* below) |
+
+### Submitting
+
+```bash
+bash submit_slurm_array.sh
+```
+
+Run it on the login node. If you ran `generate-slurm` on the share that the cluster mounts, the scripts are already
+beside the config. Otherwise copy both. It needs `sbatch`, and a `python3` on the `PATH` to read the config. It
+prints each job id, the `squeue -j …` line and the log directory.
+
+It stops before it submits anything in these cases:
+
+| Message or cause | What to do |
+|---|---|
+| *"sbatch not found — run this script on the cluster login node."* | Run it there. |
+| *"ERROR: No positions in config — run bio2tiff first."* | Fill `positions.selected`: scan the raw file in the webapp, save the Bio2TIFF page's position ranges, create the config with `friendchip configure --template` or `--init-only`, or run `bio2tiff`. The chain's own `setup` job is too late. |
+| *"POSITIONS_PER_TASK must be >= 1"* | Set a positive whole number. |
+| The positions need more tasks than the cluster's `MaxArraySize` allows | Raise `POSITIONS_PER_TASK`. |
+
+At most `MaxArraySize` − 1 tasks fit. The script reads the value from `scontrol show config`. When it cannot, it
+assumes SLURM's default of 1001, so at most 1000 tasks, and says so.
+
+**One failed task stops everything after it.** Each stage starts only when every task of the one before has
+finished successfully. A task that fails, runs out of time or is killed for memory leaves the later stages pending
+with `DependencyNeverSatisfied`. Some clusters cancel them instead. The failed stage's reporter still runs and names
+the task.
+
+To recover, `scancel` the pending jobs, fix the cause and run `bash submit_slurm_array.sh` again. A submission
+always starts from `setup`. The stages that resume skip finished work, and `friendchip plan` shows what a re-run
+would do ([[Command validate plan verify]]).
+
+### Notifications
+
+You can get two kinds of message.
+
+**SLURM's own mail**, when an email is set. SLURM mails per task, so the script asks for less on array jobs:
+
+| Job | `--mail-type` | Messages per run |
+|---|---|---|
+| `setup`, `final` | `ALL` | one start and one end each |
+| `denoising`, `segmentation`, `tracking`, `lineage` | `FAIL` | one per broken task |
+| reporter | none | — |
+
+**FriendChip's notification**, when a service is set up ([[Command notify]]). A task inside an array sends none,
+because it knows only its own positions. A small reporter job per array stage sends **one** message for the whole
+stage.
+
+- The message reads *"segmentation: 20/20 task(s) OK"*, or lists the tasks that did not finish with the state of
+  each: the first ten, then *and N more*.
+- The reporter runs whether the stage succeeded or failed, and reads SLURM's own accounting (`sacct`). It therefore
+  also names a task that was killed for memory.
+- If `sacct` cannot be read, the message says that the outcome is unknown.
+
+`friendchip status` names the same positions later from the stage reports ([[Command status]] → *An array stage is
+many processes*).
+
+### Commands you can run on the login node
+
+`status`, `validate`, `plan`, `migrate`, `generate-slurm`, and `cleanup` without `--config` need no job, even on a
+login node with an old processor. `cleanup --config`, `verify` and every stage load the imaging libraries. On an
+old processor they stop with:
+
+```
+RuntimeError: NumPy was built with baseline optimizations: (X86_V2) but your machine
+doesn't support: (X86_V2).
+```
+
+The installation is not broken. Run the command in a job on a compute node. For `cleanup --config`, ask for 1 CPU,
+2 GB and 10 minutes on the CPU partition, and for more time on a large experiment.
+
+## Edge cases
+
+No upgrade changes a script you have already generated. Each carries a `# FriendChip-generator-revision:` line, and
+`friendchip status` warns when it is old. To repair any row below, run `generate-slurm` again. It overwrites
+changes you made to the scripts by hand.
+
+| Script | What goes wrong |
+|---|---|
+| no revision line | It has the faults of every revision below. It may also submit arrays with `--mail-type ALL` and queue no reporter jobs. |
+| no revision line, and GPU jobs stop with a `GLIBCXX_3.4.29` *not found* error | The script does not put the environment's own C++ library before the node's. `tracking` and `lineage` fail at their start on nodes with an older system. |
+| revision 2 or older | `data_quality`, `growth_depth_analysis`, `single_cell_analysis`, `interaction_model`, `lineage_selection` and `growth_radius_movies` never run, and every job still reads COMPLETED. An earlier workstation run's reports can make them look done. |
+| revision 3 or older | It runs one position per task only, which is slow where your group may use one GPU. |
+| revision 4 or older | `growth_model` never runs. |
+| revision 5 or older | A second submission can give the first one's queued tasks the wrong positions. |
+| revision 6 or older | `data_quality` runs before `growth_analysis`, so its verdict describes the previous run's table, or the raw tracking table on a first run. |
+| revision 7 or older | `POSITIONS_PER_TASK` set at submission does not lengthen the time limits. |
+| revision 8 or older | `proximity` never runs, so the interface results have no partner fractions. |
+| revision 9 or older | With `slurm.cuda_module` set, `setup`, `denoising`, `final` and the reporters fail at their start on a node with no `module` command or no GPU. |
+| revision 10 | A failed `module load` ends the GPU job and cancels the jobs queued after it. |
+| revision 11 or older | Turning optical flow on runs nothing on the cluster. |
+
+## For maintainers
+
+- The stage list of `final` comes from `config.store.GROWTH_ANALYSIS_STAGE_ORDER`, as for `run_pipeline.sh` and
+  `friendchip reanalyse`.
+- The scripts redirect only `MPLCONFIGDIR` to node-local scratch. Pixi's package cache stays in its usual place,
+  because it can fill a small scratch disk.

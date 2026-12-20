@@ -1,30 +1,20 @@
-"""
-Growth Database — cross-experiment DuckDB builder (``growth-database``).
+"""Build one DuckDB file from many experiments (``growth-database``).
 
-Design: the growth-database plan (Applet-sync Feature 3). Reads
-FriendChip's own per-experiment ``Growth_rates_analysis/`` outputs across many
-experiment roots into one queryable DuckDB file with provenance + dedup, so the
-review's cross-date questions (dose-response with inference, IC50/MIC
-reproducibility, interaction-length λ consistency, chamber-depth gradient
-reproducibility, trustworthiness filtering) can be answered in a line of SQL.
+It reads each experiment's ``Growth_rates_analysis/`` outputs, with their origin, so
+that questions across dates can be asked in SQL: dose-response and IC50 reproducibility,
+the interaction length, the depth gradient.
 
-Not a pipeline stage and NOT in ``GROWTH_ANALYSIS_STAGES``/``reanalyse`` — it is a
-standalone cross-experiment tool (like ``aggregate`` / ``growth-model``),
-spanning many experiments above the single-experiment
-pipeline. Called from ``cli/main.py:run_growth_database_command``.
+It is a command of its own, like ``aggregate``, and not part of ``reanalyse``.
 
-``duckdb`` is a ``bioio`` dependency, so the build runs in the ordinary CLI env::
+Each source file is read with all its columns and given keys that name its experiment.
+An output that an experiment lacks gives no rows, so a skipped stage does not stop
+the build. Only the views name specific columns. One whose columns are absent is
+skipped with a warning::
 
     pixi run -e bioio friendchip growth-database \\
         --roots '/data/*/Growth_rates_analysis' --out study.duckdb
-
-Ingest is **spec-driven and schema-tolerant**: each source file is read with its
-full native columns (as the producing runner wrote them) and augmented with
-provenance keys — a missing output simply yields no rows for that experiment
-(LEFT-JOIN semantics), so the build never fails because an experiment skipped a
-stage. Only the *views* reference specific columns, and they are created
-defensively (skipped with a warning if the underlying columns are absent).
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -68,6 +58,7 @@ from friendchip.runners._helpers import (
     _emit,
     _resolve_pixel_size_um,
     count_only_gate,
+    current_time_files,
     declared_exclusions,
     dose_splits,
     drop_sparse_channels,
@@ -81,6 +72,8 @@ from friendchip.runners._helpers import (
     member_tiff_root,
     min_cells_per_frame,
     pair_gate,
+    pooled_table_refusal,
+    position_numbers,
     read_csv_keeping_text,
     roles_of_identity_rows,
     slug_for_factor_name,
@@ -189,6 +182,10 @@ class SourceSpec:
     #: carries no split there, so tagging from it would blank the column; the
     #: body's label is normalised to the split token every other table carries.
     split_in_body: bool = False
+    #: The scope is a COLUMN of the file too (``cells``): one table holds the
+    #: whole chamber's rows and each interface scope's. Tagged by its folder,
+    #: every interface row would read `whole_chamber`.
+    scope_in_body: bool = False
 
 
 # Every pattern is `<analysis_dir>/**/<file>`: `**` matches zero directories as well as
@@ -226,15 +223,10 @@ SOURCE_SPECS: tuple[SourceSpec, ...] = (
         "lineage_selection",
         "lineage_selection/**/lineage_selection_summary*.csv",
     ),
-    # Both producer spellings, and the CURRENT one was excluded: the leading
-    # `*_` demanded something before `significance_summary`, which is the
-    # pre-2026-08-03 metric-FIRST form. `growth_significance` writes
-    # `name_with_metric("significance_summary", metric)` — the qualifier FOLLOWS
-    # the descriptor — so every current summary was invisible to discovery and
-    # this table came out empty on a freshly-analysed experiment.
-    # `_stem_token` had already been taught both spellings; its current
-    # branch was simply unreachable. One file matches one spec once, so widening
-    # the glob cannot double-ingest.
+    # Match both producer spellings: the current `significance_summary_<metric>`, and
+    # the metric-FIRST form written before 2026-08-03. `_stem_token` reads
+    # the metric from either. One file matches one spec once, so the wide glob
+    # cannot double-ingest.
     SourceSpec(
         "significance_summary",
         "significance/**/*significance_summary*.csv",
@@ -290,6 +282,24 @@ SOURCE_SPECS: tuple[SourceSpec, ...] = (
         "partner_effect",
         "radius_analysis/**/partner_effect_*um*.csv",
         split_in_body=True,
+    ),
+    # What the growth violins are drawn from: per chamber, split and
+    # selection of cells, the windows counted, their median and mean and whether
+    # there were enough to draw (`_chambers`), and the count at each rate
+    # (`_bins`). Both, since a reader of the counts must not re-derive the
+    # median or the verdict. One file each for every split AND every scope
+    # (`_distribution_rows`), at the whole chamber's `significance/` root.
+    SourceSpec(
+        "growth_distribution_chambers",
+        "significance/**/percell_growth_violins_chambers*.csv",
+        split_in_body=True,
+        scope_in_body=True,
+    ),
+    SourceSpec(
+        "growth_distribution_bins",
+        "significance/**/percell_growth_violins_bins*.csv",
+        split_in_body=True,
+        scope_in_body=True,
     ),
 )
 
@@ -369,6 +379,8 @@ class ExperimentMeta:
     #: whose rows of such a split were left out, as ``<table> (rows of split
     #: <label>)`` (`_rows_left_out`).
     stale_split_outputs: list[str] = field(default_factory=list)
+    #: {time-course folder: reason}: curves of another tracking, not ingested.
+    refused_time_courses: dict[str, str] = field(default_factory=dict)
     source_files: list[str] = field(default_factory=list)
 
 
@@ -450,11 +462,13 @@ def _params_sha256(config: dict[str, Any]) -> str:
 #:     acquisition; also `EXPERIMENT_SPECIFIC_PATHS`.
 #: And `expt_config` in EVERY section: the declared experiment type (null = detected
 #: from the sheet, "ProtAux" = declared) names the design, not a parameter.
-_ANALYSIS_PARAMS_LEFT_OUT = frozenset({
-    "growth_analysis.excluded_positions",
-    "growth_analysis.pixel_size_um",
-    "lineage_selection.analysis_end_frame",
-})
+_ANALYSIS_PARAMS_LEFT_OUT = frozenset(
+    {
+        "growth_analysis.excluded_positions",
+        "growth_analysis.pixel_size_um",
+        "lineage_selection.analysis_end_frame",
+    }
+)
 _ANALYSIS_PARAMS_LEFT_OUT_EVERYWHERE = frozenset({"expt_config"})
 
 
@@ -485,7 +499,8 @@ def _analysis_params_sha256(config: dict[str, Any]) -> str:
         section = _params_section(config, name)
         if isinstance(section, Mapping):
             section = {
-                k: v for k, v in section.items()
+                k: v
+                for k, v in section.items()
                 if k not in _ANALYSIS_PARAMS_LEFT_OUT_EVERYWHERE
                 and f"{name}.{k}" not in _ANALYSIS_PARAMS_LEFT_OUT
             }
@@ -694,20 +709,12 @@ def _stem_token(
     """
     stem = _undecorated_stem(path, split, scope)
     if spec.tag_from == "parent":
-        # growth_model's metric moved from a DIRECTORY level into the filename
-        # (2026-08-03), so read the stem first and keep the directory as the
-        # fallback — a tree written before that change has no metric token in the
-        # name, and reading the parent would then return the SPLIT as the metric.
-        #
-        # BOTH spellings, and the current one was missing. The 2026-08-03 sweep
-        # put the metric AFTER the descriptor
-        # (`greulich_model_results_positive_only`), and only the pre-sweep
-        # metric-first form was checked — so every current file fell through to
-        # the `sub` fallback, which is the split, which the guard below rejects,
-        # so `model_metric` came out NULL on EVERY row. Measured 2026-09-13 on
-        # a co-culture study: 20 of 20 null, positive-only and signed fits
-        # indistinguishable in the warehouse and silently pooled by any query
-        # that grouped on them. Found by a notebook panel filtering on it.
+        # growth_model's metric is in the filename, after the descriptor
+        # (`greulich_model_results_positive_only`), so read the stem first. A tree
+        # written before 2026-08-03 has it as a DIRECTORY level, the fallback below.
+        # That parent can also be the SPLIT, which is no metric and is rejected. A
+        # metric missed here leaves `model_metric` NULL, and any query then pools the
+        # positive-only and signed fits silently.
         marker = "greulich_model_results"
         if stem.startswith(f"{marker}_"):
             token = stem.removeprefix(f"{marker}_")
@@ -730,6 +737,7 @@ def _stem_token(
             # `metric` value must stay `growth_rate` / `growth_rate_all_windows`
             # so existing DBs and every query keep working across the rename.
             from friendchip.runners._helpers import METRIC_TOKENS
+
             token = stem.removeprefix(f"{marker.lstrip('_')}_")
             reverse = {v: k for k, v in METRIC_TOKENS.items()}
             return reverse.get(token, token) or None
@@ -787,7 +795,9 @@ def _bound_quantity(analysis_root: Path, factor: str) -> str:
         return ""
     profile = analysis_root / "factors.json"
     try:
-        entry = (json.loads(profile.read_text(encoding="utf-8")).get("factors") or {}).get(factor) or {}
+        entry = (
+            json.loads(profile.read_text(encoding="utf-8")).get("factors") or {}
+        ).get(factor) or {}
     except (OSError, ValueError):
         return ""
     unit = entry.get("unit") if isinstance(entry, dict) else None
@@ -798,30 +808,17 @@ def _bound_quantity(analysis_root: Path, factor: str) -> str:
 
 
 def _bound_factor(analysis_root: Path, role: str, config_value: Any) -> str:
-    """The factor bound to ``role`` — resolved profile first, config second.
+    """The factor bound to ``role``: resolved profile first, config second.
 
-    ``_build_meta`` used to copy the config value verbatim, and ``_factors_long``
-    compares each factor NAME to it. With the shipped default that made
-    ``group_by_factor = "auto"`` and ``is_group_by = ("Medium" == "auto") =
-    False`` for every row, so the documented query — ``SELECT … FROM
-    v_growth_by_factor WHERE is_group_by``, which the whole long-factors design
-    exists to enable — returned NOTHING. The dose merge already read the
-    resolved role, so one database could hold a working merge and contradictory
-    role flags.
+    The profile records what the analysis ACTUALLY used; a config edited afterwards
+    describes a different run. A role the profile NAMES is answered by the profile,
+    bound or not. ``_resolve_roles`` writes JSON null for a role it pooled, so reading
+    the config there would file a POOLED analysis under a factor named later. The config is read only when there is no readable profile, or when
+    the profile predates the role.
 
-    Precedence is profile-then-config because the profile records what the
-    analysis ACTUALLY used: a config edited after the outputs were produced
-    describes a different run. A selector (`auto`/`none`/blank) is never a
-    factor name, so it can only ever resolve to "unbound".
-
-    **A role the profile NAMES is answered by the profile, bound or not.**
-    ``_resolve_roles`` writes an entry for every role it considered and writes
-    JSON null for one it deliberately pooled — so dropping the null entries and
-    falling through to the config filed a POOLED analysis under whatever factor a
-    LATER config edit happens to name, in ``experiments.group_by_factor`` and in
-    every ``factors.is_group_by``/``is_dose`` flag. "Explicitly unbound" and
-    "never recorded" are different facts. The config is read only
-    when there is no readable profile, or when the profile predates the role.
+    An unbound role gives a blank string. A selector (`auto`/`none`/blank) is never a
+    factor name, so it gives blank too. ``_factors_long`` compares each factor NAME with
+    this value, and a selector there would make ``is_group_by`` False on every row.
     """
     roles = _profile_roles(analysis_root)
     if roles is not None and role in roles:
@@ -852,23 +849,19 @@ def _bound_dose_factor(
 def _merge_cm(df: Any, analysis_root: Path, dose_factor: str | None = None) -> Any:
     """Merge the per-position DOSE level as ``cm``, plus every other factor.
 
-    ``dose_factor`` is the binding ``_build_meta`` already resolved and stored in
-    ``experiments.dose_factor``; passing it makes the merge and the persisted
-    metadata agree BY CONSTRUCTION rather than by two readers happening to
-    resolve alike. ``None`` re-resolves through the same door.
+    ``dose_factor`` is the binding ``_build_meta`` stored in
+    ``experiments.dose_factor``. Pass it, so that the merge and the stored metadata
+    agree BY CONSTRUCTION; ``None`` re-resolves through the same door.
 
-    ``cm`` is the column ``v_growth_by_dose`` groups by, so whatever lands in it
-    is read as a drug dose. It used to come from
-    ``cm_concentrations.csv`` unconditionally — a table this pipeline DERIVES
-    with a legacy-schema parser, so on a current-schema sample sheet its ``Cm``
-    column holds the CARBON SOURCE (``Glucose`` on the 2026-08-04 experiment) and the
-    warehouse filed a sugar as a drug dose. Same shape as the F4 remainder in
-    ``growth_aggregate``, which was fixed there and never swept here.
+    ``v_growth_by_dose`` groups by ``cm``, so whatever lands there is read as a drug
+    dose. It is filled from the ``factors.csv`` column of the bound dose factor. With no
+    bound dose there is no ``cm`` column: ``_try`` skips the dose view, and
+    ``v_growth_by_factor`` answers the question on any axis. The other factors keep
+    their own names, except one named ``cm``, which is reserved.
 
-    The axis is now read from ``factors.json``'s ``roles``: no bound dose ⇒ no
-    ``cm`` column, which ``_try`` already handles by skipping the dose view (and
-    ``v_growth_by_factor`` answers the same question on any axis). The legacy
-    table stays as the fallback for a pre-F2 root that has no ``factors.csv``.
+    ``cm_concentrations.csv`` is the fallback for a root with no readable
+    ``factors.csv``. Never prefer it: on a current sample sheet its ``Cm`` column can
+    hold another factor.
     """
     import pandas as pd
 
@@ -923,7 +916,9 @@ def _merge_cm(df: Any, analysis_root: Path, dose_factor: str | None = None) -> A
     elif dose:
         logger.warning(
             "factors.json binds dose=%r but factors.csv at %s has no such column; "
-            "leaving `cm` unset", dose, factors_csv,
+            "leaving `cm` unset",
+            dose,
+            factors_csv,
         )
     else:
         logger.info(
@@ -981,9 +976,11 @@ _DOSE_COLUMNS = frozenset(
 #: one column holding a screening length for some experiments and a correlation
 #: length for others. Normalise at ingest, the same discipline as ``cm``.
 _LENGTH_ALIASES = {
-    "interaction_model": {"lambda_microns": "screening_length_um",
-                          "lambda_se": "screening_length_se",
-                          "lambda_weighted": "screening_length_weighted"},
+    "interaction_model": {
+        "lambda_microns": "screening_length_um",
+        "lambda_se": "screening_length_se",
+        "lambda_weighted": "screening_length_weighted",
+    },
 }
 
 #: The `radius_interaction_index` metrics of the radius stage's retired analyses:
@@ -991,14 +988,18 @@ _LENGTH_ALIASES = {
 #: the interaction matrix and time lag. A member not re-analysed
 #: since still holds them in its index; they are not ingested, so the warehouse
 #: carries the current analyses only.
-RETIRED_INDEX_METRICS: frozenset[str] = frozenset({
-    "correlation_length_um", "fit_r_squared",
-    "assortment_index",
-})
+RETIRED_INDEX_METRICS: frozenset[str] = frozenset(
+    {
+        "correlation_length_um",
+        "fit_r_squared",
+        "assortment_index",
+    }
+)
 #: Their metric families named by prefix: the interaction matrix's
 #: `a3_spearman_neighbour_<channel>` and the time lag's `a5_spearman_lag<L>`.
 RETIRED_INDEX_METRIC_PREFIXES: tuple[str, ...] = (
-    "a3_spearman_neighbour_", "a5_spearman_lag",
+    "a3_spearman_neighbour_",
+    "a5_spearman_lag",
 )
 
 
@@ -1026,7 +1027,8 @@ def _normalise_lengths(df: Any, kind: str) -> Any:
     """
     aliases = _LENGTH_ALIASES.get(kind, {})
     renames = {
-        old: new for old, new in aliases.items()
+        old: new
+        for old, new in aliases.items()
         if old in getattr(df, "columns", ()) and new not in df.columns
     }
     return df.rename(columns=renames) if renames else df
@@ -1048,10 +1050,10 @@ def _level_candidates(meta: ExperimentMeta) -> tuple[str, ...]:
     )
 
     axis = (meta.group_by_factor or "").strip()
-    # The raw lower-cased name (the wide merged `factors.csv` column) and the
-    # factor's token through the one door, which also drops a unit suffix
-    # (a hand-rolled slugifier here disagreed with `axis_column`
-    # on any name with punctuation).
+    # The raw lower-cased name (the wide merged `factors.csv` column) and the factor's
+    # token through the one door, which also drops a unit suffix (a
+    # hand-rolled slugifier here disagreed with `axis_column` on any name with
+    # punctuation).
     slug = axis.lower()
     token = slug_for_factor_name(axis) if axis else ""
     # `quantity` is the unit-stripped slug (`antibiotic` for `Antibiotic_uM`): the
@@ -1062,8 +1064,17 @@ def _level_candidates(meta: ExperimentMeta) -> tuple[str, ...]:
     # 2026-09-13 when the study explorer filtered on level and drew nothing.
     return tuple(
         dict.fromkeys(
-            n for n in (slug, token, meta.group_by_quantity, LEVEL_COLUMN, "cm",
-                        "cm_conc", *LEGACY_LEVEL_COLUMNS) if n
+            n
+            for n in (
+                slug,
+                token,
+                meta.group_by_quantity,
+                LEVEL_COLUMN,
+                "cm",
+                "cm_conc",
+                *LEGACY_LEVEL_COLUMNS,
+            )
+            if n
         )
     )
 
@@ -1100,9 +1111,11 @@ def _division_verdict_as_text(df: Any) -> Any:
         if column not in out.columns:
             out[column] = pd.Series(pd.NA, index=out.index, dtype="string")
             continue
-        out[column] = out[column].map(
-            lambda v: pd.NA if pd.isna(v) or str(v) == "" else str(v)
-        ).astype("string")
+        out[column] = (
+            out[column]
+            .map(lambda v: pd.NA if pd.isna(v) or str(v) == "" else str(v))
+            .astype("string")
+        )
     return out
 
 
@@ -1111,7 +1124,9 @@ def _augment(df: Any, meta: ExperimentMeta) -> Any:
     df = _normalise_level(_normalise_cm(df.copy()), meta)
     # A per-experiment output should never already carry these — drop if it does.
     df = df.drop(
-        columns=[c for c in ("experiment_id", "date", "strain_condition") if c in df.columns],
+        columns=[
+            c for c in ("experiment_id", "date", "strain_condition") if c in df.columns
+        ],
         errors="ignore",
     )
     df.insert(0, "strain_condition", meta.strain_condition)
@@ -1149,8 +1164,10 @@ def _factors_long(analysis_root: Path, meta: ExperimentMeta) -> Any:
     if not value_cols:
         return None
     long = fac.melt(
-        id_vars=["position"], value_vars=value_cols,
-        var_name="factor", value_name="level",
+        id_vars=["position"],
+        value_vars=value_cols,
+        var_name="factor",
+        value_name="level",
     )
     # Levels stay STRINGS on purpose: an axis may be categorical, and coercing is
     # the categorical-axis bug class. A numeric axis can be cast at query
@@ -1206,9 +1223,35 @@ def _known_split_tokens(analysis_root: Path) -> frozenset[str]:
         logger.info(
             "%s: split(s) %s are declared in the config but have no "
             "growth_data_<split>.csv; their downstream outputs are still "
-            "attributed to them", analysis_root, ", ".join(unproduced),
+            "attributed to them",
+            analysis_root,
+            ", ".join(unproduced),
         )
     return frozenset(observed | declared)
+
+
+def _distribution_rows(df: Any, scopes: Sequence[str], channels: set[str]) -> Any:
+    """One growth-violin table under the warehouse's own column names.
+
+    ``cells`` becomes ``scope`` and ``split_label`` ``split``; a row of a scope
+    ``growth_analysis`` no longer records goes, as every other table's folder of
+    such a scope is not read. ``position`` becomes its number, which is what the
+    other tables join on. ``channel`` holds the violin's group, ``<channel>-<cell
+    type>`` on a plate mixing orientations: it is kept as ``cell_group`` beside
+    the channel itself, as `growth_time` has it.
+    """
+    df = df.rename(columns={"cells": SCOPE_COLUMN, "split_label": "split"})
+    df = df[df[SCOPE_COLUMN].isin(scopes)].copy()
+    df["position"] = position_numbers(df["position"]).astype("Int64")
+    groups = df["channel"].astype(str)
+    by_length = sorted(channels, key=len, reverse=True)
+    of = {
+        g: next((c for c in by_length if g == c or g.startswith(f"{c}-")), g)
+        for g in groups.unique()
+    }
+    df["cell_group"] = groups
+    df["channel"] = groups.map(of)
+    return df
 
 
 #: The config section whose `selected_splits` names folders an analysis directory
@@ -1231,12 +1274,11 @@ _SPLIT_SELECTION_SECTIONS = {
 
 def _kept_split_tokens(
     config: Mapping[str, Any], analysis: str
-) -> tuple[frozenset[str], bool] | None:
-    """``(tokens, root_kept)``: the split folders one analysis directory is read
-    from, and whether its root (an unsplit run's flat files) is: never, once a
-    split is declared, a selection naming the root included;
-    ``None`` when ``splits.split_ranges`` declares no split, so every file is
-    read.
+) -> frozenset[str] | None:
+    """The tokens of the split folders one analysis directory is read from,
+    never its root (an unsplit run's flat files), a selection naming the root
+    included; ``None`` when ``splits.split_ranges`` declares no
+    split, so every file is read.
 
     The one rule, `kept_split_tokens`, the aggregate's time course
     (`growth_time_files`) also reads, on the section whose
@@ -1247,9 +1289,7 @@ def _kept_split_tokens(
     return kept_split_tokens(config, _SPLIT_SELECTION_SECTIONS.get(analysis, ""))
 
 
-def _rows_left_out(
-    table: Path, analysis_root: Path, splits: list[str]
-) -> set[str]:
+def _rows_left_out(table: Path, analysis_root: Path, splits: list[str]) -> set[str]:
     """How `experiments.stale_split_outputs` names the rows of each undeclared
     split one body table had left out: ``<table> (rows of split <label>)``,
     relative to the analysis root."""
@@ -1261,31 +1301,31 @@ def _spec_files(
     analysis_root: Path, spec: SourceSpec, scope: str, config: Mapping[str, Any]
 ) -> tuple[Path, list[Path], set[str]]:
     """``(base, files, stale)``: one spec's files under one scope, less an earlier
-    run's, and the directories those were in, relative to the
-    analysis root.
+    run's.
 
-    `**/` in every source pattern also matches the analysis directory's own
-    root, so while splits are declared it found the flat files an unsplit run
-    left there before splits were added, and the folder of a split the config
-    no longer declares (a renamed one), and ingested both beside the declared
-    splits, the flat ones with an empty split. A file is read only when a
-    directory between the analysis directory and it is a kept split
-    (`_kept_split_tokens`), so a structural directory below the split
-    (`<split>/distance/<condition>/`) needs no special case. A table holding
-    every split in its body (`split_in_body`) sits at the root by contract and
-    is always read. The one door for `_candidate_files` and `_ingest_root`, so
-    the freshness fingerprint names exactly what the build reads.
+    ``stale`` names the directories of the files left out, relative to the analysis root. `**/` in a source pattern also matches the analysis directory's own
+    root, and the folder of a split the config no longer declares. While splits are
+    declared, a file is therefore read only when a directory between the analysis
+    directory and it is a kept split (`_kept_split_tokens`). A structural directory
+    below the split (`<split>/distance/<condition>/`) needs no special case. With no
+    split declared every file is read.
+
+    A table holding every split in its body (`split_in_body`) sits at the root by
+    contract and is always read.
+
+    This is the one door for `_candidate_files` and `_ingest_root`, so the freshness
+    fingerprint names exactly what the build reads.
     """
     from friendchip.io.splits import sanitize_split_label
 
     base, files = scoped_glob(analysis_root, spec.rel, scope)
-    rule = (
-        None if spec.split_in_body
+    tokens = (
+        None
+        if spec.split_in_body
         else _kept_split_tokens(config, spec.rel.split("/", 1)[0])
     )
-    if rule is None:
+    if tokens is None:
         return base, files, set()
-    tokens = rule[0]
     kept: list[Path] = []
     stale: set[str] = set()
     for f in files:
@@ -1297,26 +1337,34 @@ def _spec_files(
     return base, kept, stale
 
 
-def _candidate_files(analysis_root: Path) -> list[Path]:
+def _current_courses(
+    analysis_root: Path, files: list[Path]
+) -> tuple[list[Path], dict[str, str]]:
+    """The time-course files still of the tracking on disk, and why each other
+    folder is left out (`current_time_files`)."""
+    kept, refused = current_time_files(analysis_root.parent, [(None, f) for f in files])
+    return [f for _split, f in kept], refused
+
+
+def _candidate_files(analysis_root: Path, *, as_built: bool = False) -> list[Path]:
     """Every file `_ingest_root` would read under one analysis root.
+
+    With ``as_built`` (the build's own record) the time courses it leaves out as
+    another tracking's are not listed; `study status` lists them, so a database
+    built without them reads stale until they are drawn again.
 
     Listed WITHOUT reading, so `friendchip study status` can fingerprint a
     member exactly as the build did — the content hash covers this list on both
     sides, or a status check and a build could disagree about the same bytes.
     """
     files: list[Path] = []
-    # Every file the build CONSUMES, not only the ones it turns into rows —
-    # `factors.json` binds the roles (`_profile_roles`), `cm_concentrations.csv`
-    # is the legacy dose fallback in `_merge_cm`, and the data-quality verdict
-    # becomes `experiments.dq_trustworthy`, which `v_growth_by_dose` and
-    # `v_growth_by_factor` FILTER on (`IS NOT FALSE`).
-    #
-    # They were absent, so the fingerprint could not see them change: a database
-    # stayed CURRENT after an experiment was re-judged untrustworthy, and its
-    # views kept including it. The params digest does not rescue this either —
-    # `_PARAMS_SECTIONS` excludes `analysis.factors`. Adding them here fixes both
-    # sides at once, because `study.database_fingerprint` calls this same
-    # function; that is the whole reason it is listed rather than read.
+    # List every file the build CONSUMES, not only the ones it turns into
+    # rows. `factors.json` binds the roles (`_profile_roles`),
+    # `cm_concentrations.csv` is the legacy dose fallback (`_merge_cm`), and the
+    # data-quality verdict sets `experiments.dq_trustworthy`, which the growth views
+    # FILTER on. A file left out here can change while the database still reads CURRENT,
+    # and the params digest covers only the config. `study.database_fingerprint` calls
+    # this same function, so both sides agree.
     for scope in scopes_available(analysis_root):
         # The warehouse ingests rows verbatim and carries the gate as the
         # `below_min_cells` column (`_sparse_flag`, through drop_sparse_channels);
@@ -1355,7 +1403,10 @@ def _candidate_files(analysis_root: Path) -> list[Path]:
         # scope column), an earlier run's split
         # outputs left out as the build leaves them.
         for scope in scopes_available(analysis_root):
-            files.extend(_spec_files(analysis_root, spec, scope, config)[1])
+            found = _spec_files(analysis_root, spec, scope, config)[1]
+            if as_built and spec.table == "growth_time":
+                found, _refused = _current_courses(analysis_root, found)
+            files.extend(found)
     # The SAMPLE SHEET, which lives one level up. It is consumed — it is the only
     # statement of which strain is on which channel (`channel_organisms`) and it
     # feeds `experiment_group` — so an edit to it changes what the build writes.
@@ -1423,8 +1474,10 @@ def _partner_flag(df: Any, meta: ExperimentMeta) -> Any:
     flag[:] = False
     counts = pd.to_numeric(df[SPARSE_CHANNEL_COLUMN], errors="coerce")
     gate = pair_gate(
-        meta.min_cells_per_frame, roles_of_identity_rows(meta.cell_identity_rows),
-        meta.dose_splits, meta.excluded_positions,
+        meta.min_cells_per_frame,
+        roles_of_identity_rows(meta.cell_identity_rows),
+        meta.dose_splits,
+        meta.excluded_positions,
     )
     verdict = drop_sparse_channels(df.assign(**{SPARSE_CHANNEL_COLUMN: counts}), gate)
     # NULL where the partner's count is unknown (NaN, or the partner has no row)
@@ -1447,7 +1500,8 @@ def _ingest_root(analysis_root: Path, meta: ExperimentMeta) -> dict[str, Any]:
     # The columns a level may sit in, read as text where pandas would re-type it;
     # the reserved dose names stay numbers, as every dose view computes on them.
     level_columns = tuple(
-        c for c in (*_level_candidates(meta), "reference_level")
+        c
+        for c in (*_level_candidates(meta), "reference_level")
         if c not in _DOSE_COLUMNS
     )
 
@@ -1503,10 +1557,13 @@ def _ingest_root(analysis_root: Path, meta: ExperimentMeta) -> dict[str, Any]:
         matched = []
         # A folder only the analysis' selection names is a split as well, so it
         # is tagged with its token, never NULL (`_path_tags`).
-        rule = _kept_split_tokens(config, spec.rel.split("/", 1)[0])
-        tag_tokens = split_tokens | rule[0] if rule is not None else split_tokens
+        kept = _kept_split_tokens(config, spec.rel.split("/", 1)[0])
+        tag_tokens = split_tokens | kept if kept is not None else split_tokens
         for scope in scopes_available(analysis_root):
             base, files, left_out = _spec_files(analysis_root, spec, scope, config)
+            if spec.table == "growth_time":
+                files, refused = _current_courses(analysis_root, files)
+                meta.refused_time_courses.update(refused)
             matched += [(scope, base, f) for f in files]
             stale |= left_out
         for scope, base, f in matched:
@@ -1516,6 +1573,10 @@ def _ingest_root(analysis_root: Path, meta: ExperimentMeta) -> dict[str, Any]:
             if fr is None or fr.empty:
                 continue
             fr = fr.copy()
+            if spec.scope_in_body:
+                fr = _distribution_rows(
+                    fr, scopes_available(analysis_root), growth_channels
+                )
             fr["source_file"] = str(f)
             # The split MUST travel with the rows. Recursing into per-split
             # subdirectories without it would concatenate three sequential media
@@ -1551,17 +1612,12 @@ def _ingest_root(analysis_root: Path, meta: ExperimentMeta) -> dict[str, Any]:
             # study_explore's interface rework retires them.
             if SCOPE_COLUMN not in fr.columns:
                 fr[SCOPE_COLUMN] = scope
-            # NORMALISE EACH SOURCE BEFORE THE UNION, never after it. Both
-            # normalisers ask "does the canonical column already exist?", and
-            # after `pd.concat` that question is answered by the WHOLE family:
-            # one current file carrying `screening_length_um` suppressed the
-            # rename on every legacy sibling in the same root, leaving their
-            # `lambda_microns = 12` as a NULL canonical length, and one file
-            # carrying `level` left every legacy sibling's `cm`/axis column
-            # unread. The value was present in the source and absent from the
-            # warehouse. Conflicts inside ONE file keep their
-            # existing outcome: the canonical column wins and the alias is
-            # preserved untouched.
+            # NORMALISE EACH SOURCE BEFORE THE UNION, never after it. The normalisers
+            # ask whether the canonical column already exists. After `pd.concat` one
+            # current file would answer for the WHOLE family, and the legacy files'
+            # length and level columns would stay unread, NULL in the
+            # warehouse. Inside ONE file the canonical column wins and the
+            # alias is preserved untouched.
             fr = _normalise_lengths(_normalise_level(_normalise_cm(fr), meta), kind)
             frames.append(fr)
             seen_files.append(f)
@@ -1572,11 +1628,15 @@ def _ingest_root(analysis_root: Path, meta: ExperimentMeta) -> dict[str, Any]:
                 # merge `growth_data` gets it from, then the member's clock. The
                 # per-file normalisation above found no level and wrote an
                 # all-NULL one, which `_augment` would keep: drop it first.
-                if LEVEL_OUT_COLUMN in combined and combined[LEVEL_OUT_COLUMN].isna().all():
+                if (
+                    LEVEL_OUT_COLUMN in combined
+                    and combined[LEVEL_OUT_COLUMN].isna().all()
+                ):
                     combined = combined.drop(columns=[LEVEL_OUT_COLUMN])
                 combined = growth_time_clock(
                     _merge_cm(combined, analysis_root, meta.dose_factor),
-                    analysis_root.parent, _load_config(analysis_root.parent),
+                    analysis_root.parent,
+                    _load_config(analysis_root.parent),
                 )
             if spec.table == "lineage_selection":
                 combined = _division_verdict_as_text(combined)
@@ -1587,7 +1647,7 @@ def _ingest_root(analysis_root: Path, meta: ExperimentMeta) -> dict[str, Any]:
     # Hash the CANDIDATE list, not what happened to parse: an unreadable file is
     # still content, and `study status` hashes the same list.
     meta.content_sha256 = _content_sha256(
-        _candidate_files(analysis_root), root=analysis_root
+        _candidate_files(analysis_root, as_built=True), root=analysis_root
     )
     return tables
 
@@ -1603,23 +1663,12 @@ def _build_meta(exp_dir: Path, analysis_root: Path) -> ExperimentMeta:
     identity = Path(staged_origin) if staged_origin else exp_dir
     date = identity.name
     strain_condition = identity.parent.name
-    # THE INSTRUMENT IS PART OF THE IDENTITY. The same pair imaged on the same
-    # date on both microscopes is supported input since cross-microscope studies
-    # — the corpus has three such (pair, date) keys — and without the
-    # instrument here they hash to ONE experiment_id. `_create_table` adds no primary
-    # key, so both rows enter `experiments` and every join on experiment_id matches
-    # both.
-    #
-    # Measured 2026-09-12 on a two-root fixture with identical params: one id for
-    # two instruments, `v_growth_by_factor` 24 rows -> 288 (12x), and — the part
-    # that matters — every growth value appeared under BOTH microscopes. 48 rows
-    # of one carried the other's magnitude of rates and 96 of the other the first's,
-    # when the two sets should be disjoint. On the real share the two
-    # instruments are separated only by `growth_analysis.pixel_size_um`, an
-    # incidental difference, so the collision is one config key away.
-    #
-    # Read from `identity`, not the physical path, so a staged experiment keeps
-    # its origin's instrument — the same reason date and pair are read there.
+    # THE INSTRUMENT IS PART OF THE IDENTITY. The same pair imaged on one
+    # date on both microscopes is supported input, and without the instrument
+    # both hash to ONE experiment_id. `_create_table` adds no primary key, so both rows
+    # would enter `experiments` and every join would give each growth value to BOTH
+    # microscopes. Read it from `identity`, not the physical path, so a staged
+    # experiment keeps its origin's instrument, as date and pair do.
     microscope = microscope_of(identity, config)
     experiment_id = hashlib.sha1(
         f"{microscope}/{strain_condition}/{date}/{params}".encode()
@@ -1695,12 +1744,18 @@ def _channel_organisms(rows: list[dict[str, Any]]) -> dict[str, tuple[str, ...]]
     """
     by_channel: dict[str, set[tuple[str, ...]]] = {}
     for row in rows:
-        by_channel.setdefault(row["channel"], set()).add(tuple(
-            row[c] for c in (
-                "identity_strain", "identity_role", "identity_culture",
-                "identity_label", "identity_colour",
+        by_channel.setdefault(row["channel"], set()).add(
+            tuple(
+                row[c]
+                for c in (
+                    "identity_strain",
+                    "identity_role",
+                    "identity_culture",
+                    "identity_label",
+                    "identity_colour",
+                )
             )
-        ))
+        )
     return {
         channel: next(iter(values))
         for channel, values in by_channel.items()
@@ -1910,9 +1965,7 @@ def _create_views(
         experiment that has no such measurement, never the whole view.
         """
         name = alias or col
-        return (
-            f"{prefix}{col} AS {name}" if _has(table, col) else f"NULL AS {name}"
-        )
+        return f"{prefix}{col} AS {name}" if _has(table, col) else f"NULL AS {name}"
 
     def _opt_group(table: str, col: str) -> str:
         """`, col` when it is real, so an optional column can join a GROUP BY.
@@ -1964,20 +2017,13 @@ def _create_views(
         """,
     )
 
-    # 1b. The SAME question on ANY axis. v_growth_by_dose can only ever answer it
-    # for `cm`; an experiment whose variable is a medium or a strain pairing has a
-    # constant cm and a real axis under a name no view can hardcode. Joining the
-    # long `factors` table gives one shape for every experiment, so a single
-    # `GROUP BY factor, level` works across a mixed database. `is_group_by`
-    # narrows to each experiment's OWN bound axis without naming it.
+    # 1b. The SAME question on ANY axis: v_growth_by_dose can only answer it for `cm`.
+    # Joining the long `factors` table lets one `GROUP BY factor, level` work across a
+    # mixed database, and `is_group_by` narrows to each experiment's OWN bound axis.
     #
-    # `g.level` is EXCLUDED and re-exposed under its own name. The growth table
-    # always carries one (`_normalise_level`), so `g.* … , f.level` projected TWO
-    # `level` columns and DuckDB keeps the FIRST occurrence's name — the public
-    # `level` was the bound GROUPING axis while `factor` and `level_numeric` came
-    # from the long table. A row filtered `WHERE factor = 'Cm'` then reported the
-    # medium as its level, so the view's advertised `GROUP BY factor, level`
-    # grouped every non-grouping factor by the wrong values.
+    # `g.level` is EXCLUDED and re-exposed as `group_by_level`. With two `level` columns
+    # DuckDB keeps the FIRST, so a row for `factor = 'Cm'` would report the grouping
+    # axis's level.
     _try(
         "v_growth_by_factor",
         """
@@ -1995,35 +2041,14 @@ def _create_views(
         """,
     )
 
-    # 2. IC50 / MIC reproducibility across dates (n_dates exposes single-date-only).
-    # Grouped BY SPLIT: splits are sequential media switches, so one row per
-    # (strain, channel) would average an IC50 fitted in supplemented medium
-    # against one fitted under drug — and a dose label is meaningless outside
-    # `starvedDrug` anyway: splits are sequential media switches, never pooled.
-    # `split` is NULL for an unsplit experiment, which groups as one bucket, so
-    # such a database reads exactly as before.
-    #
-    # Grouped BY MODEL_METRIC too. `growth_model` fits BOTH trajectories —
-    # positive-only and signed (`growth_rate_all_windows`) — and since the
-    # model-metric tagger fix the ingest tags each row with which one it
-    # is. Averaging them gave one `ic50_mean` for two different measurements: IC50 4
-    # (positive-only) and 12 (signed) at one date/split/channel reported 8 with
-    # `n_dates = 1`, a number neither trajectory produced. A pre-tag
-    # vintage carries NULL and groups under the explicit label 'unknown' rather than
-    # silently joining whichever metric happens to sit beside it.
-    #
-    # And the mean is over USABLE fits only. `status` is the producer's own
-    # verdict; a refused fit keeps finite numbers as DIAGNOSTICS (see
-    # `growth_model.fit_usability` — one contract, two consumers) and an
-    # unconstrained one has a 1σ interval that includes zero. Averaging either
-    # into a potency summary presents a diagnostic as a measurement, which is
-    # exactly what a refusal is NOT: it says the monotone model does not describe the
-    # points. Both are counted, never dropped in
-    # silence, and every raw row stays in `growth_model_fits`.
-    #
-    # All three across-date views leave out an experiment the QC judged
-    # untrustworthy (`trusted`, from `_typed`): it is in no column but
-    # `n_untrustworthy`, as the growth views leave it out.
+    # 2. IC50 / MIC reproducibility across dates. Grouped BY SPLIT (NULL when unsplit),
+    #    because splits are sequential media switches and are never pooled. Grouped BY
+    #    MODEL_METRIC, because `growth_model` fits two
+    #    trajectories; an untagged fit is 'unknown'. The means
+    #    take USABLE fits only, by the producer's `status` (`growth_model.fit_usability`); refused
+    #    and unconstrained fits are counted, and `growth_model_fits` keeps every row.
+    #    All three across-date views count an untrustworthy experiment only in
+    #    `n_untrustworthy` (`_typed`).
     from friendchip.runners._helpers import (
         FIT_STATUS_OK,
         FIT_STATUS_UNCONSTRAINED,
@@ -2075,10 +2100,16 @@ def _create_views(
         WITH judged AS (
             SELECT *,
                    {_opt("growth_model_fits", "status", alias="fit_status_text")},
-                   {_opt("growth_model_fits", "half_inhibition_dose",
-                         alias="half_dose_value")},
-                   {_opt("growth_model_fits", "half_inhibition_dose_extrapolated",
-                         alias="half_dose_flag_raw")},
+                   {
+            _opt("growth_model_fits", "half_inhibition_dose", alias="half_dose_value")
+        },
+                   {
+            _opt(
+                "growth_model_fits",
+                "half_inhibition_dose_extrapolated",
+                alias="half_dose_flag_raw",
+            )
+        },
                    {_opt("growth_model_fits", "level", alias="fit_level_raw")}
             FROM {_typed("growth_model_fits")}
         ), flagged AS (
@@ -2148,26 +2179,20 @@ def _create_views(
         """,
     )
 
-    # 3. Screening length ℓ_s (mechanistic fit) across dates. NOT λ — λ in
-    # FriendChip is the Greulich growth rate; see _LENGTH_ALIASES.
+    # 3. Screening length ℓ_s (mechanistic fit) across dates. NOT λ, which in FriendChip
+    #    is the Greulich growth rate (_LENGTH_ALIASES).
     #
-    # The mean honours the PRODUCER's identifiability verdict. `interaction_model`
-    # deliberately keeps a finite `screening_length_um` beside `identifiable = 0`
-    # for a rejected fit, and its grid fallback exports a finite best with
-    # `identifiable = 0, converged = 0` — diagnostics, kept for transparency. A
-    # bare `IS NOT NULL` filter let both into the reproducibility summary as
-    # ordinary measurements. `v_emission_across_dates` already
-    # demonstrates the shape: filter, and say what was withheld.
-    #
-    # An ABSENT flag is unknown, not refused — a pre-flag vintage made no verdict
-    # and inventing one would be the mirror of the defect. Those rows keep
-    # counting, and `n_unknown` says how many there were.
+    # The mean honours the PRODUCER's verdict. `interaction_model` keeps a finite
+    # `screening_length_um` beside `identifiable = 0` as a diagnostic, so `IS NOT NULL`
+    # is not enough. An ABSENT flag is unknown, not refused: those rows
+    # keep counting, and `n_unknown` says how many there were.
     _try(
         "v_screening_length_across_dates",
         f"""
         WITH judged AS (
-            SELECT *, {_opt("interaction_model_fits", "identifiable",
-                            alias="identifiable_flag")}
+            SELECT *, {
+            _opt("interaction_model_fits", "identifiable", alias="identifiable_flag")
+        }
             FROM {_typed("interaction_model_fits")}
         ), kept AS (
             -- An untrustworthy experiment's rows are in no column but
@@ -2196,7 +2221,9 @@ def _create_views(
                                                  AS screening_length_sd
         FROM kept
         WHERE screening_length_um IS NOT NULL
-        GROUP BY strain_condition, split, cell_type, level{_opt_group("interaction_model_fits", "cm")}{_opt_group("interaction_model_fits", "scope")}
+        GROUP BY strain_condition, split, cell_type, level{
+            _opt_group("interaction_model_fits", "cm")
+        }{_opt_group("interaction_model_fits", "scope")}
         """,
     )
 
@@ -2255,21 +2282,14 @@ def _create_views(
         """,
     )
 
-    # v_unified_growth_data — column-compatible re-projection of growth_aggregate's
-    # unified_growth_data.csv (GROWTH_DATABASE_PLAN.md §7). `chloramphenicol_concentration`
-    # keeps its exact meaning and is NULL on a non-Cm experiment — never repointed at
-    # the axis (that is what `axis_column` prevents); the real axis arrives as `level`.
-    #
-    # `split_label`/`split_descriptor` travel with the rows, as they do in the CSV
-    # this view claims to be compatible with. growth_analysis writes one canonical
-    # `growth_data.csv` holding EVERY split, so without them the projection showed
-    # repeated identical (position, channel) keys with no way to pick the relevant
-    # sequential medium — and splits must never be pooled. Optional, so a genuinely unsplit legacy table
-    # gets NULL columns rather than losing the view.
-    #
-    # Trustworthy-only, as `v_growth_by_dose` is (`IS NOT FALSE`: an experiment
-    # with no readable verdict stays in), and it carries `dq_trustworthy` as the
-    # aggregate's CSV does (user, 2026-11-22).
+    # v_unified_growth_data: column-compatible with growth_aggregate's
+    # unified_growth_data.csv. `chloramphenicol_concentration` is NULL on a non-Cm
+    # experiment, never repointed at the axis; the real axis arrives as `level`.
+    # `split_label`/`split_descriptor` travel with the rows, because one growth_data.csv
+    # holds EVERY split and splits must never be pooled. A legacy table
+    # without them gets NULL columns. Trustworthy-only, as `v_growth_by_dose` is (`IS
+    # NOT FALSE`), and it carries `dq_trustworthy` as the CSV does (user,
+    # 2026-11-22).
     gd_cols = _table_columns(con, "growth_data") if "growth_data" in tables else set()
     if {"growth_rate"} <= gd_cols:
         allw = (
@@ -2321,8 +2341,16 @@ def _channel_organisms_frame(metas: list[ExperimentMeta]) -> Any:
     """
     import pandas as pd
 
-    columns = ["experiment_id", "strain_condition", "channel", "organism", "role",
-               "culture", "cell_type", "colour"]
+    columns = [
+        "experiment_id",
+        "strain_condition",
+        "channel",
+        "organism",
+        "role",
+        "culture",
+        "cell_type",
+        "colour",
+    ]
     return pd.DataFrame(
         [
             {
@@ -2348,8 +2376,11 @@ def _cell_identity_frame(metas: list[ExperimentMeta]) -> Any:
 
     columns = ["experiment_id", "position", "channel", *IDENTITY_COLUMNS]
     return pd.DataFrame(
-        [{"experiment_id": m.experiment_id, **row} for m in metas
-         for row in m.cell_identity_rows],
+        [
+            {"experiment_id": m.experiment_id, **row}
+            for m in metas
+            for row in m.cell_identity_rows
+        ],
         columns=columns,
     )
 
@@ -2379,12 +2410,17 @@ def _experiments_frame(metas: list[ExperimentMeta]) -> Any:
                 "microscope": m.microscope,
                 "experiment_group": m.experiment_group,
                 "min_cells_per_frame": m.min_cells_per_frame,  # gate-record-exempt: a warehouse column
-                "dose_splits": json.dumps(list(m.dose_splits)),  # dose-splits-exempt: a warehouse column
+                "dose_splits": json.dumps(  # dose-splits-exempt: a warehouse column
+                    list(m.dose_splits)
+                ),
                 # `{"Pos02": reason}` as JSON: what `declared_excluded` was
                 # stamped from for this experiment's rows.
-                "excluded_positions": json.dumps({
-                    format_position(p): r for p, r in sorted(m.excluded_positions.items())
-                }),
+                "excluded_positions": json.dumps(
+                    {
+                        format_position(p): r
+                        for p, r in sorted(m.excluded_positions.items())
+                    }
+                ),
                 # The directories the ingest left out as an earlier run's
                 # split outputs, as JSON.
                 "stale_split_outputs": json.dumps(m.stale_split_outputs),
@@ -2421,7 +2457,10 @@ def build_database(
     Returns a stats dict: roots_found, experiments_ingested, duplicates_skipped,
     stale_split_outputs (per analysis root, the directories left out as an
     earlier run's split outputs and the tables whose rows of an undeclared split
-    were), tables (name→rows), views, output_path.
+    were), members_refused (experiment directory → why: re-tracked since its growth
+    tables were written, so left out whole), time_course_refused (experiment
+    directory → folder → why: curves of another tracking), tables (name→rows),
+    views, output_path.
 
     Raises FileNotFoundError if no valid analysis root is found, ImportError if
     duckdb is unavailable.
@@ -2431,9 +2470,7 @@ def build_database(
             globs of either (`~` expanded, `**` allowed). Never defaults to the current
             directory; `None` adds none.
         out_path: The `.duckdb` file to write. `None` puts `growth_database.duckdb`
-            beside the study registry when `study_dir` is given, else inside the
-            directory the experiments share, beside them (with one experiment, beside
-            that experiment).
+            beside the study registry, else in the directory that the experiments share.
         registry: A file listing more roots (a JSON array of paths, or one path per line
             with `#` comments); `None` for none.
         progress_callback: Called with each progress message (one string) and each
@@ -2468,10 +2505,9 @@ def build_database(
         root_dirs = expand_roots(
             list(roots or []) + study.include, registry, exclude=study.exclude
         )
-        # A study build reads what `study status` can call a member
-        #: an `_old` copy or a growth table with no config,
-        # sample sheet or raw file under an include glob is skipped, one the
-        # caller named is not.
+        # A study build reads what `study status` can call a member:
+        # an `_old` copy or a growth table with no config, sample sheet or raw file
+        # under an include glob is skipped, one the caller named is not.
         root_dirs, study_skipped = study_build_dirs(
             root_dirs, expand_roots(roots, registry)
         )
@@ -2495,6 +2531,10 @@ def build_database(
     skipped_no_analysis = 0
     #: {analysis root: directories left out as an earlier run's split outputs}.
     stale_split_outputs: dict[str, list[str]] = {}
+    #: {experiment directory: reason}: members re-tracked since their growth tables.
+    refused_members: dict[str, str] = {}
+    #: {experiment directory: {folder: reason}}: curves of another tracking.
+    refused_courses: dict[str, dict[str, str]] = {}
 
     for d in root_dirs:
         analysis_root = _resolve_analysis_root(d)
@@ -2512,6 +2552,12 @@ def build_database(
             duplicates += 1
             continue
         seen_physical[physical] = str(analysis_root)
+        # Its growth tables are another tracking's, as its own stages say: the whole
+        # member stays out, as `aggregate` leaves it.
+        if refusal := pooled_table_refusal(analysis_root, exp_dir):
+            _warn(f"{exp_dir} left out: {refusal} there.")
+            refused_members[str(exp_dir)] = refusal
+            continue
 
         meta = _build_meta(exp_dir, analysis_root)
         # The dimension must be unique BEFORE anything is written. Adding the
@@ -2525,27 +2571,29 @@ def build_database(
         prior = next((m for m in metas if m.experiment_id == meta.experiment_id), None)
         if prior is not None:
             raise ValueError(
-                "Two experiments share one identity, so every join on "
-                f"experiment_id would match both:\n  {prior.analysis_root}\n  "
-                f"{meta.analysis_root}\nIdentity is (microscope, strain_condition, "
+                "Two experiments share one identity:\n  "
+                f"{prior.analysis_root}\n  {meta.analysis_root}\n"
+                "Identity is (microscope, strain_condition, "
                 "date, analysis params) = "
                 f"({meta.microscope or '<unknown>'}, {meta.strain_condition}, "
-                f"{meta.date}, {meta.params_sha256[:12]}…). If these really are "
-                "different acquisitions, state the instrument on one of them "
-                "(`experiment.microscope` in its config) or give them distinct "
-                "directories; if one is a copy, drop it from the roots."
+                f"{meta.date}, {meta.params_sha256[:12]}…). If both are real "
+                "acquisitions, set `experiment.microscope` in one config or use "
+                "distinct directories. If one is a copy, drop it from the roots."
             )
         tables = _ingest_root(analysis_root, meta)
         if meta.stale_split_outputs:
             stale_split_outputs[str(analysis_root)] = meta.stale_split_outputs
             _warn(
-                f"{analysis_root}: not ingested: outputs of splits "
-                "splits.split_ranges does not declare, or of the unsplit run from "
-                "before splits were declared (an earlier run's): "
-                + ", ".join(meta.stale_split_outputs) + ". Delete those folders "
-                "and files; a table's rows of such a split go when the stage that "
-                "wrote it runs again."
+                f"{analysis_root}: not ingested: outputs of splits that "
+                "splits.split_ranges does not declare, or of an unsplit run: "
+                + ", ".join(meta.stale_split_outputs)
+                + ". Delete those folders and files, or re-run the stage that wrote "
+                "the table."
             )
+        if meta.refused_time_courses:
+            refused_courses[str(exp_dir)] = meta.refused_time_courses
+        for folder, why in sorted(meta.refused_time_courses.items()):
+            _warn(f"{exp_dir}: {folder} not ingested: {why} there.")
         if not tables:
             _warn(f"No known outputs under {analysis_root} — skipped.")
             continue
@@ -2557,14 +2605,14 @@ def build_database(
             per_table.setdefault(name, []).append(df)
         _emit(
             progress_callback,
-            f"  Ingested {meta.strain_condition}/{meta.date} "
-            f"({len(tables)} table(s))",
+            f"  Ingested {meta.strain_condition}/{meta.date} ({len(tables)} table(s))",
         )
 
     if not metas:
         raise FileNotFoundError(
             f"No experiment with a {ANALYSIS_DIR_NAME}/ produced any rows "
             f"(candidates: {len(root_dirs)})."
+            + "".join(f" {d} left out: {why}." for d, why in refused_members.items())
         )
 
     out = (out_path or _default_out(metas)).expanduser().resolve()
@@ -2638,6 +2686,8 @@ def build_database(
         "skipped_no_analysis": skipped_no_analysis,
         "study_skipped": study_skipped,
         "stale_split_outputs": stale_split_outputs,
+        "members_refused": refused_members,
+        "time_course_refused": refused_courses,
         "tables": table_rows,
         "views": views,
         "views_declared": len(VIEW_REQUIREMENTS),

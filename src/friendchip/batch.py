@@ -1,43 +1,20 @@
-"""``friendchip batch`` — run one stage (or the pipeline) over many experiments, one at a time.
+"""``friendchip batch``: run one stage, or the pipeline, over many experiments, one at a
+time.
 
-A campaign is N experiments × the same command, and the two things that go
-wrong are both about *sequencing*: starting the next experiment before the
-current one has finished, and carrying on after one has failed. Both were
-paid for on 2026-08-30 by an ad-hoc shell loop: it read a stage report's
-first write (``"Stage started."``, ``return_code: null``) as completion and
-launched seven exports at once on the share; then a ``+`` in a path broke its
-regex liveness check and it did it again. This module replaces that loop with
-the two facts FriendChip already records:
+* **Done** is decided by the stage's own report, read after the command returns
+  (:func:`stage_status`, as ``friendchip status`` shows it), never by the exit code
+  alone. ``ok`` and ``partial`` go on; anything else is a failure. ``--positions`` runs
+  alone must read ``ok`` with a known selection.
+* **Already running** is a live process holding this ``--config``, matched literally,
+  since paths hold ``+`` and spaces. The batch waits for it.
 
-* **Done** is the stage's row as :func:`stage_status` folds it (``friendchip
-  status``'s row: the whole-stage report with the ``--positions`` shards
-  written after it), read *after* the command returns;
-  ``ok``/``partial`` proceed (``partial`` is done here, though ``status`` exits
-  1 on it), anything else is a failure. A row of shards alone is done only
-  when it reads ``ok`` over a known selection: with no whole-stage report its
-  ``partial`` is a run over some positions, and with no selection it counts
-  only the positions it saw. A whole-stage ``ok`` stands beside a newer shard
-  that a run on another host left unfinished, with a warning naming the host. Never the process exit code alone, and never the file's mtime.
-* **Already running** is a live process holding ``--config <this config>``,
-  matched **literally** (paths carry ``+`` and spaces). The batch waits for
-  it rather than starting a second one.
+Experiments run in sequence, as two at once would slow each other down. The batch stops
+at the first failure unless told to continue, skips an experiment whose stage reads
+``ok``, and retries a failed stage once by default. Each runs through
+``pixi run -e <env>``.
 
-Sequential by design: bio2tiff is bound by the share's per-file latency and the
-GPU stages by RAM, so a second experiment in flight makes both slower, not
-faster (never run two heavy things at once). Stops at the first
-experiment that fails unless told to continue; skips one whose stage already
-reads ``ok`` so an interrupted batch is re-run with the same command; retries
-a failed stage once by default, because bio2tiff is resume-safe and a killed
-run's two missing frames are refilled in a minute. Runs each experiment in a
-subprocess through ``pixi run -e <env>`` from the stage→env map that generates
-``run_pipeline.sh``, so a GPU stage lands in its own environment.
-
-``--study-sync <studies-root>`` makes the thing that changed the data refresh
-what reads it: after the last experiment it runs ``study sync
---apply`` and rebuilds ``aggregate --study`` / ``growth-database --study`` for
-every study holding an experiment that checked out — but only an output
-``study status`` does not already call current, so a re-run of a finished
-batch rebuilds nothing and a stopped one still refreshes what it finished.
+``--study-sync <studies-root>`` then runs ``study sync --apply`` and rebuilds the study
+outputs that are no longer current.
 """
 
 from __future__ import annotations
@@ -114,9 +91,9 @@ def read_experiment_list(path: str | Path) -> list[Experiment]:
     a list with a typo must fail before the first hour of work, not after it.
 
     Args:
-        path: The experiment-list text file (``~`` is expanded). Each listed
-            directory must exist and hold a ``friendchip_config.json``; any that
-            does not, or a list naming no experiment, raises ``ValueError``.
+        path: The experiment-list text file (``~`` is expanded). Raises ``ValueError``
+            when it names no experiment, or a directory without a
+            ``friendchip_config.json``.
     """
     experiments: list[Experiment] = []
     problems: list[str] = []
@@ -126,7 +103,9 @@ def read_experiment_list(path: str | Path) -> list[Experiment]:
             continue
         fields = line.split("\t")
         source = Path(fields[-1].strip()).expanduser()
-        label = fields[0].strip() if len(fields) > 1 and fields[0].strip() else source.name
+        label = (
+            fields[0].strip() if len(fields) > 1 and fields[0].strip() else source.name
+        )
         if not source.is_dir():
             problems.append(f"{label}: not a directory: {source}")
             continue
@@ -172,12 +151,18 @@ def stage_plan(what: str, *, skip_movies: bool = False) -> list[tuple[str, str]]
     env = _STAGE_ENV.get(stage)
     if env is None:
         known = ", ".join(sorted(_STAGE_ENV))
-        raise ValueError(f"Unknown stage {what!r}; expected one of {known}, or {PIPELINE}")
+        raise ValueError(
+            f"Unknown stage {what!r}; expected one of {known}, or {PIPELINE}"
+        )
     return [(env, stage)]
 
 
-def stage_argv(env: str, stage: str, config_path: Path, manifest: Path | None) -> list[str]:
-    return pixi_run_argv(manifest, env, "friendchip", stage, "--config", str(config_path))
+def stage_argv(
+    env: str, stage: str, config_path: Path, manifest: Path | None
+) -> list[str]:
+    return pixi_run_argv(
+        manifest, env, "friendchip", stage, "--config", str(config_path)
+    )
 
 
 def _config_values(argv: list[str]) -> list[str]:
@@ -224,8 +209,11 @@ def _ancestor_pids(pid: int) -> set[int]:
         except OSError:
             break
         ppid = next(
-            (int(line.split()[1]) for line in text.splitlines()
-             if line.startswith("PPid:") and len(line.split()) > 1),
+            (
+                int(line.split()[1])
+                for line in text.splitlines()
+                if line.startswith("PPid:") and len(line.split()) > 1
+            ),
             0,
         )
         pid = ppid
@@ -246,10 +234,9 @@ def live_process_for(config_path: Path) -> int | None:
     be said and None is returned.
 
     Args:
-        config_path: The experiment's config file. Matched both literally and by
-            its resolved real path; the calling process and its ancestors are
-            never matched, nor is a ``friendchip batch``, ``cleanup`` or
-            ``notify`` process (none of them is a run).
+        config_path: The experiment's config file, matched as given and by its real
+            path. The calling process, its ancestors, and ``batch``, ``cleanup`` and
+            ``notify`` are never matched.
     """
     proc = Path("/proc")
     if not proc.is_dir():
@@ -367,17 +354,15 @@ def run_batch(
         log_path: A file every log line is appended to as well as printed; None
             prints only.
         skip_movies: Leave the movie stages out of ``pipeline``.
-        study_root: A studies root; when set, the registries are synced at the
-            end and, in each study holding an experiment whose every stage ended ok
-            or partial, the outputs ``study status`` does not call current are
-            rebuilt (see ``refresh_studies``). None refreshes nothing.
+        study_root: A studies root. When set, the registries are synced at the end and
+            outputs that are no longer current are rebuilt (``refresh_studies``). None
+            refreshes nothing.
         study_instruments: The instrument roots ``study sync`` scans; None reads
             them from the registries under ``study_root``.
         runner: ``runner(argv, cwd)`` runs one command and returns its exit code;
             None uses ``subprocess.run``.
-        is_live: Returns the pid of a run already holding a config, else None.
-            When one is found the batch waits for it to exit, then skips the stage
-            if its report now reads ok or partial, and runs it otherwise.
+        is_live: Returns the pid of a run holding a config, else None. The batch waits
+            for it, then skips a stage that reads ok or partial.
         sleep: Called with ``poll_s`` while waiting on a live run.
         poll_s: Seconds between liveness checks while waiting.
     """
@@ -386,13 +371,18 @@ def run_batch(
     if manifest is None and not dry_run:
         manifest = _find_manifest()
     if runner is None:
-        def runner(argv: list[str], cwd: Path) -> int:  # pragma: no cover - real subprocess
+
+        def runner(
+            argv: list[str], cwd: Path
+        ) -> int:  # pragma: no cover - real subprocess
             return subprocess.run(argv, cwd=str(cwd), check=False).returncode
 
     outcomes: list[BatchOutcome] = []
     stages_text = " → ".join(stage for _env, stage in plan)
-    log(f"ARMED {what}: {len(experiments)} experiment(s), stage(s) {stages_text}"
-        f"{' [DRY RUN]' if dry_run else ''}")
+    log(
+        f"ARMED {what}: {len(experiments)} experiment(s), stage(s) {stages_text}"
+        f"{' [DRY RUN]' if dry_run else ''}"
+    )
     failed = False
     # Experiments whose every planned stage ended ok/partial (run or skipped):
     # the ones a study refresh may speak for. One that failed part-way has not
@@ -429,26 +419,46 @@ def run_batch(
             row = _stage_row(config, stage)
             if row["status"] == STATUS_OK and row["coverage_known"] and not force:
                 _warn_unfinished_elsewhere(log, exp, stage, row)
-                log(f"SKIP  {exp.label} {stage} — already ok ({row['updated_at'][:19]})")
-                outcomes.append(BatchOutcome(exp.label, stage, "skipped", row["status"], row["message"]))
+                log(
+                    f"SKIP  {exp.label} {stage} — already ok ({row['updated_at'][:19]})"
+                )
+                outcomes.append(
+                    BatchOutcome(
+                        exp.label, stage, "skipped", row["status"], row["message"]
+                    )
+                )
                 continue
             argv = stage_argv(env, stage, cfg_path, manifest)
             if dry_run:
                 log(f"WOULD {exp.label} {stage}: {shlex.join(argv)}")
-                outcomes.append(BatchOutcome(exp.label, stage, "dry-run", row["status"]))
+                outcomes.append(
+                    BatchOutcome(exp.label, stage, "dry-run", row["status"])
+                )
                 continue
             waited = False
             pid = is_live(cfg_path)
             if pid is not None:
-                log(f"WAIT  {exp.label} {stage} — a friendchip run already holds this config (pid {pid})")
+                log(
+                    f"WAIT  {exp.label} {stage} — a friendchip run already holds this config (pid {pid})"
+                )
                 waited = True
                 while is_live(cfg_path) is not None:
                     sleep(poll_s)
                 row = _stage_row(config, stage)
-                log(f"ENDED {exp.label} {stage} — {row['status']}: {row['message'][:120]}")
+                log(
+                    f"ENDED {exp.label} {stage} — {row['status']}: {row['message'][:120]}"
+                )
                 if _reads_done(row):
                     _warn_unfinished_elsewhere(log, exp, stage, row)
-                    outcomes.append(BatchOutcome(exp.label, stage, "waited-then-ok", row["status"], row["message"]))
+                    outcomes.append(
+                        BatchOutcome(
+                            exp.label,
+                            stage,
+                            "waited-then-ok",
+                            row["status"],
+                            row["message"],
+                        )
+                    )
                     continue
             attempts = 0
             t0 = time.monotonic()
@@ -456,16 +466,13 @@ def run_batch(
                 attempts += 1
                 verb = "RETRY" if attempts > 1 else "START"
                 log(f"{verb} {exp.label} {stage}: {shlex.join(argv)}")
-                # The record as it stands BEFORE this attempt. A stage report is
-                # the only evidence batch has, and an attempt that dies before
-                # `write_stage_checkpoint(started)` — a pixi or CLI startup
-                # failure, a bad env — leaves the PREVIOUS attempt's report in
-                # place. Reading it back then says ok, batch advances, and later
-                # stages run on stale data. `--force` over a verified
-                # report and a prior `partial` (which :253 does not skip) both
-                # reach this path. Comparing the record's identity across the
-                # attempt needs no clock and no filesystem mtime, which matters
-                # because the reports can live on the share.
+                # The record as it stands before this attempt. An attempt that dies
+                # before `write_stage_checkpoint(started)`, such as a CLI startup
+                # failure, leaves the previous attempt's report in place. Read back as
+                # this attempt's, that report could say ok, and later stages would run
+                # on stale data. Comparing the record's identity needs no
+                # clock and no file mtime, because the reports can live on a network
+                # share.
                 before = _report_identity(row)
                 rc = runner(argv, exp.source_dir)
                 row = _stage_row(config, stage)
@@ -474,33 +481,60 @@ def run_batch(
                     if rc != 0:
                         # Not fatal — the report is this attempt's and says the
                         # work landed — but the disagreement is worth the line.
-                        log(f"NOTE  {exp.label} {stage} — report says "
-                            f"{row['status']} but the process exited rc={rc}")
+                        log(
+                            f"NOTE  {exp.label} {stage} — report says "
+                            f"{row['status']} but the process exited rc={rc}"
+                        )
                     break
                 if not fresh:
-                    log(f"FAIL  {exp.label} {stage} — process rc={rc} and NO report "
+                    log(
+                        f"FAIL  {exp.label} {stage} — process rc={rc} and NO report "
                         f"for this attempt; the {row['status']} record predates it "
-                        f"({row['updated_at'][:19]})")
+                        f"({row['updated_at'][:19]})"
+                    )
                 else:
-                    log(f"FAIL  {exp.label} {stage} — process rc={rc}, report "
-                        f"{row['status']}: {row['message'][:160]}")
+                    log(
+                        f"FAIL  {exp.label} {stage} — process rc={rc}, report "
+                        f"{row['status']}: {row['message'][:160]}"
+                    )
                 if attempts > retries:
                     break
             minutes = (time.monotonic() - t0) / 60.0
             if fresh and _reads_done(row):
                 _warn_unfinished_elsewhere(log, exp, stage, row)
                 mark = "DONE " if row["status"] == STATUS_OK else "PART "
-                log(f"{mark} {exp.label} {stage} in {minutes:.0f} min — {row['message'][:160]}")
-                outcomes.append(BatchOutcome(
-                    exp.label, stage, "waited-then-ok" if waited else row["status"],
-                    row["status"], row["message"], minutes, attempts,
-                ))
+                log(
+                    f"{mark} {exp.label} {stage} in {minutes:.0f} min — {row['message'][:160]}"
+                )
+                outcomes.append(
+                    BatchOutcome(
+                        exp.label,
+                        stage,
+                        "waited-then-ok" if waited else row["status"],
+                        row["status"],
+                        row["message"],
+                        minutes,
+                        attempts,
+                    )
+                )
                 continue
-            outcomes.append(BatchOutcome(exp.label, stage, "failed", row["status"], row["message"], minutes, attempts))
+            outcomes.append(
+                BatchOutcome(
+                    exp.label,
+                    stage,
+                    "failed",
+                    row["status"],
+                    row["message"],
+                    minutes,
+                    attempts,
+                )
+            )
             failed = True
             if stop_on_error:
-                log(f"STOP  after {exp.label} {stage} — fix it and re-run the same batch command; "
-                    "finished experiments are skipped")
+                log(
+                    f"STOP  after {exp.label} {stage} — fix it and re-run the same batch command; "
+                    "finished experiments are skipped"
+                )
                 return _finish(1)
             log(f"NEXT  continuing past {exp.label} {stage} (--continue-on-error)")
             break  # this experiment's later stages need this one's output
@@ -602,7 +636,9 @@ def refresh_studies(
     root = Path(studies_root).expanduser().resolve()
     if not root.is_dir():
         log(f"STUDY FAIL {root}: studies root is not a directory")
-        outcomes.append(BatchOutcome("studies", "study sync", "failed", message=str(root)))
+        outcomes.append(
+            BatchOutcome("studies", "study sync", "failed", message=str(root))
+        )
         return False
 
     def _study_dirs() -> list[Path]:
@@ -611,19 +647,25 @@ def refresh_studies(
 
     globs = list(instruments or _registry_instruments(_study_dirs()))
     if not globs:
-        log(f"STUDY FAIL {root}: no registry under it names an instrument root; "
-            "pass --study-instruments")
+        log(
+            f"STUDY FAIL {root}: no registry under it names an instrument root; "
+            "pass --study-instruments"
+        )
         outcomes.append(BatchOutcome("studies", "study sync", "failed"))
         return False
     try:
         report = sync_studies(root, globs, apply=not dry_run)
     except (OSError, ValueError) as exc:
         log(f"STUDY FAIL sync {root}: {exc}")
-        outcomes.append(BatchOutcome("studies", "study sync", "failed", message=str(exc)))
+        outcomes.append(
+            BatchOutcome("studies", "study sync", "failed", message=str(exc))
+        )
         return False
-    log(f"SYNC  {root}{' [DRY RUN]' if dry_run else ''}: "
+    log(
+        f"SYNC  {root}{' [DRY RUN]' if dry_run else ''}: "
         f"{len(report.created)} created, {len(report.updated)} updated, "
-        f"{len(report.unchanged)} unchanged (instruments: {', '.join(globs)})")
+        f"{len(report.unchanged)} unchanged (instruments: {', '.join(globs)})"
+    )
     for dirs in report.members_removed.values():
         for d in dirs:
             log(f"      member VANISHED since last sync: {d}")
@@ -633,11 +675,16 @@ def refresh_studies(
     if report.sources_incomplete:
         # Membership is read from the include globs, so a rebuild now would
         # quietly drop every member on the unreadable root.
-        log("STUDY SKIP rebuilds — a source could not be listed "
+        log(
+            "STUDY SKIP rebuilds — a source could not be listed "
             f"({', '.join(report.unreadable_roots)}); an output built now would "
-            "silently lose its members there")
-        outcomes.append(BatchOutcome("studies", "study rebuild", "failed",
-                                     message="source unreadable"))
+            "silently lose its members there"
+        )
+        outcomes.append(
+            BatchOutcome(
+                "studies", "study rebuild", "failed", message="source unreadable"
+            )
+        )
         return False
 
     touched = {e.source_dir.expanduser().resolve() for e in experiments}
@@ -653,9 +700,11 @@ def refresh_studies(
         # Decided once, before the dry-run branch, so a dry run names exactly
         # the commands a real run would issue.
         no_aggregate = (
-            "the corpus study is database-only" if sdir == root
+            "the corpus study is database-only"
+            if sdir == root
             else "its members bind different grouping factors, which aggregate refuses"
-            if axis_disagreement(members) else ""
+            if axis_disagreement(members)
+            else ""
         )
         verdicts: dict[str, str] = {}
         if not dry_run:
@@ -665,8 +714,10 @@ def refresh_studies(
                 log(f"STUDY {name} {command}: skipped — {no_aggregate}")
                 continue
             if dry_run:
-                log(f"WOULD {name} {command} (if not current): "
-                    f"{shlex.join(study_argv(command, sdir, manifest))}")
+                log(
+                    f"WOULD {name} {command} (if not current): "
+                    f"{shlex.join(study_argv(command, sdir, manifest))}"
+                )
                 continue
             verdict = verdicts.get(output, "absent")
             if verdict == "current":
@@ -682,13 +733,21 @@ def refresh_studies(
             after = _written(sdir, output)
             if rc == 0 and after and after != before:
                 log(f"DONE  {name} {command} in {minutes:.0f} min")
-                outcomes.append(BatchOutcome(name, command, "ok", "rebuilt",
-                                             minutes=minutes, attempts=1))
+                outcomes.append(
+                    BatchOutcome(
+                        name, command, "ok", "rebuilt", minutes=minutes, attempts=1
+                    )
+                )
                 continue
-            log(f"FAIL  {name} {command} — process rc={rc}"
-                + ("" if after != before else "; its manifest entry was not rewritten"))
-            outcomes.append(BatchOutcome(name, command, "failed", verdict,
-                                         minutes=minutes, attempts=1))
+            log(
+                f"FAIL  {name} {command} — process rc={rc}"
+                + ("" if after != before else "; its manifest entry was not rewritten")
+            )
+            outcomes.append(
+                BatchOutcome(
+                    name, command, "failed", verdict, minutes=minutes, attempts=1
+                )
+            )
             ok = False
     return ok
 
@@ -718,10 +777,12 @@ def _warn_unfinished_elsewhere(
     """Name the other hosts a trusted whole-stage ``ok`` was trusted past."""
     hosts = row["unfinished_elsewhere"]
     if hosts:
-        log(f"NOTE  {exp.label} {stage} — a newer run over part of the stage on "
-            f"{', '.join(hosts)} never wrote a result; trusting the whole-stage ok "
-            f"({row['updated_at'][:19]}). Check there whether it still runs or was "
-            "killed")
+        log(
+            f"NOTE  {exp.label} {stage}: a newer run over part of the stage on "
+            f"{', '.join(hosts)} wrote no result. The whole-stage ok "
+            f"({row['updated_at'][:19]}) is used. Check there whether it still runs "
+            "or was killed"
+        )
 
 
 def _reads_done(row: Mapping[str, Any]) -> bool:
@@ -784,11 +845,9 @@ def array_task_refusal() -> str | None:
         return None
     return (
         f"`friendchip batch` does not run inside a SLURM array task "
-        f"(SLURM_ARRAY_TASK_ID={task_id}): each stage it launched would write its "
-        "report as this task's shard, not as the whole-stage report, so a stage "
-        "could be logged as FAIL although it succeeded. Run the batch from a "
-        "non-array job (or a login shell), or run `friendchip <stage>` directly "
-        "in the array task."
+        f"(SLURM_ARRAY_TASK_ID={task_id}): a stage that succeeded could be logged "
+        "as FAIL. Run the batch from a non-array job or a login shell, or run "
+        "`friendchip <stage>` in the array task."
     )
 
 
@@ -800,7 +859,9 @@ def main_batch(args: Any) -> int:
         return 1
     try:
         experiments = read_experiment_list(args.list)
-        plan = stage_plan(args.what, skip_movies=bool(getattr(args, "skip_movies", False)))
+        plan = stage_plan(
+            args.what, skip_movies=bool(getattr(args, "skip_movies", False))
+        )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -808,14 +869,18 @@ def main_batch(args: Any) -> int:
     code, _outcomes = run_batch(
         experiments,
         args.what,
-        manifest=Path(args.manifest).expanduser() if getattr(args, "manifest", None) else None,
+        manifest=Path(args.manifest).expanduser()
+        if getattr(args, "manifest", None)
+        else None,
         retries=int(args.retries),
         stop_on_error=not bool(args.continue_on_error),
         dry_run=bool(args.dry_run),
         force=bool(args.rerun_ok),
         log_path=Path(args.log).expanduser() if getattr(args, "log", None) else None,
         skip_movies=bool(getattr(args, "skip_movies", False)),
-        study_root=Path(args.study_sync).expanduser() if getattr(args, "study_sync", None) else None,
+        study_root=Path(args.study_sync).expanduser()
+        if getattr(args, "study_sync", None)
+        else None,
         study_instruments=getattr(args, "study_instruments", None) or None,
     )
     return code

@@ -1,34 +1,23 @@
-"""Reap the directories an abnormally-killed run left behind, and macOS junk files.
+"""Remove what an abnormally killed run left behind, and macOS junk files.
 
-Disk only: ``growth_radius_movies`` cleans its frame directories in a ``finally``
-that a SIGKILL skips, so ``/tmp/frames_radius_*`` accumulate. No process is ever
-hunted, by design: each ``native`` worker retires itself via a watchdog thread, and
-nothing can tell a spawned child of ours from a co-tenant's on a shared box. The
-legacy Ray sweep is gone. Conservative: only this user's directories,
-never one whose creating process is alive; dry-run by default, ``apply=True`` deletes.
+Files and directories only, never a process. It takes only this user's directories, and
+never one whose creating process is alive. A dry run is the default; ``apply=True``
+deletes.
 
-`sweep_macos_junk` is the other half: `.DS_Store` and AppleDouble ``._*`` files in one
-experiment. It works beside raw acquisitions, so a ``._*`` name is not
-enough: the file must carry the AppleDouble magic and be small.
+* Temporary frame directories (``/tmp/frames_radius_*``) of a killed movie run.
+* `sweep_macos_junk`: ``.DS_Store`` and AppleDouble ``._*`` files in one experiment. A
+  ``._*`` file must carry the AppleDouble magic and be small, because raw recordings lie
+  beside it.
+* `sweep_superseded_tracking`: the per-split tracking folders that a whole-movie
+  tracking replaced, once its lineage is built.
+* `sweep_left_out_stale_cuts`: the stale cuts of splits that
+  ``growth_analysis.selected_splits`` leaves out.
 
-`sweep_superseded_tracking` takes the per-split tracking folders a re-track over the
-whole movie left beside the new tree, once that tree's lineage is built.
-
-`sweep_left_out_stale_cuts` takes the stale cuts, ``lineage/splits/<split>/`` of a
-whole-movie lineage, of the splits ``growth_analysis.selected_splits`` leaves out:
-every stage refuses them and no stage cuts them again. Which they are is the
-stages' own rule (`left_out_stale_cuts`), so the cleanup removes exactly what a
-stage refuses as left out.
-
-Both tracking sweeps list a folder for removal only when no path component from
-the experiment's ``Tracking/`` (itself included) down to the folder is a symbolic
-link (`reached_through_link`): a scratch copy of an experiment may link its
-``Tracking/``, a position, a channel or a ``lineage/`` into the real one, and
-removing through that link would delete in the real tree. Such a folder is in
-``skipped``, neither followed nor removed. The same rule guards
-segmentation's mask removers, `friendchip cleanup --config`'s absent-channel
-sweep among them.
+The two tracking sweeps never follow a symbolic link (`reached_through_link`): in a
+scratch copy it can lead into the real experiment. Such a folder is listed in
+``skipped``. Segmentation's mask removers use the same rule.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -119,7 +108,7 @@ def _frame_dir_owner(name: str) -> int | None:
     marker = name.find(_PID_MARKER)
     if marker < 0:
         return None
-    rest = name[marker + len(_PID_MARKER):]
+    rest = name[marker + len(_PID_MARKER) :]
     digits = rest.split("_", 1)[0]
     return int(digits) if digits.isdigit() else None
 
@@ -160,23 +149,15 @@ def _is_ours(path: Path) -> bool:
 
 @dataclass
 class CleanupReport:
-    """What cleanup FOUND, and — once applied — what it actually removed.
+    """What cleanup found and, once applied, what it actually removed.
 
-    ``frame_dirs`` is the candidate list: what a dry run would remove. ``removed``
-    and ``failures`` are the outcome, and they are separate fields because the
-    record used to be the plan: ``applied`` was set before any deletion and
-    ``rmtree(..., ignore_errors=True)`` swallowed every ordinary error, so a
-    non-writable subdirectory or an I/O failure left the tree on disk while the
-    summary read "Removed: N frame temp dir(s), M MiB" and the CLI exited 0. Same
-    shape as the four status records this repo has already been bitten by (a
-    status record must be derived from, or validated against, the artifact it
-    describes) — here the artifact is the directory's ABSENCE, which
-    is cheap to check, so the outcome is verified rather than assumed.
+    ``frame_dirs`` lists the candidates, which a dry run would remove. ``removed`` and
+    ``failures`` are the outcome. They are separate fields because a delete can fail,
+    for example in a directory that cannot be written. Each removal is therefore checked
+    on disk and not assumed.
 
-    ``freed_bytes`` therefore means two different things by design: the candidate
-    total on a dry run (what you *would* reclaim) and CONFIRMED reclaimed bytes
-    once applied. A byte total that counts a directory still sitting on disk is
-    the same lie in a smaller font.
+    ``freed_bytes`` is the candidates' total on a dry run, and the bytes confirmed as
+    freed once applied.
     """
 
     frame_dirs: list[Path] = field(default_factory=list)
@@ -391,9 +372,9 @@ def _staging_tree(path: Path) -> tuple[float, int, str | None]:
     return newest, size, raw
 
 
-def _staging_dir_refusal(path: Path, cutoff: float, min_age_s: float) -> (
-    tuple[str | None, int]
-):
+def _staging_dir_refusal(
+    path: Path, cutoff: float, min_age_s: float
+) -> tuple[str | None, int]:
     """Why a staging-named entry must stay, or None, and its size in bytes.
 
     BOTH conditions are required, never one: the creating PID is not alive on this
@@ -468,7 +449,9 @@ def sweep_orphan_temps(
     cutoff = (time.time() if now is None else now) - min_age_s
     staging: list[Path] = []
     for path, st in _walk_regular_files(
-        root, is_sweepable_temp_name, staging_dirs=staging,
+        root,
+        is_sweepable_temp_name,
+        staging_dirs=staging,
     ):
         if st.st_mtime > cutoff:
             why = f"modified within the last {int(min_age_s // 60)} min, may be live"
@@ -547,7 +530,9 @@ def whole_movie_lineage_refusal(channel_dir: Path) -> str | None:
     if root is None:
         return "the channel's whole-movie lineage is not built yet: run lineage"
     why = manifest_contradicts_disk(
-        root.lineage_dir, owns_dir=False, require_manifest=True,
+        root.lineage_dir,
+        owns_dir=False,
+        require_manifest=True,
     )
     return None if why is None else f"the channel's lineage is not complete ({why})"
 
@@ -565,9 +550,9 @@ def reached_through_link(root: Path, folder: Path) -> str | None:
     ``Denoised_images/``, and the stage's own two.
 
     Args:
-        root: The top folder the caller owns, as it was given it: ``Tracking/``,
+        root: The top folder the caller owns, as given: ``Tracking/``,
             ``Segmentation_masks/``, the Tiff root or ``Denoised_images/``. It is
-            checked too; the components above it are not.
+            checked too; the components above are not.
         folder: The folder the caller would remove, spelled under ``root``.
     """
     try:
@@ -623,9 +608,7 @@ def find_superseded_tracking(tracking_root: str | Path) -> SupersededTrackingRep
                 report.skipped.append((folder, f"unreadable: {exc}"))
                 continue
             if raw is not None:
-                report.skipped.append(
-                    (folder, f"holds a raw-acquisition name ({raw})")
-                )
+                report.skipped.append((folder, f"holds a raw-acquisition name ({raw})"))
                 continue
             report.found.append(folder)
             report.sizes[folder] = size
@@ -711,9 +694,7 @@ def find_left_out_stale_cuts(
                 report.skipped.append((folder, f"unreadable: {exc}"))
                 continue
             if raw is not None:
-                report.skipped.append(
-                    (folder, f"holds a raw-acquisition name ({raw})")
-                )
+                report.skipped.append((folder, f"holds a raw-acquisition name ({raw})"))
                 continue
             report.found.append(folder)
             report.sizes[folder] = size
@@ -787,7 +768,9 @@ def find_stray(*, active_pids: set[int] | None = None) -> CleanupReport:
     return report
 
 
-def cleanup(*, apply: bool = False, active_pids: set[int] | None = None) -> CleanupReport:
+def cleanup(
+    *, apply: bool = False, active_pids: set[int] | None = None
+) -> CleanupReport:
     """Remove stray frame temp dirs. Dry-run unless ``apply``.
 
     Each candidate's removal is CONFIRMED against disk before it is reported as

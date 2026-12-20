@@ -141,6 +141,3 @@ def source_dir_path(config: Mapping[str, Any]) -> Path | None:
     if not raw:
         return None
     return Path(raw).expanduser().resolve()
-
-
-

@@ -1,8 +1,7 @@
 # Where each stage writes
 
-`friendchip describe --json` is the authoritative list: each stage's `output_root`, and the
-layout block. This page adds what that cannot say: the files worth opening and what their
-columns mean. Where the two disagree, `describe` is right and this page is stale.
+`friendchip describe --json` lists each stage's `output_root` and the layout, and is right where this
+page disagrees. This page adds the files to open and what their columns mean.
 
 Paths are relative to the experiment directory. `<scope>` is `whole_chamber`, `interface_<R>um` or
 `interface_both_<R>um`; `[<split>/]` is present only for a split experiment. Every growth-analysis

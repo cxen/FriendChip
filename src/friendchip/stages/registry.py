@@ -26,6 +26,7 @@ from friendchip.stages.base import (
     not_counted_note,
 )
 from friendchip.stages.reports import (
+    REFUSED_BEFORE_WRITING,
     refused_before_writing_details,
     write_stage_checkpoint,
     write_stage_result,
@@ -390,13 +391,21 @@ def validate_stage(
     source_dir_text = source_directory(config)
     if not source_dir_text:
         issues.append(
-            ConfigIssue(stage.name, "Config is missing paths.source_directory.", path="paths.source_directory")
+            ConfigIssue(
+                stage.name,
+                "Config is missing paths.source_directory.",
+                path="paths.source_directory",
+            )
         )
         return issues
     source_dir = Path(source_dir_text).expanduser()
     if not source_dir.exists():
         issues.append(
-            ConfigIssue(stage.name, f"Source directory does not exist: {source_dir}", path="paths.source_directory")
+            ConfigIssue(
+                stage.name,
+                f"Source directory does not exist: {source_dir}",
+                path="paths.source_directory",
+            )
         )
     # A switched-off stage returns at once, rc=0: refusing it for a setting or
     # an upstream it will not read ended every pipeline run at growth_of when
@@ -434,7 +443,11 @@ def validate_stage(
             upstream = source_dir / stage.upstream_path
         if not upstream.exists():
             issues.append(
-                ConfigIssue(stage.name, f"Required upstream output is missing: {upstream}", path=stage.upstream_path)
+                ConfigIssue(
+                    stage.name,
+                    f"Required upstream output is missing: {upstream}",
+                    path=stage.upstream_path,
+                )
             )
     return issues
 
@@ -484,11 +497,10 @@ def _missing_rois_issue(
     # with no rectangles drawn is; `validate` and `run_stage` still refuse.
     return ConfigIssue(
         stage_name,
-        "Missing required setting: crop_stabilisation.positions — "
+        "Missing required setting: crop_stabilisation.positions: "
         f"{len(missing)} selected position(s) have no cropping and/or stabilisation "
-        f"rectangle: {', '.join(missing)}. Draw them in the webapp's Crop/Stab tab "
-        "(or Import them), or deselect the positions; without them a position is "
-        "processed on the full, unstabilised frame and its depth is unknown.",
+        f"rectangle: {', '.join(missing)}. Draw or Import them in the webapp's "
+        "Crop/Stab tab, or deselect the positions.",
         path="crop_stabilisation.positions",
     )
 
@@ -573,8 +585,7 @@ def _stage_resume_preview(
         cost = getattr(
             module,
             "PREVIEW_COST",
-            "counting this stage reads its input data rather than a directory "
-            "listing",
+            "counting this stage reads its input data rather than a directory listing",
         )
         return ResumePreview(
             runner_module.rsplit(".", 1)[-1], note=not_counted_note(cost)
@@ -619,9 +630,8 @@ def plan_stage(
             an unknown one, a hyphenated spelling included, raises ``KeyError``.
         count: Ask the runner's ``preview_resume`` how many jobs it would skip or
             redo; ``False`` leaves ``resume_preview`` as ``None``.
-        count_expensive: Also count a stage whose preview reads data rather than
-            walking directories (``plan --count-all``); otherwise such a stage
-            gets a "not counted" note instead of numbers.
+        count_expensive: Also count a stage whose preview has to read data (``plan
+            --count-all``). Otherwise it gets a "not counted" note.
     """
     stage = get_stage(stage_name)
     source_dir_text = source_directory(config)
@@ -665,6 +675,10 @@ def run_stage(
     # once, instead of only the first stage of a `reanalyse`.
     forget_sheet_narrowing()
     stage = get_stage(stage_name)
+    # What a refusal may say of the report it replaces, read before the start
+    # record below replaces it: empty when the refusal would hide an earlier
+    # failed or killed run.
+    refusal_details = {} if test else refused_before_writing_details(config, stage.name)
     issues = validate_stage(config, stage.name)
     if issues:
         # Refused before the runner is imported: nothing was written, removed or
@@ -676,7 +690,7 @@ def run_stage(
             stage.name,
             1,
             "\n".join(issue.message for issue in issues),
-            {} if test else refused_before_writing_details(config, stage.name),
+            refusal_details,
         )
         if not test:
             write_stage_result(config, result, checkpoint="failed")
@@ -704,7 +718,21 @@ def run_stage(
     # int|None return-tolerance shim.
     runner = cast("Runner", module)
     result = runner.run(config, test=test, progress_callback=progress_callback)
+    if not test and not refusal_details and REFUSED_BEFORE_WRITING in result.details:
+        # The runner's own refusal (an export with no raw file) over a run that
+        # failed or never finished: the outputs may be what that run
+        # left, so the report does not call them untouched and their readers stay
+        # named.
+        result = dataclasses.replace(
+            result,
+            details={
+                key: value
+                for key, value in result.details.items()
+                if key not in (REFUSED_BEFORE_WRITING, "outputs_changed")
+            },
+        )
     from friendchip.notify import notify_stage_result
+
     # The runner's notification set, never `key_plots`: a stage that opts in names
     # exactly what goes to the phone, and one that names nothing sends text alone.
     _raw_plots = (
@@ -722,7 +750,9 @@ def run_stage(
     if len(_plot_paths) != len(_all_plots):
         logger.info(
             "%s: %d of %d figure(s) marked uninformative — not attached to the notification",
-            stage.name, len(_all_plots) - len(_plot_paths), len(_all_plots),
+            stage.name,
+            len(_all_plots) - len(_plot_paths),
+            len(_all_plots),
         )
     if (
         not test
@@ -791,8 +821,8 @@ def _stale_reasons(result_dict: Mapping[str, Any]) -> list[str]:
     return _listed(result_dict, _STALE_KEYS)
 
 
-# The keys a verifier lists its missing and its empty output files under
-#: accessory_masks spells both after the masks it checks.
+# The keys a verifier lists its missing and its empty output files under:
+# accessory_masks spells both after the masks it checks.
 _MISSING_KEYS = ("missing_files", "missing", "missing_binary_masks")
 _EMPTY_KEYS = ("empty_files", "empty_binary_masks")
 
@@ -820,11 +850,24 @@ def _listed(result_dict: Mapping[str, Any], keys: Sequence[str]) -> list[str]:
 
 # What a failed verdict says besides its complaints. Anything else non-empty is
 # read as one, so a key not listed here keeps the failure on record.
-_NOT_A_COMPLAINT = frozenset({
-    "found", "growth_data_files", "positions_in_csv", "scopes", "metrics",
-    "channels", "analysis_dir", "expected_from", "expected_outputs", "note",
-    "reason", "not_applicable", "partial_derivations", "unreadable_sources",
-})
+_NOT_A_COMPLAINT = frozenset(
+    {
+        "found",
+        "growth_data_files",
+        "positions_in_csv",
+        "scopes",
+        "metrics",
+        "channels",
+        "analysis_dir",
+        "expected_from",
+        "expected_outputs",
+        "note",
+        "reason",
+        "not_applicable",
+        "partial_derivations",
+        "unreadable_sources",
+    }
+)
 
 
 def _only_config_refusals(
@@ -844,15 +887,20 @@ def _only_config_refusals(
             A label holding ``"; "`` is another reason joined before it, read
             as a verdict on the outputs.
     """
+
     def quotes(complaint: str, refusal: str) -> bool:
         label = complaint.removesuffix(f": {refusal}")
         return complaint == refusal or (label != complaint and "; " not in label)
 
-    complaints = _listed(result_dict, [
-        key for key, value in result_dict.items()
-        if key not in _NOT_A_COMPLAINT
-        and isinstance(value, (str, list, tuple, set, dict))
-    ])
+    complaints = _listed(
+        result_dict,
+        [
+            key
+            for key, value in result_dict.items()
+            if key not in _NOT_A_COMPLAINT
+            and isinstance(value, (str, list, tuple, set, dict))
+        ],
+    )
     quoted: list[str] = []
     for complaint in complaints:
         refusal = next((r for r in raised if quotes(complaint, r)), None)
@@ -902,8 +950,7 @@ def _failure_message(result_dict: Mapping[str, Any]) -> str:
         parts.append(f"{len(missing)} expected output file(s) missing or empty")
     if stale:
         parts.append(
-            f"{len(stale)} output set(s) stale, first: {stale[0]} "
-            "— re-run the stage"
+            f"{len(stale)} output set(s) stale, first: {stale[0]} — re-run the stage"
         )
     if errors:
         parts.append(f"error: {'; '.join(errors)}")
@@ -937,17 +984,9 @@ def verify_stage(
             ``source_directory``.
         stage_name: A registered stage name. A stage whose runner has no verify
             function returns rc=2 without writing anything.
-        test: Passed on as ``test=`` when the runner's verify function takes it
-            (test-mode outputs under ``Verifications/``); otherwise the same
-            verification runs. When ``True`` the stage report is not written.
-            Otherwise it is written by ``write_verification_result()``, which
-            keeps what the run that made the outputs recorded: when it ran
-            and its ``process`` block always, its details when it succeeded
-            or when the report is a skip (``skipped``), whose details stay
-            through failed verifications too. A verification the config
-            refuses (a switch that is neither true nor false, an unreadable
-            exclusion) judged no output: rc=1 with the refusal in the message,
-            and no report is written.
+        test: Check test-mode outputs, where the runner's verify function takes
+            ``test=``. No report is then written, nor when the config itself is refused
+            (rc=1).
     """
     stage = get_stage(stage_name)
     module = importlib.import_module(stage.runner_module)

@@ -1,25 +1,20 @@
-"""Allocation-aware resource ceilings (SLURM / cgroup) for the sizing paradigm.
+"""Resource ceilings of this job's allocation (SLURM or cgroup).
 
-FriendChip sizes concurrency by *probing real hardware at runtime* (probe → size →
-cap). On a SLURM/cgroup-confined node the
-kernel and ``/proc`` still report the **physical** box, but the job is allocated only
-a slice — so an unmodified probe over-sizes and the task thrashes its shared cores or
-gets cgroup-OOM-killed. This module is the single home for "what did this job actually
-get allocated", so the existing sizers (``_n_workers``, ``_cpu_pack``,
-``_host_available_bytes``, ``_plan_gpu_execution``, ``run_jobs_parallel``) consume a
-*ceiling* rather than the raw node number — the probe now reads the allocation.
+FriendChip sizes its work to the hardware it finds at run time. On a cluster node the
+system reports the whole machine, while the job holds only a slice of it. Sized to the
+machine, the job would overload its cores or be killed for memory. The sizers
+(``_n_workers``, ``_cpu_pack``, ``_host_available_bytes``, ``_plan_gpu_execution``,
+``run_jobs_parallel``) therefore read their ceilings from here.
 
-Precedence, highest first: **explicit config override → SLURM env / cgroup limit →
-physical node**. Every function is best-effort: an unreadable signal is skipped, and
-with no signal at all the result degrades to the physical-node value — so this is a
-no-op on an unconfined workstation and on macOS (the self-hosted Mac runner).
+Precedence: the config's override, then the SLURM environment and cgroup limits, then
+the physical node. A signal that cannot be read is skipped. With none, the node's value
+is used, as on a workstation or a Mac.
 
-Stdlib-only and importing nothing from the package, so it sits *below* ``scope.py`` in
-the dependency order and ``scope`` can import ``_effective_cpu_count`` from here
-without a cycle. Overrides are read from a plain ``compute`` dict (``max_cpus`` /
-``max_ram_gb`` / ``max_gpus``, ``0`` = auto) rather than via ``_section`` for the same
-reason.
+Imports only the standard library, so ``scope`` can import it without a cycle. Overrides
+come from a plain ``compute`` dict (``max_cpus`` / ``max_ram_gb`` / ``max_gpus``, ``0``
+= auto).
 """
+
 from __future__ import annotations
 
 import logging
@@ -154,22 +149,17 @@ def _cgroup_self_paths() -> list[str]:
 def _cgroup_v2_headroom() -> int | None:
     """Remaining bytes inside this process's cgroup-v2 memory limits, or ``None``.
 
-    Walks from the process's own cgroup up toward the root and takes the MINIMUM
-    headroom across every enclosing limit — not the nearest one. cgroup limits are
-    hierarchical by contract: an ancestor's restriction cannot be escaped, and its
-    ``memory.current`` includes every descendant, so a parent under pressure from a
-    SIBLING binds us even though our own cgroup looks roomy.
+    Walks from the process's own cgroup to the root and takes the smallest headroom of
+    every enclosing limit, not the nearest one. Limits are hierarchical, and a parent's
+    ``memory.current`` includes all its children. A parent filled by a sibling therefore
+    binds this process even when its own cgroup has room: a child with 6 GiB free under
+    a parent with 1 GiB free can use 1 GiB.
 
-    That is the shape this got wrong, and it fails in the dangerous direction. A
-    child with ``max=8GiB``/``current=2GiB`` reported 6 GiB while its parent with
-    ``max=64GiB``/``current=63GiB`` had 1 GiB left; node-wide free RAM and the
-    SLURM nominal grant both agree with the child, so nothing else in the sizing
-    chain would have caught it and admission over-subscribed by 6x.
+    When ``/proc/self/cgroup`` cannot be read, the absolute path is used, which is
+    correct inside a container.
 
-    Falls back to the absolute path (correct inside a cgroup namespace, e.g. a
-    container) when ``/proc/self/cgroup`` is unreadable. ``None`` only when NO
-    enclosing cgroup states a numeric limit — an unlimited (``max``) level is not
-    a constraint and is skipped, never read as zero headroom.
+    A level without a limit (``max``) is skipped. ``None`` only when no enclosing cgroup
+    states a number.
     """
     candidates: list[str] = []
     for rel in _cgroup_self_paths():
@@ -218,7 +208,7 @@ def _cgroup_v1_headroom() -> int | None:
     seen: set[str] = set()
     headrooms: list[int] = []
     for base in bases:
-        parts = [p for p in base[len(_CGROUP_ROOT):].split("/") if p]
+        parts = [p for p in base[len(_CGROUP_ROOT) :].split("/") if p]
         while parts:
             directory = os.path.join(_CGROUP_ROOT, *parts)
             parts = parts[:-1]
@@ -229,9 +219,9 @@ def _cgroup_v1_headroom() -> int | None:
             # v1 uses a huge sentinel (~PB) for "unlimited"; ignore implausibly large.
             if not limit or limit >= (1 << 60):
                 continue
-            usage = _read_int_file(
-                os.path.join(directory, "memory.usage_in_bytes")
-            ) or 0
+            usage = (
+                _read_int_file(os.path.join(directory, "memory.usage_in_bytes")) or 0
+            )
             headrooms.append(max(1, limit - usage))
     return min(headrooms) if headrooms else None
 
@@ -261,39 +251,32 @@ _WARNED_NO_MEMORY_SIGNAL = False
 
 
 def _allocated_memory_bytes() -> int | None:
-    """Auto-detected host-RAM ceiling for this job in bytes, or ``None`` when no
-    confinement signal is readable (unconfined box → caller keeps the psutil value).
+    """This job's host-RAM ceiling in bytes, or ``None`` when no limit can be read.
 
-    ``min`` of whichever are present: the cgroup v2 headroom, the cgroup v1
-    headroom, and the SLURM grant. Each cgroup reader takes the minimum headroom
-    across EVERY enclosing limit, not the nearest one — the limits are
-    hierarchical, so a parent squeezed by a sibling binds us however roomy our own
-    level looks. Both readers resolve this process's OWN cgroup via
-    ``/proc/self/cgroup`` rather than reading the absolute root path, which is what
-    makes them work under a plain ``sbatch``.
+    The smallest of those present: the cgroup v2 headroom, the cgroup v1 headroom and
+    the SLURM grant. All three are bytes the job may still use, so they can be compared.
 
-    All three candidates are "bytes we may still use", which is why they can be
-    min-ed against each other. The v1 reader used to return the LIMIT instead, so
-    the same allocation read roomier under v1 than v2 by whatever was already in
-    use; it now subtracts ``memory.usage_in_bytes`` like its v2 counterpart.
+    Each cgroup reader takes the smallest headroom across every enclosing limit, not the
+    nearest one. Both find this process's own cgroup through
+    ``/proc/self/cgroup``, which works under a plain ``sbatch``.
 
-    Warns once when running under SLURM with **no** signal at all: that is the case
-    where [INV-20] silently degrades to node-wide sizing, and the whole point of the
-    invariant is that it must not do so unnoticed.
+    On ``None`` the caller keeps the free RAM psutil reports. Under SLURM with no signal
+    at all it warns once, because the stage is then sized to the whole node ([INV-20]).
     """
     global _WARNED_NO_MEMORY_SIGNAL
     candidates = [
-        v for v in (_cgroup_v2_headroom(), _cgroup_v1_headroom(), _slurm_memory_bytes())
+        v
+        for v in (_cgroup_v2_headroom(), _cgroup_v1_headroom(), _slurm_memory_bytes())
         if v and v > 0
     ]
     if not candidates:
         if _under_slurm() and not _WARNED_NO_MEMORY_SIGNAL:
             _WARNED_NO_MEMORY_SIGNAL = True
             logger.warning(
-                "[allocation] under SLURM but no memory grant is readable (no cgroup "
-                "memory.max, no SLURM_MEM_PER_{NODE,CPU,GPU}) — sizing will use the "
-                "NODE's memory, which over-admits inside the allocation. Set "
-                "compute.max_ram_gb to the job's --mem to restore [INV-20]."
+                "[allocation] SLURM gives no readable memory grant (no cgroup "
+                "memory.max, no SLURM_MEM_PER_{NODE,CPU,GPU}), so sizing uses the "
+                "NODE's memory, which can be too much. Set "
+                "compute.max_ram_gb to the job's --mem [INV-20]."
             )
         return None
     return min(candidates)
@@ -320,7 +303,8 @@ def _allocated_gpus() -> int | None:
         # Empty string => explicitly no GPU; otherwise count comma-separated ids,
         # discarding SLURM's no-GPU sentinel (which is a token, not a device).
         ids = [
-            tok for tok in visible.split(",")
+            tok
+            for tok in visible.split(",")
             if tok.strip() != "" and tok.strip().lower() not in _GPU_ABSENT_SENTINELS
         ]
         return len(ids)

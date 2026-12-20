@@ -2,13 +2,13 @@
 
 **Commands:** `import-tiffs`, `configure`, `status` · **Envs:** all three
 
-FriendChip normally exports its TIFFs from the microscope's `.lif` or `.nd2` file. If all you have
-is TIFFs, `friendchip import-tiffs` reads the position, the channel and the frame out of their file
-names, sets the experiment up, and copies the images to where the export would have put them. Every
-later step then runs as usual.
+FriendChip normally exports its TIFFs from the microscope's `.lif` or `.nd2` file. If you have only
+TIFFs, use `friendchip import-tiffs`. The command reads the position, the channel and the frame from the
+file names and sets the experiment up. It then copies the images to where the export would have put them,
+and every later step runs as usual.
 
-Use the raw file whenever you still have it: it also records when each frame was taken, the pixel
-size and the channel names. With TIFFs, those are often yours to state and check.
+Use the raw file if you still have it. The raw file also records when each frame was taken, the pixel size
+and the channel names. With TIFFs you often have to state and check these yourself.
 
 ## Before you start
 
@@ -17,8 +17,8 @@ size and the channel names. With TIFFs, those are often yours to state and check
   copied, never changed or moved.
 - **Know three facts**: the pixel size in micrometres, the minutes between frames, and which channel
   in the file names is which. The command asks for the first two unless the files say them.
-- **Uncut images.** Drift is measured on a part of the image outside the chamber, so a TIFF already
-  cropped to the chamber leaves no room for it.
+- **Uncut images.** Drift is measured on a part of the image outside the chamber. A TIFF already cropped
+  to the chamber does not have that part.
 - **A phase-contrast channel**, if you can. The cells are outlined on it.
 
 ## 1. Say how your files are named
@@ -52,19 +52,19 @@ pixi run -e bioio friendchip import-tiffs --config <exp>/friendchip_config.json 
   --pixel-size-um 0.13 --interval-min 5 --dry-run
 ```
 
-It prints one line per position and channel: the name each gets, its frames, how many images, and
-the first file. Read it against what you know of the experiment. Anything that would go wrong is
-listed below the table, and nothing is written while there is such a line.
+The command prints one line per position and channel: the name each gets, its frames, the number of
+images and the first file. Compare these lines with what you know of the experiment. Anything that would
+go wrong is listed below the table, and nothing is written until you fix it.
 
 Name the channels by the fluorophore, the same names you use in the sample sheet's `Channel` column,
 and the phase-contrast one `Phase`.
 
 ## 3. Import
 
-Run the same command without `--dry-run`. It writes the mapping as `<name>.tiffset` in the
-experiment folder, creates or updates the config, and runs the export. From now on that file stands
-in for the raw recording: `bio2tiff`, `verify`, `plan` and the webapp's Bio2TIFF page read it. Keep
-your TIFF folder where it is, because the file points to it.
+Run the same command without `--dry-run`. The command writes the mapping as `<name>.tiffset` in the
+experiment folder, creates or updates the config, and runs the export. The `.tiffset` file then takes the
+place of the raw recording: `bio2tiff`, `verify`, `plan` and the webapp's Bio2TIFF page read it. Keep your
+TIFF folder where it is, because the `.tiffset` file points to it.
 
 ## 4. Draw the rectangles and set the splits
 
@@ -74,7 +74,7 @@ set the timelapse splits and the grouping on **Pipeline Settings**, as in
 [[Guide Process a New Experiment]].
 
 Preview one stage and look at the masks in `Segmentation_masks/Verifications/` beside their images.
-One outline per cell is what you want:
+You want one outline per cell:
 
 ```bash
 pixi run -e omnipose friendchip segmentation --config <exp>/friendchip_config.json --test
@@ -91,8 +91,8 @@ From here nothing differs from an experiment with its raw file: run the stages o
 - **Growth rates may assume an even interval.** Unless the TIFFs are OME-TIFF timelapses that record
   when each image was taken, every step counts as the interval you gave. A pause or a late frame then
   reads as slow or fast growth at that moment.
-- **A wrong pixel size or interval scales every result by the same factor**, and nothing later can
-  notice it. The import prints both: check them twice.
+- **A wrong pixel size or interval scales every result by the same factor**, and no later step can detect
+  the error. The import prints both: check them twice.
 - **The images are taken as the camera's counts**, and FriendChip stretches their contrast itself
   when it looks for cells. TIFFs whose contrast was already adjusted still work, with slightly
   different outlines: on the demo, images FriendChip had already stretched gave 0.3% fewer cells, in

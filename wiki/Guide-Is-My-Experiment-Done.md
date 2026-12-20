@@ -2,17 +2,19 @@
 
 **Commands:** `status`, `montage-review` · **Env:** `bioio`
 
-An experiment is done when three things hold, in this order: every stage finished and verified what
-it wrote; `data_quality`'s verdict says the growth tables match the segmentation; and someone has
-looked at the cells behind the most extreme growth rates and recorded the look. Each check answers
-a question the one before it cannot, so a pass on one says nothing about the next. This guide
-takes them in turn.
+An experiment is done when three things hold, in this order:
+
+1. Every stage finished and verified what it wrote.
+2. `data_quality`'s verdict says that the growth tables match the segmentation.
+3. Someone has looked at the cells behind the most extreme growth rates, and recorded the look.
+
+A pass on one check says nothing about the next.
 
 ## Before you start
 
-The pipeline has run ([[Guide Process a New Experiment]]). The commands here only read, except
-`montage-review --sheet` and `--record`, which write the review's own two files, and
-`cleanup --apply`, which removes what a killed run left behind. Set the config path once:
+The pipeline has run ([[Guide Process a New Experiment]]). Most commands here only read. Two do more:
+`montage-review --sheet` and `--record` write the review's own two files, and `cleanup --apply` removes what
+a killed run left behind. Set the config path once:
 
 ```bash
 CFG=<exp>/friendchip_config.json
@@ -24,7 +26,7 @@ CFG=<exp>/friendchip_config.json
 pixi run -e bioio friendchip status --config $CFG
 ```
 
-One row per stage, with what its own report says. What to do about each word:
+`status` prints one row per stage, with what the stage's own report says. What to do about each word:
 
 | Status | It means | Do |
 |---|---|---|
@@ -35,11 +37,14 @@ One row per stage, with what its own report says. What to do about each word:
 | `never finished` | started and stopped without a result, most often killed for lack of memory | run `friendchip cleanup --config $CFG --apply`, then re-run the stage |
 | `unknown` | started on another machine, which this one cannot ask | check on that machine |
 
-`status` exits 0 only when every stage reads `ok` or `running`. Under the table it adds warnings
-that never change the exit code. Two of them mean a re-run: a stage **built on incomplete input**
-(it succeeded, but read a stage that did not) and a stage of a **stale generation** (it ran before
-the outputs it reads changed again). Re-run what they name; after an analysis setting changed,
-[[Command reanalyse]] re-runs every analysis in order.
+`status` exits 0 only when every stage reads `ok` or `running`. Under the table it adds warnings, which
+never change the exit code. Two of them ask you to act:
+
+- **Built on missing input**: the stage succeeded, but read a stage that did not complete. Re-run that
+  input, then this stage. The warning prints a `friendchip verify` command that checks what the input left.
+- **Previous generation**: the stage ran before the outputs it reads changed again. Re-run it.
+
+After you change an analysis setting, [[Command reanalyse]] re-runs every analysis in order.
 
 ## 2. Does `data_quality` trust the tables?
 
@@ -48,24 +53,22 @@ writes one verdict per experiment, `data_quality_verdict.json`, in
 `Growth_rates_analysis/whole_chamber/data_quality/`:
 
 - **TRUSTWORTHY**: the per-cell columns agree with the segmentation and tracking on every job it
-  was asked to check. Go on. `status` says nothing.
+  was asked to check. Go on. `status` prints no line about the verdict.
 - **REVIEW NEEDED**: a check failed, or a job or a whole split produced no result. `status` says so
   and names the jobs and splits with no result. A missing result usually has a cause outside the
-  data (a crash, a full disk): fix it and re-run `data_quality`. A failed check names its block in
-  the verdict file (each block has a `pass`): read [[Analysis Data Quality]] → *How to interpret*
-  for what each one means.
+  data (a crash, a full disk): fix it and re-run `data_quality`. For a failed check, look for the block whose
+  `pass` is false in the verdict file. [[Analysis Data Quality]] → *How to interpret* says what each one means.
 
-Until the verdict is TRUSTWORTHY, the cross-experiment statistics leave this experiment out, so a
-verdict left at REVIEW NEEDED quietly removes a replicate from every study it belongs to.
+Until the verdict is TRUSTWORTHY, the cross-experiment statistics leave this experiment out of every study it
+belongs to.
 
 ## 3. Has someone looked at the cells?
 
-TRUSTWORTHY certifies the tables against the segmentation, not the segmentation against the cells.
-Two cells merged by the segmentation, or a track that hops from one cell to its neighbour, pass
-every automatic check and show up only as an unusually high or low growth rate. So `data_quality`
-draws filmstrips of cells from every channel in every split, mostly those with the most extreme
-rates, and
-`status` asks for a look at them until one is recorded:
+TRUSTWORTHY compares the tables with the segmentation, not the segmentation with the cells. Two cells merged
+by the segmentation, or a track that hops from one cell to its neighbour, pass every automatic check. They
+show up only as an unusually high or low growth rate. `data_quality` therefore draws filmstrips of cells from
+every channel in every split, mostly those with the most extreme rates. `status` asks for a look at them until
+one is recorded:
 
 ```bash
 pixi run -e bioio friendchip montage-review --config $CFG            # 1. list the strips and what to look for
@@ -74,9 +77,13 @@ pixi run -e bioio friendchip montage-review --config $CFG --sheet    # 2. write 
 pixi run -e bioio friendchip montage-review --config $CFG --record --reviewer "<your name>"
 ```
 
-For each strip, ask: does the outlined object do what its growth rate says? `real` when one cell is
-outlined well in every frame; `artefact` when the outline jumps to a neighbour, covers two cells end
-to end, or sits on a gap or the chamber edge; `unsure` when you cannot tell, with a note.
+For each strip, ask: does the outlined object do what its growth rate says?
+
+- `real`: one cell is outlined well in every frame.
+- `artefact`: the outline jumps to a neighbour, covers two cells end to end, or sits on a gap or the chamber
+  edge.
+- `unsure`: you cannot tell. Say why in the note.
+
 [[Command montage-review]] → *How to judge a strip* has the full guide and examples. One of each:
 
 ![A real strip: one cell lengthening to division, the outline following it](images/montage-review-real.png)
@@ -90,13 +97,12 @@ Write a verdict only for a strip you have opened. A review takes a few minutes.
 The experiment is done when `status` exits 0, the verdict is TRUSTWORTHY and the montage review is
 recorded. What each does not tell you:
 
-- **`ok` is not "right".** It says the stage wrote what it should have; it says nothing about the
+- **`ok`** says that the stage wrote what it should have. It says nothing about the cells.
+- **TRUSTWORTHY** says that the tables match the segmentation. It does not say that the outlines match the
   cells.
-- **TRUSTWORTHY is not "the cells are right".** It certifies the tables against the segmentation.
-- **The review changes no number.** It is a record that someone looked. Several `artefact` verdicts
-  in one channel mean that channel's fastest or slowest rates are partly errors: trust its median
-  more than its spread and its tails. An artefact of a kind the montage page does not describe is
-  worth reporting as an issue.
+- **The review changes no number.** It is a record that someone looked. Several `artefact` verdicts in one
+  channel mean that some of its fastest or slowest rates are errors: trust its median more than its spread and
+  tails. Report a kind of artefact the montage page does not describe as an issue.
 
 A re-run of `data_quality` that draws other strips makes the review stale, and `status` asks again.
 

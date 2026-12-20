@@ -5,6 +5,7 @@ env-reading functions for the ``friendchip explore`` hint, and importing them fr
 ``webapp/server.py`` dragged numpy/cv2/skimage onto every CLI command, which cannot
 import on the cluster login node. ``server`` re-exports both names.
 """
+
 from __future__ import annotations
 
 import os

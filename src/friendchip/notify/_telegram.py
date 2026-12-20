@@ -214,15 +214,12 @@ def resolve_topic_routing(
             timeout=_TOPIC_CREATE_TIMEOUT,
         )
     except urllib.error.HTTPError as exc:
-        # 429 is FLOOD CONTROL, not an answer about this chat. It lives in the 4xx
-        # range but says nothing about whether the chat is a forum — Telegram even
-        # supplies `retry_after` for it
-        # (https://core.telegram.org/bots/api#responseparameters). Classifying it
-        # as definitive sent the stage's root message to General and CACHED
-        # nothing, so a later successful create put the following stages in the
-        # topic: the experiment split across a root message and a topic, which is
-        # the exact outcome `_TopicRouting` exists to prevent. Discord already
-        # treats exhausted 429 retries as transient SKIP; this is the same rule.
+        # A 429 is flood control
+        # (https://core.telegram.org/bots/api#responseparameters), not an answer about
+        # whether this chat is a forum, although it is a 4xx. It must skip, as Discord's
+        # exhausted 429 retries do. If it went to General, a later successful create
+        # would put the next stages in the topic and split the experiment across both,
+        # which `_TopicRouting` exists to prevent.
         if exc.code == 429:
             log.debug(
                 "createForumTopic rate-limited (HTTP 429, retry_after=%s); "
@@ -235,15 +232,21 @@ def resolve_topic_routing(
         # so post to General. A 5xx is the server's transient fault → SKIP (don't
         # misfile; retry next stage).
         if 400 <= exc.code < 500:
-            log.debug("createForumTopic rejected (HTTP %s); posting to General.", exc.code)
+            log.debug(
+                "createForumTopic rejected (HTTP %s); posting to General.", exc.code
+            )
             return None, _TopicRouting.GENERAL
-        log.debug("createForumTopic HTTP %s (transient); skipping General fallback.", exc.code)
+        log.debug(
+            "createForumTopic HTTP %s (transient); skipping General fallback.", exc.code
+        )
         return None, _TopicRouting.SKIP
     except Exception:
         # urlopen raises URLError/timeout/OSError on a network blip. The chat may
         # be a forum whose topic already exists, so misfiling to General would
         # duplicate — skip this one message; pre-create caches it for next stage.
-        log.debug("createForumTopic request failed (transient); skipping.", exc_info=True)
+        log.debug(
+            "createForumTopic request failed (transient); skipping.", exc_info=True
+        )
         return None, _TopicRouting.SKIP
     topic = response.get("result")
     thread_id = topic.get("message_thread_id") if isinstance(topic, Mapping) else None
@@ -371,7 +374,6 @@ def _chunk_html(text: str, limit: int) -> list[str]:
     return repaired
 
 
-
 class BatchesFailed(RuntimeError):
     """Some photo batches were refused; the others were still sent."""
 
@@ -423,24 +425,23 @@ def send(
         _send_text(text)
         caption_text = None
 
-    # Split into batches of at most _MAX_PHOTOS so every plot is sent —
-    # Telegram's sendMediaGroup takes at most 10 items, and truncating to
-    # the first 10 silently dropped the rest for plot-heavy stages
-    # (single_cell, growth_radius). The stage summary rides as the caption
-    # on the very first photo; later batches are sent caption-less (the
-    # summary already landed in the same topic).
+    # Batches of at most _MAX_PHOTOS, Telegram's limit for one sendMediaGroup, so that
+    # every plot is sent. The stage summary is the caption of the first photo, and later
+    # batches carry none.
     #
-    # A refused batch no longer aborts the rest: one 400 used to drop every later
-    # batch in silence, which is exactly what the batching exists to prevent. The
-    # remaining batches are sent and the failure is raised at the end, naming how
-    # many went through and Telegram's own reason — "sent" must not be
-    # able to mean "sent some of it".
+    # A refused batch does not stop the rest. The failure is raised at the end, with how
+    # many batches were sent and Telegram's own reason.
     batches = [plots[i : i + _MAX_PHOTOS] for i in range(0, len(plots), _MAX_PHOTOS)]
     failures: list[tuple[int, BaseException]] = []
     for batch_index, batch in enumerate(batches):
         try:
-            _send_batch(batch, caption_text if batch_index == 0 else None,
-                        token=token, chat_id=chat_id, thread_field=thread_field)
+            _send_batch(
+                batch,
+                caption_text if batch_index == 0 else None,
+                token=token,
+                chat_id=chat_id,
+                thread_field=thread_field,
+            )
         except (urllib.error.URLError, OSError) as exc:
             failures.append((batch_index, exc))
     if failures:
@@ -465,9 +466,7 @@ def _send_batch(
         fields = {"chat_id": chat_id, **thread_field}
         if caption is not None:
             fields |= {"caption": caption, "parse_mode": "HTML"}
-        _post_multipart(
-            _telegram_url(token, "sendPhoto"), fields, {"photo": batch[0]}
-        )
+        _post_multipart(_telegram_url(token, "sendPhoto"), fields, {"photo": batch[0]})
     else:
         media_items = [
             {
@@ -531,18 +530,23 @@ def probe(config: Mapping[str, Any], notif: Mapping[str, Any]) -> LiveProbe:
     try:
         me = _get_json(_telegram_url(token, "getMe"), timeout=10)
     except Exception as exc:  # noqa: BLE001 - probe
-        return LiveProbe(NAME, [ProbeCheck("token accepted (getMe)", False,
-                                           describe_http_error(exc))])
+        return LiveProbe(
+            NAME,
+            [ProbeCheck("token accepted (getMe)", False, describe_http_error(exc))],
+        )
     if me.get("ok") and isinstance(me.get("result"), Mapping):
         username = str(me["result"].get("username") or "?")
         checks.append(ProbeCheck("token accepted (getMe)", True, f"bot @{username}"))
     else:
         # A 200 whose body says ok:false is the shape a mock never produces,
         # because a mock returns whatever the test handed it.
-        checks.append(ProbeCheck(
-            "token accepted (getMe)", False,
-            f"HTTP 200 but ok={me.get('ok')!r} description={me.get('description')!r}",
-        ))
+        checks.append(
+            ProbeCheck(
+                "token accepted (getMe)",
+                False,
+                f"HTTP 200 but ok={me.get('ok')!r} description={me.get('description')!r}",
+            )
+        )
         return LiveProbe(NAME, checks)
 
     try:
@@ -550,8 +554,9 @@ def probe(config: Mapping[str, Any], notif: Mapping[str, Any]) -> LiveProbe:
             _telegram_url(token, "getChat") + f"?chat_id={chat_id}", timeout=10
         )
     except Exception as exc:  # noqa: BLE001 - probe
-        checks.append(ProbeCheck("chat reachable (getChat)", False,
-                                 describe_http_error(exc)))
+        checks.append(
+            ProbeCheck("chat reachable (getChat)", False, describe_http_error(exc))
+        )
         return LiveProbe(NAME, checks)
     result = chat.get("result")
     if chat.get("ok") and isinstance(result, Mapping):
@@ -560,16 +565,21 @@ def probe(config: Mapping[str, Any], notif: Mapping[str, Any]) -> LiveProbe:
         # Read exactly as the send path reads it (`notify_switch`): an
         # absent key is OFF there, so a probe that defaulted it to ON would report
         # a fault against behaviour that is not going to happen.
-        checks.append(_topic_capability_check(
-            want_topics=notify_switch(notif, "telegram_topics", default=False),
-            chat_type=str(result.get("type") or ""),
-            is_forum=bool(result.get("is_forum")),
-        ))
+        checks.append(
+            _topic_capability_check(
+                want_topics=notify_switch(notif, "telegram_topics", default=False),
+                chat_type=str(result.get("type") or ""),
+                is_forum=bool(result.get("is_forum")),
+            )
+        )
     else:
-        checks.append(ProbeCheck(
-            "chat reachable (getChat)", False,
-            f"ok={chat.get('ok')!r} description={chat.get('description')!r}",
-        ))
+        checks.append(
+            ProbeCheck(
+                "chat reachable (getChat)",
+                False,
+                f"ok={chat.get('ok')!r} description={chat.get('description')!r}",
+            )
+        )
     return LiveProbe(NAME, checks)
 
 
@@ -585,22 +595,24 @@ def _topic_capability_check(
 
     """
     if not want_topics:
-        return ProbeCheck("per-experiment topics", True,
-                          "topics are off, so this does not apply")
+        return ProbeCheck(
+            "per-experiment topics", True, "topics are off, so this does not apply"
+        )
     if is_forum:
         return ProbeCheck("per-experiment topics", True, "chat is a forum")
     if chat_type == "private":
         return ProbeCheck(
-            "per-experiment topics", True,
-            "this is a bot DM, which has no topics — stage messages go to the "
-            "conversation itself. Normal for a DM setup; nothing is lost. Set "
-            "telegram_topics=false if you would rather the config said so.",
+            "per-experiment topics",
+            True,
+            "this is a private chat without topics, so messages go to the chat "
+            "itself. Nothing is lost. telegram_topics=false makes the config "
+            "say so.",
         )
     return ProbeCheck(
-        "per-experiment topics", False,
-        f"chat type {chat_type!r} is not a Topics-enabled forum supergroup, so "
-        "notifications.telegram_topics cannot take effect and every experiment "
-        "posts to the chat root. Messages still arrive. Enable Topics on the "
-        "group (and give the bot Manage Topics), or set telegram_topics=false.",
+        "per-experiment topics",
+        False,
+        f"chat type {chat_type!r} is not a supergroup with Topics, so every "
+        "experiment posts to the chat itself. Enable Topics on the group and give "
+        "the bot Manage Topics, or set telegram_topics=false.",
         advisory=True,
     )

@@ -2,6 +2,7 @@
 HDF5 (temp-file + os.replace, ESTALE-retried for network filesystems), TIFF and
 CSV. One door per artifact kind — a bare `imwrite`/`to_csv` in a runner is a
 lint error (a rule in the maintainers' test suite)."""
+
 from __future__ import annotations
 
 import filecmp
@@ -145,31 +146,19 @@ def _same_bytes(new: Path, old: Path) -> bool:
 def save_csv_atomic(path: Path | str, frame: Any, **kwargs: Any) -> None:
     """Write a CSV that an interrupted run cannot leave half-written.
 
-    `DataFrame.to_csv` streams into the destination, so a killed stage leaves a
-    TRUNCATED table at the real path. That is worse here than for a TIFF: a
-    short CSV is indistinguishable from a small one, so nothing downstream can
-    detect it — every `growth_*` analysis reads the lineage table and would
-    simply compute on fewer cells, silently.
+    A truncated table looks like a small one, so a stage that read it would compute on
+    fewer cells without a warning.
 
-    Three lineage sites made it sharper by rewriting the file IN PLACE
-    (read_csv -> modify -> to_csv on one path), where a kill destroyed a table
-    that already existed and cost ~58 min to produce.
+    The table goes to a temporary file in the same directory and is then renamed with
+    `os.replace`, which is atomic only within one filesystem. The temporary name,
+    `<name>.<random>.partial` (`tempnames.temp_prefix`), matches neither a `*.csv` glob
+    nor the resume count of outputs, and is unique per writer.
 
-    Temp file in the SAME directory, because `os.replace` is only atomic within
-    one filesystem. Its name is `<name>.<random>.partial` (`tempnames.temp_prefix`; never dot-prefixed) and does NOT end in `.csv`, so
-    neither a concurrent `*.csv` glob nor the resume helper's output count
-    (`_count_outputs`) can mistake it for output — and `mkstemp` keeps it unique
-    so two writers targeting one path cannot race on a shared temp name.
+    A table byte-identical to the one at ``path`` is not written, so the file keeps its
+    modification time. `fingerprint_inputs` reads that time, and a rewrite of unchanged
+    tables would make every later stage recompute.
 
-    NOT for an incremental reassembly, which never holds the whole table: that
-    goes through `stream_csv_atomic` (one temp for the whole stream, one rename).
-
-    A table byte-identical to the one already at ``path`` is NOT replaced, so
-    its mtime stays. `fingerprint_inputs` stats (name, size, mtime), and a
-    re-run of `growth_analysis` that rewrote unchanged `_updated.csv` tables
-    made every downstream resume record call its inputs changed: a figure-only
-    redraw of the corpus cost ~23 h instead of ~9. The comparison
-    reads the old file once, which is far cheaper than what it saves.
+    For a table written part by part, use `stream_csv_atomic`.
 
     Args:
         path: Destination CSV; its parent directory is created if missing, and it is
@@ -271,9 +260,8 @@ def save_h5_atomic(
     if free is not None and free < needed:
         raise OSError(
             f"Refusing to write {path.name}: needs up to {needed / 2**20:.0f} MiB "
-            f"uncompressed but only {free / 2**20:.0f} MiB free on "
-            f"{path.parent}. A part-written HDF5 dataset segfaults on close rather "
-            f"than raising, so this fails early instead."
+            f"uncompressed, but only {free / 2**20:.0f} MiB are free on "
+            f"{path.parent}. Free some space and re-run."
         )
 
     # Per-call unique temp file in the target dir (like save_json_atomic /
@@ -401,9 +389,7 @@ class H5Frames:
         return planes[inverse]
 
 
-def open_h5_frames(
-    path: Path, key: str, *, dtype: Any = np.float32
-) -> H5Frames | None:
+def open_h5_frames(path: Path, key: str, *, dtype: Any = np.float32) -> H5Frames | None:
     """`load_h5_dataset`'s lazy counterpart: same key fallback, same ``None`` on failure.
 
     Args:
@@ -529,7 +515,9 @@ def window_stack(
     if not lin.is_cut:
         return frame_index, slice(None)
     if not frame_index.is_absolute or frame_index.frames is None:
-        raise ValueError(f"{lin.tracks_h5}: no absolute frames to cut a split's planes by")
+        raise ValueError(
+            f"{lin.tracks_h5}: no absolute frames to cut a split's planes by"
+        )
     planes = window_planes(lin, frame_index.frames.tolist())
     if not planes:
         return FrameIndex(frames=frame_index.frames[0:0]), slice(0, 0)
@@ -595,7 +583,8 @@ def load_frame_index(h5_path: Path) -> FrameIndex:
         if not bool(np.all(np.diff(frames) > 0)):
             logger.warning(
                 "%s: 'frames' is not strictly increasing — ignoring it and "
-                "falling back to positional indexing", h5_path,
+                "falling back to positional indexing",
+                h5_path,
             )
             return FrameIndex()
         return FrameIndex(frames=frames)
@@ -604,9 +593,7 @@ def load_frame_index(h5_path: Path) -> FrameIndex:
         return FrameIndex()
 
 
-def restore_track_identity(
-    df: Any, *, pre_jump_only: bool = True
-) -> Any:
+def restore_track_identity(df: Any, *, pre_jump_only: bool = True) -> Any:
     """Re-key an ``_updated.csv`` frame by the original lineage ``trackID``.
 
     The jump gate renumbers ``trackID`` per segment but ``trackID_mother``/``_d1``/``_d2``
@@ -618,11 +605,9 @@ def restore_track_identity(
         df: A lineage per-cell table read from `track_output_strack_updated.csv` (a
             pandas DataFrame); never modified. A table without `source_trackID` is
             returned itself, otherwise a re-keyed copy.
-        pre_jump_only: True (the default) keeps only each track's first segment
-            (`segment_index` 0, a blank counted as 0), dropping the post-jump, possibly
-            merged-mask segments; False keeps every segment. Either way the re-keyed
-            copy has no `source_trackID` or `segment_index`, so a forest builder
-            passes False and blanks the post-jump phenotype BEFORE this call.
+        pre_jump_only: True (default) keeps only each track's first segment
+            (`segment_index` 0 or blank). False keeps all; blank the post-jump phenotype
+            before this call.
     """
     if "source_trackID" not in df.columns:
         return df
@@ -631,8 +616,9 @@ def restore_track_identity(
         out = out[out["segment_index"].fillna(0) == 0]
     out = out.copy()
     out["trackID"] = out["source_trackID"]
-    return out.drop(columns=[c for c in ("source_trackID", "segment_index")
-                             if c in out.columns])
+    return out.drop(
+        columns=[c for c in ("source_trackID", "segment_index") if c in out.columns]
+    )
 
 
 def label_stack_ids(df: Any) -> Any:
@@ -772,10 +758,13 @@ def read_stack_expression(
             logger.debug("%s has no reporter columns for %s", csv_path, channel)
             return values
         expression = expression_columns(table, channel)[
-            expression_value_column(background)]
+            expression_value_column(background)
+        ]
         _key_by_stack(table, expression, frame_index, values)
     except Exception as exc:  # noqa: BLE001 - besteffort
-        logger.warning("Could not read %s expression from %s: %s", channel, csv_path, exc)
+        logger.warning(
+            "Could not read %s expression from %s: %s", channel, csv_path, exc
+        )
     return values
 
 
@@ -868,7 +857,9 @@ def source_track_ids(csv_path: str | Path) -> dict[tuple[int, int], int]:
     return {
         (int(tid), int(frame)): int(src)
         for tid, frame, src in zip(
-            renamed["trackID"], renamed["frame"], renamed["source_trackID"],
+            renamed["trackID"],
+            renamed["frame"],
+            renamed["source_trackID"],
             strict=True,
         )
     }
@@ -890,9 +881,9 @@ def rekey_by_source_track(
     window/lifetime statistic must not merge two segments into one cell.
 
     Args:
-        mapping: Values keyed by (original trackID, frame), as measured before the gate
-            (e.g. a proximity verdict per cell-frame); never modified. When no row was
-            renumbered this same object is returned, otherwise an extended copy.
+        mapping: Values keyed by (original trackID, frame), as measured before the gate;
+            never modified. Returned itself when no row was renumbered, else as an
+            extended copy.
         csv_path: The post-gate lineage table whose renumbered rows (see
             `source_track_ids`) supply the segment keys.
     """
@@ -925,9 +916,10 @@ def has_track_rows(csv_path: str | Path) -> bool:
             or empty file gives False.
     """
     import pandas as pd
+
     try:
         df = pd.read_csv(csv_path, usecols=["trackID"])
-    except ValueError:            # no trackID column — fall back to a full read
+    except ValueError:  # no trackID column — fall back to a full read
         try:
             df = pd.read_csv(csv_path)
         except pd.errors.EmptyDataError:
@@ -963,11 +955,10 @@ def read_csv_keeping_text(
 
     df = pd.read_csv(path)
     skip = {str(c).lower() for c in exclude}
-    wanted = (
-        None if text_columns is None else {str(c).lower() for c in text_columns}
-    )
+    wanted = None if text_columns is None else {str(c).lower() for c in text_columns}
     columns = [
-        c for c in df.columns
+        c
+        for c in df.columns
         if str(c).lower() not in skip and (wanted is None or str(c).lower() in wanted)
     ]
     if not columns:
@@ -1021,7 +1012,10 @@ TIME_METRIC_COLUMNS: dict[str, str] = {
 
 
 def growth_time_tags(
-    frame: Any, path: Path, split: str | None, scope: str | None,
+    frame: Any,
+    path: Path,
+    split: str | None,
+    scope: str | None,
     channels: set[str],
 ) -> Any:
     """``frame`` (one ``all_positions_*.csv`` of `growth_time_analysis`) tagged
@@ -1057,8 +1051,11 @@ def growth_time_tags(
     group = stem.removesuffix(f"_{token}")
     frame["cell_group"] = group
     frame["channel"] = next(
-        (c for c in sorted(channels, key=len, reverse=True)
-         if group == c or group.startswith(f"{c}-")),
+        (
+            c
+            for c in sorted(channels, key=len, reverse=True)
+            if group == c or group.startswith(f"{c}-")
+        ),
         group.split("-", 1)[0],
     )
     frame["metric"] = TIME_METRIC_COLUMNS[token]
@@ -1083,10 +1080,9 @@ def growth_time_clock(frame: Any, exp_dir: Path, config: Any) -> Any:
             the two columns added.
         exp_dir: The experiment directory (holding its TIFF root,
             ``paths.tiff_directory``, default ``Tiff/``).
-        config: The member's config (a mapping); its
-            ``growth_analysis.time_between_images_min`` is the fallback interval.
-            One that is no interval is read only where a position needs it: that
-            position gets no hours, and the log names the experiment.
+        config: The member's config. Its ``growth_analysis.time_between_images_min`` is
+            the fallback interval; a position that needs an unusable one gets no hours,
+            and the log says so.
     """
     import pandas as pd
 
@@ -1130,7 +1126,9 @@ def growth_time_clock(frame: Any, exp_dir: Path, config: Any) -> Any:
     if untimed:
         logger.warning(
             "%s: no hours for %s, which hold no recorded frame times: %s",
-            exp_dir, name_list([position_name(p) for p in sorted(untimed)]), refusal,
+            exp_dir,
+            name_list([position_name(p) for p in sorted(untimed)]),
+            refusal,
         )
     frame["hours"] = hours
     frame["time_source"] = source
@@ -1142,7 +1140,9 @@ CLOCK_PARAM = "clock"
 
 
 def clock_record(
-    source_dir: Path, config: Mapping[str, Any], positions: Iterable[Any],
+    source_dir: Path,
+    config: Mapping[str, Any],
+    positions: Iterable[Any],
 ) -> dict[str, Any]:
     """The clock a stage's timed outputs were read on, by CONTENT, for its record.
 
@@ -1188,8 +1188,10 @@ def clock_record(
         if number in minutes
     }
     digest = (
-        "sha256:" + hashlib.sha256(json.dumps(timed, sort_keys=True).encode()).hexdigest()
-        if timed else None
+        "sha256:"
+        + hashlib.sha256(json.dumps(timed, sort_keys=True).encode()).hexdigest()
+        if timed
+        else None
     )
     return {"time_between_images_min": nominal, "frame_times_sha256": digest}
 
@@ -1197,22 +1199,23 @@ def clock_record(
 def growth_time_files(
     analysis_root: Path, scope: str, config: Any
 ) -> tuple[list[tuple[str | None, Path]], list[str]]:
-    """``(files, stale)``: the ``(split token or None, path)`` of every
-    ``all_positions_*.csv`` `growth_time_analysis` wrote under one scope, ``<scope>/time_analysis/[<split>/]``, that the member's config
-    still declares, and the folders left out.
+    """``(files, stale)``: one scope's time-course tables, and the folders left out.
 
-    The split is the file's own directory, judged by name against the config,
-    never by walking the tracking tree (a study member may have none): while
-    ``splits.split_ranges`` declares splits, a folder whose split token
-    (`sanitize_split_label`) no declared split and no
-    ``growth_time_analysis.selected_splits`` entry has is an earlier run's (a
-    renamed or removed split), and so are the flat files of the unsplit run
-    from before splits were added (named `STALE_ROOT_FOLDER_LABEL`), even when
-    the selection names the root, which every stage refuses once splits are
-    declared. With nothing declared, every folder is read, as
-    the runner then takes every tracking folder as a split. Two
-    declared names sharing a folder are not refused here: the folder is read.
-    The rule is `kept_split_tokens`, which the warehouse reads too.
+    ``files`` holds ``(split token or None, path)`` for every ``all_positions_*.csv``
+    under ``<scope>/time_analysis/[<split>/]`` whose split the member's config still
+    declares.
+
+    The split is the file's directory, judged by name against the config. The tracking
+    tree is not read, because a study member may have none. With splits declared, these
+    are stale:
+
+    * a folder that no declared split and no ``growth_time_analysis.selected_splits``
+      entry names;
+    * the flat files of an unsplit run (`STALE_ROOT_FOLDER_LABEL`), even when the
+      selection names the root.
+
+    With none declared, every folder is read. Two declared names that share a
+    folder are not refused here. The warehouse uses the same rule (`kept_split_tokens`).
 
     Args:
         analysis_root: The member's ``Growth_rates_analysis`` directory.
@@ -1225,11 +1228,11 @@ def growth_time_files(
     base = Path(analysis_root) / scope / "time_analysis"
     if not base.is_dir():
         return [], []
-    rule = kept_split_tokens(config, "growth_time_analysis")
+    kept = kept_split_tokens(config, "growth_time_analysis")
     files: list[tuple[str | None, Path]] = []
     stale: list[str] = []
     flat = sorted(base.glob("all_positions_*.csv"))
-    if flat and rule is not None and not rule[1]:
+    if flat and kept is not None:
         stale.append(STALE_ROOT_FOLDER_LABEL)
     else:
         files += [(None, p) for p in flat]
@@ -1237,7 +1240,7 @@ def growth_time_files(
         found = sorted(sub.glob("all_positions_*.csv"))
         if not found:
             continue
-        if rule is not None and sanitize_split_label(sub.name) not in rule[0]:
+        if kept is not None and sanitize_split_label(sub.name) not in kept:
             stale.append(sub.name)
         else:
             files += [(sub.name, p) for p in found]

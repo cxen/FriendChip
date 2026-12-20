@@ -1,38 +1,24 @@
-"""The one door to a split's lineage outputs: (position, channel, split) -> its files.
+"""Where a split's lineage outputs are: (position, channel, split) to its files.
 
-A channel's lineage stage leaves, per split, a lineage table (the raw one lineage
-writes and the `_updated` one growth_analysis adds its rates to), two label
-stacks (`segmentations_strack.h5`, the mask stack the table's ``labelID``
-indexes, and `tracking_strack.h5`, relabelled to track ids) and, once the
-proximity stage has run, `proximity_strack.csv`. Today each split has a folder
-of its own (``Tracking/PosNN/<Channel>/[<split>/]lineage/``) and this module
-resolves it; the file names are defined here.
+The files are the lineage table (as lineage wrote it, and the ``_updated`` one with
+growth_analysis's rates), two label stacks (``segmentations_strack.h5``, which the
+table's ``labelID`` indexes, and ``tracking_strack.h5``) and ``proximity_strack.csv``.
+Their names are defined here.
 
-On a channel tracked once over the declared split span (the whole-movie layout) a split's two tables are cut out of the movie's table by
-growth_analysis, with rule P (`cut_split_rows`), into the split's own folder
-inside the root ``lineage/`` (``lineage/splits/<split>/``); its handle points the
-tables there and the stacks and proximity table at the root, and carries the
-window the tables were cut to. A cut is bound to the movie table it
-was cut from: its record holds that table's fingerprint (size and modification
-time), and a cut whose movie table fingerprints otherwise now (lineage re-ran, or
-the tree was copied without its timestamps) has no window, so the door hands it to
-no reader until growth_analysis cuts it again. Whether its window is still the one
-the config declares needs the config, so that half is the driver's
-(`stale_cut_reason`, through the runners' stale-cut refusal).
+Two layouts (`io.splits.tracked_layout`):
 
-`split_lineage` resolves a (position, channel, split) to a `SplitLineage`;
-`channel_lineages` lists every split's for one (position, channel), and
-`position_lineages` every channel's for one position;
-`lineage_files` wraps a lineage directory a caller already holds. Both give the
-same handle, whose paths are meant to be the only spelling of the five files. Which
-layout a channel's tree has (per split, or one tree over the whole movie) is
-`io.splits.tracked_layout`'s answer, carried on the handle. A
-codebase rule (`ASplitsLineageOutputsAreReadThroughTheDoorTests`) lists every site
-that still locates one by hand. `lineage_files` carries no split: it serves readers
-whose callers hand them a directory today.
+* per split: ``Tracking/PosNN/<Channel>/[<split>/]lineage/``;
+* whole movie: growth_analysis cuts each split's tables into
+  ``lineage/splits/<split>/``, and the stacks and the proximity table stay at the root.
+  A cut is used only while the movie table it came from is unchanged.
 
-Stdlib-only at import, below `scope`, so every other submodule can use it.
+`split_lineage` gives one split's `SplitLineage`, `channel_lineages` every split's of a
+channel, `position_lineages` every channel's, and `lineage_files` wraps a directory the
+caller already holds.
+
+Imports only the standard library, so every other submodule can use it.
 """
+
 from __future__ import annotations
 
 import json
@@ -263,24 +249,21 @@ class SplitLineage:
     def stale_fit_reason(self) -> str | None:
         """Why the fitted table is not a fit of the lineage table beside it, or None.
 
-        Only growth_analysis rewrites the fitted table, so after a re-track and
-        lineage it is the earlier tracking's: its ids name other cells of the
-        label stack. growth_analysis's own record of the fit decides, by the
-        fingerprints it compares before it reuses a fit (name, size and
-        modification time, so nothing is read but the record):
+        Only growth_analysis rewrites the fitted table. After a new tracking, its ids
+        name other cells until growth_analysis runs again. The record of the fit
+        decides, by name, size and modification time:
 
         - the lineage table is the recorded one: current;
-        - it is not, and the fitted table is: lineage rebuilt it after the fit;
-        - neither is: the tree was copied without its timestamps and the record
-          says nothing of it, so the fit is kept;
-        - no record: the fit may be older than the record is, as on every tree
-          fitted before it existed, so it is kept.
+        - only the fitted table is: lineage rebuilt its table after the fit, so the fit
+          is stale;
+        - neither is: the tree was copied without its timestamps, so the fit is kept;
+        - there is no record: the fit is kept, since older trees have none.
 
-        A root tracked over the whole movie is stricter: that layout is younger
-        than the record, and growth_analysis writes each split's cut there, not
-        the root, so a fit the record does not vouch for is a leftover of the
-        unsplit run. A cut is judged by its own record (`stale`), and a fit with
-        no lineage table beside it has nothing to be compared with.
+        On a whole-movie root, a fit the record does not confirm is stale, because
+        growth_analysis writes only the splits' cuts there.
+
+        A cut is judged by its own record (`stale`). A fit with no lineage table beside
+        it is not judged.
         """
         if self.is_cut or not (self.updated_csv.is_file() and self.raw_csv.is_file()):
             return None
@@ -291,9 +274,13 @@ class SplitLineage:
         record = read_job_manifest(self.lineage_dir, FIT_RECORD_NAME)
         if record is None:
             return (
-                f"no readable {FIT_RECORD_NAME} beside it, on a channel tracked "
-                "over the whole movie since"
-            ) if whole_movie else None
+                (
+                    f"no readable {FIT_RECORD_NAME} beside it, on a channel tracked "
+                    "over the whole movie since"
+                )
+                if whole_movie
+                else None
+            )
         fitted_from = str(record.get("inputs_fingerprint") or "")
         if inputs_fingerprint_matches(fitted_from, [self.raw_csv]):
             return None
@@ -320,8 +307,11 @@ class SplitLineage:
             _warned_stale_fits.add((str(updated), reason))
             _logger.warning(
                 "%s: not read, %s; reading %s, which has no growth rates (%s)",
-                updated, reason, self.raw_csv.name,
-                LEFTOVER_FIT_NOTE if self._at_whole_movie_root()
+                updated,
+                reason,
+                self.raw_csv.name,
+                LEFTOVER_FIT_NOTE
+                if self._at_whole_movie_root()
                 else f"{RECUT_ADVICE} for current ones",
             )
         return self.raw_csv
@@ -347,8 +337,13 @@ def lineage_files(where: SplitLineage | Path | str) -> SplitLineage:
         root = where.parent.parent
         window, stale = _cut_state(where, root / RAW_LINEAGE_CSV_NAME)
         return SplitLineage(
-            where, None, where.name, tracked_layout(root.parent),
-            stacks_dir=root, window=window, stale=stale,
+            where,
+            None,
+            where.name,
+            tracked_layout(root.parent),
+            stacks_dir=root,
+            window=window,
+            stale=stale,
         )
     return SplitLineage(where)
 
@@ -379,7 +374,8 @@ def _cut_state(
     if (
         not isinstance(data, dict)
         or data.get("rule") != SPLIT_CUT_RULE
-        or not isinstance(window, list) or len(window) != 2
+        or not isinstance(window, list)
+        or len(window) != 2
         or not all(isinstance(v, int) and not isinstance(v, bool) for v in window)
         or window[0] > window[1]
     ):
@@ -416,9 +412,7 @@ def split_cut_record(
     }
 
 
-def window_outside_span(
-    window: tuple[int, int], span: tuple[int, int] | None
-) -> bool:
+def window_outside_span(window: tuple[int, int], span: tuple[int, int] | None) -> bool:
     """Whether a split's window lies outside a whole-movie tree's tracked span.
 
     An empty window (first after last), an unrecorded span, or a window
@@ -480,12 +474,27 @@ def pooled_table_refusal(analysis_dir: Path, source_dir: Path) -> str | None:
     """
     from friendchip.io.scopes import SCOPE_RECORD_NAME
 
-    from .resume import fingerprint_inputs
-
     try:
-        record = json.loads((analysis_dir / SCOPE_RECORD_NAME).read_text(encoding="utf-8"))
+        record = json.loads(
+            (analysis_dir / SCOPE_RECORD_NAME).read_text(encoding="utf-8")
+        )
     except (OSError, ValueError):
         return None
+    rebuilt = _tables_rebuilt_since(record, source_dir)
+    if rebuilt is None:
+        return None
+    n, shown = rebuilt
+    return (
+        f"growth_data.csv is older than {n} lineage table(s) it was "
+        f"pooled from, rebuilt since ({shown}): {RECUT_ADVICE}"
+    )
+
+
+def _tables_rebuilt_since(record: Any, source_dir: Path) -> tuple[int, str] | None:
+    """How many of a record's `POOLED_LINEAGE_KEY` tables on disk are not the ones
+    recorded, and the first few named; ``None`` when none is, or it lists none."""
+    from .resume import fingerprint_inputs
+
     tables = record.get(POOLED_LINEAGE_KEY) if isinstance(record, dict) else None
     if not isinstance(tables, dict):
         return None
@@ -496,11 +505,45 @@ def pooled_table_refusal(analysis_dir: Path, source_dir: Path) -> str | None:
             changed.append(rel)
     if not changed:
         return None
-    shown = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
-    return (
-        f"growth_data.csv is older than {len(changed)} lineage table(s) it was "
-        f"pooled from, rebuilt since ({shown}): {RECUT_ADVICE}"
-    )
+    more = f" and {len(changed) - 3} more" if len(changed) > 3 else ""
+    return len(changed), ", ".join(changed[:3]) + more
+
+
+def current_time_files(
+    source_dir: Path, files: Iterable[tuple[str | None, Path]]
+) -> tuple[list[tuple[str | None, Path]], dict[str, str]]:
+    """``(files, refused)``: the time-course files that still describe the tracking
+    on disk, and ``{folder under source_dir: why}`` for the ones that do not.
+
+    ``growth_time_analysis`` records the lineage tables each split's curves were
+    drawn from. Once one is rebuilt the curves are another tracking's, also after
+    ``growth_analysis`` was run again and the growth table is current.
+    A folder whose record lists none (written before it did), or whose tables are
+    not on disk, is read as before.
+
+    Args:
+        source_dir: The experiment's source directory, the recorded paths' root.
+        files: ``(split token or None, path)`` pairs, as `growth_time_files` gives.
+    """
+    from .resume import read_job_manifest
+
+    kept: list[tuple[str | None, Path]] = []
+    refused: dict[str, str] = {}
+    asked: dict[Path, tuple[int, str] | None] = {}
+    for split, path in files:
+        folder = path.parent
+        if folder not in asked:
+            asked[folder] = _tables_rebuilt_since(read_job_manifest(folder), source_dir)
+        rebuilt = asked[folder]
+        if rebuilt is None:
+            kept.append((split, path))
+            continue
+        n, shown = rebuilt
+        refused[folder.relative_to(source_dir).as_posix()] = (
+            f"drawn from {n} lineage table(s) rebuilt since ({shown}): "
+            "re-run growth_time_analysis"
+        )
+    return kept, refused
 
 
 def stale_cut_reason(
@@ -511,19 +554,19 @@ def stale_cut_reason(
 ) -> str | None:
     """Why a cut split's tables may not be read, or ``None``.
 
-    ``None`` for a handle that is no cut. A cut folder not on disk is
-    ``None`` while the movie's table is not (lineage has not built the movie, a
-    question for lineage's own refusals). A ``declared`` window outside the
-    span the movie was tracked over (`window_outside_span`), cut or not, ends in
-    `RETRACK_ADVICE`: growth_analysis refuses to cut it, so naming that stage
-    would be a dead end. Otherwise a cut folder not on disk is
-    `NOT_CUT_YET` (growth_analysis has not cut it), and a cut folder the door's
-    reason (`SplitLineage.stale`) or, for a complete cut, a window other than
-    ``declared``: the split was moved in the config since it was cut. Each of
-    those ends in `RECUT_ADVICE`. A stale cut on disk of a split
-    ``growth_analysis.selected_splits`` leaves out (``left_out``) ends instead
-    in `left_out_cut_advice`: neither stage would refresh it. With
-    ``left_out`` unknown (``None``) it ends in `RECUT_ADVICE_NO_CONFIG`.
+    ``None`` for a handle that is no cut, and for a cut not on disk while the movie's
+    table is missing too. Otherwise, the first that applies:
+
+    * The ``declared`` window lies outside the span the movie was tracked over
+      (`window_outside_span`): ends in `RETRACK_ADVICE`, because growth_analysis would
+      refuse to cut it.
+    * The cut is not on disk: `NOT_CUT_YET`.
+    * The cut is stale (`SplitLineage.stale`), or its window is not ``declared``: ends
+      in `RECUT_ADVICE`.
+
+    For a stale cut of a split that ``growth_analysis.selected_splits`` leaves out, the
+    advice is `left_out_cut_advice`, because no stage would cut it again.
+    With ``left_out`` unknown it is `RECUT_ADVICE_NO_CONFIG`.
 
     Args:
         files: A handle, resolved with ``unfinished=True`` so a stale cut is
@@ -544,7 +587,8 @@ def stale_cut_reason(
         span = files.layout.span
         tracked = f"{span[0]}-{span[1]}" if span else "an unrecorded span"
         advice = (
-            left_out_cut_advice(retrack=True) if left_out and cut_on_disk
+            left_out_cut_advice(retrack=True)
+            if left_out and cut_on_disk
             else RETRACK_ADVICE
         )
         return (
@@ -665,28 +709,26 @@ def split_lineage(
 ) -> SplitLineage | None:
     """The lineage outputs of one (position, channel, split), or ``None``.
 
-    ``None`` when the channel has no directory under ``pos_dir`` (silently) or the
-    split resolver finds no lineage directory for the split (it warns). Whether
-    each file exists is the caller's question. On a channel tracked over the whole
-    movie only `ROOT_SPLIT_TOKEN` resolves, to the whole movie's files; a named
-    split resolves to its cut folder inside the root ``lineage/``
-    (``lineage/splits/<split>/``, a folder already there matched as above, else
-    spelt as tracking names a split's folder), whether or not growth_analysis has
-    cut it yet: the tables there, the stacks and the proximity table at the root,
-    and the window from the cut's record. A cut with no window (none
-    yet, unfinished, or cut from a movie table since rebuilt) is ``None`` to a
-    reader, said in `stale_cut_reason`'s words (`NOT_CUT_YET` for one never
-    cut), so no reader takes an earlier lineage's rows for the current one;
-    ``unfinished`` returns it for its writer and for the driver-side refusal
+    ``None`` when the channel has no directory under ``pos_dir`` (silently), or when no
+    lineage directory is found for the split (with a warning). Whether each file exists
+    is the caller's question.
+
+    On a channel tracked over the whole movie, `ROOT_SPLIT_TOKEN` gives the whole
+    movie's files. A named split gives its cut folder, ``lineage/splits/<split>/``: the
+    tables there, the stacks and the proximity table at the root, and the window from
+    the cut's record.
+
+    A cut with no window (not cut yet, unfinished, or cut from a movie table since
+    rebuilt) is ``None``, with the reason in the log (`stale_cut_reason`).
+    ``unfinished`` returns it anyway, for the stage that writes it and for the refusal
     that names it.
 
     Args:
         pos_dir: One position's tracking directory, `Tracking/PosNN/`.
         channel: The channel directory name to look under.
-        split_token: The split to resolve (`ROOT_SPLIT_TOKEN` for the unsplit
-            ``lineage/``), matched with separators and case ignored, so the
-            analyses' sanitised token finds the folder tracking named by the typed
-            label.
+        split_token: The split to resolve, matched ignoring separators and case, so a
+            sanitised token finds its folder. `ROOT_SPLIT_TOKEN` is the unsplit
+            ``lineage/``.
         log: The logger the split resolver warns through; `None` uses the
             runners' logger.
         unfinished: Also return a cut split's handle when it has no window
@@ -717,13 +759,18 @@ def split_lineage(
                 # it is said at debug level only.
                 (log or _logger).log(
                     logging.DEBUG if reason == NOT_CUT_YET else logging.WARNING,
-                    "%s: not read, %s", cut.lineage_dir, reason,
+                    "%s: not read, %s",
+                    cut.lineage_dir,
+                    reason,
                 )
             return None
         return cut
     resolved = resolve_midap_like_dir(
-        ch_dir, channel_label=channel, excludes=CHANNEL_SPLIT_EXCLUDES,
-        logger=log or _logger, selected_splits=[split_token],
+        ch_dir,
+        channel_label=channel,
+        excludes=CHANNEL_SPLIT_EXCLUDES,
+        logger=log or _logger,
+        selected_splits=[split_token],
     )
     if resolved is None:
         return None
@@ -745,8 +792,13 @@ def _cut_handle(
     cut_dir = cuts / folder
     window, stale = _cut_state(cut_dir, root / RAW_LINEAGE_CSV_NAME)
     return SplitLineage(
-        cut_dir, channel, folder, layout,
-        stacks_dir=root, window=window, stale=stale,
+        cut_dir,
+        channel,
+        folder,
+        layout,
+        stacks_dir=root,
+        window=window,
+        stale=stale,
     )
 
 
@@ -814,24 +866,16 @@ def channel_lineages(
 ) -> list[SplitLineage]:
     """Every split's lineage outputs for one (position, channel), as handles.
 
-    The unsplit ``lineage/`` first when there is one, then each split folder's
-    ``lineage/`` in name order; a folder in the split door's exclude set
-    (`CHANNEL_SPLIT_EXCLUDES`), a hidden one or one without ``lineage/`` is not a
-    split. Each handle carries its channel and its split as the folder is named on
-    disk (``None`` for the unsplit run). For a reader that walks every split of a
-    channel, where `split_lineage` answers one named split.
+    The unsplit ``lineage/`` comes first when there is one, then each split's in name
+    order. Hidden folders, those in `CHANNEL_SPLIT_EXCLUDES` and those without
+    ``lineage/`` are not splits. Each handle carries its split as the folder is named on
+    disk, ``None`` for the unsplit run. Read all of them: the first alone
+    is only one split.
 
-    All of them, not one: a reader that stitches them must stitch them all
-    (taking ``[0]`` renders whichever split sorts first and drops the rest).
-    A channel tracked over the whole movie gives its root ``lineage/`` alone: the
-    split folders a per-split run left beside it are superseded.
-    With ``cuts`` it gives instead each split growth_analysis cut out of it, in
-    name order, as `split_lineage` resolves it: a reader of a split's rates
-    (a growth movie) reads the cut, never the uncut whole movie. A
-    cut folder with no window (unfinished, or cut from a movie table since
-    rebuilt) is left out unless ``unfinished``; with ``unfinished``, each of
-    ``declared`` that has no cut folder yet is listed too, for a stale-cut
-    refusal to name it (`NOT_CUT_YET`).
+    A channel tracked over the whole movie gives its root ``lineage/`` alone. With ``cuts`` it gives each split growth_analysis cut out of it
+    instead, in name order, for a reader of a split's rates. A cut with no
+    window is left out, unless ``unfinished``. With ``unfinished``, each ``declared``
+    split without a cut folder is listed too, so a refusal can name it (`NOT_CUT_YET`).
 
     Args:
         pos_dir: One position's tracking directory, `Tracking/PosNN/`.
@@ -872,8 +916,10 @@ def channel_lineages(
             for h in handles:
                 if h.window is None:
                     _logger.warning(
-                        "%s: not read, %s; %s", h.lineage_dir,
-                        h.stale or "no complete cut", RECUT_ADVICE_NO_CONFIG,
+                        "%s: not read, %s; %s",
+                        h.lineage_dir,
+                        h.stale or "no complete cut",
+                        RECUT_ADVICE_NO_CONFIG,
                     )
         return [h for h in handles if unfinished or h.window is not None]
     if layout.whole_movie:
@@ -883,7 +929,8 @@ def channel_lineages(
     for child in sorted(channel_dir.iterdir()):
         # The split door's one exclude set, not a second list.
         if (
-            child.is_dir() and not child.name.startswith(".")
+            child.is_dir()
+            and not child.name.startswith(".")
             and child.name not in CHANNEL_SPLIT_EXCLUDES
         ):
             split_midap = child / LINEAGE_DIR_NAME
@@ -933,6 +980,4 @@ def _discover_midap_dirs(
         pos: The position directory name (``PosNN``).
         channel: The channel directory name.
     """
-    return [
-        h.lineage_dir for h in channel_lineages(Path(tracking_root) / pos, channel)
-    ]
+    return [h.lineage_dir for h in channel_lineages(Path(tracking_root) / pos, channel)]

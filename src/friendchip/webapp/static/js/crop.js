@@ -363,7 +363,7 @@ function updateCropPanel() {
   if (!pos) status.textContent = elsewhereNote()
     || (state.bio2tiffReady ? "No TIFF positions found." : "Bio2TIFF outputs are required first.");
   else if (overlap) status.textContent = "Crop and stabilisation rectangles must not overlap.";
-  else if (sibling) status.textContent = `The crop of ${shownName(pos)} overlaps the crop of ${shownName(sibling)}: cells there would be counted in both chambers.`;
+  else if (sibling) status.textContent = `The crop of ${shownName(pos)} overlaps the crop of ${shownName(sibling)}, so cells would count twice.`;
   else if (cropState[pos.name]?.proposed) status.textContent = `${shownName(pos)} — proposed, not saved: check it, then Save & Continue (or adjust it)`;
   else if (saveOk && !cropState[pos.name]?.saved) status.textContent = `${shownName(pos)} — saving…`;
   else status.textContent = cropState[pos.name]?.saved ? `Saved ${shownName(pos)}` : shownName(pos);

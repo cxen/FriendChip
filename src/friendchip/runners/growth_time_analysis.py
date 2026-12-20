@@ -1,41 +1,22 @@
-"""Growth rate over time analysis runner.
+"""Mean growth rate per frame across positions, over time.
 
-Reads track_output_strack_updated.csv files produced by the growth_analysis runner
-and computes per-frame mean growth rates across positions.
+Reads the ``track_output_strack_updated.csv`` files of growth_analysis. Writes to
+``Growth_rates_analysis/<scope>/time_analysis/[<split>/]``, per channel: one figure per
+position, ``all_positions_<channel>_<tok>.csv``, ``pooled_<tok>.png`` and one pooled
+figure per level. Every name ends ``_<scope>[_<split>]``.
 
-Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): the per-frame
-mean growth rate of the sliding windows, drawn over time. Written for FriendChip
+Three metrics (TIME_METRICS): positive windows only, all windows, and the cell-number
+rate d ln N/dt, for the whole chamber only. The last is the channel's
+biomass-weighted rate minus the slope of ln(mean cell area).
+
+The figures per level need a level for every position. A sheet that covers only some
+stops the stage (rc=1) before it writes anything. With none, only the pooled
+figure is drawn. A channel with too few cells at a position is left out of them, by name.
+
+Builds on ideas of the Image Analysis Applet (A. Vaidyanathan), written for FriendChip
 from a behaviour specification; see THIRD_PARTY_NOTICES.
-
-Both growth metrics are emitted side by side, metric-tokened (``metric`` ∈
-``{growth_rate (positive-only), growth_rate_all_windows (signed)}``; see TIME_METRICS)
-so they coexist — the signed curve keeps the shrinking/negative windows the
-positive-only one drops. Outputs (per metric; ``<tok>`` is the metric token and
-every name ends ``_<tok>_<scope>[_<split>]``):
-
-  Growth_rates_analysis/<scope>/time_analysis/[<split>/]{position_name(N)}_<channel>_<tok>.png
-  Growth_rates_analysis/<scope>/time_analysis/[<split>/]all_positions_<channel>_<tok>.csv
-  Growth_rates_analysis/<scope>/time_analysis/[<split>/]pooled_<tok>.png
-  Growth_rates_analysis/<scope>/time_analysis/[<split>/]pooled_{axis}_{level}_<tok>.png
-
-The trailing '_growth_rate_over_time' these names used to carry was pure
-redundancy — the directory is time_analysis/ — and cost 21 of a 128-character
-filename.
-
-A third metric, the CELL-NUMBER rate (``cell_number`` token), is d ln N/dt frame
-by frame: the whole channel's biomass-weighted rate minus the local slope of ln(mean cell
-area). Its per-position and pooled plots draw that biomass rate dashed beside it, its
-tables carry ``biomass_rate`` + ``mean_cell_area_um2``, and, being a population value,
-it is never proximity-filtered and is written for the whole chamber only.
-
-The final ``pooled_{axis}_{level}`` variant is the per-level dose curve, emitted only
-when the sample sheet names a level for every analysed position. A sheet that covers
-only some of them stops the stage with rc=1 before anything is written; one
-that covers none leaves the pooled curve only. A position × channel below
-``growth_analysis.min_cells_per_frame`` tracked cells per frame (the count is the
-whole chamber's ``growth_data.csv``) is left out of the per-level curves and named
-in the log and ``details["sparse_excluded"]`` (``drop_sparse_channels``).
 """
+
 from __future__ import annotations
 
 import logging
@@ -90,6 +71,7 @@ from friendchip.runners._helpers import (
     CHANNEL_SPLIT_EXCLUDES,
     CLOCK_PARAM,
     PLOT_DPI,
+    POOLED_LINEAGE_KEY,
     PROXIMITY_FINGERPRINTED,
     GroupAxis,
     GroupingUnavailable,
@@ -149,6 +131,7 @@ from friendchip.runners._helpers import (
     mixed_channels,
     name_with_metric,
     note_sparse,
+    pooled_lineage_record,
     read_job_manifest,
     recorded_disturbed_frames,
     rekey_by_source_track,
@@ -195,17 +178,10 @@ _OUTPUT_GLOBS: tuple[str, ...] = (
     # metric qualifier follows the descriptor (2026-08-03 naming sweep).
     "all_positions_*.csv",
     "pooled*.png",
-    # Per-position plots. Omitted until 2026-08-08, which only mattered once a
-    # per-position NAME could change: the proximity fix drops `_prox30` from a
-    # monoculture position, so the old spelling sat beside the new one with
-    # nothing on disk saying which run produced which — measured, 20 stale files
-    # against 160 current on the 2026-08-04 experiment. A stale plot claiming a filter the
-    # current run did not apply is exactly the mislabel the fix was for.
-    # ONE glob for every channel: spelled as `Pos*_GFP*.png` + `Pos*_mCherry*.png`
-    # this declared two families a label-free experiment never writes, and —
-    # since the same tuple is what the clear reads — never cleared the
-    # `Pos*_Phase*.png` it does write. `time_analysis/` is this
-    # runner's own directory, so nothing else's `Pos*` lives here.
+    # Per-position plots. A per-position NAME can change between runs, and without the
+    # clear the old plot would sit beside the new one. ONE glob covers every channel, a
+    # label-free experiment's `Pos*_Phase*.png` included. `time_analysis/` is
+    # this runner's own directory, so nothing else's `Pos*` lives here.
     "Pos*_*.png",
     # Legacy spelling, still on disk for every experiment analysed before it.
     # audit-exempt: retired names — cleared, never written, so a current tree
@@ -213,7 +189,7 @@ _OUTPUT_GLOBS: tuple[str, ...] = (
     # demand them.
     "growth_rate*_all_positions_*.csv",
     "growth_rate*_pooled*.png",  # audit-exempt: retired name
-    "growth_rate*_growth_rate_over_time*",   # audit-exempt: retired name
+    "growth_rate*_growth_rate_over_time*",  # audit-exempt: retired name
     "growth_rate*_all_positions_combined*",  # audit-exempt: retired name
 )
 
@@ -236,6 +212,7 @@ def _time_root(source_dir: Path, scope: str, *, test: bool) -> Path:
     if test:
         analysis_dir = analysis_dir / VERIFICATIONS_DIR_NAME
     return scope_output_dir(analysis_dir, scope) / TIME_ANALYSIS_DIR_NAME
+
 
 # Metric tokens (mirror growth_significance): positive-only (`growth_rate`,
 # pos_nested, the ≥0 filter) and signed (`growth_rate_all_windows`, includes
@@ -290,7 +267,9 @@ def _cell_props_refusal(
     # A stale split cut is among them, to be named.
     handles = [
         lin
-        for pos_dir in pos_dirs for token in split_order for ch in channels
+        for pos_dir in pos_dirs
+        for token in split_order
+        for ch in channels
         if (lin := split_lineage(pos_dir, ch, token, unfinished=True)) is not None
     ]
     return skipped_cell_props_refusal(
@@ -337,11 +316,14 @@ def _measurement_params(
         "scope": scope,
         "interface_threshold": (
             _scope_cut(settings, interface_distance(scope))
-            if is_interface_scope(scope) else None
+            if is_interface_scope(scope)
+            else None
         ),
         "unselected_channel": unselected_channel_record(
             settings.source_directory / ANALYSIS_DIR_NAME, scope, positions
-        ) if is_interface_scope(scope) else None,
+        )
+        if is_interface_scope(scope)
+        else None,
         "channels": list(settings.channels),
         "metrics": list(TIME_METRICS),
         # The per-level curves leave out sparse position × channel
@@ -388,6 +370,8 @@ class _SplitJob(NamedTuple):
     has_tables: bool
     #: The shared disturbances inside the split, shaded on its figures.
     disturbed_frames: tuple[int, ...]
+    #: Lineage's own tables (`SplitLineage.movie_csv`) the split's curves come from.
+    lineage_tables: tuple[Path, ...]
 
 
 def _run_inputs(
@@ -447,7 +431,9 @@ def _figure_params(
             for group in sorted(groups)
         },
         "axis": None if levels is None else [axis_slug(axis), _axis_text(axis)],
-        "levels": None if levels is None else {
+        "levels": None
+        if levels is None
+        else {
             position_name(number): [
                 level_label(levels[number], prefix=_axis_text(axis)),
                 factor_token(levels[number]),
@@ -500,13 +486,15 @@ def _split_job(
     )
     handles = {
         (number, ch): lin
-        for number, pos_dir in run_inputs.positions for ch in settings.channels
+        for number, pos_dir in run_inputs.positions
+        for ch in settings.channels
         if (lin := _channel_resources(pos_dir, ch, split_token, log=None)) is not None
     }
     figure_params = _figure_params(settings, run_inputs, handles, sparse)
     window = split_range_for_token(config, split_token)
     disturbed = tuple(
-        run_inputs.disturbed_frames if window is None
+        run_inputs.disturbed_frames
+        if window is None
         else frames_inside(run_inputs.disturbed_frames, window)
     )
     if disturbed:
@@ -532,14 +520,23 @@ def _split_job(
             inputs,
             {
                 **_measurement_params(
-                    settings, start_frame=start_frame, end_frame=end_frame, scope=scope,
+                    settings,
+                    start_frame=start_frame,
+                    end_frame=end_frame,
+                    scope=scope,
                     positions=[number for number, _ in run_inputs.positions],
                 ),
                 **figure_params,
             },
         )
     return _SplitJob(
-        start_frame, end_frame, sparse, records, bool(handles), disturbed
+        start_frame,
+        end_frame,
+        sparse,
+        records,
+        bool(handles),
+        disturbed,
+        tuple(lin.movie_csv for lin in handles.values()),
     )
 
 
@@ -556,8 +553,10 @@ def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
             record.output_dir, record.inputs, record.params, force=force
         )
         if not decision.complete:
-            return decision if scope == WHOLE_CHAMBER else ResumeDecision(
-                False, f"{scope}: {decision.reason}"
+            return (
+                decision
+                if scope == WHOLE_CHAMBER
+                else ResumeDecision(False, f"{scope}: {decision.reason}")
             )
     return ResumeDecision(True, "complete")
 
@@ -565,6 +564,7 @@ def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class _TimeSettings:
@@ -599,9 +599,7 @@ class _TimeSettings:
     #: channel below it is left out of the per-level curves; 0 =
     #: off) and the declared ``excluded_positions``, through their
     #: one resolver.
-    gate: ReplicateGate = dataclass_field(
-        default_factory=default_replicate_gate
-    )
+    gate: ReplicateGate = dataclass_field(default_factory=default_replicate_gate)
 
 
 def _shown(settings: _TimeSettings, pos_num: int) -> str:
@@ -632,6 +630,7 @@ def _build_settings(config: Mapping[str, Any], *, quiet: bool = False) -> _TimeS
     # ``quiet`` is the verifier's: the run printed the gate's notes on the
     # declared exclusions, so the check does not repeat them.
     from friendchip.config.adapters import source_directory as get_source_dir
+
     src = Path(get_source_dir(config)).expanduser().resolve()
     section = _section(config, "growth_time_analysis")
     positions = _resolve_positions_int(config)
@@ -653,14 +652,17 @@ def _build_settings(config: Mapping[str, Any], *, quiet: bool = False) -> _TimeS
         # table and every figure falls to the generic GFP/mCherry one.
         # `""`, never None, when nothing resolves: the field is recorded, and a
         # falsy style keeps its figure colours.
-        expt_config=style_or_blank(resolve_expt_config(config, src, "growth_time_analysis")),
+        expt_config=style_or_blank(
+            resolve_expt_config(config, src, "growth_time_analysis")
+        ),
         min_frames=int(section.get("min_frames", 3)),
         start_frame=start_frame,
         end_frame=end_frame,
         selected_splits=selected_splits_raw or None,
         channels=growth_channels(config),
         interface_threshold=interface_thresholds(
-            config, _resolve_distances_microns(_section(config, "growth_radius_analysis"))
+            config,
+            _resolve_distances_microns(_section(config, "growth_radius_analysis")),
         ),
         time_between_images_min=frame_interval_min(config),
         min_image_number=max(
@@ -678,6 +680,7 @@ def _build_settings(config: Mapping[str, Any], *, quiet: bool = False) -> _TimeS
 # ---------------------------------------------------------------------------
 # Frame-level statistics
 # ---------------------------------------------------------------------------
+
 
 def _within_frame_window(
     nested: Mapping[Any, Mapping[Any, float]],
@@ -849,7 +852,8 @@ def cell_number_frame_table(
             (default) uses the nominal interval.
     """
     records = cell_number_series(
-        stats.get("frame_area", {}), stats.get("frame_cells", {}),
+        stats.get("frame_area", {}),
+        stats.get("frame_cells", {}),
         stats.get("frame_window_sums", {}),
         frame_interval_min=settings.time_between_images_min,
         window_frames=settings.min_image_number,
@@ -858,27 +862,31 @@ def cell_number_frame_table(
         ),
     )
     records = [
-        r for r in records
+        r
+        for r in records
         if r["frame"] >= start_frame and (end_frame < 0 or r["frame"] <= end_frame)
     ]
     if not records:
         return None
     df = pd.DataFrame(records)
     px2 = float(settings.pixel_size_um) ** 2
-    return pd.DataFrame({
-        "frame": df["frame"].astype(int),
-        "mean_growth_rate": df["cell_number_rate"],
-        "std_growth_rate": float("nan"),
-        "count": df["n_cells"].astype(int),
-        "se_growth_rate": float("nan"),
-        "biomass_rate": df["biomass_rate"],
-        "mean_cell_area_um2": df["mean_cell_area_px"] * px2,
-    })
+    return pd.DataFrame(
+        {
+            "frame": df["frame"].astype(int),
+            "mean_growth_rate": df["cell_number_rate"],
+            "std_growth_rate": float("nan"),
+            "count": df["n_cells"].astype(int),
+            "se_growth_rate": float("nan"),
+            "biomass_rate": df["biomass_rate"],
+            "mean_cell_area_um2": df["mean_cell_area_px"] * px2,
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
 # Channel resource lookup
 # ---------------------------------------------------------------------------
+
 
 def _channel_resources(
     pos_dir: Path,
@@ -904,7 +912,10 @@ def _channel_resources(
         if log is not None:
             log.warning(
                 "Missing tracking outputs for %s in %s (updated_csv: %s, h5: %s)",
-                channel, pos_dir, updated_csv.exists(), h5.exists(),
+                channel,
+                pos_dir,
+                updated_csv.exists(),
+                h5.exists(),
             )
         return None
     return lin
@@ -913,6 +924,7 @@ def _channel_resources(
 # ---------------------------------------------------------------------------
 # Per-position processing
 # ---------------------------------------------------------------------------
+
 
 def _process_position_job(
     job: tuple[int, Path],
@@ -972,7 +984,8 @@ def _scope_metrics(
         per_channel: dict[str, Any] = {}
         for ch_name in channels:
             df = window_frame_table(
-                chmap.get(ch_name, {}), ch_name,
+                chmap.get(ch_name, {}),
+                ch_name,
                 min_frames=settings.min_frames,
                 start_frame=start_frame,
                 end_frame=end_frame,
@@ -987,8 +1000,11 @@ def _scope_metrics(
         cn_per_channel: dict[str, Any] = {}
         for ch_name in channels:
             df = cell_number_frame_table(
-                stats_by_ch.get(ch_name, {}), settings,
-                start_frame=start_frame, end_frame=end_frame, pos_num=pos_num,
+                stats_by_ch.get(ch_name, {}),
+                settings,
+                start_frame=start_frame,
+                end_frame=end_frame,
+                pos_num=pos_num,
             )
             if df is not None:
                 df["position"] = pos_num
@@ -1047,19 +1063,26 @@ def _process_position(
         for ch, res in present_res.items():
             _stats: dict = {}
             p_nested, _bad, n_nested, *_ = read_window_rates(
-                str(res.updated_csv), stats=_stats)
+                str(res.updated_csv), stats=_stats
+            )
             pos_by_ch[ch] = p_nested
             neg_by_ch[ch] = n_nested
             stats_by_ch[ch] = _stats
 
         scope_metrics = partial(
-            _scope_metrics, settings=settings, pos_num=pos_num,
+            _scope_metrics,
+            settings=settings,
+            pos_num=pos_num,
             split_descriptor=split_descriptor,
-            start_frame=start_frame, end_frame=end_frame,
+            start_frame=start_frame,
+            end_frame=end_frame,
         )
         scopes_out: dict[str, dict[str, dict[str, Any]]] = {
             WHOLE_CHAMBER: scope_metrics(
-                pos_by_ch, neg_by_ch, present, stats_by_ch=stats_by_ch,
+                pos_by_ch,
+                neg_by_ch,
+                present,
+                stats_by_ch=stats_by_ch,
             )
         }
 
@@ -1077,7 +1100,8 @@ def _process_position(
                 unique = sorted(set(distances))
                 verdicts = {
                     ch: interface_verdicts(
-                        present_res[ch], unique,
+                        present_res[ch],
+                        unique,
                         {d: _scope_cut(settings, d) for d in unique},
                     )
                     for ch in pair
@@ -1109,15 +1133,22 @@ def _process_position(
                             sel_pos[ch] = _filter_proximal(pos_by_ch.get(ch, {}), vmap)
                             sel_neg[ch] = _filter_proximal(neg_by_ch.get(ch, {}), vmap)
                         scopes_out[scope] = scope_metrics(
-                            sel_pos, sel_neg, pair, stats_by_ch=None,
+                            sel_pos,
+                            sel_neg,
+                            pair,
+                            stats_by_ch=None,
                         )
 
         whole = scopes_out[WHOLE_CHAMBER]
         logger.info(
             "%s: positive-only %s frames; signed %s; scopes %s",
             _shown(settings, pos_num),
-            ", ".join(f"{ch}={_n_frames(whole[POSITIVE_METRIC].get(ch))}" for ch in present),
-            ", ".join(f"{ch}={_n_frames(whole[SIGNED_METRIC].get(ch))}" for ch in present),
+            ", ".join(
+                f"{ch}={_n_frames(whole[POSITIVE_METRIC].get(ch))}" for ch in present
+            ),
+            ", ".join(
+                f"{ch}={_n_frames(whole[SIGNED_METRIC].get(ch))}" for ch in present
+            ),
             ", ".join(scopes_out),
         )
         return {
@@ -1130,9 +1161,7 @@ def _process_position(
         # RE-RAISE. Returning None here made a real failure indistinguishable from
         # a position with nothing to measure: the dispatcher already
         # classifies and reports per-job failures ([INV-25]).
-        logger.exception(
-            "%s failed in growth_time_analysis", _shown(settings, pos_num)
-        )
+        logger.exception("%s failed in growth_time_analysis", _shown(settings, pos_num))
         raise
 
 
@@ -1173,19 +1202,23 @@ def _load_cm_map_for_positions(
         full = build_group_map(source_dir, config)
     except Exception as exc:  # noqa: BLE001 - besteffort
         logger.warning(
-            "Could not resolve the grouping axis (%s); skipping the per-level curves", exc
+            "Could not resolve the grouping axis (%s); skipping the per-level curves",
+            exc,
         )
         return None
     analysed = set(pos_nums)
     coverage = level_coverage(pos_nums, full)
     if coverage.status == "ungrouped":
-        logger.info("No level mapping for analysed positions; skipping per-level curves")
+        logger.info(
+            "No level mapping for analysed positions; skipping per-level curves"
+        )
         return None
     if coverage.status == "partial":
         raise PartialLevelCoverage(
-            coverage.missing, group_axis(source_dir, config),
+            coverage.missing,
+            group_axis(source_dir, config),
             extra="A dose-pooled curve over a partly-covered sheet would "
-                  "silently drop them.",
+            "silently drop them.",
         )
     return {p: full[p] for p in analysed}
 
@@ -1206,7 +1239,9 @@ def _resolve_positions(
     a test run recorded only the ones it kept, so every test-mode record read
     "inputs changed".
     """
-    positions = _discover_tracking_positions(tracking_root, settings.positions or None, config=config)
+    positions = _discover_tracking_positions(
+        tracking_root, settings.positions or None, config=config
+    )
     cm_map = _load_cm_map_for_positions(
         settings.source_directory, [p for p, _ in positions], dict(config)
     )
@@ -1226,7 +1261,6 @@ def _resolve_positions(
 # ---------------------------------------------------------------------------
 # Plotting
 # ---------------------------------------------------------------------------
-
 
 
 #: Legend text of the dashed whole-channel biomass-weighted curve.
@@ -1251,9 +1285,7 @@ class _Shading(NamedTuple):
 _DISTURBANCE_LEGEND = "Shared disturbance"
 
 
-def _shade_disturbances(
-    ax: Any, frames: Any, shading: _Shading | None
-) -> str | None:
+def _shade_disturbances(ax: Any, frames: Any, shading: _Shading | None) -> str | None:
     """Shade each shared disturbance behind the curves drawn over *frames*, and give
     the note that says what it is; None when none is shaded.
 
@@ -1263,14 +1295,22 @@ def _shade_disturbances(
     """
     if shading is None or not len(frames):
         return None
-    before, after = shading.window_len - 1 - shading.window_len // 2, (
-        shading.window_len // 2 - 1)
+    before, after = (
+        shading.window_len - 1 - shading.window_len // 2,
+        (shading.window_len // 2 - 1),
+    )
     lo, hi = min(frames) - after, max(frames) + before
     shaded = [f for f in shading.frames if lo <= f <= hi]
     for i, f in enumerate(shaded):
         ax.axvspan(
-            f - 0.5, f + 0.5, color="#ff5a1f", alpha=0.18, linewidth=0, zorder=0,
-            label=_DISTURBANCE_LEGEND if i == 0 else None, gid="shared-disturbance",
+            f - 0.5,
+            f + 0.5,
+            color="#ff5a1f",
+            alpha=0.18,
+            linewidth=0,
+            zorder=0,
+            label=_DISTURBANCE_LEGEND if i == 0 else None,
+            gid="shared-disturbance",
         )
     if not shaded:
         return None
@@ -1283,7 +1323,12 @@ def _shade_disturbances(
 
 
 def _style_and_save(
-    fig: Figure, ax: Any, out_path: Path, *, metric: str, title: str,
+    fig: Figure,
+    ax: Any,
+    out_path: Path,
+    *,
+    metric: str,
+    title: str,
     note: str | None = None,
 ) -> None:
     """The finishing shared by both curve figures: style, y = 0, legend, foot note,
@@ -1314,7 +1359,9 @@ def _draw_position_curve(
     the cell-number rate, the whole channel's biomass-weighted rate dashed
     beside it and no band."""
     if table is None or table.empty:
-        logger.warning("No frames to draw for %s at %s", channel, position_label or position)
+        logger.warning(
+            "No frames to draw for %s at %s", channel, position_label or position
+        )
         return
     colour, label = _channel_look(expt_config, channel)
     fig = Figure(figsize=(12, 8))
@@ -1340,12 +1387,17 @@ def _draw_position_curve(
     else:
         spread = table["std_growth_rate"]
         ax.fill_between(
-            frames, mean - spread, mean + spread, color=colour, alpha=0.2,
+            frames,
+            mean - spread,
+            mean + spread,
+            color=colour,
+            alpha=0.2,
             label="± SD of the frame's windows",
         )
     where = (
         f" — {position_label or display_position_number(None, position)}"
-        if position is not None else ""
+        if position is not None
+        else ""
     )
     _style_and_save(
         fig,
@@ -1454,8 +1506,11 @@ def _write_scope_outputs(
     # From the split TOKEN, as the directory is.
     aggregate_suffix = scope_suffix + split_file_suffix(split_token)
     scope_text = _scope_title(scope)
-    with active_scope(scope, record_dir=record_dir,
-                      legend=lambda ch: _channel_look(expt_config, ch)[1]):
+    with active_scope(
+        scope,
+        record_dir=record_dir,
+        legend=lambda ch: _channel_look(expt_config, ch)[1],
+    ):
         for metric in TIME_METRICS:
             _write_metric_outputs(
                 results,
@@ -1507,25 +1562,20 @@ def _write_metric_outputs(
     labels: Mapping[int, str] | None = None,
     shading: _Shading | None = None,
 ) -> None:
-    """One metric's files: a curve per position × channel, a combined table per
-    channel, the curve pooled over every position and one per level.
+    """One metric's files: per position × channel, per channel, pooled and per level.
 
-    ``labels`` (`chamber_labels`) names a chamber's curve ``PosNN-kk``.
+    Each position × channel gets a curve and each channel a combined table. One curve
+    pools every position, and one is drawn per level. ``labels`` (`chamber_labels`)
+    names a chamber's curve ``PosNN-kk``. The pooled group is (channel, cell type)
+    (`experiment_cell_group`), which is the channel itself except on a plate
+    mixing orientations.
 
-    The pooled group is (channel, cell type) (`experiment_cell_group`): a channel carrying two cell types on a plate mixing
-    orientations is pooled as two; the channel itself everywhere else.
-
-    THE SPARSE-CHANNEL GATE: a ``(position, channel)`` in
-    ``sparse_pairs`` — below ``growth_analysis.min_cells_per_frame``, decided by
-    ``drop_sparse_channels`` — is not a replicate of its level and is left out
-    of the PER-LEVEL curves. Measured in the starvedDrug split of a co-culture
-    experiment, 2026-08-27: the 2-cell Pos02
-    mCherry moved the Cm-0 positive-only curve's mean 0.054 → 0.073 h⁻¹ (frames
-    off by up to 0.125). Its own curve, the combined table and the curve pooled
-    over every position (which mixes levels, so is no level statistic) keep it,
-    like every per-position output of the gated stages. A position the user
-    DECLARED excluded is in ``sparse_pairs`` too (whole position)
-    and leaves the same curves; each per-level figure names it (``declared``).
+    A ``(position, channel)`` in ``sparse_pairs`` is not a replicate of its level and is
+    left out of the PER-LEVEL curves only. ``drop_sparse_channels``
+    decides it by ``growth_analysis.min_cells_per_frame``. Its own curve, the combined
+    table and the curve over every position keep it, because none of them is a level
+    statistic. A position the user DECLARED excluded is in ``sparse_pairs``
+    too, and each per-level figure names it (``declared``).
     """
     # {channel: [(position, table)]}, channels first-seen, positions ascending —
     # keyed by the channel's own name, never a fixed pair.
@@ -1594,7 +1644,8 @@ def _write_metric_outputs(
         members = {pos for pos, lvl in level_map.items() if lvl == level}
         at_level = {
             ch: [
-                t for pos, t, fluor in entries
+                t
+                for pos, t, fluor in entries
                 if pos in members and (pos, fluor) not in sparse_pairs
             ]
             for ch, entries in by_channel.items()
@@ -1670,14 +1721,22 @@ def _draw_pooled_curve(
         metric=metric,
         title=f"{metric_label(metric, units=False)} over time{scope_text} — {subtitle}",
         note=_shade_disturbances(
-            ax, [f for tables in tables_by_channel.values() for t in tables
-                 for f in t["frame"]], shading),
+            ax,
+            [
+                f
+                for tables in tables_by_channel.values()
+                for t in tables
+                for f in t["frame"]
+            ],
+            shading,
+        ),
     )
 
 
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
+
 
 def _split_order(
     config: Mapping[str, Any], settings: _TimeSettings, tracking_root: Path
@@ -1726,12 +1785,9 @@ def run(
         config: The experiment config (the loaded `friendchip_config.json`);
             `paths.source_directory`, the `growth_time_analysis` and `growth_analysis`
             sections, the factors and the replicate gate are read.
-        test: Test mode (`--test`): the positions `growth_analysis --test` takes (the
-            highest-numbered one at the lowest and at the highest level), at most
-            each split's first frame and the `TEST_MAX_FRAMES` frames after it;
-            reads the real lineage tables and the real scope record, and writes under
-            `Growth_rates_analysis/Verifications/<scope>/time_analysis/` instead of
-            the real tree.
+        test: Test mode (`--test`): the positions `growth_analysis --test` takes and at
+            most `TEST_MAX_FRAMES` frames after each split's first, under
+            `Growth_rates_analysis/Verifications/<scope>/time_analysis/`.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -1743,14 +1799,19 @@ def run(
     tracking_root = _resolve_tracking_root(settings.source_directory)
     if tracking_root is None:
         return StageResult(
-            "growth_time_analysis", 1,
+            "growth_time_analysis",
+            1,
             f"Could not locate Tracking outputs under {settings.source_directory}",
             {},
         )
 
-    positions = _discover_tracking_positions(tracking_root, settings.positions or None, config=config)
+    positions = _discover_tracking_positions(
+        tracking_root, settings.positions or None, config=config
+    )
     if not positions:
-        return StageResult("growth_time_analysis", 1, "No positions available for processing", {})
+        return StageResult(
+            "growth_time_analysis", 1, "No positions available for processing", {}
+        )
 
     try:
         split_order, stale_folders = _split_order(config, settings, tracking_root)
@@ -1763,12 +1824,12 @@ def run(
         _emit(progress_callback, stale_note.strip())
 
     # Position → level for the per-level curves; None (skip per-level) when the
-    # dimension is wholly absent; partial coverage raises, and the stage returns
-    # rc=1 before writing anything. Resolved BEFORE the
-    # test reduction, because it is what tells test mode which positions to keep
-    # — it used to be skipped outright under `test`, on the premise that
-    # one position carries no per-level signal, which made the premise true. [INV-11]
-    # One door for run and verify (`_resolve_positions`), the test reduction included.
+    # dimension is wholly absent; partial coverage raises, and the stage returns rc=1
+    # before writing anything. Resolved BEFORE the test reduction, because it
+    # is what tells test mode which positions to keep — it used to be
+    # skipped outright under `test`, on the premise that one position carries no
+    # per-level signal, which made the premise true. [INV-11] One door for run and
+    # verify (`_resolve_positions`), the test reduction included.
     try:
         positions, cm_map = _resolve_positions(
             settings, config, tracking_root, test=test
@@ -1849,7 +1910,10 @@ def run(
             interface_skipped = dict(record.get(_NO_INTERFACE, {}))
             splits_reused.append(split_label)
         else:
-            _emit(progress_callback, f"Growth rate over time: {split_text}, {len(positions)} position(s)")
+            _emit(
+                progress_callback,
+                f"Growth rate over time: {split_text}, {len(positions)} position(s)",
+            )
 
             # Positions are independent (each reads its own lineage CSVs/HDF5 and
             # returns a result dict). The heavy work is GIL-bound pandas density/stats,
@@ -1874,13 +1938,19 @@ def run(
             )
             results = {p: r for p, r in result_list if r and _result_has_data(r)}
             for failed, exc in failures:
-                logger.error("%s failed in growth_time_analysis: %s", display_position_number(config, failed[0]), exc)
+                logger.error(
+                    "%s failed in growth_time_analysis: %s",
+                    display_position_number(config, failed[0]),
+                    exc,
+                )
             exec_failures += len(failures)
             with_data = set(results)
             interface_skipped = {}
             for p, r in sorted(results.items()):
                 if r.get("interface_skipped"):
-                    interface_skipped.setdefault(str(r["interface_skipped"]), []).append(p)
+                    interface_skipped.setdefault(
+                        str(r["interface_skipped"]), []
+                    ).append(p)
         positions_ok += len(with_data)
         positions_failed += len(positions) - len(with_data)
         positions_with_data |= with_data
@@ -1893,20 +1963,28 @@ def run(
         # the console, so a worker-side note would be invisible.
         for reason, pos_list in sorted(interface_skipped.items()):
             logger.warning(
-                "%s: no interface curves for %s (%s)", split_cap,
-                display_position_list(config, sorted(pos_list)), reason,
+                "%s: no interface curves for %s (%s)",
+                split_cap,
+                display_position_list(config, sorted(pos_list)),
+                reason,
             )
 
         sparse = job.sparse
         report_coupled(
-            logger, f"Growth-time analysis, {split_text}", split_label, sparse.verdict,
-            coupled_excluded, sparse_notes,
+            logger,
+            f"Growth-time analysis, {split_text}",
+            split_label,
+            sparse.verdict,
+            coupled_excluded,
+            sparse_notes,
         )
         if sparse.verdict.dropped:
             logger.warning(
                 "%s: left %d sparse position/channel(s) out of the "
                 "per-level curves (%s): %s",
-                split_cap, len(sparse.verdict.dropped), sparse.verdict.reason,
+                split_cap,
+                len(sparse.verdict.dropped),
+                sparse.verdict.reason,
                 ", ".join(sparse.verdict.dropped),
             )
             sparse_excluded[split_label] = list(sparse.verdict.dropped)
@@ -1919,7 +1997,8 @@ def run(
                     "split_suffix": r.get("split_suffix"),
                     "split_descriptor": r.get("split_descriptor"),
                 }
-                for p, r in results.items() if scope in r.get("scopes", {})
+                for p, r in results.items()
+                if scope in r.get("scopes", {})
             }
             for scope in scopes
         }
@@ -1956,7 +2035,9 @@ def run(
             # The whole chamber's only: the notification carries key plots, and one
             # set per scope quadrupled it past Telegram's rate limit (measured).
             if scope == WHOLE_CHAMBER:
-                key_plots.extend(str(p) for p in sorted(output_root.glob("pooled*.png")))
+                key_plots.extend(
+                    str(p) for p in sorted(output_root.glob("pooled*.png"))
+                )
             splits_written[scope].append(split_token)
             # No record over a position that failed: the next run redoes the split
             # rather than reuse curves that lack it.
@@ -1970,7 +2051,8 @@ def run(
                 job=f"{scope}/{split_token}",
                 stamp_code=True,
                 outputs=sorted(
-                    pth for pattern in ("all_positions_*.csv", "*pooled*.png", "Pos*.png")
+                    pth
+                    for pattern in ("all_positions_*.csv", "*pooled*.png", "Pos*.png")
                     for pth in output_root.glob(pattern)
                 ),
                 inputs=inputs,
@@ -1979,15 +2061,25 @@ def run(
                     "provenance": PROVENANCE_SCOPE,
                     "start_frame": int(job.start_frame),
                     "end_frame": int(job.end_frame),
+                    # Lineage's own tables under the curves: a study reader leaves
+                    # them out once one is rebuilt.
+                    POOLED_LINEAGE_KEY: pooled_lineage_record(
+                        settings.source_directory, job.lineage_tables
+                    ),
                     **(
                         {PROXIMITY_FINGERPRINTED: True}
-                        if is_interface_scope(scope) else {}
+                        if is_interface_scope(scope)
+                        else {}
                     ),
                     # Not recomputable without the workers; read back when the
                     # split is reused.
                     **(
-                        {_WITH_DATA: sorted(with_data), _NO_INTERFACE: interface_skipped}
-                        if scope == WHOLE_CHAMBER else {}
+                        {
+                            _WITH_DATA: sorted(with_data),
+                            _NO_INTERFACE: interface_skipped,
+                        }
+                        if scope == WHOLE_CHAMBER
+                        else {}
                     ),
                 },
             )
@@ -1996,7 +2088,8 @@ def run(
         if not decision.complete:
             logger.info(
                 "Completed growth rate over time for %s (%s positions)",
-                split_text, len(results),
+                split_text,
+                len(results),
             )
 
     # The run-level record per scope, written last: which requested splits
@@ -2023,7 +2116,8 @@ def run(
 
     if not any_success:
         return StageResult(
-            "growth_time_analysis", 1,
+            "growth_time_analysis",
+            1,
             "Growth rate over time analysis produced no output for any "
             "position/split." + stale_note,
             {
@@ -2043,7 +2137,8 @@ def run(
     # where the reduction is deliberate.
     discovered_ids = [p for p, _ in positions]
     requested_ids = (
-        discovered_ids if test
+        discovered_ids
+        if test
         else sorted(set(discovered_ids) | set(settings.positions or []))
     )
     positions_missing = report_positions_without_data(
@@ -2074,15 +2169,18 @@ def run(
             name for names in sparse_excluded.values() for name in names
         )
     if coupled_excluded:
-        msg += "; left out of the per-level curves (partner below the gate): " + ", ".join(
-            name for names in coupled_excluded.values() for name in names
+        msg += (
+            "; left out of the per-level curves (partner below the gate): "
+            + ", ".join(name for names in coupled_excluded.values() for name in names)
         )
     if stale_note:
         msg += "." + stale_note
     if scope_gaps:
         msg = f"{msg.rstrip('.')}. {scope_gaps}"
     return StageResult(
-        "growth_time_analysis", rc, msg,
+        "growth_time_analysis",
+        rc,
+        msg,
         {
             "positions_ok": positions_ok,
             "positions_failed": positions_failed,
@@ -2108,9 +2206,7 @@ def run(
     )
 
 
-def preview_resume(
-    config: Mapping[str, Any], *, test: bool = False
-) -> ResumePreview:
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
     """How many splits a re-run would KEEP, and how many it would redo, for
     ``friendchip plan``: the decision `run` takes on each split. A
     split with no tracking output yet is counted as unknown.
@@ -2148,7 +2244,8 @@ def preview_resume(
         return ResumePreview(stage, note=f"cannot be previewed: {exc}")
     decisions = [
         (split_log_phrase(token), _split_decision(job, force=force_recompute(config)))
-        for token, job in jobs.items() if job.has_tables
+        for token, job in jobs.items()
+        if job.has_tables
     ]
     return splits_preview(stage, decisions, unknown=len(jobs) - len(decisions))
 
@@ -2156,6 +2253,7 @@ def preview_resume(
 # ---------------------------------------------------------------------------
 # Verification
 # ---------------------------------------------------------------------------
+
 
 def _csv_columns(path: Path) -> set[str] | None:
     """The column names of a CSV, or None when it cannot be read."""
@@ -2176,10 +2274,9 @@ def verify_growth_time_analysis_outputs(
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
-        test: Check what a `test=True` run writes (the same reduced positions and
-            per-split frame window, under
-            `Growth_rates_analysis/Verifications/<scope>/time_analysis/`) instead of the
-            full run's outputs; the scope is `run()`'s own ([INV-11]).
+        test: Check what a `test=True` run writes (under
+            `Growth_rates_analysis/Verifications/`) instead of the full run's outputs.
+            The scope is `run()`'s own ([INV-11]).
     """
     try:
         settings = _build_settings(config, quiet=True)
@@ -2193,6 +2290,7 @@ def verify_growth_time_analysis_outputs(
     # preserved out-of-scope split's CSV named other positions.
     tracking_root = _resolve_tracking_root(settings.source_directory)
     from friendchip.io.splits import ROOT_SPLIT_TOKEN
+
     split_order: list[str] = []
     positions, levels = _verified_positions(settings, config, tracking_root, test=test)
     if tracking_root is not None:
@@ -2202,7 +2300,12 @@ def verify_growth_time_analysis_outputs(
             return {"ok": False, "error": str(exc), "found": [], "missing": []}
         if not split_order:
             # run() analysed nothing: what is on disk is an earlier run's.
-            return {"ok": False, "error": "no declared split has tracking output to check (every folder is stale)", "found": [], "missing": []}
+            return {
+                "ok": False,
+                "error": "no declared split has tracking output to check (every folder is stale)",
+                "found": [],
+                "missing": [],
+            }
         # What run() would refuse is not verified on an earlier run's.
         refusal = _cell_props_refusal(config, positions, split_order)
         if refusal:
@@ -2214,10 +2317,12 @@ def verify_growth_time_analysis_outputs(
         whole = _time_root(settings.source_directory, WHOLE_CHAMBER, test=test)
         split_order = sorted(
             {
-                d.name for d in whole.iterdir()
+                d.name
+                for d in whole.iterdir()
                 if d.is_dir() and any(d.glob("*all_positions*.csv"))
             }
-            if whole.is_dir() else set()
+            if whole.is_dir()
+            else set()
         ) or [ROOT_SPLIT_TOKEN]
 
     # [INV-11] the scopes run() looped: growth_analysis's record, never config.
@@ -2234,8 +2339,10 @@ def verify_growth_time_analysis_outputs(
     found_all: list[str] = []
     for scope in run_inputs.scopes:
         result = _verify_scope_root(
-            config, _time_root(settings.source_directory, scope, test=test),
-            {token: job.records[scope] for token, job in jobs.items()}, test=test,
+            config,
+            _time_root(settings.source_directory, scope, test=test),
+            {token: job.records[scope] for token, job in jobs.items()},
+            test=test,
         )
         if not result.get("ok"):
             return result
@@ -2259,7 +2366,9 @@ def _verified_positions(
     try:
         return _resolve_positions(settings, config, tracking_root, test=test)
     except PartialLevelCoverage:
-        return _discover_tracking_positions(tracking_root, settings.positions or None, config=config), None
+        return _discover_tracking_positions(
+            tracking_root, settings.positions or None, config=config
+        ), None
 
 
 def _verify_scope_root(
@@ -2294,7 +2403,11 @@ def _verify_scope_root(
             continue
         split_csvs = sorted(out_dir.glob("*all_positions*.csv"))
         split_pngs = sorted(out_dir.glob("*pooled*.png"))
-        if not split_csvs and splits_written is not None and split_token in splits_written:
+        if (
+            not split_csvs
+            and splits_written is not None
+            and split_token in splits_written
+        ):
             missing.append(str(out_dir / "*all_positions*.csv"))
         # The pooled curve is the figure family this stage exists to produce; it
         # was collected and never required, so a split could verify on its CSV
@@ -2335,9 +2448,8 @@ def _verify_scope_root(
             "found": [str(p) for p in found],
             # The pattern stands for "no table at all"; a stale record with every
             # file present lists nothing missing.
-            "missing": missing or (
-                [] if csv_found else [str(analysis_dir / "*all_positions*.csv")]
-            ),
+            "missing": missing
+            or ([] if csv_found else [str(analysis_dir / "*all_positions*.csv")]),
             "stale_records": stale,
         }
 
@@ -2347,13 +2459,18 @@ def _verify_scope_root(
     expected_positions = set(_resolve_positions_int(config))
     if expected_positions and not test:
         import pandas as pd
+
         csv_positions: set[int] = set()
         for csv in csv_found:
             try:
                 df = pd.read_csv(csv)
             except Exception as exc:  # noqa: BLE001 - besteffort
-                return {"ok": False, "error": f"Could not read {csv.name}: {exc}",
-                        "found": [str(p) for p in found], "missing": []}
+                return {
+                    "ok": False,
+                    "error": f"Could not read {csv.name}: {exc}",
+                    "found": [str(p) for p in found],
+                    "missing": [],
+                }
             if "position" in df.columns:
                 csv_positions |= {int(v) for v in df["position"].dropna().unique()}
         out_of_scope = sorted(csv_positions - expected_positions)
@@ -2367,5 +2484,9 @@ def _verify_scope_root(
                 "found": [str(p) for p in found],
                 "missing": [],
             }
-    return {"ok": True, "found": [str(p) for p in found], "missing": [],
-            "stale_records": []}
+    return {
+        "ok": True,
+        "found": [str(p) for p in found],
+        "missing": [],
+        "stale_records": [],
+    }

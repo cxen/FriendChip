@@ -1,92 +1,22 @@
-"""Interaction-model runner (Phase B of the interaction-analytics expansion).
+"""Fit how far a leaked metabolite reaches.
 
-A *mechanistic* counterpart to ``growth_radius_analysis``'s model-free A1
-interaction range. Where A1 reads the peak radius off the empirical
-growth-vs-annulus-occupancy correlation profile, this stage posits an explicit
-biophysical mechanism — a diffusible cross-feeding metabolite that is produced by
-donor cells, diffuses, and is consumed — and fits its parameters directly.
+**Model.** The other channel's cells are the donors. A metabolite that diffuses and is
+consumed spreads over a screening length ℓ_s, so the field at a cell is the sum of
+``K0(d / ℓ_s)`` over the donors in its frame. Growth saturates with the field:
+``g0 + A · field / (K_m + field)``. Each (channel, level) gives ℓ_s in µm, the growth
+without donors g0, the largest increase A and the half-saturation field K_m.
 
-Model
------
-A metabolite that diffuses with constant D and is consumed at first-order rate k
-obeys the screened-diffusion (Helmholtz) equation ``∇²c − c/ℓ_s² = −source`` whose
-2-D steady-state Green's function from a point source is the modified Bessel
-function ``K0(r/ℓ_s)`` (``scipy.special.k0``), with screening length
-``ℓ_s = sqrt(D/k)``. The predicted metabolite field at a receiver cell *i* is the
-superposition over all donor cells *j* (the *other* channel) in the same frame::
+A second fit over all levels shares ℓ_s, A and K_m and gives each level its own
+emission.
 
-    field_i(ℓ_s) = Σ_j K0(d_ij / ℓ_s)
+A group that cannot be fitted is skipped and logged. A channel with too few cells at a
+position leaves as receiver and stays as donor. A declared-excluded
+position, and in a dose split a pair with either strain below the gate, leave as both.
 
-Growth responds to the local field through Monod (Michaelis–Menten) saturation::
-
-    growth_i = g0 + A · field_i / (K_m + field_i)
-
-so the four fitted parameters per (focal channel, dose) are the **interaction
-length ℓ_s** (µm — the mechanistic counterpart to A1's range), the **baseline
-growth** g0 (growth with no donors nearby), the **cross-feeding amplitude** A
-(maximum growth boost at saturating field), and the **half-saturation field**
-K_m. ℓ_s is recovered by a grid scan (an inner 3-parameter Monod fit at each ℓ_s)
-seeding a final joint 4-parameter least-squares refinement that yields ℓ_s's
-standard error.
-
-This is purely *analytic* — no PDE is solved; the Green's function is evaluated
-in closed form, so the cost is a per-frame neighbour query plus a small fit.
-
-Reads (position-parallel, both channels)
-  <source_dir>/Tracking/PosNN/<ch>/[split/]lineage/track_output_strack_updated.csv
-      (columns: trackID, frame, x, y, growth_rate_sliding_window)
-  <source_dir>/Growth_rates_analysis/cm_concentrations.csv   (dose grouping)
-
-Writes to <source_dir>/Growth_rates_analysis/interaction_model/:
-  NOTE: ``<axis>`` is the bound grouping factor's slug (``axis_slug``) — the literal
-  ``cm`` on a Cm axis, ``antibiotic`` / ``medium`` / … otherwise. These files are
-  written only when the axis is NUMERIC; a categorical axis skips them with a
-  stated reason and the per-level tables above are written either way.
-  interaction_model_summary.csv          — per (channel, dose): ℓ_s (+SE), g0, A, K_m, R², n
-  interaction_model_screening_length_vs_<axis>.png — fitted interaction length ℓ_s vs the axis (both channels)
-  interaction_model_monod_<channel>.png  — binned growth-vs-field + fitted Monod curve, per dose
-  interaction_model_params_vs_<axis>.png — uptake kinetics (g0 / A / K_m) vs the axis
-  interaction_model_emission_scaling.csv — the JOINT across-dose fit: one ℓ_s, A
-      and K_m shared by every dose, one donor-emission scale E_c per dose
-      (reference dose pinned to 1) and a free baseline g0_c. A per-dose fit
-      cannot see a change in emission at all — a global emission scale is exactly
-      degenerate with K_m within one dose — so this is the only view that
-      answers "does donor emission change with dose?". Reports the nested uniform-
-      emission null's R² beside it. Valid on a categorical axis (E is then read
-      per level against the reference level).
-  interaction_model_emission_scaling_vs_<axis>.png — E_c vs dose, log y, ±SE
-      (numeric dose axis only)
-  interaction_model_length_cross_check.{csv,png}
-      — this ℓ_s beside growth_radius_analysis's model-free A1 length (the
-        annulus peak radius), per (channel, level), with a 1:1 line. It
-        describes the data; it does not validate ℓ_s: on planted chambers the
-        peak rises only sublinearly with ℓ_s and shifts with the patch scale. Written only when the A1 range table exists for the split
-        (best-effort skip otherwise).
-
-Every view is best-effort: a (channel, dose) group with too few receiver
-cell-frames, no donor cells, or a non-converging fit is skipped with a log line,
-never fatal. The summary CSV + the ℓ_s-vs-axis plot are the verifiable core ([INV-11]).
-
-A position × channel below ``growth_analysis.min_cells_per_frame`` tracked cells
-per frame (the whole chamber's ``growth_data.csv``, ``sparse_channel_pairs``) does
-not enter as RECEIVERS of its channel's per-level or joint fits; its cells stay
-DONORS to the other channel at that position, because the field is physics in that
-chamber, while the sparse population is not a replicate of its level. Named in
-the log and ``details["sparse_excluded"]``. Measured on one experiment's drug split: a 2-cell mCherry chamber was 147 of 72,194 dose-0 receiver
-cell-frames (0.2%) at mean growth 0.354 h⁻¹ against 0.0045, and on the same
-20,000-cell draw with and without its rows (4 seeds) it carried half to three
-quarters of the fit's R² (0.0061/0.0028, 0.0037/0.0022, 0.0019/0.0008,
-0.0026/0.0007); ℓ_s moved within the subsample noise.
-
-A position the user DECLARED excluded (``growth_analysis.excluded_positions``) rides the same door as the whole position: both channels leave as
-receivers AND as donors: the whole chamber is removed before any fit. Not "stays a
-donor" as a sparse pair does — a donor's field reaches only receivers in its own
-chamber, but its growth enters the within-group standardisation of every donor's
-suppression score, so a chamber kept as a donor would still move the emission fit
-everywhere. Named with its reason in the log, ``details["declared_excluded"]`` and
-on each figure.
+Writes ``Growth_rates_analysis/whole_chamber/interaction_model/``.
 """
-# The sparse-receiver measurement above: a co-culture experiment, 2026-08-27,
+
+# The sparse-receiver rule was measured on a co-culture experiment, 2026-08-27,
 # drug split, Pos02 mCherry.
 from __future__ import annotations
 
@@ -276,7 +206,6 @@ _OUTPUT_GLOBS: tuple[str, ...] = (
 )
 
 
-
 _COL_TRACK = "trackID"
 _COL_FRAME = "frame"
 _COL_X = "x"
@@ -327,12 +256,12 @@ _MAX_FIT_CELLS = 20000
 _SUBSAMPLE_METHOD = "per-group-crc32-cell-order-v2"
 _SUBSAMPLE_SEED = 0
 _JOINT_SUBSAMPLE_SEED = 20260804
-# The canonical order of the cell table before any group is formed or drawn from
-#: a cell-frame is identified by where and when it is, not by its row. The
-# lineage tables list cells by track, and a re-track renumbers the tracks, so a draw
-# by row position picked other cells from the same masks. The growth column breaks a
-# tie between two cell-frames of one channel at one centroid; a stable sort keeps
-# any full duplicate where it was.
+# The canonical order of the cell table before any group is formed or drawn
+# from: a cell-frame is identified by where and when it is, not by its row.
+# The lineage tables list cells by track, and a re-track renumbers the tracks, so a draw
+# by row position picked other cells from the same masks. The growth column breaks a tie
+# between two cell-frames of one channel at one centroid; a stable sort keeps any full
+# duplicate where it was.
 _CELL_ORDER = ("position", "channel", "frame", "x_um", "y_um", "growth")
 
 
@@ -340,7 +269,9 @@ def _in_cell_order(points: pd.DataFrame) -> pd.DataFrame:
     """``points`` sorted by ``_CELL_ORDER``, index reset, so every later step
     (grouping, receiver order, the subsample, the joint fit's blocks) sees the same
     rows in the same order whatever order the lineage tables were read in."""
-    return points.sort_values(list(_CELL_ORDER), kind="mergesort").reset_index(drop=True)
+    return points.sort_values(list(_CELL_ORDER), kind="mergesort").reset_index(
+        drop=True
+    )
 
 
 def _group_rng(seed: int, stream: str, channel: Any, level: Any) -> np.random.Generator:
@@ -359,6 +290,8 @@ def _group_rng(seed: int, stream: str, channel: Any, level: Any) -> np.random.Ge
     # level-prefix-exempt: a seed key; its bytes fix the subsample.
     key = f"{stream}|{channel}|{level_label(level)}".encode()
     return np.random.default_rng([int(seed), zlib.crc32(key)])
+
+
 # Floor receiver→donor distance (µm) so a near-coincident donor can't blow up
 # K0(d/ℓ_s) (which diverges logarithmically as d → 0); about one cell width
 # (a rod is ~1 µm wide).
@@ -402,14 +335,12 @@ _SATURATION_UNCONSTRAINED_RATIO = 100.0
 # ``fit_status`` like the upper one.
 _SATURATION_DEGENERATE_RATIO = 0.01
 
-# Weakly identified ℓ_s (user 2026-11-03): the R² drop from the fitted
-# ℓ_s to ℓ_s = 100 µm (the top of the search window, a field that is flat across
-# the 60 µm chamber) on the fit's own receivers. A fit whose profile loses less
-# than this when the length is sent to 100 µm has a nearly flat likelihood in ℓ_s,
-# so the printed length is not a measured screening length even when the iid
-# interval is bounded. Measured on 11 starvedDrug fits: the five printing
-# 39-64 µm lose 0.0002-0.0020, the six under ~15 µm lose 0.009-0.154, so 0.005
-# separates them. A verdict BESIDE ``fit_status``, never part of it; it says
+# Weakly identified ℓ_s (user 2026-11-03): the R² drop from the fitted ℓ_s
+# to `_ELL_S_REFERENCE_UM`, on the fit's own receivers, below which the length is weak.
+# At 100 µm the field is flat across the 60 µm chamber. A fit that loses less has a
+# nearly flat profile in ℓ_s, so its printed length is not a measured screening length,
+# even when the iid interval is bounded. 0.005 separated the 11 fits
+# measured. A verdict beside ``fit_status``, never part of it; it says
 # nothing about cross-feeding itself.
 _ELL_S_WEAK_DELTA_R2 = 0.005
 _ELL_S_REFERENCE_UM = 100.0
@@ -485,15 +416,17 @@ def _read_channel_points(
     x = pd.to_numeric(df[_COL_X], errors="coerce")
     y = pd.to_numeric(df[_COL_Y], errors="coerce")
     growth = pd.to_numeric(df[_COL_GROWTH], errors="coerce")
-    out = pd.DataFrame({
-        "channel": channel,
-        "position": position,
-        "level": cm,
-        "frame": frame,
-        "x_um": x * pixel_size_um,
-        "y_um": y * pixel_size_um,
-        "growth": growth,
-    }).dropna(subset=["frame", "x_um", "y_um"])
+    out = pd.DataFrame(
+        {
+            "channel": channel,
+            "position": position,
+            "level": cm,
+            "frame": frame,
+            "x_um": x * pixel_size_um,
+            "y_um": y * pixel_size_um,
+            "growth": growth,
+        }
+    ).dropna(subset=["frame", "x_um", "y_um"])
     if out.empty:
         return out
     out["frame"] = out["frame"].astype(int)
@@ -544,8 +477,12 @@ def _interaction_model_job(
             continue
         csv = lin.updated_csv
         pts = _read_channel_points(
-            csv, channel=ch, position=pos_num, cm=cm,
-            pixel_size_um=pixel_size_um, frame_stride=frame_stride,
+            csv,
+            channel=ch,
+            position=pos_num,
+            cm=cm,
+            pixel_size_um=pixel_size_um,
+            frame_stride=frame_stride,
         )
         if not pts.empty:
             frames.append(pts)
@@ -583,25 +520,29 @@ def _load_points(
         pos_entries,
         partial(
             _interaction_model_job,
-            cm_map=cm_map, channels=channels,
-            pixel_size_um=pixel_size_um, frame_stride=frame_stride,
+            cm_map=cm_map,
+            channels=channels,
+            pixel_size_um=pixel_size_um,
+            frame_stride=frame_stride,
             split_token=split_token,
         ),
         config=config,
         ram_per_job_bytes=_INTERACTION_MODEL_RAM_PER_JOB_BYTES,
         on_result=lambda job, _res: _emit(
-            progress_callback, f"Read interaction points: {display_position_number(config, job[0])}"
+            progress_callback,
+            f"Read interaction points: {display_position_number(config, job[0])}",
         ),
         progress_callback=progress_callback,
         dashboard_title=f"interaction_model · {split_token}",
     )
     for job, exc in failures:
-        logger.warning("Interaction-model read failed for %s: %s", display_position_number(config, job[0]), exc)
+        logger.warning(
+            "Interaction-model read failed for %s: %s",
+            display_position_number(config, job[0]),
+            exc,
+        )
 
-    frames = [
-        r for r in results
-        if isinstance(r, pd.DataFrame) and not r.empty
-    ]
+    frames = [r for r in results if isinstance(r, pd.DataFrame) and not r.empty]
     points = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     return points, sorted({int(job[0]) for job, _exc in failures})
 
@@ -636,7 +577,8 @@ def _retained_receivers(
         tree = KDTree(donors[["x_um", "y_um"]].to_numpy(dtype=float))
         counts = tree.query_ball_point(
             receivers[["x_um", "y_um"]].to_numpy(dtype=float),
-            r=r_max_um, return_length=True,
+            r=r_max_um,
+            return_length=True,
         )
         recv_growth = receivers["growth"].to_numpy(dtype=float)
         ok = (np.asarray(counts) > 0) & np.isfinite(recv_growth)
@@ -654,33 +596,24 @@ def _collect_donor_distances(
     max_donors: int | None,
     receiver_keys: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """For every focal (receiver) cell-frame, the distances (µm) to nearby donors.
+    """Return the distances (µm) from each receiver cell-frame to its nearby donors.
 
-    Donors are the *other*-channel cells in the **same position and frame**. Uses
-    a per-(position, frame) KD-tree to query receivers' donor neighbours within
-    ``r_max_um`` (K0 decays exponentially, so farther donors are negligible),
-    keeps the nearest ``max_donors`` per receiver (``None``: every donor, which
-    the fits use since the cap was found biased), and floors each distance at
-    ``_MIN_DISTANCE_UM`` so a near-coincident donor can't blow up K0.
-    ``receiver_keys`` (``group`` index labels, from ``_retained_receivers``)
-    restricts the receivers to those and returns their rows in that order.
+    Donors are the other channel's cells in the same position and frame, within
+    ``r_max_um``. ``max_donors`` keeps only the nearest; the fits pass ``None`` (every
+    donor), because the cap was biased. Distances are floored at
+    ``_MIN_DISTANCE_UM``, which keeps K0 finite. ``receiver_keys`` (``group`` index
+    labels, from ``_retained_receivers``) selects the receivers and sets the row order.
 
-    Returns ``(growth, dist_padded, supp_padded, positions)``. ``growth`` is
-    (n_cells,); ``positions`` is (n_cells,) — the chamber each RETAINED receiver
-    cell-frame came from, so the caller can report the fit's actual chamber
-    support instead of the number of positions it started with (a
-    position whose receivers all lost their donors here contributed nothing, and
-    the identity was discarded, so nothing downstream could correct the count).
-    ``dist_padded`` is (n_cells, max_donors) padded with ``np.inf`` (K0(inf)=0, so
-    padding contributes nothing to the field); ``supp_padded`` carries each donor's
-    **suppression score** — its growth rate standardised within the group and
-    negated, so a slow (suppressed) donor scores positive. Padding is 0
-    (= group-average emission), as is a donor with unusable growth.
+    Returns ``(growth, dist_padded, supp_padded, positions)``, one row per receiver that
+    has a donor in range and finite growth:
 
-    The suppression score exists because a slower-growing donor may emit more
-    or less than a fast one, and a uniform-emission field assumes that away; ``_fit_screened_diffusion`` uses this
-    to fit an emission sensitivity instead. Receiver cells with no donor within
-    range, or with a NaN growth, are dropped.
+    * ``dist_padded`` is as wide as the longest donor list and padded with ``np.inf``
+      (K0(inf) = 0).
+    * ``supp_padded`` is each donor's suppression score: its growth standardised within
+      the group and negated (slow donor = positive). Padding and donors without usable
+      growth score 0, the group average. ``_fit_screened_diffusion`` fits an emission
+      sensitivity to it.
+    * ``positions`` is each receiver's chamber, for the fit's chamber support.
     """
     from scipy.spatial import KDTree
 
@@ -692,7 +625,9 @@ def _collect_donor_distances(
     # Standardise donor growth across the whole group so the score is comparable
     # between frames and positions (a per-frame z-score would erase the very
     # dose-level suppression this is meant to capture).
-    donor_growth_all = group.loc[group["channel"] != focal_channel, "growth"].to_numpy(dtype=float)
+    donor_growth_all = group.loc[group["channel"] != focal_channel, "growth"].to_numpy(
+        dtype=float
+    )
     finite_dg = donor_growth_all[np.isfinite(donor_growth_all)]
     dg_mean = float(np.mean(finite_dg)) if finite_dg.size else 0.0
     dg_sd = float(np.std(finite_dg)) if finite_dg.size else 0.0
@@ -700,7 +635,7 @@ def _collect_donor_distances(
     def _suppression(vals: np.ndarray) -> np.ndarray:
         if dg_sd <= 0:
             return np.zeros_like(vals)
-        s = (dg_mean - vals) / dg_sd      # slow donor → positive
+        s = (dg_mean - vals) / dg_sd  # slow donor → positive
         return np.nan_to_num(s, nan=0.0, posinf=0.0, neginf=0.0)
 
     wanted = None if receiver_keys is None else set(np.asarray(receiver_keys).tolist())
@@ -729,7 +664,7 @@ def _collect_donor_distances(
             dists = np.maximum(dists, _MIN_DISTANCE_UM)
             supp = donor_supp[idx_arr]
             if max_donors is not None and dists.size > max_donors:
-                keep = np.argsort(dists)[:max_donors]   # nearest, keeping supp aligned
+                keep = np.argsort(dists)[:max_donors]  # nearest, keeping supp aligned
                 dists, supp = dists[keep], supp[keep]
             growth_rows.append(float(gi))
             dist_rows.append(dists.astype(float))
@@ -868,21 +803,28 @@ def _fit_monod_at_lambda(
     amp_seed = float(np.percentile(g, 90) - np.percentile(g, 10)) or 1.0
     try:
         popt, _ = curve_fit(
-            _monod, f, g,
+            _monod,
+            f,
+            g,
             p0=[g0_seed, amp_seed, max(km0, 1e-6)],
-            bounds=((-np.inf, -np.inf, _HALF_SATURATION_FLOOR), (np.inf, np.inf, np.inf)),
+            bounds=(
+                (-np.inf, -np.inf, _HALF_SATURATION_FLOOR),
+                (np.inf, np.inf, np.inf),
+            ),
             maxfev=10000,
         )
     except (RuntimeError, ValueError, TypeError):
         return (math.nan, math.nan, math.nan), math.nan
     resid = g - _monod(f, *popt)
-    ss_res = float(np.sum(resid ** 2))
+    ss_res = float(np.sum(resid**2))
     ss_tot = float(np.sum((g - np.mean(g)) ** 2))
     r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else math.nan
     return (float(popt[0]), float(popt[1]), float(popt[2])), r2
 
 
-def _assess_saturation(k_m: float, amp: float, field: np.ndarray) -> dict[str, float | str]:
+def _assess_saturation(
+    k_m: float, amp: float, field: np.ndarray
+) -> dict[str, float | str]:
     """The saturation verdict beside ``fit_status``.
 
     ``saturation_status`` is, first match wins:
@@ -933,7 +875,9 @@ def _assess_saturation(k_m: float, amp: float, field: np.ndarray) -> dict[str, f
 
 
 def _assess_ell_s_support(
-    growth: np.ndarray, dist_padded: np.ndarray, lam: float,
+    growth: np.ndarray,
+    dist_padded: np.ndarray,
+    lam: float,
     field: np.ndarray | None = None,
 ) -> dict[str, float | str]:
     """How much the fit's R² depends on ℓ_s itself, beside ``fit_status``.
@@ -1078,22 +1022,38 @@ def _fit_emission_sensitivity(
         _idx: np.ndarray, lam: float, g0: float, amp: float, k_m: float, beta: float
     ) -> np.ndarray:
         if lam <= 0:
-            return _monod(_field_for_lambda(dist_padded, lam, supp_padded, beta), g0, amp, k_m)
-        return _monod(_field_from_kernel(_kern(float(lam)), supp_padded, beta), g0, amp, k_m)
+            return _monod(
+                _field_for_lambda(dist_padded, lam, supp_padded, beta), g0, amp, k_m
+            )
+        return _monod(
+            _field_from_kernel(_kern(float(lam)), supp_padded, beta), g0, amp, k_m
+        )
 
     try:
         popt, pcov = curve_fit(
-            _joint_w, np.arange(growth.size, dtype=float), growth,
+            _joint_w,
+            np.arange(growth.size, dtype=float),
+            growth,
             p0=[*seed, 0.0],
-            bounds=((lam_lo, -np.inf, -np.inf, _HALF_SATURATION_FLOOR, -_EMISSION_BETA_BOUND),
-                    (lam_hi, np.inf, np.inf, np.inf, _EMISSION_BETA_BOUND)),
+            bounds=(
+                (
+                    lam_lo,
+                    -np.inf,
+                    -np.inf,
+                    _HALF_SATURATION_FLOOR,
+                    -_EMISSION_BETA_BOUND,
+                ),
+                (lam_hi, np.inf, np.inf, np.inf, _EMISSION_BETA_BOUND),
+            ),
             maxfev=20000,
         )
         perr = np.sqrt(np.diag(pcov))
-        field = _field_for_lambda(dist_padded, float(popt[0]), supp_padded, float(popt[4]))
+        field = _field_for_lambda(
+            dist_padded, float(popt[0]), supp_padded, float(popt[4])
+        )
         resid = growth - _monod(field, popt[1], popt[2], popt[3])
         ss_tot = float(np.sum((growth - np.mean(growth)) ** 2))
-        r2 = 1.0 - float(np.sum(resid ** 2)) / ss_tot if ss_tot > 0 else math.nan
+        r2 = 1.0 - float(np.sum(resid**2)) / ss_tot if ss_tot > 0 else math.nan
     except (RuntimeError, ValueError, TypeError) as exc:
         logger.debug("Emission-sensitivity refine failed: %s", exc)
         return {"emission_status": "refine_failed"}
@@ -1130,18 +1090,27 @@ def _fit_screened_diffusion(
     joint refine fails. Returns a dict of NaNs when no ℓ_s yields a usable fit.
     """
     nan_result = {
-        "screening_length_um": math.nan, "screening_length_se": math.nan,
-        "baseline_growth": math.nan, "amplitude": math.nan,
-        "half_saturation": math.nan, "r_squared": math.nan,
-        "converged": 0.0, "identifiable": 0.0, "fit_status": "no_fit",
-        "saturation_status": "no_fit", "half_saturation_over_field_p95": math.nan,
+        "screening_length_um": math.nan,
+        "screening_length_se": math.nan,
+        "baseline_growth": math.nan,
+        "amplitude": math.nan,
+        "half_saturation": math.nan,
+        "r_squared": math.nan,
+        "converged": 0.0,
+        "identifiable": 0.0,
+        "fit_status": "no_fit",
+        "saturation_status": "no_fit",
+        "half_saturation_over_field_p95": math.nan,
         "half_saturation_over_field_p5": math.nan,
         "amplitude_over_half_saturation": math.nan,
         "delta_r2_field_beyond_depth": math.nan,
-        "ell_s_support": "no_fit", "delta_r2_ell_s_vs_100um": math.nan,
+        "ell_s_support": "no_fit",
+        "delta_r2_ell_s_vs_100um": math.nan,
         # Emission-sensitivity extension (all NaN unless the weighted refine runs).
-        "emission_beta": math.nan, "emission_beta_se": math.nan,
-        "screening_length_weighted": math.nan, "r_squared_weighted": math.nan,
+        "emission_beta": math.nan,
+        "emission_beta_se": math.nan,
+        "screening_length_weighted": math.nan,
+        "r_squared_weighted": math.nan,
         "emission_status": "not_fitted",
     }
     best_r2 = -np.inf
@@ -1175,7 +1144,9 @@ def _fit_screened_diffusion(
     def _field(lam: float) -> np.ndarray:
         return _field_for_lambda(dpad, lam)
 
-    def _joint(_idx: np.ndarray, lam: float, g0: float, amp: float, k_m: float) -> np.ndarray:
+    def _joint(
+        _idx: np.ndarray, lam: float, g0: float, amp: float, k_m: float
+    ) -> np.ndarray:
         return _monod(_field(float(lam)), g0, amp, k_m)
 
     lam_lo = float(screening_grid.min()) * _REFINE_LOWER_MULT
@@ -1184,44 +1155,58 @@ def _fit_screened_diffusion(
     result = dict(nan_result)
     try:
         popt, pcov = curve_fit(
-            _joint, np.arange(g.size, dtype=float), g,
+            _joint,
+            np.arange(g.size, dtype=float),
+            g,
             p0=[best_lam, g0, amp, max(k_m, 1e-6)],
-            bounds=((lam_lo, -np.inf, -np.inf, _HALF_SATURATION_FLOOR),
-                    (lam_hi, np.inf, np.inf, np.inf)),
+            bounds=(
+                (lam_lo, -np.inf, -np.inf, _HALF_SATURATION_FLOOR),
+                (lam_hi, np.inf, np.inf, np.inf),
+            ),
             maxfev=20000,
         )
         perr = np.sqrt(np.diag(pcov))
         field = _field_for_lambda(dpad, float(popt[0]))
         resid = g - _monod(field, popt[1], popt[2], popt[3])
-        ss_res = float(np.sum(resid ** 2))
+        ss_res = float(np.sum(resid**2))
         ss_tot = float(np.sum((g - np.mean(g)) ** 2))
         r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else math.nan
         identifiable, status = _assess_identifiability(
             float(popt[0]), float(perr[0]), float(r2), lam_lo=lam_lo, lam_hi=lam_hi
         )
-        result.update({
-            "screening_length_um": float(popt[0]),
-            "screening_length_se": float(perr[0]),
-            "baseline_growth": float(popt[1]),
-            "amplitude": float(popt[2]),
-            "half_saturation": float(popt[3]),
-            "r_squared": float(r2),
-            "converged": 1.0,
-            "identifiable": identifiable,
-            "fit_status": status,
-        })
-        result.update(_assess_saturation(
-            float(popt[3]), float(popt[2]), field
-        ))
+        result.update(
+            {
+                "screening_length_um": float(popt[0]),
+                "screening_length_se": float(perr[0]),
+                "baseline_growth": float(popt[1]),
+                "amplitude": float(popt[2]),
+                "half_saturation": float(popt[3]),
+                "r_squared": float(r2),
+                "converged": 1.0,
+                "identifiable": identifiable,
+                "fit_status": status,
+            }
+        )
+        result.update(_assess_saturation(float(popt[3]), float(popt[2]), field))
         # Emission sensitivity, seeded from the converged uniform fit. Additive:
         # it never alters the uniform parameters above, so the headline ℓ_s is
         # unchanged and the two are directly comparable.
         if supp_padded is not None:
-            result.update(_fit_emission_sensitivity(
-                g, dpad, supp_padded[finite],
-                seed=(float(popt[0]), float(popt[1]), float(popt[2]), float(popt[3])),
-                lam_lo=lam_lo, lam_hi=lam_hi,
-            ))
+            result.update(
+                _fit_emission_sensitivity(
+                    g,
+                    dpad,
+                    supp_padded[finite],
+                    seed=(
+                        float(popt[0]),
+                        float(popt[1]),
+                        float(popt[2]),
+                        float(popt[3]),
+                    ),
+                    lam_lo=lam_lo,
+                    lam_hi=lam_hi,
+                )
+            )
         return result
     except (RuntimeError, ValueError, TypeError) as exc:
         logger.debug("Joint interaction-model refine failed (using grid best): %s", exc)
@@ -1230,20 +1215,24 @@ def _fit_screened_diffusion(
     _, status = _assess_identifiability(
         best_lam, math.nan, float(best_r2), lam_lo=lam_lo, lam_hi=lam_hi
     )
-    result.update({
-        "screening_length_um": best_lam,
-        "screening_length_se": math.nan,
-        "baseline_growth": best_params[0],
-        "amplitude": best_params[1],
-        "half_saturation": best_params[2],
-        "r_squared": float(best_r2),
-        "converged": 0.0,
-        "identifiable": 0.0,
-        "fit_status": status if status != "ok" else "unidentified_se",
-    })
-    result.update(_assess_saturation(
-        best_params[2], best_params[1], _field_for_lambda(dpad, best_lam)
-    ))
+    result.update(
+        {
+            "screening_length_um": best_lam,
+            "screening_length_se": math.nan,
+            "baseline_growth": best_params[0],
+            "amplitude": best_params[1],
+            "half_saturation": best_params[2],
+            "r_squared": float(best_r2),
+            "converged": 0.0,
+            "identifiable": 0.0,
+            "fit_status": status if status != "ok" else "unidentified_se",
+        }
+    )
+    result.update(
+        _assess_saturation(
+            best_params[2], best_params[1], _field_for_lambda(dpad, best_lam)
+        )
+    )
     return result
 
 
@@ -1256,56 +1245,25 @@ def _fit_joint_across_doses(
     blocks: list[tuple[Any, np.ndarray, np.ndarray]],
     screening_grid: np.ndarray,
 ) -> dict[str, Any]:
-    """Fit every dose at once with ℓ_s shared and one emission scale per dose.
-
-    **Why the per-dose fit cannot answer this.** ``_fit_emission_sensitivity``
-    reweights donors *within* a dose because a global emission scale is exactly
-    degenerate with ``K_m`` inside a single fit — ``A·E·f/(K_m + E·f)`` is the
-    same curve as ``A·f/(K_m/E + f)``, so no per-dose fit can see that donors at
-    one dose emit twice as much as donors at another. Where the per-donor
-    reweighting leaves β unresolved or of either sign, that is a limit of the
-    parameterisation, not a measurement of emission.
-
-    The degeneracy breaks the moment the saturation curve is **shared**. Fitting
+    """Fit every level at once, with ℓ_s shared and one emission scale per level.
 
         growth_i = g0_c + A · (E_c · f_i(ℓ_s)) / (K_m + E_c · f_i(ℓ_s))
 
-    with ``ℓ_s``, ``A`` and ``K_m`` common to every dose *c* and only ``E_c`` and
-    the baseline ``g0_c`` free per dose leaves one global scale un-anchored, so
-    the lowest level's ``E`` is pinned to 1 and every other ``E_c`` is read as
-    **emission relative to that reference dose**: ``E_c > 1`` means donors at
-    that dose emit more than at the reference, ``E_c < 1`` less, read in the
-    receiver's fit.
+    ``ℓ_s``, ``A`` and ``K_m`` are shared by every level *c*. ``E_c`` is relative to
+    ``blocks[0]``, fixed at 1: one level alone cannot tell ``E`` from ``K_m``. ``g0_c``
+    must stay free, or a change in the receiver's own baseline would go into ``E_c``.
+    ``A`` is shared by assumption.
 
-    ``g0_c`` must stay free — the receiver's donor-free baseline can itself
-    change with dose (a drug-sensitive receiver slows on its own); a shared
-    baseline would force that change into ``E_c`` and *invert* the result.
-    ``A`` is shared **by assumption**: it and ``E_c`` both scale the response
-    (``A`` the plateau, ``E_c`` the onset), so freeing both would reintroduce
-    the confound this fit exists to remove.
+    Two rival fits are reported: uniform emission (``r_squared_uniform_emission``) and a
+    free ``A_c`` with uniform emission (``r_squared_free_amplitude``).
+    ``emission_confounded_by_amplitude`` is set when the model does not beat the first,
+    or the second recovers at least `_EMISSION_RIVAL_TOL` of its gain. ``E_c`` is then
+    no evidence of emission.
 
-    Three fits are therefore reported, not one:
+    R² and SEs wrongly treat cell-frames as independent: read them as relative.
 
-    * the model itself (``r_squared``);
-    * the nested **uniform-emission null**, every ``E_c`` = 1
-      (``r_squared_uniform_emission``) — "does letting emission vary explain
-      anything at all?";
-    * the **free-amplitude rival**, emission uniform but the receiver's ceiling
-      ``A_c`` free per level (``r_squared_free_amplitude``). It has exactly as
-      many parameters as the model, so the two R² compare directly, and if the
-      rival wins, ``E_c`` is describing the receiver's dose response rather than
-      the donor's emission — reported as
-      ``emission_confounded_by_amplitude``. That is not hypothetical: on
-      the 2025-05-29 experiment's drug split the receiver's independent per-dose amplitude spans
-      56×, and the emission reading comes out with the sign *reversed*.
-
-    Note both R² and the standard errors treat cell-frames as independent, which
-    they are not (cells share a chamber); read them as relative, not as
-    inference.
-
-    ``blocks`` is ``[(level, growth, dist_padded), ...]`` **already ordered**,
-    lowest level first — the reference is ``blocks[0]``. Best-effort: any
-    failure returns a ``joint_status`` saying why and no numbers.
+    ``blocks`` is ``[(level, growth, dist_padded), ...]``, lowest level first. A fit
+    that fails returns only ``joint_status``.
     """
     from scipy.optimize import curve_fit
 
@@ -1325,13 +1283,16 @@ def _fit_joint_across_doses(
     def _fields(lam: float) -> list[np.ndarray]:
         return [_field_for_lambda(d, lam) for _, _, d in blocks]
 
-    def _predict(lam: float, amp: float, k_m: float,
-                 g0s: Any, scales: Any) -> np.ndarray:
+    def _predict(
+        lam: float, amp: float, k_m: float, g0s: Any, scales: Any
+    ) -> np.ndarray:
         fields = _fields(float(lam))
-        return np.concatenate([
-            _monod(float(scales[i]) * fields[i], float(g0s[i]), amp, k_m)
-            for i in range(n_lv)
-        ])
+        return np.concatenate(
+            [
+                _monod(float(scales[i]) * fields[i], float(g0s[i]), amp, k_m)
+                for i in range(n_lv)
+            ]
+        )
 
     ones = [1.0] * n_lv
 
@@ -1347,23 +1308,34 @@ def _fit_joint_across_doses(
     for lam in screening_grid:
         fields = _fields(float(lam))
 
-        def _uniform_at_lam(_x: np.ndarray, *p: float,
-                            _f: list[np.ndarray] = fields) -> np.ndarray:
-            return np.concatenate([
-                _monod(_f[i], p[2 + i], p[0], p[1]) for i in range(n_lv)
-            ])
+        def _uniform_at_lam(
+            _x: np.ndarray, *p: float, _f: list[np.ndarray] = fields
+        ) -> np.ndarray:
+            return np.concatenate(
+                [_monod(_f[i], p[2 + i], p[0], p[1]) for i in range(n_lv)]
+            )
 
-        seed_g0 = [float(np.percentile(g[np.isfinite(g)], 10))
-                   if np.any(np.isfinite(g)) else 0.0 for _, g, _ in blocks]
+        seed_g0 = [
+            float(np.percentile(g[np.isfinite(g)], 10))
+            if np.any(np.isfinite(g))
+            else 0.0
+            for _, g, _ in blocks
+        ]
         pos = np.concatenate([f[f > 0] for f in fields]) if fields else np.empty(0)
         km0 = float(np.median(pos)) if pos.size else 1.0
-        amp0 = float(np.percentile(growth_all, 90) - np.percentile(growth_all, 10)) or 1.0
+        amp0 = (
+            float(np.percentile(growth_all, 90) - np.percentile(growth_all, 10)) or 1.0
+        )
         try:
             popt, _ = curve_fit(
-                _uniform_at_lam, np.arange(growth_all.size, dtype=float), growth_all,
+                _uniform_at_lam,
+                np.arange(growth_all.size, dtype=float),
+                growth_all,
                 p0=[amp0, max(km0, 1e-6), *seed_g0],
-                bounds=((-np.inf, _HALF_SATURATION_FLOOR, *([-np.inf] * n_lv)),
-                        (np.inf, np.inf, *([np.inf] * n_lv))),
+                bounds=(
+                    (-np.inf, _HALF_SATURATION_FLOOR, *([-np.inf] * n_lv)),
+                    (np.inf, np.inf, *([np.inf] * n_lv)),
+                ),
                 maxfev=10000,
             )
         except (RuntimeError, ValueError, TypeError):
@@ -1374,7 +1346,12 @@ def _fit_joint_across_doses(
     if best[2] is None:
         return {"joint_status": "no_fit"}
     _, best_lam, best_p = best
-    seed = [best_lam, float(best_p[0]), float(best_p[1]), *(float(v) for v in best_p[2:])]
+    seed = [
+        best_lam,
+        float(best_p[0]),
+        float(best_p[1]),
+        *(float(v) for v in best_p[2:]),
+    ]
 
     lam_lo = float(screening_grid.min()) * _REFINE_LOWER_MULT
     lam_hi = float(screening_grid.max()) * _REFINE_UPPER_MULT
@@ -1385,7 +1362,7 @@ def _fit_joint_across_doses(
         return _predict(p[0], p[1], p[2], p[3:], ones)
 
     def _free(_x: np.ndarray, *p: float) -> np.ndarray:
-        return _predict(p[0], p[1], p[2], p[3:3 + n_lv], (1.0, *p[3 + n_lv:]))
+        return _predict(p[0], p[1], p[2], p[3 : 3 + n_lv], (1.0, *p[3 + n_lv :]))
 
     def _amp_free(_x: np.ndarray, *p: float) -> np.ndarray:
         """Rival reading: emission uniform, the RECEIVER's ceiling varies instead.
@@ -1394,16 +1371,22 @@ def _fit_joint_across_doses(
         n-1 extra emission scales), so their R² compare directly.
         """
         fields = _fields(float(p[0]))
-        return np.concatenate([
-            _monod(fields[i], float(p[2 + i]), float(p[2 + n_lv + i]), p[1])
-            for i in range(n_lv)
-        ])
+        return np.concatenate(
+            [
+                _monod(fields[i], float(p[2 + i]), float(p[2 + n_lv + i]), p[1])
+                for i in range(n_lv)
+            ]
+        )
 
     xdata = np.arange(growth_all.size, dtype=float)
     try:
         null_p, _ = curve_fit(
-            _null, xdata, growth_all, p0=seed,
-            bounds=(shared_lo, shared_hi), maxfev=20000,
+            _null,
+            xdata,
+            growth_all,
+            p0=seed,
+            bounds=(shared_lo, shared_hi),
+            maxfev=20000,
         )
         r2_uniform = _r2(_predict(null_p[0], null_p[1], null_p[2], null_p[3:], ones))
     except (RuntimeError, ValueError, TypeError) as exc:
@@ -1412,15 +1395,22 @@ def _fit_joint_across_doses(
 
     try:
         popt, pcov = curve_fit(
-            _free, xdata, growth_all,
+            _free,
+            xdata,
+            growth_all,
             p0=[*(float(v) for v in null_p), *([1.0] * (n_lv - 1))],
-            bounds=((*shared_lo, *([_EMISSION_SCALE_MIN] * (n_lv - 1))),
-                    (*shared_hi, *([_EMISSION_SCALE_MAX] * (n_lv - 1)))),
+            bounds=(
+                (*shared_lo, *([_EMISSION_SCALE_MIN] * (n_lv - 1))),
+                (*shared_hi, *([_EMISSION_SCALE_MAX] * (n_lv - 1))),
+            ),
             maxfev=40000,
         )
         perr = np.sqrt(np.diag(pcov))
-        r2 = _r2(_predict(popt[0], popt[1], popt[2], popt[3:3 + n_lv],
-                          (1.0, *popt[3 + n_lv:])))
+        r2 = _r2(
+            _predict(
+                popt[0], popt[1], popt[2], popt[3 : 3 + n_lv], (1.0, *popt[3 + n_lv :])
+            )
+        )
     except (RuntimeError, ValueError, TypeError) as exc:
         logger.debug("Joint across-dose emission fit failed: %s", exc)
         return {"joint_status": "refine_failed"}
@@ -1434,19 +1424,35 @@ def _fit_joint_across_doses(
     # the amplitude reading is at least as good, E_c is not evidence of emission.
     try:
         amp_p, _ = curve_fit(
-            _amp_free, xdata, growth_all,
-            p0=[float(null_p[0]), float(null_p[2]),
-                *(float(v) for v in null_p[3:]), *([float(null_p[1])] * n_lv)],
-            bounds=((lam_lo, _HALF_SATURATION_FLOOR, *([-np.inf] * 2 * n_lv)),
-                    (lam_hi, np.inf, *([np.inf] * 2 * n_lv))),
+            _amp_free,
+            xdata,
+            growth_all,
+            p0=[
+                float(null_p[0]),
+                float(null_p[2]),
+                *(float(v) for v in null_p[3:]),
+                *([float(null_p[1])] * n_lv),
+            ],
+            bounds=(
+                (lam_lo, _HALF_SATURATION_FLOOR, *([-np.inf] * 2 * n_lv)),
+                (lam_hi, np.inf, *([np.inf] * 2 * n_lv)),
+            ),
             maxfev=40000,
         )
         fields_a = _fields(float(amp_p[0]))
-        r2_free_amp = _r2(np.concatenate([
-            _monod(fields_a[i], float(amp_p[2 + i]),
-                   float(amp_p[2 + n_lv + i]), amp_p[1])
-            for i in range(n_lv)
-        ]))
+        r2_free_amp = _r2(
+            np.concatenate(
+                [
+                    _monod(
+                        fields_a[i],
+                        float(amp_p[2 + i]),
+                        float(amp_p[2 + n_lv + i]),
+                        amp_p[1],
+                    )
+                    for i in range(n_lv)
+                ]
+            )
+        )
     except (RuntimeError, ValueError, TypeError) as exc:
         logger.debug("Joint free-amplitude control fit failed: %s", exc)
         r2_free_amp = math.nan
@@ -1455,7 +1461,8 @@ def _fit_joint_across_doses(
     gain = r2 - r2_uniform if math.isfinite(r2_uniform) else math.nan
     rival_gain = r2_free_amp - r2_uniform if math.isfinite(r2_uniform) else math.nan
     confounded = float(
-        not math.isfinite(gain) or not math.isfinite(rival_gain)
+        not math.isfinite(gain)
+        or not math.isfinite(rival_gain)
         or gain <= 0
         or rival_gain >= _EMISSION_RIVAL_TOL * gain
     )
@@ -1470,8 +1477,8 @@ def _fit_joint_across_doses(
     # the model's domain, don't rank it by R².
     if math.isfinite(float(popt[1])) and float(popt[1]) < 0:
         identifiable, status = 0.0, "amplitude_negative"
-    scales = [1.0, *(float(v) for v in popt[3 + n_lv:])]
-    scale_ses = [math.nan, *(float(v) for v in perr[3 + n_lv:])]
+    scales = [1.0, *(float(v) for v in popt[3 + n_lv :])]
+    scale_ses = [math.nan, *(float(v) for v in perr[3 + n_lv :])]
     levels: list[dict[str, Any]] = []
     for i, (level, growth, _dist) in enumerate(blocks):
         se = scale_ses[i]
@@ -1482,19 +1489,22 @@ def _fit_joint_across_doses(
         # "Differs from the reference" needs the interval around E_c to clear 1.
         # The reference itself is pinned, not measured, so it is neither.
         differs = (
-            0.0 if i == 0 or not math.isfinite(se) or pinned
+            0.0
+            if i == 0 or not math.isfinite(se) or pinned
             else float(abs(scales[i] - 1.0) > _EMISSION_DIFFERS_SE * se)
         )
-        levels.append({
-            "level": level,
-            "n_cells": int(growth.size),
-            "is_reference": float(i == 0),
-            "emission_scale": scales[i],
-            "emission_scale_se": se,
-            "emission_scale_pinned": float(pinned),
-            "emission_differs_from_reference": differs,
-            "baseline_growth": float(popt[3 + i]),
-        })
+        levels.append(
+            {
+                "level": level,
+                "n_cells": int(growth.size),
+                "is_reference": float(i == 0),
+                "emission_scale": scales[i],
+                "emission_scale_se": se,
+                "emission_scale_pinned": float(pinned),
+                "emission_differs_from_reference": differs,
+                "baseline_growth": float(popt[3 + i]),
+            }
+        )
     return {
         "joint_status": status,
         "joint_identifiable": identifiable,
@@ -1533,13 +1543,16 @@ def _analyse_joint_emission(
         if not levels:
             logger.info(
                 "interaction_model: joint across-dose fit for %s not usable (%s)",
-                channel, fit.get("joint_status"),
+                channel,
+                fit.get("joint_status"),
             )
-            rows.append({
-                "channel": channel,
-                "level": blocks[0][0] if blocks else None,
-                **shared,
-            })
+            rows.append(
+                {
+                    "channel": channel,
+                    "level": blocks[0][0] if blocks else None,
+                    **shared,
+                }
+            )
             continue
         for lv in levels:
             rows.append({"channel": channel, **lv, **shared})
@@ -1552,8 +1565,6 @@ def _analyse_joint_emission(
 # ---------------------------------------------------------------------------
 # Per-(channel, Cm) orchestration
 # ---------------------------------------------------------------------------
-
-
 
 
 def _analyse_groups(
@@ -1574,27 +1585,25 @@ def _analyse_groups(
     dict[tuple[str, Any], tuple[np.ndarray, np.ndarray]],
     dict[str, list[tuple[Any, np.ndarray, np.ndarray]]],
 ]:
-    """Fit the screened-diffusion model per (focal channel, Cm dose).
+    """Fit the screened-diffusion model once per (focal channel, level).
 
-    ``sparse_pairs``: ``(position, channel)`` below
-    ``growth_analysis.min_cells_per_frame``. Their cells are dropped as RECEIVERS
-    of that channel — from its per-level fit and the joint fit's blocks, before
-    the subsample, so a run with none draws exactly what it drew before — and
-    stay DONORS to the other channel at the same position. A DECLARED position
-    (``(pos, ANY_CHANNEL)``) leaves whole, donors included.
+    ``sparse_pairs`` are the ``(position, channel)`` below
+    ``growth_analysis.min_cells_per_frame``. Their cells are dropped as
+    receivers, before the subsample, and stay donors to the other channel. A declared
+    position (``(pos, ANY_CHANNEL)``) and a position in ``coupled_pairs`` leave whole, donors included.
 
-    ``axis`` names a level in the log lines (`level_text`); it changes
-    no number, and the subsample's seed key keeps its own text (`_group_rng`).
+    ``axis`` only names a level in the log lines (`level_text`). The
+    subsample's seed key keeps its own text (`_group_rng`).
 
-    Returns the per-group summary frame, a ``{(channel, cm): (growth, field)}``
-    map (field evaluated at the fitted ℓ_s) for the Monod-fit overlay plot, and
-    ``{channel: [(level, growth, dist_padded), ...]}`` ordered by level — the raw
-    distances the joint across-dose fit needs, which cannot be replaced by the
-    field because the joint fit refits ℓ_s.
+    Returns three things:
 
-    ``n_positions`` in the summary is the chamber support of the FIT — the
-    positions the fitted cells came from — with ``n_positions_requested`` and the
-    two ``n_positions_excluded_*`` columns accounting for the difference.
+    * The summary, one row per fitted group. ``n_positions`` counts the chambers the
+      fitted cells came from; ``n_positions_requested`` and the two
+      ``n_positions_excluded_*`` columns account for the difference.
+    * ``{(channel, level): (growth, field)}``, the field at the fitted ℓ_s, for the
+      Monod overlay.
+    * ``{channel: [(level, growth, dist_padded), ...]}`` in level order, for the joint
+      fit. That fit needs distances and not the field, because it refits ℓ_s.
     """
     rows: list[dict[str, Any]] = []
     fit_data: dict[tuple[str, Any], tuple[np.ndarray, np.ndarray]] = {}
@@ -1622,9 +1631,11 @@ def _analyse_groups(
     # that the chamber is not a replicate of the co-culture at all, and a donor's
     # growth enters the within-group standardisation of every donor's score.
     if coupled_pairs:
-        df = df[~declared_pair_mask(
-            df, frozenset((p, ANY_CHANNEL) for p, _ in coupled_pairs)
-        )]
+        df = df[
+            ~declared_pair_mask(
+                df, frozenset((p, ANY_CHANNEL) for p, _ in coupled_pairs)
+            )
+        ]
     cms = sorted(df["level"].dropna().unique())
     for focal in channel_groups(df, channels):
         for cm in cms:
@@ -1638,7 +1649,8 @@ def _analyse_groups(
                     logger.info(
                         "interaction_model: %s %s skipped (every receiver position "
                         "is below growth_analysis.min_cells_per_frame)",
-                        focal, level_text(cm, axis),
+                        focal,
+                        level_text(cm, axis),
                     )
                 continue
             # The chamber support is counted from the cells the fit actually
@@ -1652,24 +1664,39 @@ def _analyse_groups(
             growth, recv_positions, recv_keys = _retained_receivers(
                 group, focal, r_max_um=r_max_um
             )
-            collected = set(np.unique(recv_positions).tolist()) if recv_positions.size else set()
+            collected = (
+                set(np.unique(recv_positions).tolist())
+                if recv_positions.size
+                else set()
+            )
             if growth.size < min_cells:
                 logger.info(
-                    "interaction_model: %s %s skipped "
-                    "(%d receiver cell-frames < %d)",
-                    focal, level_text(cm, axis), growth.size, min_cells,
+                    "interaction_model: %s %s skipped (%d receiver cell-frames < %d)",
+                    focal,
+                    level_text(cm, axis),
+                    growth.size,
+                    min_cells,
                 )
                 continue
             if growth.size > max_fit_cells:
-                sel = _group_rng(seed, "dose", focal, cm).choice(growth.size, size=max_fit_cells, replace=False)
+                sel = _group_rng(seed, "dose", focal, cm).choice(
+                    growth.size, size=max_fit_cells, replace=False
+                )
                 recv_keys = recv_keys[sel]
             # Distances for the fitted receivers only, so `max_donors=None` (every
             # donor in range) costs the subsample, not the whole group.
             growth, dist_padded, supp_padded, recv_positions = _collect_donor_distances(
-                group, focal, r_max_um=r_max_um, max_donors=max_donors,
+                group,
+                focal,
+                r_max_um=r_max_um,
+                max_donors=max_donors,
                 receiver_keys=recv_keys,
             )
-            fitted = set(np.unique(recv_positions).tolist()) if recv_positions.size else set()
+            fitted = (
+                set(np.unique(recv_positions).tolist())
+                if recv_positions.size
+                else set()
+            )
             fit = _fit_screened_diffusion(
                 growth, dist_padded, screening_grid, supp_padded
             )
@@ -1679,7 +1706,8 @@ def _analyse_groups(
             lam_fit = float(fit["screening_length_um"])
             field = (
                 _field_for_lambda(dist_padded, lam_fit)
-                if math.isfinite(lam_fit) else None
+                if math.isfinite(lam_fit)
+                else None
             )
             # Advisory only: the receivers' depth, in the fit's order
             # (the collector keeps exactly the retained receivers, in `recv_keys`
@@ -1691,25 +1719,28 @@ def _analyse_groups(
                     depth = None
             fit["delta_r2_field_beyond_depth"] = (
                 _delta_r2_field_beyond_depth(growth, field, depth)
-                if field is not None else math.nan
+                if field is not None
+                else math.nan
             )
             # Advisory, like the depth check: the profile drop to
             # 100 µm on the same rows; changes no fitted value and no status.
             fit.update(
                 _assess_ell_s_support(growth, dist_padded, lam_fit, field)
-                if field is not None else _assess_ell_s_support(
-                    growth, dist_padded, math.nan)
+                if field is not None
+                else _assess_ell_s_support(growth, dist_padded, math.nan)
             )
-            rows.append({
-                "channel": focal,
-                "level": cm,
-                "n_cells": int(growth.size),
-                "n_positions": len(fitted),
-                "n_positions_requested": len(candidates),
-                "n_positions_excluded_no_donors": len(candidates - collected),
-                "n_positions_excluded_subsample": len(collected - fitted),
-                **fit,
-            })
+            rows.append(
+                {
+                    "channel": focal,
+                    "level": cm,
+                    "n_cells": int(growth.size),
+                    "n_positions": len(fitted),
+                    "n_positions_requested": len(candidates),
+                    "n_positions_excluded_no_donors": len(candidates - collected),
+                    "n_positions_excluded_subsample": len(collected - fitted),
+                    **fit,
+                }
+            )
             if field is not None:
                 fit_data[(focal, cm)] = (growth, field)
             # Stash for the joint across-dose fit, subsampled again and trimmed
@@ -1718,9 +1749,9 @@ def _analyse_groups(
             # matrix in memory at once affordable.
             jg, jd = growth, dist_padded
             if jg.size > _JOINT_MAX_CELLS_PER_LEVEL:
-                jsel = _group_rng(
-                    _JOINT_SUBSAMPLE_SEED, "joint", focal, cm).choice(
-                    jg.size, size=_JOINT_MAX_CELLS_PER_LEVEL, replace=False)
+                jsel = _group_rng(_JOINT_SUBSAMPLE_SEED, "joint", focal, cm).choice(
+                    jg.size, size=_JOINT_MAX_CELLS_PER_LEVEL, replace=False
+                )
                 jg, jd = jg[jsel], jd[jsel]
             n_used = int(np.isfinite(jd).sum(axis=1).max()) if jd.size else 0
             blocks.setdefault(focal, []).append(
@@ -1728,9 +1759,7 @@ def _analyse_groups(
             )
     summary = pd.DataFrame(rows)
     if not summary.empty:
-        summary = summary.sort_values(
-            ["channel", "level"]
-        ).reset_index(drop=True)
+        summary = summary.sort_values(["channel", "level"]).reset_index(drop=True)
     return summary, fit_data, blocks
 
 
@@ -1748,8 +1777,11 @@ ELL_S_BAR_NOTE = "Error bars: fit precision only, not chamber-to-chamber spread.
 
 
 def _plot_screening_length_vs_cm(
-    summary: pd.DataFrame, out: Path, color_map: dict[str, str],
-    axis: GroupAxis | None, suffix: str = "",
+    summary: pd.DataFrame,
+    out: Path,
+    color_map: dict[str, str],
+    axis: GroupAxis | None,
+    suffix: str = "",
 ) -> list[str]:
     """Fitted mechanistic interaction length ℓ_s vs Cm (both channels, ±SE)."""
     df = summary.dropna(subset=["screening_length_um"])
@@ -1777,12 +1809,17 @@ def _plot_screening_length_vs_cm(
         if not ident.empty:
             any_ident = True
             bars_drawn = True
-            se = pd.to_numeric(ident["screening_length_se"], errors="coerce").to_numpy(dtype=float)
+            se = pd.to_numeric(ident["screening_length_se"], errors="coerce").to_numpy(
+                dtype=float
+            )
             ax.errorbar(
                 ident["level"].to_numpy(dtype=float),
                 ident["screening_length_um"].to_numpy(dtype=float),
                 yerr=np.where(np.isfinite(se), se, 0.0),
-                fmt="o-", capsize=3, label=channel_legend(color_map, ch), color=colour,
+                fmt="o-",
+                capsize=3,
+                label=channel_legend(color_map, ch),
+                color=colour,
             )
         # Non-identifiable fits: faded hollow markers, no line — shown for
         # transparency (flat/absent signal railed ℓ_s to a bound), not as a value.
@@ -1790,7 +1827,10 @@ def _plot_screening_length_vs_cm(
             ax.scatter(
                 other["level"].to_numpy(dtype=float),
                 other["screening_length_um"].to_numpy(dtype=float),
-                facecolors="none", edgecolors=colour, alpha=0.4, marker="o",
+                facecolors="none",
+                edgecolors=colour,
+                alpha=0.4,
+                marker="o",
                 label=f"{channel_legend(color_map, ch)}, not identifiable",
             )
         if not weak.empty:
@@ -1798,7 +1838,10 @@ def _plot_screening_length_vs_cm(
             ax.scatter(
                 weak["level"].to_numpy(dtype=float),
                 weak["screening_length_um"].to_numpy(dtype=float),
-                facecolors="none", edgecolors=colour, alpha=0.4, marker="o",
+                facecolors="none",
+                edgecolors=colour,
+                alpha=0.4,
+                marker="o",
                 label=f"{channel_legend(color_map, ch)} (flat profile: length weakly identified)",
             )
     # The axis is framed on the identifiable fits alone: a refused one railed at
@@ -1806,18 +1849,27 @@ def _plot_screening_length_vs_cm(
     # the floor. Refused points beyond it are counted, not dropped.
     ident_mask = (
         pd.to_numeric(df["identifiable"], errors="coerce").fillna(0) > 0
-        if has_ident else pd.Series(True, index=df.index)
+        if has_ident
+        else pd.Series(True, index=df.index)
     )
     ell = pd.to_numeric(df["screening_length_um"], errors="coerce")
     if any_ident:
         frame_on_values(ax, ell[ident_mask], ell, noun="not-identifiable point(s)")
     else:
         ax.text(
-            0.5, 0.97, "no identifiable fit: every point is a refused fit, not a value",
-            transform=ax.transAxes, ha="center", va="top", fontsize=9, color="#888888",
+            0.5,
+            0.97,
+            "no identifiable fit: every point is a refused fit, not a value",
+            transform=ax.transAxes,
+            ha="center",
+            va="top",
+            fontsize=9,
+            color="#888888",
         )
     _apply_plot_style(
-        ax, xlabel=axis_label(axis), ylabel="Interaction length ℓ_s (µm)",
+        ax,
+        xlabel=axis_label(axis),
+        ylabel="Interaction length ℓ_s (µm)",
         title=f"Mechanistic interaction length (screened diffusion){axis_vs_phrase(axis)}",
     )
     ax.legend(fontsize=9)
@@ -1827,7 +1879,9 @@ def _plot_screening_length_vs_cm(
     # measured, not a measurement — written for the record, not for the phone.
     with active_footnote(ELL_S_BAR_NOTE if bars_drawn else None):
         _save_figure_atomic(
-            fig, out / name, dpi=PLOT_DPI,
+            fig,
+            out / name,
+            dpi=PLOT_DPI,
             uninformative=None if any_ident else "no identifiable fit in any group",
         )
     plt.close(fig)
@@ -1835,8 +1889,11 @@ def _plot_screening_length_vs_cm(
 
 
 def _plot_emission_scaling_vs_cm(
-    joint: pd.DataFrame, out: Path, color_map: dict[str, str],
-    axis: GroupAxis | None, suffix: str = "",
+    joint: pd.DataFrame,
+    out: Path,
+    color_map: dict[str, str],
+    axis: GroupAxis | None,
+    suffix: str = "",
 ) -> list[str]:
     """Per-dose donor emission E_c (relative to the reference dose) vs Cm, ±SE.
 
@@ -1860,7 +1917,11 @@ def _plot_emission_scaling_vs_cm(
     # Keyed in the legend: with every fit refused the panel has no y ticks, and
     # the dashed line would otherwise read as nothing.
     ax.axhline(
-        1.0, color="#5A5A5A", linestyle="--", linewidth=1, zorder=0,
+        1.0,
+        color="#5A5A5A",
+        linestyle="--",
+        linewidth=1,
+        zorder=0,
         label="E = 1 (reference level)",
     )
     ref_labelled = False
@@ -1868,12 +1929,20 @@ def _plot_emission_scaling_vs_cm(
     shown_all: list[np.ndarray] = []
 
     def _is_evidence(frame: pd.DataFrame) -> bool:
-        confounded = pd.to_numeric(
-            frame.get("emission_confounded_by_amplitude", 0), errors="coerce"
-        ).fillna(0).gt(0).any()
-        usable = pd.to_numeric(
-            frame.get("joint_identifiable", 1), errors="coerce"
-        ).fillna(0).gt(0).all()
+        confounded = (
+            pd.to_numeric(
+                frame.get("emission_confounded_by_amplitude", 0), errors="coerce"
+            )
+            .fillna(0)
+            .gt(0)
+            .any()
+        )
+        usable = (
+            pd.to_numeric(frame.get("joint_identifiable", 1), errors="coerce")
+            .fillna(0)
+            .gt(0)
+            .all()
+        )
         return bool(usable and not confounded)
 
     # No channel is evidence: the refused series are not drawn at their scale
@@ -1890,28 +1959,40 @@ def _plot_emission_scaling_vs_cm(
         colour = channel_colour(color_map, ch)
         x = sub["level"].to_numpy(dtype=float)
         y = sub["emission_scale"].to_numpy(dtype=float)
-        se = pd.to_numeric(sub["emission_scale_se"], errors="coerce").to_numpy(dtype=float)
+        se = pd.to_numeric(sub["emission_scale_se"], errors="coerce").to_numpy(
+            dtype=float
+        )
         confounded = bool(
             pd.to_numeric(
                 sub.get("emission_confounded_by_amplitude", 0), errors="coerce"
-            ).fillna(0).gt(0).any()
+            )
+            .fillna(0)
+            .gt(0)
+            .any()
         )
         usable = bool(
-            pd.to_numeric(
-                sub.get("joint_identifiable", 1), errors="coerce"
-            ).fillna(0).gt(0).all()
+            pd.to_numeric(sub.get("joint_identifiable", 1), errors="coerce")
+            .fillna(0)
+            .gt(0)
+            .all()
         )
         shown_all.append(y)
         if usable and not confounded:
             framing.append(y)
         note = (
-            " (confounded with amplitude)" if confounded
-            else "" if usable else " (fit not usable)"
+            " (confounded with amplitude)"
+            if confounded
+            else ""
+            if usable
+            else " (fit not usable)"
         )
         ax.errorbar(
-            x, y, yerr=np.where(np.isfinite(se), se, 0.0),
+            x,
+            y,
+            yerr=np.where(np.isfinite(se), se, 0.0),
             fmt="o-" if (usable and not confounded) else "o--",
-            capsize=3, color=colour,
+            capsize=3,
+            color=colour,
             alpha=1.0 if (usable and not confounded) else 0.4,
             # The row is the RECEIVER's fit: the emission is its partner's, so
             # the legend names who receives it.
@@ -1924,7 +2005,9 @@ def _plot_emission_scaling_vs_cm(
             ax.scatter(
                 ref["level"].to_numpy(dtype=float),
                 ref["emission_scale"].to_numpy(dtype=float),
-                facecolors="white", edgecolors=colour, zorder=3,
+                facecolors="white",
+                edgecolors=colour,
+                zorder=3,
                 label=None if ref_labelled else "Reference level (pinned)",
             )
             ref_labelled = True
@@ -1934,18 +2017,22 @@ def _plot_emission_scaling_vs_cm(
             ax,
             f"no usable emission fit: all {len(df)} fits\nare refused or "
             "confounded, not values",
-            df["level"], y=0.97,
+            df["level"],
+            y=0.97,
         )
     # Framed on the fits that are evidence (usable, not confounded with the
     # amplitude) and the E = 1 reference; a refused series stays drawn but
     # cannot own the scale, and what falls off it is counted.
     if framing:
         frame_on_values(
-            ax, np.concatenate([np.ones(1), *framing]), np.concatenate(shown_all),
+            ax,
+            np.concatenate([np.ones(1), *framing]),
+            np.concatenate(shown_all),
             noun="refused/confounded point(s)",
         )
     _apply_plot_style(
-        ax, xlabel=axis_label(axis),
+        ax,
+        xlabel=axis_label(axis),
         ylabel="Partner emission relative to reference",
         title=f"Partner emission per {axis_title_suffix(axis)} level (joint fit)",
     )
@@ -2021,28 +2108,22 @@ def _read_a1_range_table(analysis_root: Path, split_token: str) -> pd.DataFrame 
         return None
 
 
-def _length_cross_check_table(
-    summary: pd.DataFrame, a1: pd.DataFrame
-) -> pd.DataFrame:
-    """Join A1's model-free peak radius to this stage's ℓ_s on (channel, level).
+def _length_cross_check_table(summary: pd.DataFrame, a1: pd.DataFrame) -> pd.DataFrame:
+    """Join the radius stage's peak radius to this stage's ℓ_s on (channel, level).
 
-    A1 reads the peak radius of the empirical growth-vs-annulus correlation
-    profile; this stage fits a screened-diffusion Green's function to the cell
-    positions. They were once taken as two routes to the same length. They are
-    not the same quantity: on planted chambers the peak rises only sublinearly
-    with ℓ_s and shifts with the patch scale, and within-2× agreement does not
-    discriminate at the real ℓ_s range. The table describes the
-    data side by side; it does not validate ℓ_s. A1's exponential correlation
-    length ξ, once compared here too, is retired; a range table an
-    earlier run wrote with its columns is read for the peak alone.
+    The table sets two different quantities side by side and does not validate ℓ_s. On
+    planted chambers the peak of the growth-vs-annulus correlation rises only
+    sublinearly with ℓ_s and shifts with the patch scale. Agreement within 2× does not
+    discriminate at the real ℓ_s range.
 
-    ``agree_with_peak_within_2x`` is only meaningful where the model passed its
-    own gate and the group has a peak (``peak_comparable``); rows failing either
-    are kept and flagged, never dropped — a refused fit is a result.
+    ``agree_with_peak_within_2x`` has a value only where ``peak_comparable`` is 1: the
+    model passed its own gate and the group has a peak. The other rows are kept and
+    flagged, because a refused fit is a result.
 
-    Every surviving row names its level, whichever side supplied it: the labels
-    are coalesced after the join, so a group A1 measured and this stage skipped
-    still says which level it is.
+    Every row names its level, including a group that only one side measured. Only the
+    peak is read from a range table that still holds the columns of the retired
+    correlation length ξ. Returns an empty table when ``a1`` has no channel or
+    peak column.
 
     Args:
         summary: This stage's per-(channel, level) fits.
@@ -2066,10 +2147,19 @@ def _length_cross_check_table(
             "fit_status": "model_fit_status",
         }
     )
-    cols = [c for c in (
-        "channel", "level", "screening_length_um", "screening_length_se",
-        "model_r_squared", "model_identifiable", "model_fit_status",
-    ) if c in left.columns]
+    cols = [
+        c
+        for c in (
+            "channel",
+            "level",
+            "screening_length_um",
+            "screening_length_se",
+            "model_r_squared",
+            "model_identifiable",
+            "model_fit_status",
+        )
+        if c in left.columns
+    ]
     left = left[cols].copy()
     # Levels are text on a categorical axis and floats on a dose axis; _cm_key is
     # the one normaliser both sides already use, so the join can't silently miss.
@@ -2082,7 +2172,9 @@ def _length_cross_check_table(
     # identify, because it is the one explaining why the comparison is missing. Several
     # such levels in one channel were otherwise indistinguishable.
     right = right.rename(columns={"level": "_level_a1"})
-    merged = left.merge(right, on=["channel", "_key"], how="outer", suffixes=("", "_a1"))
+    merged = left.merge(
+        right, on=["channel", "_key"], how="outer", suffixes=("", "_a1")
+    )
     if "_level_a1" in merged.columns:
         # Normalised-key policy: the two sides matched on `_cm_key`, so where both
         # are present their labels denote the same level and the MECHANISTIC
@@ -2118,7 +2210,11 @@ def _length_cross_check_table(
 
 
 def _scatter_against(
-    ax, df: pd.DataFrame, x_col: str, gate_col: str, color_map: dict[str, str],
+    ax,
+    df: pd.DataFrame,
+    x_col: str,
+    gate_col: str,
+    color_map: dict[str, str],
 ) -> bool:
     """One 1:1 panel: mechanistic ℓ_s (y) against a model-free length (x).
 
@@ -2140,13 +2236,18 @@ def _scatter_against(
                 usable[x_col].to_numpy(dtype=float),
                 usable["screening_length_um"].to_numpy(dtype=float),
                 yerr=np.where(np.isfinite(se), se, 0.0),
-                fmt="o", capsize=3, color=colour, label=channel_legend(color_map, ch),
+                fmt="o",
+                capsize=3,
+                color=colour,
+                label=channel_legend(color_map, ch),
             )
         if not other.empty:
             ax.scatter(
                 other[x_col].to_numpy(dtype=float),
                 other["screening_length_um"].to_numpy(dtype=float),
-                facecolors="none", edgecolors=colour, alpha=0.4,
+                facecolors="none",
+                edgecolors=colour,
+                alpha=0.4,
                 # The cell type, as the filled points say it.
                 label=f"{channel_legend(color_map, ch)}, not comparable",
             )
@@ -2156,7 +2257,9 @@ def _scatter_against(
     # passed. Off-scale points are counted, never cropped.
     anchors = [pd.to_numeric(df["screening_length_um"], errors="coerce")]
     gated_x = pd.to_numeric(
-        df.loc[pd.to_numeric(df.get(gate_col, 0), errors="coerce").fillna(0) > 0, x_col],
+        df.loc[
+            pd.to_numeric(df.get(gate_col, 0), errors="coerce").fillna(0) > 0, x_col
+        ],
         errors="coerce",
     )
     if not gated_x.dropna().empty:
@@ -2172,15 +2275,17 @@ def _scatter_against(
     ax.set_ylim(lo, hi)
     x_vals = pd.to_numeric(df[x_col], errors="coerce")
     y_vals = pd.to_numeric(df["screening_length_um"], errors="coerce")
-    n_off = int(
-        (
-            (x_vals > hi) | (x_vals < lo) | (y_vals > hi) | (y_vals < lo)
-        ).sum()
-    )
+    n_off = int(((x_vals > hi) | (x_vals < lo) | (y_vals > hi) | (y_vals < lo)).sum())
     if n_off:
         ax.text(
-            0.98, 0.02, f"{n_off} point(s) off scale", transform=ax.transAxes,
-            ha="right", va="bottom", fontsize=8, color="#888888",
+            0.98,
+            0.02,
+            f"{n_off} point(s) off scale",
+            transform=ax.transAxes,
+            ha="right",
+            va="bottom",
+            fontsize=8,
+            color="#888888",
         )
     return bars
 
@@ -2210,21 +2315,28 @@ def _annotate_levels(ax: Any, df: pd.DataFrame, x_col: str) -> None:
         if not (xlo <= float(x) <= xhi and ylo <= float(y) <= yhi):
             continue  # off scale: counted by the panel's note, not labelled
         px, py = (ax.transData.transform((float(x), float(y))) * to_pt).tolist()
-        points.append((py, px, float(x), float(y), level_label(row.get("level"), prefix="")))
+        points.append(
+            (py, px, float(x), float(y), level_label(row.get("level"), prefix=""))
+        )
     placed: list[tuple[float, float, float]] = []  # (left, bottom, width) in pt
     for py, px, x, y, text in sorted(points):
         width = _LEVEL_LABEL_CHAR_PT * max(len(text), 1)
         left, dy = px + 5.0, 4.0
         while any(
-            left < q_left + q_width and q_left < left + width
+            left < q_left + q_width
+            and q_left < left + width
             and abs((py + dy) - q_bottom) < _LEVEL_LABEL_LINE_PT
             for q_left, q_bottom, q_width in placed
         ):
             dy += _LEVEL_LABEL_LINE_PT
         placed.append((left, py + dy, width))
         ax.annotate(
-            text, (x, y), textcoords="offset points", xytext=(5, dy),
-            fontsize=_LEVEL_LABEL_PT, alpha=0.7,
+            text,
+            (x, y),
+            textcoords="offset points",
+            xytext=(5, dy),
+            fontsize=_LEVEL_LABEL_PT,
+            alpha=0.7,
         )
 
 
@@ -2254,19 +2366,32 @@ def _legends_clear_of_notes(fig: Any) -> None:
             continue
         points = [
             ax.transData.transform(np.column_stack([ln.get_xdata(), ln.get_ydata()]))
-            for ln in ax.lines if len(ln.get_xdata())
+            for ln in ax.lines
+            if len(ln.get_xdata())
         ]
         points = np.concatenate(points) if points else np.empty((0, 2))
         best: tuple[int, str] | None = None
-        for loc in ("upper left", "lower left", "lower right", "center left",
-                    "center right", "upper center", "lower center", "upper right"):
+        for loc in (
+            "upper left",
+            "lower left",
+            "lower right",
+            "center left",
+            "center right",
+            "upper center",
+            "lower center",
+            "upper right",
+        ):
             legend.set_loc(loc)  # re-seat in place: keeps entries and style
             box = legend.get_window_extent(renderer)
             if any(box.overlaps(b) for b in note_boxes):
                 continue
             under = int(
-                ((points[:, 0] >= box.x0) & (points[:, 0] <= box.x1)
-                 & (points[:, 1] >= box.y0) & (points[:, 1] <= box.y1)).sum()
+                (
+                    (points[:, 0] >= box.x0)
+                    & (points[:, 0] <= box.x1)
+                    & (points[:, 1] >= box.y0)
+                    & (points[:, 1] <= box.y1)
+                ).sum()
             )
             if best is None or under < best[0]:
                 best = (under, loc)
@@ -2275,7 +2400,10 @@ def _legends_clear_of_notes(fig: Any) -> None:
 
 
 def _plot_length_cross_check(
-    cross: pd.DataFrame, out: Path, color_map: dict[str, str], suffix: str = "",
+    cross: pd.DataFrame,
+    out: Path,
+    color_map: dict[str, str],
+    suffix: str = "",
 ) -> list[str]:
     """Mechanistic ℓ_s against the model-free peak radius, one point per (channel, level).
 
@@ -2319,8 +2447,13 @@ def _plot_length_cross_check(
 
 
 def _emit_length_cross_check(
-    summary: pd.DataFrame, analysis_root: Path, out: Path, split_token: str,
-    color_map: dict[str, str], axis: GroupAxis | None, suffix: str = "",
+    summary: pd.DataFrame,
+    analysis_root: Path,
+    out: Path,
+    split_token: str,
+    color_map: dict[str, str],
+    axis: GroupAxis | None,
+    suffix: str = "",
 ) -> list[str]:
     """Write the ℓ_s cross-check CSV + plot; best-effort, never fatal.
 
@@ -2339,14 +2472,20 @@ def _emit_length_cross_check(
     if cross.empty:
         return []
     name = f"interaction_model_length_cross_check{suffix}.csv"
-    save_csv_atomic(out / name, name_axis_columns(sort_for_output(cross), axis), index=False)
+    save_csv_atomic(
+        out / name, name_axis_columns(sort_for_output(cross), axis), index=False
+    )
     n_pairs = int((cross["peak_comparable"] > 0).sum())
     n_agree = int(
-        pd.to_numeric(cross["agree_with_peak_within_2x"], errors="coerce").fillna(0).sum()
+        pd.to_numeric(cross["agree_with_peak_within_2x"], errors="coerce")
+        .fillna(0)
+        .sum()
     )
     logger.info(
         "ℓ_s cross-check: %d (channel, level) pair(s) comparable with the peak "
-        "radius, %d agreeing within 2×", n_pairs, n_agree,
+        "radius, %d agreeing within 2×",
+        n_pairs,
+        n_agree,
     )
     return [name] + _plot_length_cross_check(cross, out, color_map, suffix)
 
@@ -2368,13 +2507,19 @@ def _saturation_reason(frame: pd.DataFrame) -> str:
     """The words for a refused A and K_m: ``degenerate Monod`` if any row is
     ``saturation_degenerate``, else ``linear regime``."""
     status = frame["saturation_status"].astype(str)
-    return "degenerate Monod" if (status == "saturation_degenerate").any() else "linear regime"
+    return (
+        "degenerate Monod"
+        if (status == "saturation_degenerate").any()
+        else "linear regime"
+    )
 
 
 def _state_no_usable(ax: Any, text: str, levels: Any, *, y: float = 0.5) -> None:
     """An empty panel keeps the dose axis its siblings show and no invented
     y scale: x limits from ``levels``, y ticks hidden (the label stays)."""
-    lv = pd.to_numeric(pd.Series(levels), errors="coerce").dropna().to_numpy(dtype=float)
+    lv = (
+        pd.to_numeric(pd.Series(levels), errors="coerce").dropna().to_numpy(dtype=float)
+    )
     if lv.size:
         lo, hi = float(lv.min()), float(lv.max())
         pad = max((hi - lo) * 0.05, 0.5 if hi == lo else 0.0)
@@ -2382,15 +2527,24 @@ def _state_no_usable(ax: Any, text: str, levels: Any, *, y: float = 0.5) -> None
     ax.set_yticks([])
     ax.minorticks_off()
     ax.text(
-        0.5, y, text, transform=ax.transAxes, ha="center",
-        va="center" if y == 0.5 else "top", fontsize=9, color="#888888",
+        0.5,
+        y,
+        text,
+        transform=ax.transAxes,
+        ha="center",
+        va="center" if y == 0.5 else "top",
+        fontsize=9,
+        color="#888888",
         wrap=True,
     )
 
 
 def _plot_params_vs_cm(
-    summary: pd.DataFrame, out: Path, color_map: dict[str, str],
-    axis: GroupAxis | None, suffix: str = "",
+    summary: pd.DataFrame,
+    out: Path,
+    color_map: dict[str, str],
+    axis: GroupAxis | None,
+    suffix: str = "",
 ) -> list[str]:
     """Uptake kinetics — baseline g0, amplitude A, half-saturation K_m — vs Cm.
 
@@ -2405,9 +2559,11 @@ def _plot_params_vs_cm(
     df = summary.dropna(subset=["screening_length_um"])
     if df.empty:
         return []
-    ident_all = pd.to_numeric(
-        df.get("identifiable", 1), errors="coerce"
-    ).fillna(0) if "identifiable" in df.columns else None
+    ident_all = (
+        pd.to_numeric(df.get("identifiable", 1), errors="coerce").fillna(0)
+        if "identifiable" in df.columns
+        else None
+    )
     panels = [
         ("baseline_growth", "Baseline growth g₀ (h⁻¹)", "Baseline (no donors)"),
         ("amplitude", "Amplitude A (h⁻¹)", "Amplitude A"),
@@ -2428,7 +2584,8 @@ def _plot_params_vs_cm(
             else pd.Series(True, index=df.index)
         )
         separable = (
-            ~_saturation_unconstrained(df) if col in _SATURATION_PANEL_COLUMNS
+            ~_saturation_unconstrained(df)
+            if col in _SATURATION_PANEL_COLUMNS
             else pd.Series(True, index=df.index)
         )
         panel_ok = identified & separable
@@ -2437,12 +2594,17 @@ def _plot_params_vs_cm(
             n_refused = int(panel_has.sum())
             # Each cause the refused points have, in the words their labels use;
             # what a cause means is the wiki's.
-            why = "; ".join(text for text, hit in (
-                ("not identifiable", bool((panel_has & ~identified).any())),
-                ("A, K_m not separable", bool((panel_has & ~separable).any())),
-            ) if hit)
+            why = "; ".join(
+                text
+                for text, hit in (
+                    ("not identifiable", bool((panel_has & ~identified).any())),
+                    ("A, K_m not separable", bool((panel_has & ~separable).any())),
+                )
+                if hit
+            )
             _state_no_usable(
-                ax, f"no usable value:\nall {n_refused} fits refused\n({why})",
+                ax,
+                f"no usable value:\nall {n_refused} fits refused\n({why})",
                 df["level"],
             )
             _apply_plot_style(ax, xlabel=axis_label(axis), ylabel=ylabel, title=title)
@@ -2470,24 +2632,41 @@ def _plot_params_vs_cm(
             # as "unreliable" and understates the finding exactly as the old
             # unscaled axis overstated the noise.
             ax.plot(
-                levels, vals.to_numpy(dtype=float),
-                "-" if ok.any() else "--", color=colour,
+                levels,
+                vals.to_numpy(dtype=float),
+                "-" if ok.any() else "--",
+                color=colour,
                 alpha=1.0 if ok.any() else 0.35,
-                label=(channel_legend(color_map, ch) if ok.any()
-                       else f"{channel_legend(color_map, ch)} "
-                       + (f"(not separable: {_saturation_reason(sub)})"
-                          if col in _SATURATION_PANEL_COLUMNS
-                          and _saturation_unconstrained(sub).any()
-                          else "(not identifiable)")),
+                label=(
+                    channel_legend(color_map, ch)
+                    if ok.any()
+                    else f"{channel_legend(color_map, ch)} "
+                    + (
+                        f"(not separable: {_saturation_reason(sub)})"
+                        if col in _SATURATION_PANEL_COLUMNS
+                        and _saturation_unconstrained(sub).any()
+                        else "(not identifiable)"
+                    )
+                ),
             )
             if ok.any():
                 any_ok = True
-                ax.plot(levels[ok.to_numpy()], vals.to_numpy(dtype=float)[ok.to_numpy()],
-                        "o", color=colour)
+                ax.plot(
+                    levels[ok.to_numpy()],
+                    vals.to_numpy(dtype=float)[ok.to_numpy()],
+                    "o",
+                    color=colour,
+                )
             if (~ok).any():
                 bad = (~ok).to_numpy()
-                ax.plot(levels[bad], vals.to_numpy(dtype=float)[bad], "o",
-                        markerfacecolor="none", markeredgecolor=colour, alpha=0.5)
+                ax.plot(
+                    levels[bad],
+                    vals.to_numpy(dtype=float)[bad],
+                    "o",
+                    markerfacecolor="none",
+                    markeredgecolor=colour,
+                    alpha=0.5,
+                )
             drew = True
             drew_any = True
         if drew:
@@ -2498,9 +2677,11 @@ def _plot_params_vs_cm(
                 if col in _SATURATION_PANEL_COLUMNS:
                     usable_all = usable_all & ~_saturation_unconstrained(df)
                 frame_on_values(
-                    ax, pd.to_numeric(df.loc[usable_all, col], errors="coerce"),
+                    ax,
+                    pd.to_numeric(df.loc[usable_all, col], errors="coerce"),
                     pd.to_numeric(df[col], errors="coerce"),
-                    noun="not-identifiable point(s)", note_top=True,
+                    noun="not-identifiable point(s)",
+                    note_top=True,
                 )
             _apply_plot_style(ax, xlabel=axis_label(axis), ylabel=ylabel, title=title)
             # The off-scale note sits top right, the legend bottom left: they
@@ -2517,7 +2698,9 @@ def _plot_params_vs_cm(
     _legends_clear_of_notes(fig)
     name = f"interaction_model_params_vs_{axis_slug(axis)}{suffix}.png"
     _save_figure_atomic(
-        fig, out / name, dpi=PLOT_DPI,
+        fig,
+        out / name,
+        dpi=PLOT_DPI,
         uninformative=None if any_ok else "no identifiable fit in any group",
     )
     plt.close(fig)
@@ -2544,10 +2727,7 @@ def _plot_monod_fits(
     if not fit_data:
         return []
     written: list[str] = []
-    params_by_key = {
-        (str(r["channel"]), r["level"]): r
-        for _, r in summary.iterrows()
-    }
+    params_by_key = {(str(r["channel"]), r["level"]): r for _, r in summary.iterrows()}
     channels = sorted({ch for ch, _cm in fit_data})
     for ch in channels:
         doses = sorted(cm for c, cm in fit_data if c == ch)
@@ -2589,9 +2769,13 @@ def _plot_monod_fits(
             # still shown as confident Monod fits. Same convention as the ℓ_s plot:
             # dashed + faded + named, so the points stay readable and the fit does
             # not read as a measurement.
-            usable = row is None or pd.to_numeric(
-                pd.Series([row.get("identifiable")]), errors="coerce"
-            ).fillna(0).iloc[0] > 0
+            usable = (
+                row is None
+                or pd.to_numeric(pd.Series([row.get("identifiable")]), errors="coerce")
+                .fillna(0)
+                .iloc[0]
+                > 0
+            )
             any_usable = any_usable or bool(usable)
             framing.extend(means)
             # ℓ_s is still identified in the linear regime; A and K_m are not,
@@ -2609,14 +2793,20 @@ def _plot_monod_fits(
             else:
                 point_label = level_text(cm, axis)
             ax.scatter(
-                centres, means, s=24, color=colour, edgecolors="none",
+                centres,
+                means,
+                s=24,
+                color=colour,
+                edgecolors="none",
                 label=point_label,
             )
             if row is not None and math.isfinite(float(row["screening_length_um"])):
                 fgrid = np.linspace(float(f.min()), float(f.max()), 100)
                 curve = _monod(
-                    fgrid, float(row["baseline_growth"]),
-                    float(row["amplitude"]), float(row["half_saturation"]),
+                    fgrid,
+                    float(row["baseline_growth"]),
+                    float(row["amplitude"]),
+                    float(row["half_saturation"]),
                 )
                 # A refused fit's curve (A in the thousands) must not own the
                 # y-axis; it stays drawn and what leaves the frame is counted.
@@ -2625,13 +2815,19 @@ def _plot_monod_fits(
                 else:
                     refused_curves.append(np.asarray(curve, dtype=float))
                 ax.plot(
-                    fgrid, curve, "-" if usable else "--", color=colour,
-                    linewidth=1.6 if usable else 1.0, alpha=0.9 if usable else 0.35,
+                    fgrid,
+                    curve,
+                    "-" if usable else "--",
+                    color=colour,
+                    linewidth=1.6 if usable else 1.0,
+                    alpha=0.9 if usable else 0.35,
                 )
         ax.axhline(0.0, color="#bbbbbb", linewidth=0.6)
         if refused_curves:
             frame_on_values(
-                ax, framing, np.concatenate(refused_curves),
+                ax,
+                framing,
+                np.concatenate(refused_curves),
                 noun="refused-fit curve point(s)",
             )
         _apply_plot_style(
@@ -2644,7 +2840,9 @@ def _plot_monod_fits(
         fig.tight_layout()
         fname = f"interaction_model_monod_{ch}{suffix}.png"
         _save_figure_atomic(
-            fig, out / fname, dpi=PLOT_DPI,
+            fig,
+            out / fname,
+            dpi=PLOT_DPI,
             uninformative=None if any_usable else f"no identifiable fit for {ch}",
         )
         plt.close(fig)
@@ -2677,7 +2875,9 @@ def _cell_props_refusal(
     # A stale split cut is among them, to be named.
     handles = [
         lin
-        for pos_dir in pos_dirs for token in split_order for ch in channels
+        for pos_dir in pos_dirs
+        for token in split_order
+        for ch in channels
         if (lin := split_lineage(pos_dir, ch, token, unfinished=True)) is not None
     ]
     return skipped_cell_props_refusal(
@@ -2734,13 +2934,9 @@ def run(
         config: The experiment config (the loaded `friendchip_config.json`); reads the
             source directory, the `interaction_model` section, the grouping factor and
             the replicate gate.
-        test: Test mode (`--test`): only the first `_TEST_MAX_POSITIONS` positions
-            read, and a group is fitted from `_TEST_MIN_CELLS_FOR_FIT` cells instead
-            of `_MIN_CELLS_FOR_FIT`; writes under
-            `Growth_rates_analysis/Verifications/whole_chamber/interaction_model/`
-            instead of the real tree, and reads the radius analysis's range table from
-            that same `Verifications/` tree (its test output). The sparse-channel gate
-            still reads the real whole-chamber `growth_data.csv`.
+        test: Test mode (`--test`): the first `_TEST_MAX_POSITIONS` positions and
+            smaller groups, under `Growth_rates_analysis/Verifications/`. The range
+            table is read there too.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -2765,12 +2961,15 @@ def run(
     # the test tree rather than the production one.
     analysis_root = analysis_dir / VERIFICATIONS_DIR_NAME if test else analysis_dir
     # Every donor counts: whole chamber only.
-    out_dir = analysis_output_dir(analysis_root, WHOLE_CHAMBER, INTERACTION_MODEL_DIR_NAME)
+    out_dir = analysis_output_dir(
+        analysis_root, WHOLE_CHAMBER, INTERACTION_MODEL_DIR_NAME
+    )
 
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
         return StageResult(
-            "interaction_model", 1,
+            "interaction_model",
+            1,
             "No tracking output found. Run tracking + lineage first.",
         )
     # No `cm_concentrations.csv` existence gate: that table is DERIVED by this
@@ -2793,12 +2992,15 @@ def run(
     try:
         axis, cm_map = group_map_or_pooled(source_dir, dict(config), discovered)
     except (GroupingUnavailable, ValueError, OSError) as exc:
-        return StageResult("interaction_model", 1, f"Cannot resolve the grouping axis: {exc}")
+        return StageResult(
+            "interaction_model", 1, f"Cannot resolve the grouping axis: {exc}"
+        )
     set_active_axis(axis)  # [INV-22] figures must not name another factor
     # Each chamber's back wall, measured and recorded before any depth is read,
-    # so the depth term and the split records read the record.
+    # so the depth term and the split records read the record; never a
+    # position the selection leaves out.
     if not test:
-        measure_back_walls(config)
+        measure_back_walls(config, [position_name(n) for n in discovered])
 
     # Fail-fast on partial dose metadata, decided at the one door (`level_coverage`,
     # _helpers/factors.py; one door for the partial-coverage guards) rather
@@ -2810,7 +3012,8 @@ def run(
     coverage = level_coverage(analysed, cm_map)
     if coverage.status == "partial":
         return StageResult(
-            "interaction_model", 1,
+            "interaction_model",
+            1,
             coverage_message(coverage, axis),
         )
     _emit(
@@ -2854,9 +3057,9 @@ def run(
     # rc=0 skip it has for exactly this case. Counting splits also broke
     # on any split that produced no rows, which is neither evidence of co-culture nor of
     # its absence.
-    _NOT_APPLICABLE = "not_applicable"   # no position holds two channels
-    _NO_DATA = "no_data"                 # nothing sampled for this split
-    _INSUFFICIENT = "insufficient"       # co-cultured, but too little to fit
+    _NOT_APPLICABLE = "not_applicable"  # no position holds two channels
+    _NO_DATA = "no_data"  # nothing sampled for this split
+    _INSUFFICIENT = "insufficient"  # co-cultured, but too little to fit
     split_status: dict[str, str] = {}
     split_reasons: dict[str, str] = {}
     gate = replicate_gate(config)
@@ -2882,9 +3085,7 @@ def run(
     failed_words: list[str] = []
 
     for split_token in split_order:
-        split_label = (
-            split_label_or_none(split_token)
-        )
+        split_label = split_label_or_none(split_token)
         split_key = split_label or "root"
         split_text = split_log_phrase(split_label)
         # Decided before any work, from what the split would be fitted from now
@@ -2912,19 +3113,28 @@ def run(
             splits_reused.append(split_key)
         else:
             points, read_failures = _load_points(
-                source_dir, cm_map, channels, pixel_size_um, frame_stride,
-                config, progress_callback, max_positions=max_positions,
+                source_dir,
+                cm_map,
+                channels,
+                pixel_size_um,
+                frame_stride,
+                config,
+                progress_callback,
+                max_positions=max_positions,
                 split_token=split_token,
             )
             if read_failures:
                 # Missing from this split's fits, never "no data".
                 failed_by_split[split_key] = read_failures
                 failed_words.append(
-                    f"{split_text}: {display_position_list(config, read_failures)}")
+                    f"{split_text}: {display_position_list(config, read_failures)}"
+                )
                 logger.error(
                     "Interaction model, %s: %d position(s) could not be read: %s. "
-                    "They are missing from this split's fits.", split_text,
-                    len(read_failures), display_position_list(config, read_failures),
+                    "They are missing from this split's fits.",
+                    split_text,
+                    len(read_failures),
+                    display_position_list(config, read_failures),
                 )
             # A fit's receiver group is (channel, cell type): a channel carrying two
             # cell types (a plate mixing orientations) is fitted as two.
@@ -2941,22 +3151,20 @@ def run(
                 split_reasons[split_token] = "no cell-frames were sampled"
                 continue
 
-            # The screened-diffusion cross-feeding model is intrinsically two-channel:
-            # a receiver's metabolite field is summed over the *other* channel's donor
-            # cells, restricted to the SAME position and frame (`_collect_donor_distances`).
-            # So applicability is a per-position question, asked here at the scope the
-            # pairing actually happens in: an experiment mixing a GFP-only and an
-            # mCherry-only monoculture has two channels and no donors anywhere, and
-            # judging it by the split's channel count called it applicable and then
-            # failed. If NO split has a co-cultured position, run() returns rc=0
-            # (skip, not failure) so `reanalyse` stays single-channel-safe.
+            # The model needs donors: the other channel's cells in the same position and
+            # frame (`_collect_donor_distances`). So count channels per position, never
+            # per split: an experiment that mixes GFP-only and mCherry-only monocultures
+            # has two channels and no donors. If no split has a co-cultured position,
+            # run() returns rc=0 (a skip, not a failure), so that `reanalyse` works on a
+            # single channel.
             per_position = (
                 points.groupby("position")["channel"].nunique()
                 if "position" in points.columns
                 else None
             )
             co_cultured = (
-                [] if per_position is None
+                []
+                if per_position is None
                 else [str(pos) for pos, n in per_position.items() if n >= 2]
             )
             if not co_cultured:
@@ -2977,19 +3185,28 @@ def run(
         # never split 'root'); the details keep the "root" key.
         gate_where = f"Interaction model, {split_text}"
         report_coupled(
-            logger, gate_where, split_key, sparse.verdict,
-            coupled_excluded, sparse_notes,
+            logger,
+            gate_where,
+            split_key,
+            sparse.verdict,
+            coupled_excluded,
+            sparse_notes,
         )
         if sparse.verdict.dropped:
             logger.warning(
-                "%s: left %d sparse position/channel(s) "
-                "out as receivers (%s): %s",
-                gate_where, len(sparse.verdict.dropped),
-                sparse.verdict.reason, ", ".join(sparse.verdict.dropped),
+                "%s: left %d sparse position/channel(s) out as receivers (%s): %s",
+                gate_where,
+                len(sparse.verdict.dropped),
+                sparse.verdict.reason,
+                ", ".join(sparse.verdict.dropped),
             )
             sparse_excluded[split_key] = list(sparse.verdict.dropped)
         note_sparse(
-            logger, gate_where, split_key, sparse.verdict, sparse_notes,
+            logger,
+            gate_where,
+            split_key,
+            sparse.verdict,
+            sparse_notes,
         )
 
         if decision.complete:
@@ -3001,14 +3218,21 @@ def run(
             r_max_um = lam_max * _NEIGHBOUR_DISTANCE_FACTOR
             min_cells = _TEST_MIN_CELLS_FOR_FIT if test else _MIN_CELLS_FOR_FIT
 
-            _emit(progress_callback,
-                  "Fitting screened-diffusion + Monod model per (channel, level)")
+            _emit(
+                progress_callback,
+                "Fitting screened-diffusion + Monod model per (channel, level)",
+            )
             summary, fit_data, blocks = _analyse_groups(
-                points, channels, screening_grid,
-                min_cells=min_cells, r_max_um=r_max_um,
-                max_donors=None, max_fit_cells=_MAX_FIT_CELLS,
+                points,
+                channels,
+                screening_grid,
+                min_cells=min_cells,
+                r_max_um=r_max_um,
+                max_donors=None,
+                max_fit_cells=_MAX_FIT_CELLS,
                 sparse_pairs=sparse.pairs,
-                coupled_pairs=sparse.coupled_pairs, axis=axis,
+                coupled_pairs=sparse.coupled_pairs,
+                axis=axis,
             )
             if summary.empty:
                 # Co-cultured positions ARE present, so this is a data shortfall and
@@ -3028,7 +3252,11 @@ def run(
             job_manifest_path(out_dir).unlink(missing_ok=True)
             _clear_stale_outputs(out_dir, _OUTPUT_GLOBS)
             summary_name = f"interaction_model_summary{suffix}.csv"
-            save_csv_atomic(out_dir / summary_name, name_axis_columns(sort_for_output(summary), axis), index=False)
+            save_csv_atomic(
+                out_dir / summary_name,
+                name_axis_columns(sort_for_output(summary), axis),
+                index=False,
+            )
             written = [summary_name]
             # Every figure here is per level: each names the declared exclusions.
             with active_exclusions(gate, left_out_items(sparse, gate)):
@@ -3038,9 +3266,13 @@ def run(
                 # no zero; the per-level tables above still carry the numbers. Refuse
                 # the plot rather than draw a meaningless one.
                 if is_numeric_map(cm_map):
-                    written += _plot_screening_length_vs_cm(summary, out_dir, color_map, axis, suffix)
+                    written += _plot_screening_length_vs_cm(
+                        summary, out_dir, color_map, axis, suffix
+                    )
                 else:
-                    logger.info("Categorical grouping axis — skipping lambda-vs-dose plot")
+                    logger.info(
+                        "Categorical grouping axis — skipping lambda-vs-dose plot"
+                    )
                 # Joint across-level fit: ℓ_s/A/K_m shared, one emission scale per level.
                 # This is the ONLY place a change in donor emission with dose is
                 # identifiable — inside a single-level fit it is exactly degenerate with
@@ -3050,11 +3282,16 @@ def run(
                 joint = _analyse_joint_emission(blocks, screening_grid)
                 if not joint.empty:
                     joint_name = f"interaction_model_emission_scaling{suffix}.csv"
-                    save_csv_atomic(out_dir / joint_name, name_axis_columns(sort_for_output(joint), axis), index=False)
+                    save_csv_atomic(
+                        out_dir / joint_name,
+                        name_axis_columns(sort_for_output(joint), axis),
+                        index=False,
+                    )
                     written.append(joint_name)
                     if is_numeric_map(cm_map):
                         written += _plot_emission_scaling_vs_cm(
-                            joint, out_dir, color_map, axis, suffix)
+                            joint, out_dir, color_map, axis, suffix
+                        )
                     else:
                         logger.info(
                             "Categorical grouping axis — skipping emission-vs-dose plot "
@@ -3067,14 +3304,22 @@ def run(
                 )
                 _emit(progress_callback, "Uptake kinetics vs dose")
                 if is_numeric_map(cm_map):
-                    written += _plot_params_vs_cm(summary, out_dir, color_map, axis, suffix)
+                    written += _plot_params_vs_cm(
+                        summary, out_dir, color_map, axis, suffix
+                    )
                 # This stage's ℓ_s beside growth_radius_analysis's A1 peak radius: a
                 # description, not a validation of ℓ_s. Both
                 # axes are µm, so the view is valid on a categorical grouping axis
                 # too — no dose gate.
                 _emit(progress_callback, "ℓ_s cross-check vs the model-free A1 range")
                 written += _emit_length_cross_check(
-                    summary, analysis_root, out_dir, split_token, color_map, axis, suffix,
+                    summary,
+                    analysis_root,
+                    out_dir,
+                    split_token,
+                    color_map,
+                    axis,
+                    suffix,
                 )
 
             n_fits = int(summary["screening_length_um"].notna().sum())
@@ -3121,18 +3366,25 @@ def run(
     positions_missing = report_positions_without_data(
         selection.requested(test=test, analysed=analysed),
         positions_with_data | {p for ps in failed_by_split.values() for p in ps},
-        callback=progress_callback, config=config,
+        callback=progress_callback,
+        config=config,
     )
     selection_details = {
-        **selection.record(), "positions_without_data": positions_missing,
+        **selection.record(),
+        "positions_without_data": positions_missing,
         # Always present; empty when every table read.
         "failed_positions_by_split": failed_by_split,
     }
     failed_note = (
-        " Lineage tables that could not be read, so these positions are missing "
-        "from the fits: " + "; ".join(failed_words) + "."
-    ) if failed_words else ""
+        (
+            " Lineage tables that could not be read, so these positions are missing "
+            "from the fits: " + "; ".join(failed_words) + "."
+        )
+        if failed_words
+        else ""
+    )
     if not any_data:
+
         def _named(status: str) -> list[str]:
             return [
                 f"{t if t != ROOT_SPLIT_TOKEN else 'the experiment'}: "
@@ -3148,19 +3400,26 @@ def run(
         # is the opposite error to the one being fixed here.
         if insufficient:
             return StageResult(
-                "interaction_model", 1,
+                "interaction_model",
+                1,
                 "No (channel, level) group in any split had enough both-channel "
                 "cell-frames to fit the interaction model. "
-                + "; ".join(insufficient) + failed_note + selection.note() + stale_note,
+                + "; ".join(insufficient)
+                + failed_note
+                + selection.note()
+                + stale_note,
                 {"stale_split_folders": stale_folders, **selection_details},
             )
         # A table that could not be read may be what left no position
         # co-cultured: never the rc=0 skip below.
         if failed_words:
             return StageResult(
-                "interaction_model", 1,
-                "No interaction model fitted." + failed_note
-                + selection.note() + stale_note,
+                "interaction_model",
+                1,
+                "No interaction model fitted."
+                + failed_note
+                + selection.note()
+                + stale_note,
                 {"stale_split_folders": stale_folders, **selection_details},
             )
         if inapplicable:
@@ -3168,19 +3427,29 @@ def run(
                 "Interaction model skipped: no co-cultured position (the "
                 "cross-feeding model sums donors within one position and frame, "
                 "so two separate monocultures provide none). No output written. "
-                + "; ".join(inapplicable) + selection.note() + stale_note
+                + "; ".join(inapplicable)
+                + selection.note()
+                + stale_note
             )
             _emit(progress_callback, msg)
             return StageResult(
-                "interaction_model", 0, msg,
-                {"skipped": True, "splits_not_applicable": inapplicable,
-                 "stale_split_folders": stale_folders, **selection_details},
+                "interaction_model",
+                0,
+                msg,
+                {
+                    "skipped": True,
+                    "splits_not_applicable": inapplicable,
+                    "stale_split_folders": stale_folders,
+                    **selection_details,
+                },
             )
         return StageResult(
-            "interaction_model", 1,
+            "interaction_model",
+            1,
             "No interaction-model input in any split: "
             + ("; ".join(_named(_NO_DATA)) or "no tracking rows were read.")
-            + selection.note() + stale_note,
+            + selection.note()
+            + stale_note,
             {"stale_split_folders": stale_folders, **selection_details},
         )
 
@@ -3201,20 +3470,27 @@ def run(
     if positions_missing:
         msg += (
             f" {len(positions_missing)} position(s) produced no data: "
-            + display_position_list(config, positions_missing) + "."
+            + display_position_list(config, positions_missing)
+            + "."
         )
     if declared_excluded:
-        msg += " Left out of every fit (declared): " + "; ".join(
-            f"{p} ({r})" for p, r in declared_excluded.items()
-        ) + "."
+        msg += (
+            " Left out of every fit (declared): "
+            + "; ".join(f"{p} ({r})" for p, r in declared_excluded.items())
+            + "."
+        )
     if sparse_excluded:
-        msg += " Left out as receivers (sparse): " + ", ".join(
-            name for names in sparse_excluded.values() for name in names
-        ) + "."
+        msg += (
+            " Left out as receivers (sparse): "
+            + ", ".join(name for names in sparse_excluded.values() for name in names)
+            + "."
+        )
     if coupled_excluded:
-        msg += " Left out of the per-level fits (partner below the gate): " + ", ".join(
-            name for names in coupled_excluded.values() for name in names
-        ) + "."
+        msg += (
+            " Left out of the per-level fits (partner below the gate): "
+            + ", ".join(name for names in coupled_excluded.values() for name in names)
+            + "."
+        )
     msg += stale_note
     _emit(progress_callback, msg)
     return StageResult(
@@ -3283,9 +3559,13 @@ def _measurement_params(
     # Pre-split `lambda_{min,max}_microns` are carried by
     # `config.store.load_stage_config`.
     _lmin = im_cfg.get("screening_length_min_um")
-    lam_min = float(_lmin if _lmin is not None else _DEFAULTS["screening_length_min_um"])
+    lam_min = float(
+        _lmin if _lmin is not None else _DEFAULTS["screening_length_min_um"]
+    )
     _lmax = im_cfg.get("screening_length_max_um")
-    lam_max = float(_lmax if _lmax is not None else _DEFAULTS["screening_length_max_um"])
+    lam_max = float(
+        _lmax if _lmax is not None else _DEFAULTS["screening_length_max_um"]
+    )
     lam_min = max(lam_min, _SCREENING_LENGTH_FLOOR_UM)
     if lam_max <= lam_min:
         lam_max = lam_min * _SCREENING_LENGTH_MAX_FALLBACK_MULT
@@ -3358,8 +3638,9 @@ def _run_inputs(
         channels=tuple(growth_channels(config)),
         settings={
             **settings,
-            "min_cells_for_fit":
-                _TEST_MIN_CELLS_FOR_FIT if test else _MIN_CELLS_FOR_FIT,
+            "min_cells_for_fit": _TEST_MIN_CELLS_FOR_FIT
+            if test
+            else _MIN_CELLS_FOR_FIT,
         },
         axis=axis,
         levels=levels,
@@ -3397,16 +3678,21 @@ def _split_job(
         # The vs-dose figures are drawn on a numeric axis only.
         "dose_figures": is_numeric_map(dict(run_inputs.levels)),
         **split_view_params(
-            config, entries=entries, channels=channels, handles=handles,
-            sparse=sparse, gate=gate, axis=axis, levels=run_inputs.levels,
-            identity=run_inputs.identity, palette=run_inputs.palette,
+            config,
+            entries=entries,
+            channels=channels,
+            handles=handles,
+            sparse=sparse,
+            gate=gate,
+            axis=axis,
+            levels=run_inputs.levels,
+            identity=run_inputs.identity,
+            palette=run_inputs.palette,
         ),
     }
     return _SplitJob(
         split_output_dir(base_out, split_token),
-        _split_record_inputs(
-            entries, channels, split_token, run_inputs.analysis_root
-        ),
+        _split_record_inputs(entries, channels, split_token, run_inputs.analysis_root),
         params,
         sparse,
         bool(handles),
@@ -3419,9 +3705,7 @@ def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
     return split_record_decision(job.output_dir, job.inputs, job.params, force=force)
 
 
-def preview_resume(
-    config: Mapping[str, Any], *, test: bool = False
-) -> ResumePreview:
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
     """How many splits a re-run would KEEP, and how many it would redo, for
     ``friendchip plan``: the decision `run` takes on each split. A
     split with no rate table yet is counted as unknown.
@@ -3457,8 +3741,14 @@ def preview_resume(
         if coverage.status == "partial":
             return ResumePreview(stage, note=coverage_message(coverage, axis))
         run_inputs = _run_inputs(
-            config, source_dir, settings, selection, axis, levels,
-            replicate_gate(config, quiet=True), test=False,
+            config,
+            source_dir,
+            settings,
+            selection,
+            axis,
+            levels,
+            replicate_gate(config, quiet=True),
+            test=False,
         )
         base_out = analysis_output_dir(
             run_inputs.analysis_root, WHOLE_CHAMBER, INTERACTION_MODEL_DIR_NAME
@@ -3471,7 +3761,8 @@ def preview_resume(
         return ResumePreview(stage, note=f"cannot be previewed: {exc}")
     decisions = [
         (split_log_phrase(token), _split_decision(job, force=force_recompute(config)))
-        for token, job in jobs.items() if job.has_tables
+        for token, job in jobs.items()
+        if job.has_tables
     ]
     return splits_preview(stage, decisions, unknown=len(jobs) - len(decisions))
 
@@ -3489,10 +3780,8 @@ def verify_interaction_model_outputs(
     verifiable core.
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`); the
-            grouping factor decides the names checked, and the settings the fit reads
-            (`interaction_model`, the replicate gate) are checked against each split's
-            record.
+        config: The experiment config. The grouping factor decides the names checked,
+            and the settings the fit reads are compared with each split's record.
         test: Check what a `test=True` run writes (under
             `Growth_rates_analysis/Verifications/whole_chamber/interaction_model/`)
             instead of the full run's outputs ([INV-11]).
@@ -3504,7 +3793,9 @@ def verify_interaction_model_outputs(
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
     if test:
         analysis_dir = analysis_dir / VERIFICATIONS_DIR_NAME
-    out_dir = analysis_output_dir(analysis_dir, WHOLE_CHAMBER, INTERACTION_MODEL_DIR_NAME)
+    out_dir = analysis_output_dir(
+        analysis_dir, WHOLE_CHAMBER, INTERACTION_MODEL_DIR_NAME
+    )
     # What run() would refuse is not verified on an earlier run's.
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is not None:
@@ -3549,8 +3840,9 @@ def verify_interaction_model_outputs(
     # [INV-11] mirror run()'s scope: run() writes one subfolder per split (flat
     # when unsplit), and skips a split that had no fittable group — so check the
     # directories that actually exist rather than re-deriving the split list.
-    split_dirs = sorted(d for d in out_dir.iterdir() if d.is_dir()) \
-        if out_dir.is_dir() else []
+    split_dirs = (
+        sorted(d for d in out_dir.iterdir() if d.is_dir()) if out_dir.is_dir() else []
+    )
     # Not an earlier run's output for a split the config no longer declares (or
     # the pre-split flat one): run() left those folders alone.
     left_out: set[Path] = set()
@@ -3576,13 +3868,24 @@ def verify_interaction_model_outputs(
                 source_dir, dict(config), selection.numbers
             )
             run_inputs = _run_inputs(
-                config, source_dir, _measurement_params(config, quiet=True), selection,
-                run_axis, levels, replicate_gate(config, quiet=True), test=test,
+                config,
+                source_dir,
+                _measurement_params(config, quiet=True),
+                selection,
+                run_axis,
+                levels,
+                replicate_gate(config, quiet=True),
+                test=test,
             )
-        except (GroupingUnavailable, ValueError, OSError) as exc:  # run() refused it too
+        except (
+            GroupingUnavailable,
+            ValueError,
+            OSError,
+        ) as exc:  # run() refused it too
             refused = str(exc)
     check_dirs = [
-        d for d in split_dirs
+        d
+        for d in split_dirs
         if d not in left_out and _named(d, core[0], d.name).exists()
     ] or ([] if out_dir in left_out else [out_dir])
     if not check_dirs:
@@ -3604,14 +3907,17 @@ def verify_interaction_model_outputs(
         token = split_of.get(d, ROOT_SPLIT_TOKEN if d == out_dir else d.name)
         job = (
             _split_job(config, run_inputs, out_dir, token)
-            if run_inputs is not None else None
+            if run_inputs is not None
+            else None
         )
         reason = refused or manifest_contradicts_disk(
-            d, owns_dir=False,
+            d,
+            owns_dir=False,
             params=job.params if job is not None else None,
             inputs=job.inputs if job is not None else None,
             check_inputs=job is not None,
-            require_params=True, require_manifest=True,
+            require_params=True,
+            require_manifest=True,
         )
         if reason:
             stale.append(f"{split_log_phrase(split, capital=True)}: {reason}")
@@ -3627,4 +3933,3 @@ def verify_interaction_model_outputs(
         "missing": missing,
         "stale_record": stale,
     }
-

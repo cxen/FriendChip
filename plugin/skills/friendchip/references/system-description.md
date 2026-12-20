@@ -1,9 +1,8 @@
 # Writing the user's system description (`lab-biology.md`)
 
-FriendChip is generic, but the meaning of its outputs is not. Which strain sits in which channel,
-what each phase of the timelapse is, which way an effect is expected to go: that is the user's
-knowledge, and none of it can be read off directory, strain or split names. This page is how to
-write it down with the user, once, so every later session reads it instead of guessing.
+Which strain sits in which channel, what each phase of the timelapse is, which way an effect is
+expected to go: only the user knows, and no directory, strain or split name says it. Write it down with
+the user once, and every later session reads it.
 
 ## Where it lives
 
@@ -12,9 +11,8 @@ above it. Put it at the lowest directory that holds **every** experiment and stu
 so one file serves them all. If the experiments and the study outputs sit in separate trees, that
 is their common ancestor. The session-start hook names the nearest one it finds.
 
-It is a file, not a Claude skill, on purpose: a file at a fixed name is always found, while a
-skill among many may not be picked. It never goes in the FriendChip checkout. It may hold
-unpublished work, so ask the user who can read the directory before choosing it.
+It never goes in the FriendChip checkout. It may hold unpublished work, so ask the user who can read
+the directory before choosing it.
 
 ## How to write it: interview, never infer
 

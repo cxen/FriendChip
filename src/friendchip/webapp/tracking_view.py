@@ -1,30 +1,22 @@
-"""Tracking Viewer back end: lineage stacks, genealogy queries and frame rendering.
+"""Tracking Viewer: lineage stacks, genealogy queries and frame rendering.
 
-A *stack* is the ``labels`` dataset of one ``tracking_strack.h5`` — planes × H × W,
-each pixel holding the id of the track drawn there (0 = background) — together with
-the lineage table written beside it. The webapp's slider sends **stack indices**; the
-table's ``frame`` column holds **frame numbers**. :class:`FrameIndex` converts between
-the two (identity on legacy outputs), and every per-cell value is keyed by the id the
-label stack carries (``label_stack_ids``), so a segment the jump gate renumbered still
-colours the label it was measured on.
+A *stack* is the ``labels`` dataset of one ``tracking_strack.h5`` with the lineage table
+beside it. Each pixel holds a track id, 0 for background. The page's slider sends stack
+indices, and the table holds frame numbers; :class:`FrameIndex` converts them. Every
+value is keyed by the id in the label stack (``label_stack_ids``), so a segment that the
+jump gate renumbered still colours its own label.
 
-- :func:`discover_viewer_datasets` walks ``<source>/Tracking/PosNN/<channel>[/<split>]/
-  lineage/`` into :class:`LineageStack` objects and pairs GFP with mCherry per split
-  into :class:`ChannelPairOverlay` objects.
-- :class:`ViewerSession` holds them for the webapp: at most one stack resident in
-  memory, a per-plane display-window cache, and the JSON payloads of
+- :func:`discover_viewer_datasets` finds the stacks and pairs GFP with mCherry per
+  split.
+- :class:`ViewerSession` holds them, with at most one in memory, and answers
   ``/api/tracking/*``.
-- :func:`render_viewer_png` draws one plane: the stretched image, a per-cell fill
-  (hashed colours, or a table column on a channel-tinted ramp), cell outlines, the
-  lineage / daughter-subtree / selected-cell highlights and centroid dots.
+- :func:`render_viewer_png` draws one plane.
 - :func:`lineage_tree_payload` lays one lineage out for the 3-D cladogram.
 
-pandas, h5py and PIL are imported inside the functions that need them, so importing
-this module loads none of them (``server._preload_native_extensions`` relies on it).
+pandas, h5py and PIL are imported only in the functions that need them.
 
-Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): a tracking viewer
-that draws the lineage stack with per-cell colours, outlines and lineage highlights.
-Written for FriendChip from a behaviour specification; see THIRD_PARTY_NOTICES.
+Builds on ideas of the Image Analysis Applet (A. Vaidyanathan), written for FriendChip
+from a behaviour specification; see THIRD_PARTY_NOTICES.
 """
 
 from __future__ import annotations
@@ -326,9 +318,7 @@ def discover_viewer_datasets(source_dir: Path | str) -> list[Any]:
                     by_split[(channel, lin.split)] = stack
         style = styles.get(_parse_position_index(pos_dir.name) or -1) or fallback
         for split in sorted({sp for (_name, sp) in by_split}):
-            names = [
-                n for (n, sp) in by_split if sp == split and _is_fluor_channel(n)
-            ]
+            names = [n for (n, sp) in by_split if sp == split and _is_fluor_channel(n)]
             if len(names) != 2:
                 continue
             first, second = channel_display_order(sorted(names), style)
@@ -406,7 +396,8 @@ class LineageStack:
         #: lineage wrote: an `_updated` one beside it is an earlier run's.
         self.cell_props_note = (
             skipped_cell_props_refusal([self.csv_path])
-            if self.csv_path is not None else None
+            if self.csv_path is not None
+            else None
         )
         raw_table = lineage_files(self.lineage_dir).raw_csv
         if self.cell_props_note and raw_table.is_file():
@@ -720,12 +711,15 @@ class ChannelPairOverlay:
         self.second = second
         #: The two channel NAMES, in draw order — the keys of every per-channel dict.
         self.pair: tuple[str, str] = (
-            _channel_name(first.channel), _channel_name(second.channel)
+            _channel_name(first.channel),
+            _channel_name(second.channel),
         )
         self.pos = first.pos or second.pos
         self.split = first.split or first.channel.partition("/")[2]
         self.channel_base = "+".join(self.pair)
-        self.channel = f"{self.channel_base}/{self.split}" if self.split else self.channel_base
+        self.channel = (
+            f"{self.channel_base}/{self.split}" if self.split else self.channel_base
+        )
         self.frames = min(first.frames, second.frames)
         self.height, self.width = first.height, first.width
         self.has_images = first.has_images or second.has_images
@@ -790,7 +784,8 @@ class ChannelPairOverlay:
             "columns": list(self.columns),
             "fill_columns": self.fill_columns(),
             "cell_props_note": " ".join(
-                s.cell_props_note for s in (self.first, self.second)
+                s.cell_props_note
+                for s in (self.first, self.second)
                 if s.cell_props_note
             ),
             "is_composite": True,
@@ -1240,15 +1235,22 @@ def _position_tints(
             names.setdefault(d.pos, set()).add(_channel_name(stack.channel))
     out: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
     for pos, chans in names.items():
-        palette = channel_color_map(styles.get(_parse_position_index(pos) or -1) or fallback)
+        palette = channel_color_map(
+            styles.get(_parse_position_index(pos) or -1) or fallback
+        )
         out[pos] = (
-            {ch: palette.get(ch.lower(), palette.get(ch, fluorophore_colour(ch))) for ch in sorted(chans)},
+            {
+                ch: palette.get(ch.lower(), palette.get(ch, fluorophore_colour(ch)))
+                for ch in sorted(chans)
+            },
             {ch: channel_legend(palette, ch) for ch in sorted(chans)},
         )
     return out
 
 
-def _channel_tint_hex(channel_label: Any, tints: Mapping[str, str] | None = None) -> str:
+def _channel_tint_hex(
+    channel_label: Any, tints: Mapping[str, str] | None = None
+) -> str:
     """The ramp's base colour for a channel label: its cell type's colour in
     ``tints`` (the dataset's `_position_tints`), else its fluorophore's colour,
     else neutral grey (Phase)."""
@@ -1559,7 +1561,8 @@ def lineage_tree_payload(dataset: Any, track_id: int | None = None) -> dict[str,
     """
     if dataset.is_composite:
         trees = [
-            _single_lineage_tree(stack, name, track_id) for name, stack in dataset.stacks
+            _single_lineage_tree(stack, name, track_id)
+            for name, stack in dataset.stacks
         ]
     else:
         trees = [

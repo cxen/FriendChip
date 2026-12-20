@@ -1,55 +1,20 @@
-"""Single-track diagnostic movie runner (side tool).
+"""Movie of one tracked cell: log2(area) over time above the highlighted cell.
 
-Renders one MP4 for a single tracked cell:
-  - Top panel: log2(area) against the absolute time axis, with a marker that moves
-    to the current frame.
-  - Bottom panel: the lineage stack slice with the selected cell highlighted.
+It scans the lineage tables and draws the eligible track with the highest growth score:
+the median ``growth_rate_perHour``, else the median ``growth_rate_sliding_window``, else
+the slope of log2(area). One score is used for the whole scan. With splits declared,
+each split's own table is read. A channel that ``growth_analysis`` does not read has
+none: its whole movie is scanned, and a track may cross a medium switch.
 
-By default it scans every Tracking/PosNN/<Channel>/lineage/ dataset, keeps tracks
-whose finite-area length falls in [min_frames, max_frames], and renders the eligible
-track with the highest growth score. The score is one of: the per-track median
-``growth_rate_perHour``, the per-track median ``growth_rate_sliding_window``, or the
-fitted full-track log2(area) slope per hour — the first of those that any candidate
-has, chosen once for the whole scan.
+Writes ``Movies/single_track/<pos>_<channel>_track<id>_log_area_movie[_<split>].mp4``.
 
-Reads (with splits declared on a channel tracked over the whole movie, EVERY
-declared split's cut, ``lineage/splits/<split>/``, with the root's stack, unless
-growth_analysis does not read the channel and so never cuts it; else the root
-dataset if present, else EVERY split's — they are tracked independently, so a
-trackID is only unique within one of them; a pinned split is read from its own
-directory, root or not):
-  <source>/Tracking/PosNN/<Channel>/[<split>/]lineage/track_output_strack_updated.csv
-  <source>/Tracking/PosNN/<Channel>/[<split>/]lineage/tracking_strack.h5
+``--multi-track`` draws three figures and no movie. It picks three tracks
+of one position, channel and split that share ``min_shared_frames`` frames, from the 20
+longest of each growth tercile. Each triple is scored by how far apart its growth scores
+are and by its tracks' length.
 
-Writes:
-  <source>/Movies/single_track/<pos>_<channel>_track<id>_log_area_movie[_<split>].mp4
-
-Three-track mode (``multi_track=True``, CLI ``--multi-track``) draws no movie. It
-picks three tracks of ONE position × channel × split that share at least
-``min_shared_frames`` frames, from a pool of the 20 longest tracks of each growth
-tercile (terciles by the same growth score as above, over the eligible tracks), and
-scores every triple of the pool: ``(1 - W) * spread + W * length``, with
-``spread = 2 * (smallest gap between the sorted scores) / (growth range of all
-eligible tracks)`` and ``length`` the triple's mean track length scaled 0-1 over the
-eligible tracks. Ties break on the sorted trackIDs. It writes (split last):
-  <pos>_<channel>_tracks<A>_<B>_<C>_log_area[_<split>].png
-  <pos>_<channel>_tracks<A>_<B>_<C>_initial_frame<N>[_<split>].png
-  <pos>_<channel>_tracks<A>_<B>_<C>_final_frame<M>[_<split>].png
-N is the latest of the three first frames, M the earliest of the three last ones.
-The log-area figure draws each track as a thin raw line under a thick centred
-rolling mean (window 5 rows); the frame figures show the stack slice with the three
-cells filled in the three track colours. Tracks run slowest to fastest.
-
-This is a CLI-driven diagnostic side tool (like ``movies``),
-not a pipeline stage: selection parameters come from CLI args, not config keys.
-The frame interval defaults to ``growth_analysis.time_between_images_min``.
-
-Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): a one-cell movie
-of log2(area) over time beside the highlighted cell. Written for FriendChip from a
-behaviour specification; see THIRD_PARTY_NOTICES. The three-track figure builds on
-the same tool's three-track mode, likewise written from a prose behaviour
-description, not from its code; where the description left a choice
-open (tercile cut, tie-breaks, rolling-mean ends, defaults) it is decided here.
+Builds on ideas of the Image Analysis Applet (A. Vaidyanathan), written for FriendChip
+from a behaviour specification; see THIRD_PARTY_NOTICES.
 """
 
 from __future__ import annotations
@@ -230,26 +195,23 @@ def _offered_lineage_dirs(
 ) -> Iterator[tuple[str, str, Path, Path]]:
     """Yield ``(position, split token, table, stack)`` for each complete dataset.
 
-    With splits declared, a channel tracked over the whole movie offers each
-    declared split's cut: its root runs across every medium switch, so one slope
-    over it is no split's growth. A channel growth_analysis does not
-    read (`growth_channels`: Phase beside the strains) is never cut, so it keeps
-    its root, said once in the log. Any other root lineage dir is the
-    whole run, so when one exists it is the only dataset
-    offered for that position (its splits would offer the same cell twice).
-    Otherwise every split is offered, separately — never concatenated. A pinned
-    split is looked for among every split directory, the root's shadow aside: it
-    names one dataset, so nothing is offered twice. The pin and each
-    directory are compared as split tokens (``sanitize_split_label``), so the
-    token an output filename carries finds its directory too. A pinned split that
-    matches nothing offers nothing: a refusal, not a fall-back to the root.
+    Without a pinned split:
 
-    With ``config``, a split's cut of a whole-movie tree is read only while
-    it is the cut of the current movie table over the window the config declares
-    now: otherwise ValueError names it, every position's at once, before any
-    dataset is offered (`stale_cut_refusal`, as every reader of a cut is held). Without one (a caller holding no config) no split is known to be
-    declared, so an unpinned scan offers the root, and a moved split is not
-    caught; a cut of a rebuilt movie table is still left out by the door.
+    * A root lineage folder is the only dataset of its position: its splits would offer
+      the same cells twice.
+    * A channel tracked over the whole movie offers each declared split's cut instead:
+      its root runs across every medium switch.
+    * A channel growth_analysis does not read (`growth_channels`) is never cut and keeps
+      its root, logged once.
+    * Otherwise every split is offered separately.
+
+    A pinned split is compared as a token (``sanitize_split_label``) and looked for in
+    the split folders only. One that matches nothing offers nothing.
+
+    With ``config``, a cut that is not current raises ValueError before any dataset is
+    offered, naming every position. Without it no split counts as declared:
+    an unpinned scan offers the root, and a moved split is not caught. An incomplete
+    dataset is skipped.
     """
     pinned = (requested_split or "").strip()
     pinned_token = sanitize_split_label(pinned)
@@ -260,9 +222,18 @@ def _offered_lineage_dirs(
         never_cut = bool(declared) and channel not in growth_channels(config)
         # A pin that names no split at all ("--split !") matches nothing below.
         unread = pinned_token is None if pinned else never_cut
-        refusal = None if unread else _cut_refusal(
-            config, tracking_root, channel, positions, requested_pos,
-            declared, pinned_token,
+        refusal = (
+            None
+            if unread
+            else _cut_refusal(
+                config,
+                tracking_root,
+                channel,
+                positions,
+                requested_pos,
+                declared,
+                pinned_token,
+            )
         )
         if refusal and never_cut:
             refusal = (
@@ -281,10 +252,12 @@ def _offered_lineage_dirs(
         found = [
             (lin, lin.split or "")
             for lin in channel_lineages(
-                tracking_root / position, channel,
+                tracking_root / position,
+                channel,
                 cuts=bool(pinned) or (bool(declared) and not never_cut),
             )
-            if pinned or not (lin.is_cut and undeclared_split_folder(lin.split, declared))
+            if pinned
+            or not (lin.is_cut and undeclared_split_folder(lin.split, declared))
         ]
         if pinned:
             offered = [
@@ -298,14 +271,16 @@ def _offered_lineage_dirs(
             roots = [entry for entry in found if entry[1] == ""]
             offered = roots[:1] if roots else found
             if (
-                never_cut and not uncut_said
+                never_cut
+                and not uncut_said
                 and any(lin.layout.whole_movie for lin, _token in offered)
             ):
                 uncut_said = True
                 logger.warning(
                     "%s is not cut per split (growth_analysis does not read that "
                     "channel): its whole movie is scanned, so a track may run across "
-                    "a medium switch", channel,
+                    "a medium switch",
+                    channel,
                 )
         for lin, token in offered:
             table = _lineage_table_path(lin)
@@ -350,7 +325,10 @@ def _cut_refusal(
         for position in positions
         if _position_requested(position, requested_pos)
         for lin in channel_lineages(
-            tracking_root / position, channel, cuts=True, unfinished=True,
+            tracking_root / position,
+            channel,
+            cuts=True,
+            unfinished=True,
             declared=declared,
         )
         if pinned_token is None
@@ -380,7 +358,11 @@ def _offered_datasets(
     """
     offered = list(
         _offered_lineage_dirs(
-            tracking_root, channel, positions, requested_pos, requested_split,
+            tracking_root,
+            channel,
+            positions,
+            requested_pos,
+            requested_split,
             config=config,
         )
     )
@@ -579,7 +561,9 @@ def _choose_track(
     if len(label_ids) > 1:
         logger.warning(
             "Track %d carries %d label ids in the stack (%s) — highlighting the first.",
-            best["track"], len(label_ids), ", ".join(str(int(i)) for i in label_ids),
+            best["track"],
+            len(label_ids),
+            ", ".join(str(int(i)) for i in label_ids),
         )
     return _ChosenTrack(
         mask_label=int(label_ids[0]),
@@ -702,8 +686,11 @@ def _draw_frame_png(
     ax_plot.set_xlabel("Time (min)")
     ax_plot.set_ylabel("log2(Area)")
     ax_plot.set_title(
-        _fit_title(ax_plot, f"{choice.label} {choice.channel} track {choice.track} | frame {frame_number}"
-        f" | n={choice.n_frames} | {choice.score_source}={choice.score:.3g}")
+        _fit_title(
+            ax_plot,
+            f"{choice.label} {choice.channel} track {choice.track} | frame {frame_number}"
+            f" | n={choice.n_frames} | {choice.score_source}={choice.score:.3g}",
+        )
     )
     ax_plot.grid(True, color=_GRID_COLOUR, linewidth=0.7, alpha=0.7)
 
@@ -711,7 +698,12 @@ def _draw_frame_png(
     ax_image.imshow(rgb, interpolation="nearest")
     ax_image.axis("off")
     ax_image.set_title(
-        _fit_title(ax_image, "Highlighted cell" if found else "Highlighted cell | mask not found in labels")
+        _fit_title(
+            ax_image,
+            "Highlighted cell"
+            if found
+            else "Highlighted cell | mask not found in labels",
+        )
     )
 
     fig.tight_layout()
@@ -1062,7 +1054,9 @@ def _triple_for_dataset(
         )
     (i, j, k), combination, spread, length, n_shared = found
     # Slowest → fastest; equal scores fall back to the id.
-    chosen = sorted((i, j, k), key=lambda m: (float(scores[pool_arr][m]), int(pool_ids[m])))
+    chosen = sorted(
+        (i, j, k), key=lambda m: (float(scores[pool_arr][m]), int(pool_ids[m]))
+    )
     track_ids = tuple(int(pool_ids[m]) for m in chosen)
     rows = tuple(
         table.loc[table["trackID"] == t].sort_values("frame").reset_index(drop=True)
@@ -1134,7 +1128,11 @@ def _choose_triple(
     n_scanned = 0
     reasons: list[str] = []
     for position, token, table_path, stack_path in _offered_datasets(
-        tracking_root, channel, positions, requested_pos, requested_split,
+        tracking_root,
+        channel,
+        positions,
+        requested_pos,
+        requested_split,
         config=config,
     ):
         try:
@@ -1163,7 +1161,11 @@ def _choose_triple(
         if triple is None:
             reasons.append(f"{_dataset_label(position, token)}: {why}")
             continue
-        if best is None or (-triple.combination_score, triple.position, triple.split_token) < (
+        if best is None or (
+            -triple.combination_score,
+            triple.position,
+            triple.split_token,
+        ) < (
             -best.combination_score,
             best.position,
             best.split_token,
@@ -1211,11 +1213,17 @@ def _draw_log_area_figure(
     FigureCanvasAgg(fig)
     ax = fig.subplots()
     for rows, track, score, n, colour in zip(
-        triple.rows, triple.tracks, triple.scores, triple.n_frames, TRACK_COLOURS,
+        triple.rows,
+        triple.tracks,
+        triple.scores,
+        triple.n_frames,
+        TRACK_COLOURS,
         strict=True,
     ):
         minutes, log_area = _trajectory_series(rows, interval_min)
-        ax.plot(minutes, log_area, color=colour, linewidth=_RAW_LINE_WIDTH, alpha=_RAW_ALPHA)
+        ax.plot(
+            minutes, log_area, color=colour, linewidth=_RAW_LINE_WIDTH, alpha=_RAW_ALPHA
+        )
         ax.plot(
             minutes,
             _rolling_mean(log_area),
@@ -1249,7 +1257,9 @@ def _tint_cells(
         found.append(bool(mask.any()))
         if mask.any():
             fill = np.array(to_rgb(colour), dtype=np.float64)
-            rgb[mask] = (1.0 - _FIGURE_FILL_ALPHA) * rgb[mask] + _FIGURE_FILL_ALPHA * fill
+            rgb[mask] = (1.0 - _FIGURE_FILL_ALPHA) * rgb[
+                mask
+            ] + _FIGURE_FILL_ALPHA * fill
     return rgb, found
 
 
@@ -1282,12 +1292,25 @@ def _draw_frame_figure(
     ax.axis("off")
     ax.set_title(_fit_title(ax, f"{triple.label} {triple.channel} | frame {frame}"))
     handles = [
-        Line2D([], [], marker="s", linestyle="", color=colour, markersize=8,
-               label=f"track {track}" + ("" if ok else " (mask not found)"))
+        Line2D(
+            [],
+            [],
+            marker="s",
+            linestyle="",
+            color=colour,
+            markersize=8,
+            label=f"track {track}" + ("" if ok else " (mask not found)"),
+        )
         for track, colour, ok in zip(triple.tracks, TRACK_COLOURS, found, strict=True)
     ]
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.0),
-              ncol=3, fontsize=8, frameon=False)
+    ax.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.0),
+        ncol=3,
+        fontsize=8,
+        frameon=False,
+    )
     fig.tight_layout()
     _save_figure_atomic(fig, path, dpi=PLOT_DPI, facecolor="white")
     return found
@@ -1401,7 +1424,10 @@ def _run_multi_track(
     empty = [p for p in written if not p.exists() or p.stat().st_size == 0]
     if empty:
         return StageResult(
-            STAGE, 1, f"Figure not created or empty: {', '.join(map(str, empty))}", details
+            STAGE,
+            1,
+            f"Figure not created or empty: {', '.join(map(str, empty))}",
+            details,
         )
     details["masks_not_found"] = n_missing
     if n_missing == 2 * 3:
@@ -1464,36 +1490,24 @@ def run(
         config: The experiment config (the loaded `friendchip_config.json`);
             `paths.source_directory`, the position selection and
             `growth_analysis.time_between_images_min` are read.
-        test: Test mode (`--test`): only one position, `pos` when it is given, else
-            the first found under `Tracking/`; reads the real lineage tables; the
-            render is full quality and is written under
-            `Movies/single_track/Verifications/` instead of `Movies/single_track/`.
+        test: Test mode (`--test`): one position, `pos` or the first found, at full
+            quality, under `Movies/single_track/Verifications/`.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
         channel: The channel to pick tracks from (a channel folder name; common
             spellings are normalised, others pass through).
         pos: Only scan this position (a name like `Pos03` or its number); `None` scans
             every position.
-        split: Only scan this split directory, matched as a split token (case and
-            separators aside, so a filename's token finds it), also
-            where the position has a root `lineage/` beside its splits; `None`
-            scans every declared split's cut of a channel tracked over the whole
-            movie, else each position's root `lineage/` when it has one, else
-            every split.
-        track_id: Draw this trackID instead of the highest-scoring track. It must
-            still pass the frame-count and growth-score filters, and where several
-            scanned positions or splits hold it the best-scoring one is drawn
-            (narrow with `pos` / `split`). Refused with `multi_track`; `None`
-            chooses.
-        min_frames: The fewest finite-area frames a track may have; `None` means 10 for
-            the movie. With `multi_track` the floor is the larger of this and
-            `min_shared_frames` (`min_shared_frames` when `None`).
+        split: Scan only this split, matched ignoring case and separators. `None` scans
+            every declared split's cut, else the root `lineage/`, else every split.
+        track_id: Draw this track if it passes the filters; where several hold the id,
+            the best-scoring one. Refused with `multi_track`. `None` chooses.
+        min_frames: The fewest finite-area frames a track may have; `None` means 10.
+            With `multi_track`, at least `min_shared_frames`.
         max_frames: The most finite-area frames a track may have; `None` means 20 for
             the movie and no limit for `multi_track`.
-        min_growth_rate: Keep only tracks whose growth score is at least this, in the
-            score's unit: the track's median `growth_rate_perHour`, else its median
-            sliding-window rate (both ln per hour), else its fitted log2(area)
-            slope (doublings per hour). `None` sets no floor.
+        min_growth_rate: The lowest growth score to keep, in the score's unit: ln per
+            hour, or doublings per hour for the log2(area) slope. `None` sets no floor.
         max_growth_rate: Keep only tracks whose growth score (as for
             `min_growth_rate`, in the same unit) is at most this; `None` sets no
             ceiling.
@@ -1526,7 +1540,9 @@ def run(
         except ValueError as exc:
             return StageResult(STAGE, 1, str(exc))
 
-    positions = _discover_positions(tracking_root, _resolve_positions(config), config=config)
+    positions = _discover_positions(
+        tracking_root, _resolve_positions(config), config=config
+    )
     if not positions:
         return StageResult(STAGE, 1, f"No positions found under {tracking_root}")
     if test:
@@ -1540,8 +1556,10 @@ def run(
     if multi_track:
         if track_id is not None:
             return StageResult(
-                STAGE, 1, "--track-id cannot be combined with --multi-track "
-                "(the three tracks are chosen, not named)."
+                STAGE,
+                1,
+                "--track-id cannot be combined with --multi-track "
+                "(the three tracks are chosen, not named).",
             )
         figure_dir = source_dir / MOVIE_ROOT / OUTPUT_SUBDIR
         if test:

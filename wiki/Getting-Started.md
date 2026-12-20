@@ -5,79 +5,75 @@
 
 ## What FriendChip does
 
-FriendChip turns raw microscope timelapses of cells growing in microfluidic chips into quantified
-biology. The full pipeline is:
+FriendChip measures how cells grow in microfluidic chips, starting from the raw microscope timelapse. The
+full pipeline is:
 
 ```
 export TIFFs → crop/stabilise → denoise → segment cells → track → build lineages → compute growth & run analyses
 ```
 
-Each experiment is **self-contained**: its config, stage reports, run state, and all outputs live
-under the experiment's own source directory. FriendChip never writes into the code repository.
+Each experiment is **self-contained**: its config, stage reports, run state and all outputs live under the
+experiment's own source directory. FriendChip never writes into the code repository.
 
 ## Install
 
 ### Requirements
 
-- **Platforms:** Linux (x86-64) and macOS on Apple silicon. The environments are solved for those
-  two only, so Windows and Intel Macs are not supported.
-- **GPU (optional):** segmentation and tracking use an NVIDIA GPU through CUDA when one is present
-  (Linux only; an NVIDIA driver of 525 or newer) and fall back to the CPU when there is none.
-- **Disk:** about 30 GB for the three environments, nearly all of it CUDA, PyTorch and the
-  scientific Python libraries. Several accounts on one machine can share one install: see
-  *One install for every account on a machine* below.
+- **Platforms:** Linux (x86-64) and macOS on Apple silicon. Windows and Intel Macs are not supported.
+- **GPU (optional):** segmentation and tracking use an NVIDIA GPU on Linux, with a driver of 525 or newer.
+  Without one they run on the CPU.
+- **Disk:** about 30 GB for the three environments. Several accounts on one machine can share one install:
+  see *One install for every account on a machine* below.
 - `git` and `curl` must be on your PATH.
 
-### Recommended — one-line installer
+### Recommended: one-line installer
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cxen/FriendChip/main/install.sh | bash
 ```
 
-Installs Pixi (if absent), clones the repo to `~/.local/share/friendchip` and checks out its
-latest release (the highest `v<version>` tag, a pre-release never; a detached HEAD, as
-`friendchip self-update` leaves it), resolves all three environments, and writes a `friendchip`
-command to `~/.local/bin`. If that directory is not on your PATH, it appends an `export PATH=…`
-line to `~/.zshrc` (zsh) or `~/.bashrc` (any other shell); open a new terminal or `source` that
-file afterwards. Before the repository has any release it says so and installs the newest `main`
-instead; run it again once a release is out.
+The installer:
 
-- **Updating:** run `friendchip self-update` for the latest release (see *Updating* below).
-  Re-running the same command moves the existing clone the same way: to the latest release when
-  it is behind one, and nothing when it is at or past it; then it re-resolves the environments.
-  When Pixi is already installed it asks whether to update Pixi too, and uv and marimo when it
-  installed them itself (each recommended: Enter means yes; with no terminal to ask on it asks
-  nothing and updates none of them).
+1. installs Pixi, the environment manager, if you do not have it;
+2. clones the repository to `~/.local/share/friendchip` and checks out the latest release (the highest
+   `v<version>` tag, never a pre-release);
+3. installs all three environments;
+4. writes a `friendchip` command to `~/.local/bin`. If that directory is not on your PATH, the installer
+   adds an `export PATH=…` line to `~/.zshrc` (zsh) or `~/.bashrc` (any other shell). Open a new terminal
+   afterwards.
+
 - **Another location:** set `FRIENDCHIP_INSTALL_DIR=<dir>` for the installer
-  (`curl … | FRIENDCHIP_INSTALL_DIR=<dir> bash`); the `friendchip` command remembers it.
-- **Start it from a folder you can enter.** Started from one your account cannot enter (another
-  user's home, say), `friendchip` stops and names that folder, since a command may name files
-  relative to it; `cd` somewhere your own and run it again. `friendchip self-update` runs from
-  any folder.
-- **Notebooks:** marimo is not installed by default. Add `--with-notebooks`
-  (`curl … | bash -s -- --with-notebooks`, or `FRIENDCHIP_WITH_NOTEBOOKS=1`) and the installer
-  also sets up uv and marimo as a global tool, and remembers that it did, so a later run and
-  `friendchip self-update` offer to update them. If you already keep your own uv or marimo, the
-  installer leaves it alone and never offers to update it. See [[Command explore]].
-  Without the flag, on a terminal, when it finds no marimo (on the PATH or as a uv tool) it asks
-  whether to install it, `[y/N]`: Enter means no. With no terminal it says nothing.
-  A marimo the installer installed is checked against what the notebooks import, from uv's
-  record of the tool (`uv-receipt.toml`): when something is missing, `--with-notebooks` adds it
-  and keeps every package the tool already has; without the flag it prints the one
-  `uv tool install` command that does so and changes nothing. With the flag, a marimo of your own
-  gets that command printed too, and nothing is installed over it.
-  When that record holds something a plain `uv tool install` would drop (a package from git
-  or a folder, constraints or settings), it names what is missing and that file, and installs
-  nothing.
+  (`curl … | FRIENDCHIP_INSTALL_DIR=<dir> bash`). The `friendchip` command remembers the location.
+- **Start `friendchip` from a folder you can enter.** If your account cannot enter the folder (another
+  user's home, say), the command stops and names the folder. Change to a folder of your own and run the
+  command again. `friendchip self-update` runs from any folder.
+- **Running the installer again** moves the install to the latest release when it is behind one, then
+  installs the environments again. On a terminal it asks whether to update Pixi, and also uv and marimo if
+  it installed them itself (Enter means yes). With no terminal it asks nothing and updates none of them.
+  To update, prefer `friendchip self-update` (*Updating*,
+  below).
+
+**Notebooks** ([[Command explore]]) need marimo, which is not installed by default. On a terminal, when the
+installer finds no marimo it asks whether to install it (Enter means no). To install it without being
+asked, add `--with-notebooks` (`curl … | bash -s -- --with-notebooks`) or set
+`FRIENDCHIP_WITH_NOTEBOOKS=1`. The installer then sets up uv and marimo as a global tool. Later runs, and `friendchip self-update`, offer
+to update them.
+
+| Your marimo | What the installer does |
+|---|---|
+| None | Installs uv and marimo, with `--with-notebooks` or when you answer yes. |
+| Installed by the installer, and missing a package the notebooks need | With `--with-notebooks`, adds the package and keeps the packages marimo already has. Without the flag, prints the `uv tool install` command and changes nothing. |
+| Your own | If you already keep your own uv or marimo, the installer leaves it alone and never offers to update it. With `--with-notebooks` it prints the command that adds what is missing. |
+| Holds something a plain `uv tool install` would drop (a package from git or a folder, constraints or settings) | Names the missing packages and marimo's `uv-receipt.toml`, and installs nothing. Add them yourself. |
 
 ### One install for every account on a machine
 
 On a shared workstation, install FriendChip once and let every account run it. Each user types
 `friendchip`, everyone runs the same version, and the disk holds one copy.
 
-1. Choose a directory on a disk with room for it, such as `/opt/friendchip`, and an account to own
-   it. Only that account can change or update the install. The install cannot be moved afterwards:
-   its path is written into the environments.
+1. Choose a directory on a disk with room for it, such as `/opt/friendchip`, and an account to own it. Only
+   that account can change or update the install. The install cannot be moved afterwards, because its path is
+   written into the environments.
 2. As that account, download the installer and run it with `--shared`:
 
    ```bash
@@ -92,25 +88,20 @@ On a shared workstation, install FriendChip once and let every account run it. E
 
 4. From another account, check it: `friendchip --version`.
 
-The directory holds everything the install needs: the checkout (`app/`), its own Pixi (`bin/`) and
-the package cache (`cache/`). Every account can read the checkout and the Pixi, so nobody else
-needs Pixi or a clone. The package cache is the owning account's alone: only `friendchip
-self-update`, which that account runs, uses it.
-Experiments, notification settings, the models Omnipose downloads and marimo stay each user's own;
-`--with-notebooks` is refused with `--shared`, so a user who wants notebooks installs marimo
-themselves.
+The directory holds the checkout (`app/`), its own Pixi (`bin/`) and the package cache (`cache/`, readable by
+the owning account only). Nobody else needs Pixi or a clone. Experiments, notification settings, the models
+Omnipose downloads and marimo stay each user's own. `--with-notebooks` is refused with `--shared`: a user who
+wants notebooks installs marimo themselves.
 
-- An account with an earlier install of its own keeps running that one while
-  `~/.local/bin/friendchip` is there. To switch, remove that file and the old install's directory
-  (`~/.local/share/friendchip` unless it was installed elsewhere).
-- Start `friendchip` from a folder your account can enter. Started from one it cannot (another
-  user's home, say), it stops and names that folder, since a command may name files relative to
-  it; `cd` somewhere your own and run it again. `friendchip self-update` runs from any folder.
-- Use the `friendchip` command, not `pixi run`: a plain `pixi run` on an install you cannot write
-  fails. `friendchip batch` and the `run_pipeline.sh` FriendChip writes already allow for it.
-  Scripts from `friendchip generate-slurm` do not: on a cluster, give them an install you own.
+- **An account with an earlier install of its own** keeps running that one while `~/.local/bin/friendchip`
+  exists. To switch, remove that file and the old install's directory (`~/.local/share/friendchip` unless it
+  was installed elsewhere).
+- **Use the `friendchip` command, not `pixi run`.** A plain `pixi run` fails on an install you cannot write.
+  `friendchip batch` and the `run_pipeline.sh` that FriendChip writes already use the right command.
+- **On a cluster, use an install you own.** Scripts from `friendchip generate-slurm` do not work with a shared
+  install that you cannot write.
 
-### For development — manual Pixi setup
+### For development: manual Pixi setup
 
 ```bash
 curl -fsSL https://pixi.sh/install.sh | bash      # or: brew install pixi
@@ -121,58 +112,71 @@ pixi install --all      # all three environments; a bare `pixi install` sets up 
 
 ### Checking an install
 
-`pixi run -e <env> verify-env` imports each environment's scientific stack and exits non-zero if
-anything is missing; `pixi list` cannot tell you that, since it reports the lock file rather than
-opening the packages. Run it once per environment (`bioio`, `omnipose`, `tracking`) after an install
-or update, and before a long unattended run. With the one-line installer, add
-`--manifest-path ~/.local/share/friendchip/pixi.toml` after `pixi run`.
+`pixi run -e <env> verify-env` imports the environment's scientific libraries and exits non-zero if anything
+is missing. Run it for each environment (`bioio`, `omnipose`, `tracking`) after an install or an update, and
+before a long unattended run. `pixi list` does not detect a broken environment: it reads the lock file. With
+the one-line installer, add `--manifest-path ~/.local/share/friendchip/pixi.toml` after `pixi run`.
+
+After a change to the `omnipose` environment, also run `pixi run -e omnipose check-masks`. It segments a few
+stored frames of the demo and compares the cells with a recorded result. It uses the GPU; `--device cpu` runs
+it without one.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | the cells agree with the recorded result |
+| 1 | the cells differ; the message names the library versions that changed |
+| 2 | the check could not run |
+
+The result was recorded on one Linux machine with an NVIDIA GPU. On other hardware, an Apple GPU included, a
+small difference may come from the hardware. There, compare two environments on the same machine: run
+`--record --reference my.npz` in the old one and `--reference my.npz` in the new one.
 
 ## Updating
 
-When a newer release exists, the webapp says so at the bottom of its sidebar, above **Pipeline
-Status**: the new version beside yours, a short *What's new*, and links to the full changelog and
-to this section ([[Configuration and the Webapp]], *The update notice*). `friendchip status` and
-`friendchip --version` say so too. To update, run
+When a newer release exists, the webapp says so at the bottom of its sidebar, above **Pipeline Status**
+([[Configuration and the Webapp]], *The update notice*). `friendchip status` and `friendchip --version` say
+so too. To update, run:
 
 ```bash
 friendchip self-update --dry-run    # say which latest release it would move to, change nothing
 friendchip self-update
 ```
 
-(`pixi run -e bioio friendchip self-update` in a clone of your own). It works on any git install,
-the one-line installer's clone included: it checks out the latest release (a release tag, never
-the newest commit of a branch), runs `pixi install --locked` and `verify-env` for each environment
-the checkout has, and prints the release's highlights. At or past the latest release it says "up
-to date" and changes nothing. It refuses, saying why and changing nothing, changed files,
-unreleased commits of your own, a FriendChip run still going, or a SLURM job
-([[Command self-update]]). Re-running the install command moves the clone to the latest release
-by the same rule and refuses the same changed files and unreleased commits, but it does not look
-for a running FriendChip or a SLURM job, and it does not run `verify-env`: `friendchip
-self-update` is the one to use.
+In a clone of your own, run `pixi run -e bioio friendchip self-update`.
 
-A shared install is updated by the account that owns it, for everyone: `friendchip self-update`
-as that account, from any folder. From any other account it refuses and names the owner.
+The command works on any git install. It checks out the latest release, runs `pixi install --locked` and
+`verify-env` for each environment the checkout has, and prints the release's highlights. At or past the latest
+release it says "up to date" and changes nothing.
 
-Read the release's *Upgrading* notes in the changelog before re-running anything: they say which
-stages a new release asks you to re-run, if any.
+`friendchip self-update` refuses, gives the reason and changes nothing when it finds changed files, unreleased
+commits of your own or a FriendChip run still going, and when it is started inside a SLURM job
+([[Command self-update]]). Running the
+install command again refuses only the first two, and it does not run `verify-env`. Prefer
+`friendchip self-update`.
 
-The check asks GitHub at most once a day per user and never holds anything up; set
-`FRIENDCHIP_NO_UPDATE_CHECK=1` (or `DO_NOT_TRACK=1`) in your shell to turn it off
-([[CLI Common Flags]], *Environment variables*).
+**A shared install** is updated for everyone by the account that owns it, with the same command. From any other
+account the command refuses and names the owner.
+
+**After an update**, read the release's *Upgrading* notes in the changelog. They say which stages to run again,
+if any.
+
+**The check for a newer release** asks GitHub at most once a day per user. To turn it off, set
+`FRIENDCHIP_NO_UPDATE_CHECK=1` (or `DO_NOT_TRACK=1`) in your shell ([[CLI Common Flags]], *Environment
+variables*).
 
 ## The three environments (important)
 
-FriendChip uses **three isolated Pixi environments**. Each stage must run in the right one — never
-cross-pollinate them. You select an environment with `pixi run -e <env> …`.
+FriendChip uses **three isolated Pixi environments**, and each stage must run in the right one. Select an
+environment with `pixi run -e <env> …`.
 
 | Env | Python | Stages it runs |
 |---|---|---|
-| `bioio` | 3.14 | bio2tiff · denoising · movies · optical_flow · proximity · **all `growth_*` analyses** · single_cell · interaction_model · lineage_selection · data_quality · aggregate · model · significance |
-| `omnipose` | 3.11 | **segmentation** · accessory_masks |
-| `tracking` | 3.14 | **tracking** · **lineage** |
+| `bioio` | 3.14 | every stage and command not named below: `bio2tiff`, `denoising`, `movies`, `optical_flow`, `proximity`, `data_quality` and **all the growth analyses** |
+| `omnipose` | 3.11 | **`segmentation`**, `accessory_masks` |
+| `tracking` | 3.14 | **`tracking`**, **`lineage`** |
 
-So a full run alternates environments. Abridged (the `bioio` analyses after `growth_analysis`
-are left out; `run_pipeline.sh` and [[Command reanalyse]] run them all, in order):
+A full run therefore changes environment several times. This list stops at `growth_analysis`;
+`run_pipeline.sh` and [[Command reanalyse]] run the analyses that follow, in order:
 
 ```bash
 pixi run -e bioio     friendchip bio2tiff       --config <exp>/friendchip_config.json
@@ -184,88 +188,82 @@ pixi run -e bioio     friendchip proximity      --config <exp>/friendchip_config
 pixi run -e bioio     friendchip growth_analysis --config <exp>/friendchip_config.json
 ```
 
-> If you used the one-line installer, `friendchip` is on your PATH and the environment is selected
-> for you per command. The `pixi run -e <env>` form is the explicit developer form and is what the
-> rest of this wiki shows, so it is unambiguous which environment each command needs.
+> With the one-line installer, type `friendchip <command>` from anywhere: it picks the environment for you.
+> This wiki shows the `pixi run -e <env>` form to make clear which environment each command needs.
 
 ## The basic workflow
 
-1. **Configure** — open the webapp, pick your experiment directory, set positions/frame range, crop
-   rectangles, and pipeline parameters. See [[Command configure]].
+1. **Configure.** Open the webapp, pick your experiment directory, and set the positions, the frame range, the
+   crop rectangles and the pipeline parameters. See [[Command configure]].
    ```bash
    pixi run -e bioio friendchip configure                          # pick the directory in the UI
    pixi run -e bioio friendchip configure --source-dir <exp>       # …or name it up front
    ```
-   `--source-dir` is what creates `<exp>/friendchip_config.json` — the only location a config may
-   ever live ([INV-02]) — so it is also the answer to "where do I get a config to point `--config`
-   at?". The one committed config is the demo's (`examples/friendchip_config.json`, complete with
-   its crop and stabilisation rectangles): its `source_directory` is `"."`, and a relative
-   `source_directory` names a directory relative to the config file itself, so it works in any
-   clone, and in a copy: run the demo on a copy outside the checkout, since every save stamps
-   the config. See `examples/README.md`.
-2. **Validate** (optional but recommended) — catch config problems before a long run. On a new
-   experiment, check the stage you are about to run: without `--stage`, every later stage reports
-   its input directory missing until the stages before it have run.
+   `--source-dir` creates `<exp>/friendchip_config.json`, the only place a config may be.
+2. **Validate** (recommended), to find config problems before a long run. Name the stage you are about to run.
+   Without `--stage`, every later stage reports that its input directory is missing.
    ```bash
    pixi run -e bioio friendchip validate --config <exp>/friendchip_config.json --stage bio2tiff
    ```
 3. **Run each stage** in its environment (see the table above).
-4. **Analyse** — once `lineage` is done, run the downstream analyses individually, or all at once
-   with [[Command reanalyse]].
-5. **Check it is done** — `friendchip status` says whether every stage finished and verified its
-   outputs, `data_quality`'s verdict whether the growth tables match the segmentation, and the
-   montage review whether the segmentation matches the cells. All three, in that order:
-   [[Guide Is My Experiment Done]].
-6. **Read the result** — the headline figure is each strain's growth rate per level and split:
-   [[Guide Read the Headline Result]]; then whether the levels differ, and across replicates:
+4. **Analyse.** After `lineage`, run the analyses one by one, or all at once with [[Command reanalyse]].
+5. **Check that it is done**, in this order ([[Guide Is My Experiment Done]]):
+   - `friendchip status` says whether every stage finished and verified its outputs;
+   - the `data_quality` verdict says whether the growth tables match the segmentation;
+   - the montage review says whether the segmentation matches the cells.
+6. **Read the result.** Start with each strain's growth rate per level and split:
+   [[Guide Read the Headline Result]]. Then see whether the levels differ, and whether replicates agree:
    [[Guide Compare Doses and Replicates]].
 
-A `run_pipeline.sh` script is generated in the experiment directory the first time you set a source
-directory in the webapp, with the config path filled in. It runs every stage from `segmentation` on,
-each in its environment; the first steps (`bio2tiff`, `denoising`, `movies`) are commented lines,
-to run by hand. It ends with the optical-flow stages (`accessory_masks`, `optical_flow`,
-`growth_of`), which return at once unless you enable optical flow in the config
+**To try FriendChip on the demo**, copy `examples/` outside the checkout and run on the copy, because every save
+changes the config. The demo's config, `examples/friendchip_config.json`, already holds its crop and
+stabilisation rectangles. Its `source_directory` is `"."`: a relative directory is relative to the config file,
+and the copy works wherever you put it. See `examples/README.md`.
+
+### The generated `run_pipeline.sh`
+
+The webapp writes a `run_pipeline.sh` into the experiment directory the first time you set a source directory.
+The script runs every stage from `segmentation` on, each in its environment. The first steps (`bio2tiff`,
+`denoising`, `movies`) are commented lines, to run by hand. The optical-flow stages at the end
+(`accessory_masks`, `optical_flow`, `growth_of`) return at once unless you enable optical flow
 ([[Analysis Optical Flow]]).
-[[Analysis Data Quality]] runs after `lineage`, `proximity` and `growth_analysis`, so every
-pipeline run produces a `data_quality_verdict.json` before the growth statistics that depend on it. A `REVIEW NEEDED`
-verdict is reported, never fatal (exit 0), so a verdict cannot block the rest of the run under
-`set -e`. It still exits 1 when it cannot run: no source directory, tracking output or lineage
-table, an invalid `excluded_positions` declaration, or every job failed.
 
-A script FriendChip wrote and you have not edited refreshes itself whenever the webapp opens the
-experiment, so a stage added in a newer FriendChip reaches it on its own. A script you have edited,
-or one written before FriendChip recorded a digest of it, is yours and is left alone: `friendchip
-migrate` (see [[Command validate plan verify]]) or the **Update config** button in the webapp's
-config-health banner replaces it with the current version and keeps yours as `run_pipeline.sh.old`.
-Editing the script by hand, even to uncomment a line, makes it yours, so it stops refreshing itself.
+The script runs [[Analysis Data Quality]] before the growth statistics that depend on it. A `REVIEW NEEDED`
+verdict does not stop the script (exit 0). `data_quality` exits 1 only when it cannot run: no source directory,
+tracking output or lineage table, an invalid `excluded_positions` declaration, or every job failed.
 
-## Crop & stabilisation — there is no `crop` command
+The webapp keeps a script you have not edited up to date with your FriendChip version. A script you have edited,
+or one written before FriendChip recorded a digest of it, is yours and is left alone. Uncommenting a line counts
+as an edit. To replace such a script with the current version, run `friendchip migrate`
+([[Command validate plan verify]]) or press **Update config** in the webapp's config-health banner. Yours is kept
+as `run_pipeline.sh.old`.
 
-Cropping and ECC stabilisation are **applied on the fly** from the config (the rectangles you draw
-in the webapp). They are *not* a separate CLI stage and do not write intermediate image stacks —
-only a tiny sidecar JSON of the computed shifts. So you configure crop/stab in the webapp's
-Crop/Stab tab; every downstream stage reads the raw `Tiff/` and applies the transform itself.
-The one exception is the optional `denoising` stage: it writes its frames to `Denoised_images/`
-already cropped and stabilised, so a stage told to read them (segmentation with
-`segmentation.use_denoised` on, a denoised movie or optical-flow source) uses them as stored.
+## Crop & stabilisation: there is no `crop` command
 
-**What stabilisation does.** For each position it registers the stabilisation rectangle of every
-Phase frame against the same rectangle in the position's **first** Phase frame (with no Phase
-channel, the first channel, with a warning). The shift is a translation only, found by ECC; when
-ECC fails on a frame, template matching within ±50 px takes over. A frame that cannot be read gets
-no shift. The shifts are cached in `Tiff/PosNN/meta/stabilisation_shifts.json` with the rectangle,
-the frame numbers and a fingerprint of the Phase TIFFs, and recomputed when the rectangle or the
-Phase TIFFs change. A run in which a frame could not be read does not write the cache, so the next
-run tries again.
+You draw the crop and stabilisation rectangles in the webapp's Crop/Stab tab. Every later stage reads the raw
+`Tiff/` and applies them itself. No cropped image stack is written, only a small file with the computed shifts.
+
+The optional `denoising` stage is the exception. It writes its frames to `Denoised_images/` already cropped and
+stabilised. A stage told to read them (segmentation with `segmentation.use_denoised` on, or a denoised movie or
+optical-flow source) uses them as stored.
+
+**What stabilisation does.** For each position it compares the stabilisation rectangle of every Phase frame with
+the same rectangle in the position's **first** Phase frame, and computes the shift (a translation only).
+
+- The method is ECC. When ECC fails on a frame, template matching within ±50 px is used.
+- With no Phase channel it uses the first channel, with a warning.
+- A frame that cannot be read gets no shift. The shifts are then not saved, and the next run tries again.
+- The shifts are saved in `Tiff/PosNN/meta/stabilisation_shifts.json`. They are computed again when the rectangle
+  or the Phase TIFFs change.
 
 ## Test mode
 
-Almost every command accepts `--test`: it processes one position in most stages, the
-highest-numbered (and in some stages a reduced frame range; each stage's own reduction is in the
-page linked below), of the real tree and writes outputs to a `Verifications/` subdirectory without
-touching the real output tree. Use it to confirm a stage's settings before committing hours of
-compute. A test previews one stage on the full output of the stage before it, so test and run one
-stage at a time. See [[CLI Common Flags]] → *What `--test` reads*.
+Almost every command accepts `--test`. Use it to confirm a stage's settings before a long run. In most stages a
+test run processes one position, the highest-numbered, and some stages also read fewer frames. The outputs go to a
+`Verifications/` subdirectory, and the real outputs stay as they were.
+
+A test run reads the full output of the stage before it. Test one stage, run it, then test the next. Each stage's
+own reduction: [[CLI Common Flags]] → *What `--test` reads*.
 
 ## Where outputs go
 
@@ -285,8 +283,7 @@ my_experiment/
 └── Movies/                      # movies (side tool)
 ```
 
-The optional optical-flow stages add `Optical_flow_analysis/` and `Optical_flow_GR/`; both are
-disabled by default.
+The optional optical-flow stages add `Optical_flow_analysis/` and `Optical_flow_GR/`.
 
 ## Next steps
 

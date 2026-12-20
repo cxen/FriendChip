@@ -1,32 +1,24 @@
-"""Lineage runner.
+"""Build the cell lineages from the tracking tables.
 
-Reads per-frame STRACK tracking tables produced by the tracking stage and builds
-a complete cell lineage with persistent track IDs and parent-daughter relationships.
-Writes MIDAP-style HDF5 files and a lineage CSV consumed by the growth
-analysis stages (growth_analysis, growth_time_analysis, growth_radius_analysis).
+Each track keeps one id, with its mother and daughters. The growth stages read the
+result. Per position, channel and split, it writes to
+``Tracking/PosNN/<Channel>/[<split>/]lineage/``:
 
-Per position/channel/split, writes to
-  Tracking/PosNN/<Channel>/[<split>/]lineage/:
+* ``track_output_strack.csv``: one row per cell and frame, with the lineage ids and the
+  cell properties (area, bounding box, centroid, intensity, axis lengths, perimeter,
+  solidity);
+* ``tracking_strack.h5``: the normalised images and the mask stack relabelled to track
+  ids ("images", "labels");
+* ``segmentations_strack.h5``: the original mask stack ("segmentations").
 
-    track_output_strack.csv   — lineage table (globalID, frame, labelID, trackID,
-                                lineageID, trackID_d1, trackID_d2, split,
-                                trackID_mother, first_frame, last_frame) with
-                                appended regionprops columns (area, bbox, centroid,
-                                intensity, axis lengths, perimeter, solidity)
-    tracking_strack.h5        — float32 normalised raw images + int32 relabelled
-                                mask stack (datasets "images", "labels")
-    segmentations_strack.h5   — int32 original segmentation mask stack ("segmentations")
+Cell properties are measured with cuCIM on the GPU, or scikit-image on the CPU.
+Perimeter and solidity always use scikit-image (`_SHAPE_PROP_NAMES`).
 
-GPU path for cell properties uses cuCIM + CuPy (tracking env); falls back to
-scikit-image on CPU. Perimeter and solidity are measured with scikit-image on the
-host on either path (`_SHAPE_PROP_NAMES`).
-
-Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): persistent track
-ids assigned by walking the division links, the mask stack relabelled to those ids,
-and cell properties measured on the GPU with cuCIM. Written for FriendChip from a
-behaviour specification; see THIRD_PARTY_NOTICES (which also carries the MIT notice
-of MIDAP, whose output format this stage writes).
+Builds on ideas of the Image Analysis Applet (A. Vaidyanathan), written for FriendChip
+from a behaviour specification; see THIRD_PARTY_NOTICES, which also has the MIT notice
+of MIDAP, whose output format this stage writes.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -144,12 +136,14 @@ TRACKING_TABLE_RE = re.compile(r"tracking_table_time(\d+)\.csv$")
 # Exactly what _process_lineage_task writes. `lineage/` is shared — growth_analysis
 # adds track_output_strack_updated.csv + its jump-gate sidecar here — so the resume
 # manifest has to name this stage's own outputs rather than list the directory.
-_LINEAGE_OUTPUT_NAMES = frozenset({
-    "tracking_strack.h5",  # lineage-door-exempt: what this stage writes
-    "segmentations_strack.h5",  # lineage-door-exempt: what this stage writes
-    RAW_LINEAGE_CSV_NAME,  # lineage-door-exempt: what this stage writes
-    LINEAGE_MANIFEST_NAME,
-})
+_LINEAGE_OUTPUT_NAMES = frozenset(
+    {
+        "tracking_strack.h5",  # lineage-door-exempt: what this stage writes
+        "segmentations_strack.h5",  # lineage-door-exempt: what this stage writes
+        RAW_LINEAGE_CSV_NAME,  # lineage-door-exempt: what this stage writes
+        LINEAGE_MANIFEST_NAME,
+    }
+)
 
 _LINEAGE_DEFAULTS: dict[str, object] = {
     "skip_cell_props": False,
@@ -180,6 +174,7 @@ def _ensure_gpu_cell_props() -> bool:
     _gpu_attempted = True
     try:
         import cupy as cp_mod  # type: ignore[import-untyped]  # ty: ignore[import-not-found]
+
         # cuCIM prints a one-shot stdout probe line (cuVS/pylibraft distance check,
         # intentionally absent from this env; only feret_diameter_max needs it) on
         # the regionprops_table ATTRIBUTE access (lazy submodule import), so both
@@ -195,7 +190,9 @@ def _ensure_gpu_cell_props() -> bool:
         logger.info("cuCIM / CuPy detected — GPU cell properties enabled")
         return True
     except Exception as exc:  # noqa: BLE001 - besteffort
-        logger.info("GPU cell props unavailable (%s) — using scikit-image CPU path", exc)
+        logger.info(
+            "GPU cell props unavailable (%s) — using scikit-image CPU path", exc
+        )
         return False
 
 
@@ -352,29 +349,20 @@ def _assign_tracks_dfs(
 ) -> Any:
     """Build the lineage table from per-frame successor links and the mask stack.
 
-    ``lineage_dicts[f]`` maps a label in stack frame ``f`` to the ordered list
-    of its successor labels in frame ``f + 1``; that order is kept as given
-    (the first-listed successor becomes daughter 1). ``seg_stack`` is only
-    read, to find the cells that start new trees: every positive label not yet
-    reached by a link, scanned frame by frame in ascending label order.
+    ``lineage_dicts[f]`` maps a label in stack frame ``f`` to the ordered list of its
+    successors in ``f + 1``. ``seg_stack`` is only read. Every label no link has reached
+    starts a tree, by frame and then by label.
 
-    Each tree is walked **depth-first, pre-order**: a cell's row is written,
-    then its continuation, and at a division the second-listed daughter's
-    whole subtree before the first-listed one's. One successor continues the
-    same track; two is a division (two new ids, daughter 1 first, allocated
-    before either subtree is walked); none or three-plus ends the track. A
-    cell already written is skipped when its turn comes, so a merge goes to
-    whichever path reaches it first.
+    Each tree is walked depth-first, pre-order. One successor continues the track. Two
+    are a division: daughter 1 is the first listed, both ids are allocated at once, and
+    the second daughter's subtree is written first. Any other number ends the track. A
+    merge goes to the path that reaches it first.
 
-    The order is part of the output, not an implementation detail: it fixes
-    both the row order of the table and which id each track receives, and
-    downstream files are compared byte for byte. The walk is iterative, so a
-    track as long as the job does not depend on the recursion limit.
+    This order fixes the row order and the track ids, and files are compared byte for
+    byte. The walk is iterative because of the recursion limit.
 
-    Returns a DataFrame with ``LINEAGE_TABLE_COLUMNS`` and a 1-based
-    ``RangeIndex`` (serialised as ``globalID``). ``frame`` is the positional
-    stack index; ``trackID_d1``/``trackID_d2``/``trackID_mother`` are float64
-    with NaN for "none", so a present id renders as ``<n>.0`` in the CSV.
+    Returns ``LINEAGE_TABLE_COLUMNS`` with a 1-based ``RangeIndex`` (``globalID``).
+    ``frame`` is the stack index. Daughter and mother ids are float64, NaN for none.
     """
     import pandas as pd
 
@@ -541,6 +529,7 @@ def _relabel_stack_by_track(label_stack: np.ndarray, track_df: Any) -> np.ndarra
 def _load_image_safe(path: Path) -> np.ndarray | None:
     try:
         from skimage import io as skio
+
         return skio.imread(str(path))
     except Exception as exc:  # noqa: BLE001 - besteffort
         logger.warning("Failed to read %s: %s", path, exc)
@@ -574,7 +563,6 @@ def _read_images_ordered(
     # raw-pool-exempt: ordered read-ahead inside one job, width 4 measured
     with ThreadPoolExecutor(max_workers=workers) as ex:
         return list(ex.map(loader, items))
-
 
 
 class _UnalignedFramesError(RuntimeError):
@@ -617,20 +605,18 @@ def _load_raw_slots(
 ) -> tuple[np.ndarray, list[int]]:
     """Load raw TIFFs slot for slot; return ``(stack, invalid slot indices)``.
 
-    Stab shifts are resolved by **absolute frame number** via the canonical
-    ``_shift_for_frame``: ``shifts[0]`` aligns to ``first_fn`` (the first frame of
-    the position's Tiff listing — the ECC reference), so ``index = frame_number -
-    first_fn`` indexes a split / non-1-based export correctly. This replaces the
-    old positional ``idx + (first_mask_frame - 1)`` offset, which assumed the Tiff
-    export started at frame 1 and so mis-registered the raw images against the
-    (correctly-stabilised) masks whenever bio2tiff exported only a sub-range — the
-    lineage stab-mis-index bug found by data_quality L2b (fixed 2026-06-27).
-    Mirrors segmentation / denoising, which already key shifts this way.
+    Each image is turned, shifted and cropped. The stack is float32, divided by its own
+    maximum.
 
-    A ``None`` entry (no raw file for that mask) or a failed read keeps its SLOT
-    as an all-zero frame and is returned in the invalid list — never dropped,
-    which would shift every later raw frame onto an earlier mask.
-    With no readable frame at all the stack is empty, as before.
+    A stabilisation shift is looked up by absolute frame number through
+    ``_shift_for_frame``. ``first_fn`` is the first frame of the position's Tiff
+    listing, the ECC reference. Never look a shift up by list position or by the first
+    mask's frame: an export that does not start at frame 1 would be misregistered
+    against its masks.
+
+    A ``None`` entry (no raw file for that mask) or a failed read keeps its slot as an
+    all-zero frame and is listed as invalid. Dropping it would move every later image
+    onto an earlier mask. With no readable frame the stack is empty.
     """
     files = tiff_files[:n_frames]
 
@@ -682,7 +668,9 @@ def _collect_raw_tiffs_by_stems(
         tiff_stem = stem.removesuffix("_cp_masks")
         found: Path | None = None
         for ext in (".tif", ".tiff"):
-            candidate = tiff_channel_dir / (tiff_stem + ext)  # chamber-source-exempt: a file
+            candidate = tiff_channel_dir / (  # chamber-source-exempt: a file
+                tiff_stem + ext
+            )
             if candidate.exists():
                 found = candidate
                 break
@@ -709,22 +697,19 @@ def _manifest_mask_names(tracking_dir: Path) -> list[str] | None:
 
 
 def _split_mask_names_from_manifest(tracking_dir: Path) -> set[str] | None:
-    """Basenames of the segmentation masks this split's tracking actually processed.
+    """Basenames of the masks this tracking output was made from, or None.
 
-    Segmentation masks are NOT split-partitioned — they live flat under
-    ``Segmentation_masks/PosNN/<Channel>/`` for the full frame span — so lineage
-    cannot tell which flat masks belong to a split by directory alone. The tracking
-    manifest records the exact mask files each split consumed (``files_processed``,
-    in frame order), which is the split's metadata; use it so ``seg_stack`` aligns
-    frame-for-frame with the split's tracking tables. Without it, any split that does
-    NOT start at frame 1 (i.e. every split after the first) is mis-registered:
-    ``_collect_seg_masks`` would return the *first N* flat masks instead of the
-    split's real frame range, the DFS label lookup then misses on every cell, and
-    every track collapses to a single frame. The root group reads its own
-    manifest the same way: the root group's frames are the run's own
-    (``tracking.frame_range`` is retired). Returns
-    None if the manifest is missing/unreadable (caller falls back to the legacy
-    first-N listing).
+    Masks lie flat under ``Segmentation_masks/PosNN/<Channel>/`` for every split, and
+    the folder cannot say which ones a split used. The names come from
+    ``files_processed`` in the tracking manifest. The root group reads its own manifest
+    the same way.
+
+    The stack must be built from these names to align with the tracking tables. The
+    first N masks of the folder are wrong for any split that does not start at the first
+    mask.
+
+    Returns None when the manifest is missing, unreadable or lists no file.
+    `_manifest_mask_names` gives the same names in tracking order.
     """
     names = _manifest_mask_names(tracking_dir)
     return set(names) if names else None
@@ -762,8 +747,11 @@ def _first_n_fallback_refusal(
         except ValueError:
             ranges = []
         start = next(
-            (s for name, s, _e in ranges
-             if name.strip().casefold() == split_label.strip().casefold()),
+            (
+                s
+                for name, s, _e in ranges
+                if name.strip().casefold() == split_label.strip().casefold()
+            ),
             None,
         )
         if start is None:
@@ -777,9 +765,8 @@ def _first_n_fallback_refusal(
     if lo is not None and first_mask < lo:
         return (
             f"no tracking manifest, and the group starts at frame {lo} while the "
-            f"first mask on disk is frame {first_mask}: the first-N fallback would "
-            "pair every tracking table with the wrong mask; re-run tracking to "
-            "write tracking_manifest.json"
+            f"first mask on disk is frame {first_mask}, so tables and masks cannot "
+            "be paired; re-run tracking to write tracking_manifest.json"
         )
     return None
 
@@ -808,9 +795,13 @@ def _collect_seg_masks(
     if not search_dir.is_dir():
         return []
     files = sorted(
-        (p for p in search_dir.iterdir()
-         if p.is_file() and p.name.lower().endswith("_cp_masks.tif")
-         and not p.name.startswith(".")),
+        (
+            p
+            for p in search_dir.iterdir()
+            if p.is_file()
+            and p.name.lower().endswith("_cp_masks.tif")
+            and not p.name.startswith(".")
+        ),
         key=lambda p: (_frame_number_from_name(p), p.name),
     )
     if allowed_names is not None:
@@ -905,7 +896,9 @@ def _chain_write(csv_file: Path, df: Any, buf: _CsvText | None, **kwargs: Any) -
         save_csv_atomic(str(csv_file), df, **kwargs)
 
 
-def _carries_identity_confidence(channel: str, config: Mapping[str, Any] | None) -> bool:
+def _carries_identity_confidence(
+    channel: str, config: Mapping[str, Any] | None
+) -> bool:
     """Whether ``channel`` is one of the Phase derivation's two channels — the ones
     whose lineage table carries ``assignment_confidence``.
 
@@ -981,11 +974,14 @@ def _add_identity_confidence(
         try:
             sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            logger.warning("Could not read identity confidence %s: %s", sidecar_path, exc)
+            logger.warning(
+                "Could not read identity confidence %s: %s", sidecar_path, exc
+            )
             sidecar = {}
         if sidecar.get("measured") is False:
             logger.info(
-                "%s: identity confidence unmeasured — %s", sidecar_path,
+                "%s: identity confidence unmeasured — %s",
+                sidecar_path,
                 sidecar.get("reason") or "no reason recorded",
             )
         frames = sidecar.get("frames") or {}
@@ -999,16 +995,21 @@ def _add_identity_confidence(
     elif red_only is not None and red_only():
         logger.info(
             "%s: red-only position: masks are tracked directly, confidence not "
-            "applicable — assignment_confidence written as NaN", seg_dir,
+            "applicable — assignment_confidence written as NaN",
+            seg_dir,
         )
     else:
         logger.info(
             "%s: no %s — assignment_confidence written as NaN (segmented by an "
-            "older version, or the masks are not derived)", seg_dir, IDENTITY_CONFIDENCE_NAME,
+            "older version, or the masks are not derived)",
+            seg_dir,
+            IDENTITY_CONFIDENCE_NAME,
         )
     try:
         df = _chain_read(csv_file, buf)
-        pairs = list(zip(df["frame"].astype(int), df["labelID"].astype(int), strict=False))
+        pairs = list(
+            zip(df["frame"].astype(int), df["labelID"].astype(int), strict=False)
+        )
         nan = float("nan")
         df["assignment_confidence"] = [lookup.get(p, nan) for p in pairs]
         _chain_write(csv_file, df, buf, index=False)
@@ -1047,41 +1048,39 @@ def _blank_intensity(
 # path needs no cuVS/pylibraft. A distance-based property (feret_diameter_max,
 # perimeter distance) would: compute it without cuVS, or add cuvs-cu12/pylibraft.
 _CELL_PROP_NAMES = [
-    "label", "area", "bbox", "centroid",
-    "intensity_mean", "intensity_min", "intensity_max",
-    "minor_axis_length", "major_axis_length",
+    "label",
+    "area",
+    "bbox",
+    "centroid",
+    "intensity_mean",
+    "intensity_min",
+    "intensity_max",
+    "minor_axis_length",
+    "major_axis_length",
 ]
 _CELL_PROP_RENAME = {
     "label": "trackID",
-    "bbox-0": "edges_min_row", "bbox-1": "edges_min_col",
-    "bbox-2": "edges_max_row", "bbox-3": "edges_max_col",
-    "centroid-0": "y", "centroid-1": "x",
+    "bbox-0": "edges_min_row",
+    "bbox-1": "edges_min_col",
+    "bbox-2": "edges_max_row",
+    "bbox-3": "edges_max_col",
+    "centroid-0": "y",
+    "centroid-1": "x",
 }
 
 
 def _canonical_prop_columns() -> list[str]:
-    """The lineage CSV's cell-property columns, in a FIXED order.
+    """The lineage CSV's cell-property columns, in a fixed order.
 
-    ``regionprops_table`` returns a plain dict, and **cuCIM's key order is
-    randomised per process** — measured 2026-08-10 on cucim 26.06.00: three
-    identical calls in three processes returned three different orders, while
-    the same call repeated *within* one process is stable (the signature of a
-    ``set`` inside cuCIM). skimage's is deterministic and follows the requested
-    ``properties`` order.
+    cuCIM returns its keys in an order that changes from process to process;
+    scikit-image follows the requested order. Write the CSV in this order on both
+    routes. Otherwise two runs of the same code on the same inputs give different bytes,
+    and an output-tree comparison against a baseline fails ([INV-23]).
 
-    So the GPU path emitted the same 24 columns in a different order on every
-    run. Nothing read them positionally — all 74 ``read_csv`` sites in the
-    package select by name — so no number was ever wrong. What it broke is
-    VERIFICATION: two runs of identical code over identical inputs produced
-    CSVs with different md5s, which defeats the maintainers' output-tree audit
-    against a baseline and any byte-comparison of a re-run ([INV-23]). It also
-    actively misleads: it presents as "the GPU and CPU paths disagree" when
-    GPU-vs-GPU disagrees too.
-
-    Derived from ``_CELL_PROP_NAMES`` rather than hardcoded, so adding a
-    property cannot leave a stale list behind; the multi-column expansions are
-    skimage's own convention for 2-D input, and
-    ``TestCanonicalPropColumns`` pins this against a real skimage call.
+    The list is derived from ``_CELL_PROP_NAMES``, and a property added there appears
+    here. ``bbox`` and ``centroid`` expand to one column per element, by scikit-image's
+    convention for 2-D input. ``CellPropColumnOrderIsDeterministicTests`` holds the list
+    to a real scikit-image call.
     """
     expanded: list[str] = []
     for name in _CELL_PROP_NAMES:
@@ -1106,29 +1105,23 @@ def _regionprops_stack(
     concatenate: Callable[[list[Any]], Any] = np.concatenate,
     to_host: Callable[[Any], np.ndarray] = np.asarray,
 ) -> Any:
-    """Measure ``_CELL_PROP_NAMES`` on every frame of a job; one table for the job.
+    """Measure ``_CELL_PROP_NAMES`` on every frame of a job, as one table.
 
     ``rp_table`` is a ``regionprops_table`` (scikit-image on the host, cuCIM on the
-    device), called once per stack frame ``f`` on ``asarray(labels[f])`` with
-    ``intensity_image=asarray(images[f])`` -- no dtype change, so intensities are
-    measured on the normalised float32 stack exactly as written to the h5. Every
-    row it returns with ``area > 0`` is kept: cuCIM also returns a zero-area row for
-    every absent label up to the frame's maximum, and those are dropped per frame,
-    on the backend's own arrays (on the device that bounds memory). The image is
-    never inspected to second-guess the backend.
+    device), called once per stack frame. Images pass with no dtype change: intensities
+    are measured on the normalised float32 stack written to the h5.
 
-    The kept rows of all frames are joined per column with ``concatenate`` (the
-    backend's) and moved with ``to_host`` once per column per job, not per frame.
-    Each column keeps the backend's dtype -- concatenation gives NumPy's common
-    type across frames -- because the CSV renders a float32 shorter than the same
-    value widened, so a cast would rewrite the text. Device and host therefore
-    print different intensity (and some centroid / axis) text for the same cell;
-    each route is its own reference.
+    Rows with zero area are dropped per frame, on the backend's own arrays. cuCIM
+    returns one for every absent label, and dropping them there bounds device memory.
+    The kept rows are joined and moved to the host once per column.
 
-    Columns: renamed by ``_CELL_PROP_RENAME``; the canonical ``_CELL_PROP_COLUMNS``
-    the backend returned, in that order (cuCIM's key order is not stable), then
-    any other returned column in the backend's order, then ``frame`` (int64 stack
-    index). A fresh ``RangeIndex``; an empty ``DataFrame()`` when nothing is kept.
+    Do not cast a column: the CSV prints a float32 shorter than the same value widened.
+    Device and host print different text for the same cell, and each route is its own
+    reference.
+
+    Columns are the canonical ``_CELL_PROP_COLUMNS``, then any other the backend
+    returned, then ``frame`` (the int64 stack index). Returns an empty ``DataFrame()``
+    when no row is kept.
     """
     import pandas as pd
 
@@ -1204,11 +1197,13 @@ def _shape_props_stack(labels: np.ndarray) -> Any:
         if not n:
             continue
         parts.append(
-            pd.DataFrame({
-                "frame": np.full(n, stack_ix, dtype=np.int64),
-                "trackID": measured["label"],
-                **{name: measured[name] for name in _SHAPE_PROP_NAMES},
-            })
+            pd.DataFrame(
+                {
+                    "frame": np.full(n, stack_ix, dtype=np.int64),
+                    "trackID": measured["label"],
+                    **{name: measured[name] for name in _SHAPE_PROP_NAMES},
+                }
+            )
         )
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
@@ -1447,8 +1442,8 @@ def crop_mask_shape_refusal(
         return None
     return (
         f"the crop rectangle gives {frame[1]}x{frame[0]} px frames but the masks are "
-        f"{mask[1]}x{mask[0]} px: the crop was redrawn after segmentation. Run "
-        "segmentation and tracking again for this position, or restore its crop"
+        f"{mask[1]}x{mask[0]} px: the crop was redrawn after segmentation. Re-run "
+        "segmentation and tracking for this position, or restore its crop"
     )
 
 
@@ -1476,8 +1471,12 @@ def _outside_chamber_background(
         imaged = rotate_frame(
             np.ones(image.shape[:2], dtype=np.float32), rotation_deg, fill="zero"
         )
-        outside &= (imaged >= 1.0 - 1e-6).reshape(outside.shape[:2] + (1,) * (outside.ndim - 2))
-    outside[max(0, y - margin):y + h + margin, max(0, x - margin):x + w + margin] = False
+        outside &= (imaged >= 1.0 - 1e-6).reshape(
+            outside.shape[:2] + (1,) * (outside.ndim - 2)
+        )
+    outside[
+        max(0, y - margin) : y + h + margin, max(0, x - margin) : x + w + margin
+    ] = False
     pixels = image[outside]
     if pixels.size < _REPORTER_MIN_BACKGROUND_PIXELS:
         return float("nan")
@@ -1554,8 +1553,9 @@ def _position_reporter_levels(
         try:
             part = pd.read_csv(table, usecols=lambda c: c in wanted)
         except (OSError, ValueError, pd.errors.ParserError) as exc:
-            logger.warning("%s: reporter background check cannot read it: %s",
-                           table, exc)
+            logger.warning(
+                "%s: reporter background check cannot read it: %s", table, exc
+            )
             continue
         if "frame" not in part.columns:
             continue
@@ -1592,29 +1592,21 @@ def _raised_outside_backgrounds(
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """The positions whose outside-chamber background is raised.
 
-    ``tables`` are this run's, by position; ``earlier`` the lineage tables of
-    the experiment's other positions, built by an earlier run
-    (`_earlier_reporter_tables`). Those count towards the floor, the typical
-    signal and `REPORTER_GLOW_MIN_POSITIONS`, and are named like
-    this run's own: the run's report is the one `friendchip status`
-    reads, so a run `--positions` narrowed that named only its own positions
-    made status forget those an earlier run named. ``first_frames`` reads
-    every table over its lowest that many frames only (`_position_reporter_levels`),
-    a ``--test`` run's window.
+    A position is raised when its outside background exceeds the floor by more than
+    `REPORTER_GLOW_SIGNAL_MULTIPLE` × the typical cell signal. The floor is the
+    `REPORTER_GLOW_FLOOR_PERCENTILE` percentile over positions, taken as one position's
+    own value. The typical signal is the median over positions
+    (`_position_reporter_levels`). The check is advisory: nothing is dropped.
 
-    Per reporter, the experiment's *floor* is the `REPORTER_GLOW_FLOOR_PERCENTILE`
-    percentile over positions of each position's outside background (the lower
-    quartile, one position's own value: a glow only adds, so the clean positions
-    are the low tail), and
-    the *typical cell signal* the median over
-    positions of each position's cell signal (`_position_reporter_levels`, mean
-    minus the outside background). A position is raised when its outside
-    background exceeds the floor by more than `REPORTER_GLOW_SIGNAL_MULTIPLE` x
-    the typical signal. Advisory: nothing is dropped. Returns the raised
-    positions, one dict each, and per reporter what the check used, or why it
-    did not run (``not_assessed``: fewer than `REPORTER_GLOW_MIN_POSITIONS`
-    positions with an outside background, as with no crop rect, or no positive
-    typical signal).
+    ``tables`` are this run's, by position. ``earlier`` are those of the experiment's
+    other positions (`_earlier_reporter_tables`). They count towards the floor, the
+    signal and `REPORTER_GLOW_MIN_POSITIONS`, and they are named too,
+    because `friendchip status` reads only this run's report.
+    ``first_frames`` limits every table to its lowest that many frames, a ``--test``
+    run's window.
+
+    Returns the raised positions, one dict each, and per reporter what the check used or
+    why it did not run (``not_assessed``).
     """
     raised: list[dict[str, Any]] = []
     check: dict[str, dict[str, Any]] = {}
@@ -1627,63 +1619,73 @@ def _raised_outside_backgrounds(
         levels = {pos: v[reporter] for pos, v in by_position.items()}
         measured = {pos: v for pos, v in levels.items() if np.isfinite(v[0])}
         if len(measured) < REPORTER_GLOW_MIN_POSITIONS:
-            check[reporter] = {"not_assessed": (
-                f"{len(measured)} position(s) with an outside background, fewer "
-                f"than {REPORTER_GLOW_MIN_POSITIONS} positions"
-            )}
+            check[reporter] = {
+                "not_assessed": (
+                    f"{len(measured)} position(s) with an outside background, fewer "
+                    f"than {REPORTER_GLOW_MIN_POSITIONS} positions"
+                )
+            }
             continue
-        floor = float(np.percentile(
-            [o for o, _s in measured.values()], REPORTER_GLOW_FLOOR_PERCENTILE,
-            method="lower",
-        ))
+        floor = float(
+            np.percentile(
+                [o for o, _s in measured.values()],
+                REPORTER_GLOW_FLOOR_PERCENTILE,
+                method="lower",
+            )
+        )
         signals = [s for _o, s in measured.values() if np.isfinite(s)]
         signal = float(np.median(signals)) if signals else float("nan")
         if not signal > 0:
-            check[reporter] = {"not_assessed": (
-                f"the typical cell signal over the outside background is {signal:.1f}, "
-                "not positive"
-            )}
+            check[reporter] = {
+                "not_assessed": (
+                    f"the typical cell signal over the outside background is {signal:.1f}, "
+                    "not positive"
+                )
+            }
             continue
         threshold = REPORTER_GLOW_SIGNAL_MULTIPLE * signal
         check[reporter] = {
-            "floor": floor, "typical_signal": signal, "threshold": threshold,
+            "floor": floor,
+            "typical_signal": signal,
+            "threshold": threshold,
             "positions": len(measured),
             "positions_from_earlier_runs": sorted(p for p in measured if p in others),
         }
         for pos, (outside, _s) in measured.items():
             excess = outside - floor
             if excess > threshold:
-                raised.append({
-                    "position": pos, "reporter": reporter,
-                    "outside_background": outside, "floor": floor,
-                    "excess": excess, "typical_signal": signal,
-                })
+                raised.append(
+                    {
+                        "position": pos,
+                        "reporter": reporter,
+                        "outside_background": outside,
+                        "floor": floor,
+                        "excess": excess,
+                        "typical_signal": signal,
+                    }
+                )
     return raised, check
 
 
 def _earlier_reporter_tables(
     config: Mapping[str, Any], built: Mapping[str, Sequence[Path]], *, test: bool
 ) -> tuple[dict[str, list[Path]], list[str]]:
-    """The lineage tables of the experiment's positions this run did not build,
-    for a run `--positions` narrowed or a ``test`` run,
-    and the tables left out of them.
+    """Lineage tables of the positions this run did not build, and those left out.
 
-    The experiment is the positions the config FILE selects (the ``--positions``
-    override set aside), through the same scope door as run and verify
-    (`_resolve_lineage_scope_full`), resolved as a full run: a ``test`` run
-    builds its one position into ``Verifications/`` and is compared with the
-    real tree's other positions, read and never written. Only tables already on
-    disk count, what the downstream stages read for those positions, and only
-    while their record (`_earlier_table_contradiction`) does not say they were
-    built under other settings. Each table left out is returned as
-    ``"PosNN/<channel>/<split>: <reason>"``. Empty for a full run, which built
-    every position itself.
+    They are needed by a run narrowed with ``--positions`` and by a
+    ``test`` run. Any other run gets empty results.
 
-    Under ``test``, with ``--positions`` or without, only each channel's first
-    split is read: the one a test run builds, the first job per
-    position and channel in the resolver's order, as its ``tracking_dirs[:1]``.
-    The later splits' tables are not compared, so neither parsed nor checked
-    against their record.
+    The positions are those the config file selects, resolved as a full run by
+    `_resolve_lineage_scope_full`. A ``test`` run reads the real tree and never writes
+    to it. Only tables already on disk count. A table whose record says it was built
+    under other settings (`_earlier_table_contradiction`) is left out and returned as
+    ``"PosNN/<channel>/<split>: <reason>"``.
+
+    Under ``test`` only the first split of each (position, channel) is read, the one a
+    test run builds.
+
+    A scope that cannot be resolved gives empty results: this advisory check never
+    refuses a run.
     """
     if FILE_POSITIONS_KEY in config:
         selected = list(config.get(FILE_POSITIONS_KEY) or [])
@@ -1801,21 +1803,32 @@ def _add_reporter_columns(
             "gap": gap,
             "outside": outside,
             "local": _reporter_local_backgrounds(
-                image, label_stack[stack_ix], seg_stack[stack_ix], local_box_px,
+                image,
+                label_stack[stack_ix],
+                seg_stack[stack_ix],
+                local_box_px,
                 chamber,
             ),
             "band": _reporter_band_backgrounds(
-                image, label_stack[stack_ix], seg_stack[stack_ix], band_px, chamber,
+                image,
+                label_stack[stack_ix],
+                seg_stack[stack_ix],
+                band_px,
+                chamber,
             ),
         }
         parts.append(
-            pd.DataFrame({
-                "frame": stack_ix,
-                "trackID": ids,
-                mean_col: means,
-                **{reporter_background_column(name, bg): backgrounds[bg]
-                   for bg in REPORTER_BACKGROUNDS},
-            })
+            pd.DataFrame(
+                {
+                    "frame": stack_ix,
+                    "trackID": ids,
+                    mean_col: means,
+                    **{
+                        reporter_background_column(name, bg): backgrounds[bg]
+                        for bg in REPORTER_BACKGROUNDS
+                    },
+                }
+            )
         )
     if not parts:
         raise ValueError(f"reporter {name}: none of {len(mask_files)} frames is usable")
@@ -1824,7 +1837,11 @@ def _add_reporter_columns(
 
 
 def _add_cell_props_device(
-    images: np.ndarray, labels: np.ndarray, csv_file: Path, *, buf: _CsvText | None = None
+    images: np.ndarray,
+    labels: np.ndarray,
+    csv_file: Path,
+    *,
+    buf: _CsvText | None = None,
 ) -> bool:
     """The device route: one job's cell properties via cuCIM on CuPy, merged in.
 
@@ -1854,10 +1871,15 @@ def _add_cell_props_device(
 
 
 def _add_cell_props_cpu(
-    images: np.ndarray, labels: np.ndarray, csv_file: Path, *, buf: _CsvText | None = None
+    images: np.ndarray,
+    labels: np.ndarray,
+    csv_file: Path,
+    *,
+    buf: _CsvText | None = None,
 ) -> None:
     """Append regionprops columns to CSV via scikit-image (CPU fallback)."""
     from skimage.measure import regionprops_table as skimage_rp_table
+
     props_df = _regionprops_stack(
         images, labels, rp_table=skimage_rp_table, asarray=np.asarray
     )
@@ -1865,8 +1887,12 @@ def _add_cell_props_cpu(
 
 
 def _add_cell_props(
-    images: np.ndarray, labels: np.ndarray, csv_file: Path, *,
-    use_gpu: bool = True, buf: _CsvText | None = None,
+    images: np.ndarray,
+    labels: np.ndarray,
+    csv_file: Path,
+    *,
+    use_gpu: bool = True,
+    buf: _CsvText | None = None,
 ) -> None:
     """Compute and append cell properties to the lineage CSV from in-memory stacks.
 
@@ -1890,8 +1916,12 @@ _FRAME_NUMBERING_MARKER = "absolute_1based"
 
 
 def _apply_absolute_frames(
-    csv_file: Path, output_dir: Path, frame_numbers: list[int],
-    *, buf: _CsvText | None = None, layout: TrackedLayout | None = None,
+    csv_file: Path,
+    output_dir: Path,
+    frame_numbers: list[int],
+    *,
+    buf: _CsvText | None = None,
+    layout: TrackedLayout | None = None,
 ) -> bool:
     """Rewrite the CSV's positional ``frame`` as the absolute number, + a marker.
 
@@ -1920,7 +1950,9 @@ def _apply_absolute_frames(
         # either convention.
         logger.warning(
             "%s: %d frame(s) outside the mask stack — keeping positional "
-            "numbering for this output", csv_file, int((mapped < 0).sum()),
+            "numbering for this output",
+            csv_file,
+            int((mapped < 0).sum()),
         )
         return False
     df["frame"] = mapped.astype(int)
@@ -2093,28 +2125,18 @@ def _lineage_inputs(
 ) -> list[Path]:
     """The files this job is computed from, for the resume fingerprint.
 
-    The per-timepoint tracking tables themselves, plus the tracking manifest
-    beside them. The tables are the honest answer — re-running tracking rewrites
-    them in place under the SAME names, so a directory mtime would not move and
-    a manifest-only fingerprint would miss a re-track on any experiment old
-    enough not to have one.
+    They are the per-timepoint tracking tables, the tracking manifest, and every data
+    file in the mask, raw TIFF and reporter directories.
+    ``identity_confidence.json`` lies in the mask directory. Fingerprint
+    the tables themselves: a re-track rewrites them under the same names. The manifest
+    cannot stand in for the masks, because it records their names at tracking time.
 
-    The tables are not the whole story, and for a year they were the whole
-    fingerprint. This job also reads the segmentation MASKS, the raw
-    TIFFs (every intensity column is measured off them) and, on GFP and mCherry,
-    `identity_confidence.json` — so re-exporting a TIFF, re-segmenting a
-    position or rewriting the confidence sidecar changed what the job would
-    write while `job_is_complete` saw identical inputs and skipped. The
-    `tracking_manifest.json` does not cover that transitively: it records the
-    mask filenames as they were AT TRACKING TIME, which is a statement about the
-    past, not a live dependency on those paths.
+    Directories are listed whole, not resolved through `_collect_seg_masks` or
+    `_collect_raw_tiffs`. A superset can only invalidate too often, never allow a wrong
+    skip. An unreadable directory adds nothing. Junk and temporary files are left out.
 
-    The directories are LISTED rather than resolved through `_collect_seg_masks`
-    / `_collect_raw_tiffs`, for the reason `data_quality` lists them: a whole
-    directory is a superset of any subset those helpers would pick, and a
-    superset can only invalidate too eagerly — never wrongly authorise a skip.
-    The cost is real (one stat per file, and `preview_resume` pays it on the
-    driver), which is why `run()` makes this decision in the worker.
+    The listing costs one stat per file. `run()` therefore decides in the worker;
+    `preview_resume` pays the cost on the driver.
     """
     inputs = sorted(tracking_dir.glob("tracking_table_time*.csv"))
     inputs.append(tracking_dir.parent / TRACKING_MANIFEST_NAME)
@@ -2158,12 +2180,15 @@ def _lineage_geometry_refusal(config: Mapping[str, Any], pos_name: str) -> str |
     """
     tiff_root = _tiff_root(config, Path(source_directory(config)))
     return crop_stab_geometry_refusal(
-        config, pos_name,
+        config,
+        pos_name,
         frame_shape=lambda: _position_frame_shape(
             tiff_root, source_position(config, pos_name)
         ),
     ) or raw_tiffs_refusal(
-        config, pos_name, tiff_root,
+        config,
+        pos_name,
+        tiff_root,
         [*_resolve_channels(config), *reporter_channels(config)],
     )
 
@@ -2190,32 +2215,22 @@ def _own_geometry_refusal(config: Mapping[str, Any], pos_name: str) -> str | Non
 def _disown_refused_outputs(
     config: Mapping[str, Any], pos_name: str, output_dir: Path
 ) -> tuple[list[str], list[str]]:
-    """Remove the job's ``lineage/`` folder while lineage refuses its own geometry.
+    """Remove the job's ``lineage/`` folder while its position's geometry is refused.
 
-    A table an earlier run built under geometry the door refuses (a turn with
-    no crop rectangle: mirrored corners in every intensity) was left on disk,
-    and every later stage kept reading it. Its folder holds
-    nothing else worth keeping: lineage's table and stacks, and what later
-    stages derived from them in place (the rates table, the proximity table,
-    the split cuts), so the whole folder goes. The tracking tables, masks and
-    TIFFs it was built from are outside it and stay.
+    Later stages would otherwise keep reading a table built under geometry the stage
+    refuses. The whole folder goes: lineage's table and stacks, and what
+    later stages derived from them in place. The tracking tables, masks and TIFFs lie
+    outside it and stay.
 
-    The record fingerprints the geometry, never spells it, so it cannot say
-    which turn and rects built the folder: one built under another refused
-    geometry (the turn changed from 2 to 3 degrees, still with no crop) kept
-    a record that no longer matched and stayed. So while this
-    position's OWN geometry is refused (`_own_geometry_refusal`: its turn,
-    crop and stabilisation rect, never a sibling chamber's crop or the
-    frame's size), the folder goes whatever settings its record holds (user,
-    2026-12-09): no table of a position lineage refuses is left for a later
-    stage to read. Only a folder lineage's own record (``_job.json``, stage
-    ``lineage``) shows it built; one without it is kept. A run under
-    ``--test`` holds only its own `Verifications/` folder here, never the
-    real one.
+    The folder goes whatever settings its record holds (user, 2026-12-09).
+    Only the position's own turn, crop and stabilisation rect count
+    (`_own_geometry_refusal`), never a sibling chamber's crop or the frame's size.
 
-    Returns ``(removed, survived)``: the files gone from disk and the files
-    the removal could not take, both relative to ``output_dir``, read back
-    from disk after the removal, never assumed.
+    A folder without lineage's own record (``_job.json``, stage ``lineage``) is kept.
+    Under ``--test`` the caller passes the `Verifications/` folder, never the real one.
+
+    Returns ``(removed, survived)``, relative to ``output_dir`` and read back from disk
+    after the removal.
     """
     if _recorded_job_extra(output_dir).get("stage") != "lineage":
         return [], []
@@ -2227,12 +2242,17 @@ def _disown_refused_outputs(
     survived = [str(p.relative_to(output_dir)) for p in files if p.exists()]
     logger.warning(
         "%s: lineage outputs of a position whose crop/stab geometry is refused "
-        "removed from %s: %s", pos_name, output_dir, ", ".join(removed) or "none",
+        "removed from %s: %s",
+        pos_name,
+        output_dir,
+        ", ".join(removed) or "none",
     )
     if survived:
         logger.warning(
             "%s: could not remove from %s: %s",
-            pos_name, output_dir, ", ".join(survived),
+            pos_name,
+            output_dir,
+            ", ".join(survived),
         )
     return removed, survived
 
@@ -2280,24 +2300,36 @@ def _process_lineage_task(
     # [INV-06] at use, BEFORE the resume check: a table an earlier run built
     # under geometry refused now (a turn with no crop) must not
     # resume as done.
-    refusal = _lineage_geometry_refusal(config, pos_name) if config is not None else None
+    refusal = (
+        _lineage_geometry_refusal(config, pos_name) if config is not None else None
+    )
     if refusal is not None:
         # What an earlier run built for this position is disowned, whichever
         # geometry it was built under, or every later stage keeps reading its
         # intensities.
-        removed, survived = _disown_refused_outputs(
-            config or {}, pos_name, output_dir
-        )
-        error = refusal + (
-            f"; the lineage outputs an earlier run built for it were removed "
-            f"({len(removed)} file(s) in {output_dir})" if removed else ""
-        ) + (
-            f"; these could not be removed and a later stage may still read "
-            f"them: {', '.join(survived)}" if survived else ""
+        removed, survived = _disown_refused_outputs(config or {}, pos_name, output_dir)
+        error = (
+            refusal
+            + (
+                f"; the lineage outputs an earlier run built for it were removed "
+                f"({len(removed)} file(s) in {output_dir})"
+                if removed
+                else ""
+            )
+            + (
+                f"; these could not be removed and a later stage may still read "
+                f"them: {', '.join(survived)}"
+                if survived
+                else ""
+            )
         )
         return {
-            "ok": False, "pos": pos_name, "channel": channel, "split": split_label,
-            "error": error, "removed_outputs": removed,
+            "ok": False,
+            "pos": pos_name,
+            "channel": channel,
+            "split": split_label,
+            "error": error,
+            "removed_outputs": removed,
             "outputs_not_removed": survived,
         }
 
@@ -2306,7 +2338,10 @@ def _process_lineage_task(
     # written last, so a mid-write kill re-runs. Checked in the WORKER: stat-ing
     # every table over SMB on the driver is minutes of serial time.
     job_inputs, job_params, legacy_record = _lineage_resume_args(
-        config, pos_name, tracking_dir, output_dir,
+        config,
+        pos_name,
+        tracking_dir,
+        output_dir,
         seg_channel_dir=seg_channel_dir,
         tiff_channel_dir=tiff_channel_dir,
         split_label=split_label,
@@ -2327,7 +2362,9 @@ def _process_lineage_task(
         recorded = _recorded_job_extra(output_dir)
         note = (
             " (record predates the mask/TIFF fingerprint — re-run with --force "
-            "to validate against them)" if legacy_record else ""
+            "to validate against them)"
+            if legacy_record
+            else ""
         )
         _emit(
             progress_callback,
@@ -2350,7 +2387,9 @@ def _process_lineage_task(
     # killed part-way the stale record would describe a mixture of two runs.
     job_manifest_path(output_dir).unlink(missing_ok=True)
 
-    _emit(progress_callback, f"{pos_name}/{channel}/{split_tag}: reading tracking tables")
+    _emit(
+        progress_callback, f"{pos_name}/{channel}/{split_tag}: reading tracking tables"
+    )
 
     lineage_dicts, n_frames = _read_lineage_dicts_from_tables(
         tracking_dir, max_frames=max_frames
@@ -2360,7 +2399,10 @@ def _process_lineage_task(
 
     effective_n = min(n_frames, max_frames) if max_frames else n_frames
 
-    _emit(progress_callback, f"{pos_name}/{channel}/{split_tag}: loading segmentation masks")
+    _emit(
+        progress_callback,
+        f"{pos_name}/{channel}/{split_tag}: loading segmentation masks",
+    )
     # Masks are selected from the flat Segmentation_masks/ dir via the tracking
     # manifest (files_processed), NOT by frame-index truncation — otherwise a group
     # that does not start at the first mask mis-registers against its tracking
@@ -2375,7 +2417,8 @@ def _process_lineage_task(
     # record names the masks it tracked, and nothing else may stand in for them.
     layout = (
         tracked_layout(tracking_dir.parent, of="tracking")
-        if split_label is None else None
+        if split_label is None
+        else None
     )
     whole_movie = layout is not None and layout.whole_movie
     if whole_movie and expected_names is None:
@@ -2387,7 +2430,9 @@ def _process_lineage_task(
             ),
         }
     mask_files = _collect_seg_masks(
-        seg_channel_dir, split_label, allowed_names=allowed_names,
+        seg_channel_dir,
+        split_label,
+        allowed_names=allowed_names,
     )
     if expected_names is None:
         refusal = _first_n_fallback_refusal(config, pos_name, split_label, mask_files)
@@ -2416,7 +2461,9 @@ def _process_lineage_task(
     if not mask_files:
         logger.warning(
             "No segmentation masks for %s/%s/%s — images in HDF5 will be zero",
-            pos_name, channel, split_tag,
+            pos_name,
+            channel,
+            split_tag,
         )
 
     try:
@@ -2426,14 +2473,19 @@ def _process_lineage_task(
             else np.zeros((effective_n, 1, 1), dtype=np.int32)
         )
     except _UnalignedFramesError as exc:
-        return {"ok": False, "error": f"{exc} — cannot align masks with the tracking tables"}
+        return {
+            "ok": False,
+            "error": f"{exc} — cannot align masks with the tracking tables",
+        }
 
     _emit(progress_callback, f"{pos_name}/{channel}/{split_tag}: loading raw TIFFs")
     tiff_root = tiff_channel_dir.parent.parent
     crop_roi = _crop_roi_from_config(config, pos_name) if config is not None else None
     # A hand-edited angle that is no angle was refused by name above.
     rotation = _rotation_from_config(config, pos_name)
-    stab_shifts = _load_stab_shifts(config, pos_name, tiff_root) if config is not None else None
+    stab_shifts = (
+        _load_stab_shifts(config, pos_name, tiff_root) if config is not None else None
+    )
     # shifts[0] aligns to the first frame of the channel's full Tiff listing
     # (the ECC reference); _load_raw_slots keys each raw frame's shift on its
     # absolute frame number via _shift_for_frame, so a split / sub-range export
@@ -2447,7 +2499,11 @@ def _process_lineage_task(
     else:
         raw_files = list(_collect_raw_tiffs(tiff_channel_dir, effective_n))
     raw_images, raw_invalid = _load_raw_slots(
-        raw_files, crop_roi, stab_shifts, effective_n, first_fn=first_fn,
+        raw_files,
+        crop_roi,
+        stab_shifts,
+        effective_n,
+        first_fn=first_fn,
         rotation_deg=rotation,
     )
     # The masks were cut from the crop as it was at segmentation; a crop redrawn
@@ -2478,7 +2534,8 @@ def _process_lineage_task(
     # Loops the microscope did not take this channel on (a mixed-cadence export
     # whose identity segmentation carried) are not lost images.
     skipped_loops = not_acquired_frames(
-        tiff_channel_dir.parent.parent, tiff_channel_dir.parent.name,
+        tiff_channel_dir.parent.parent,
+        tiff_channel_dir.parent.name,
         tiff_channel_dir.name,
     )
     lost_frames = [f for f in raw_invalid_frames if f not in skipped_loops]
@@ -2487,17 +2544,26 @@ def _process_lineage_task(
         logger.info(
             "%s/%s/%s: %d frame(s) have no %s image (loops it was not acquired on; "
             "the strain was carried along Phase) — intensity left empty there",
-            pos_name, channel, split_tag,
-            len(raw_invalid_frames) - len(lost_frames), channel,
+            pos_name,
+            channel,
+            split_tag,
+            len(raw_invalid_frames) - len(lost_frames),
+            channel,
         )
     if lost_frames and n_raw > 0:
         logger.warning(
             "%s/%s/%s: no readable raw image for %d frame(s) %s — kept as blank "
-            "slots, intensity left empty", pos_name, channel, split_tag,
-            len(lost_frames), lost_frames,
+            "slots, intensity left empty",
+            pos_name,
+            channel,
+            split_tag,
+            len(lost_frames),
+            lost_frames,
         )
 
-    _emit(progress_callback, f"{pos_name}/{channel}/{split_tag}: building lineage (DFS)")
+    _emit(
+        progress_callback, f"{pos_name}/{channel}/{split_tag}: building lineage (DFS)"
+    )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         track_df = _assign_tracks_dfs(lineage_dicts, seg_stack, effective_n)
@@ -2512,22 +2578,33 @@ def _process_lineage_task(
     frame_numbers: list[int] | None = None
     if mask_files and len(mask_files) == label_stack.shape[0]:
         frame_numbers = [_frame_number_from_name(p) for p in mask_files]
-        if sorted(frame_numbers) != frame_numbers or len(set(frame_numbers)) != len(frame_numbers):
+        if sorted(frame_numbers) != frame_numbers or len(set(frame_numbers)) != len(
+            frame_numbers
+        ):
             logger.warning(
                 "%s/%s/%s: mask frame numbers are not strictly increasing — "
-                "keeping positional numbering", pos_name, channel, split_tag,
+                "keeping positional numbering",
+                pos_name,
+                channel,
+                split_tag,
             )
             frame_numbers = None
     elif mask_files:
         logger.warning(
-            "%s/%s/%s: %d mask(s) but a %d-frame stack — keeping positional "
-            "numbering", pos_name, channel, split_tag,
-            len(mask_files), label_stack.shape[0],
+            "%s/%s/%s: %d mask(s) but a %d-frame stack — keeping positional numbering",
+            pos_name,
+            channel,
+            split_tag,
+            len(mask_files),
+            label_stack.shape[0],
         )
 
     _emit(progress_callback, f"{pos_name}/{channel}/{split_tag}: writing HDF5 + CSV")
     _write_hdf5_files(
-        output_dir, raw_images, label_stack, seg_stack,
+        output_dir,
+        raw_images,
+        label_stack,
+        seg_stack,
         np.asarray(frame_numbers, dtype=np.int32) if frame_numbers else None,
     )
     # The table is post-processed in memory and written ONCE (see _CsvText).
@@ -2539,16 +2616,17 @@ def _process_lineage_task(
     )
 
     if not skip_cell_props:
-        _emit(progress_callback, f"{pos_name}/{channel}/{split_tag}: computing cell properties")
+        _emit(
+            progress_callback,
+            f"{pos_name}/{channel}/{split_tag}: computing cell properties",
+        )
         # Feed the resident stacks (same float32 images / int32 labels just
         # written to tracking_strack.h5) rather than re-reading that HDF5
         # frame-by-frame over SMB — the lineage stage's dominant cost.
         # Not best-effort: a table with no area fails every later stage, so a
         # failure here fails the job (no manifest, retried on the next run). The
         # device route's own failure already falls back to the CPU inside.
-        _add_cell_props(
-            raw_images, label_stack, csv_file, use_gpu=use_gpu, buf=csv_buf
-        )
+        _add_cell_props(raw_images, label_stack, csv_file, use_gpu=use_gpu, buf=csv_buf)
         if raw_invalid and raw_images.shape[0]:
             # A blank slot's intensity is not a measurement of that cell.
             _blank_intensity(csv_file, raw_invalid, buf=csv_buf)
@@ -2557,11 +2635,19 @@ def _process_lineage_task(
     # was run this way, so a failure fails the job. BEFORE _apply_absolute_frames,
     # for the props' reason: `frame` is still the stack index.
     for reporter_dir in _reporter_dirs(config, tiff_channel_dir):
-        _emit(progress_callback, f"{pos_name}/{channel}/{split_tag}: measuring {reporter_dir.name}")
+        _emit(
+            progress_callback,
+            f"{pos_name}/{channel}/{split_tag}: measuring {reporter_dir.name}",
+        )
         unmeasured = _add_reporter_columns(
-            csv_file, reporter_dir,
-            mask_files=mask_files, label_stack=label_stack, seg_stack=seg_stack,
-            crop_roi=crop_roi, stab_shifts=stab_shifts, first_fn=first_fn,
+            csv_file,
+            reporter_dir,
+            mask_files=mask_files,
+            label_stack=label_stack,
+            seg_stack=seg_stack,
+            crop_roi=crop_roi,
+            stab_shifts=stab_shifts,
+            first_fn=first_fn,
             rotation_deg=rotation,
             local_box_px=_local_box_px(_resolve_pixel_size_um(config or {})),
             band_px=_band_px(_resolve_pixel_size_um(config or {})),
@@ -2578,14 +2664,23 @@ def _process_lineage_task(
         if n_skipped:
             logger.info(
                 "%s/%s/%s: %s was not acquired on %d of %d frame(s) (mixed cadence); "
-                "their cells read NaN", pos_name, channel, split_tag,
-                reporter_dir.name, n_skipped, len(mask_files),
+                "their cells read NaN",
+                pos_name,
+                channel,
+                split_tag,
+                reporter_dir.name,
+                n_skipped,
+                len(mask_files),
             )
         if unmeasured - n_skipped > 0:
             logger.warning(
                 "%s/%s/%s: %s has no signal on %d of %d frame(s); their cells read NaN",
-                pos_name, channel, split_tag, reporter_dir.name,
-                unmeasured - n_skipped, len(mask_files),
+                pos_name,
+                channel,
+                split_tag,
+                reporter_dir.name,
+                unmeasured - n_skipped,
+                len(mask_files),
             )
 
     # BEFORE the absolute conversion: the sidecar lookup is keyed by the stack
@@ -2593,15 +2688,21 @@ def _process_lineage_task(
     # _apply_absolute_frames rewrites it.
     if _carries_identity_confidence(channel, config) and mask_files:
         _add_identity_confidence(
-            csv_file, _confidence_sidecar_dir(seg_channel_dir, split_label),
-            mask_files, buf=csv_buf,
+            csv_file,
+            _confidence_sidecar_dir(seg_channel_dir, split_label),
+            mask_files,
+            buf=csv_buf,
             red_only=partial(_is_red_only_position, channel, pos_name, config),
         )
 
     # Last, so the props merge and the confidence join above still see the
     # positional frame.
     marked = bool(frame_numbers) and _apply_absolute_frames(
-        csv_file, output_dir, frame_numbers or [], buf=csv_buf, layout=layout,
+        csv_file,
+        output_dir,
+        frame_numbers or [],
+        buf=csv_buf,
+        layout=layout,
     )
     if whole_movie and not marked:
         # Unmarked, the root would read as the stale unsplit run to every reader,
@@ -2622,12 +2723,14 @@ def _process_lineage_task(
     # never resume), filtered to this stage's own names so growth_analysis's outputs
     # in the same directory are not adopted and their deletion forces no rebuild.
     written = sorted(
-        q for q in output_dir.iterdir()
+        q
+        for q in output_dir.iterdir()
         # lineage-door-exempt: the record of what this stage wrote
         if q.is_file() and q.name in _LINEAGE_OUTPUT_NAMES
     )
     record_inputs = (
-        job_inputs if not legacy_record
+        job_inputs
+        if not legacy_record
         else _lineage_inputs(
             tracking_dir,
             seg_channel_dir=seg_channel_dir,
@@ -2635,8 +2738,8 @@ def _process_lineage_task(
             split_label=split_label,
         )
     )
-    record_params = job_params if not legacy_record else _lineage_job_params(
-        config, pos_name
+    record_params = (
+        job_params if not legacy_record else _lineage_job_params(config, pos_name)
     )
     write_job_manifest(
         output_dir,
@@ -2710,7 +2813,15 @@ def _run_lineage_job(
     The GPU cell-props path relies on the module-level ``_cp``; a spawned worker
     sets it up itself (below) before capping its share of the card.
     """
-    pos_name, channel, tracking_dir, split_label, seg_channel_dir, tiff_channel_dir, output_dir = job
+    (
+        pos_name,
+        channel,
+        tracking_dir,
+        split_label,
+        seg_channel_dir,
+        tiff_channel_dir,
+        output_dir,
+    ) = job
     if plan is not None and plan.on_gpu and _ensure_gpu_cell_props():
         # A spawned worker has no `_cp`: initialise CuPy/cuCIM here, then cap this
         # worker's VRAM and CPU threads ([INV-14]/[INV-17]) before any kernel runs.
@@ -2751,7 +2862,8 @@ def _skip_cell_props(config: Mapping[str, Any]) -> bool:
     resolves it too, so verify and the preview refuse what the run refuses.
     """
     return config_switch(
-        config, "lineage.skip_cell_props",
+        config,
+        "lineage.skip_cell_props",
         default=bool(_LINEAGE_DEFAULTS["skip_cell_props"]),
     )
 
@@ -2761,39 +2873,21 @@ def _resolve_lineage_scope_full(
 ) -> tuple[
     list[tuple[str, str, Path, str | None, Path]], list[str], list[str], list[str]
 ]:
-    """Shared run/verify scope, what it LOST, and what it left out ([INV-11]).
+    """The jobs run and verify share, and what is left out ([INV-11]).
 
-    Returns ``(jobs, unresolved, stale, superseded)``. Each job is
-    ``(pos, channel, tracking_dir, split_label, lineage_output_dir)``, with the
-    SAME channel auto-discovery (when ``channels`` is empty) and test-mode split
-    truncation (``tracking_dirs[:1]``) run applies — so ``verify_lineage_outputs``
-    can't diverge from ``run()`` on which channels/splits are in scope (the bug:
-    verify looped zero times on an empty channel list, and enumerated every split
-    in test mode).
+    Returns ``(jobs, unresolved, stale, superseded)``. A job is
+    ``(pos, channel, tracking_dir, split_label, lineage_output_dir)``. Channels are
+    found on disk when none is configured. Test mode keeps the first split, under
+    ``Verifications/``.
 
-    ``unresolved`` names every REQUESTED position/channel that produced no job.
-    They used to be dropped with a bare ``continue``: with Pos01 and Pos02
-    selected and tracking output only for Pos01, the stage returned rc=0 and
-    verification ok=True having silently analysed half of what was asked for. An
-    entirely empty job set was handled; partial loss was not. A position the
-    CONFIG did not select is not a loss, and neither is a deliberate test-mode
-    reduction — both are narrower by request.
+    * ``unresolved``: each requested position or channel with no job, and why. A channel
+      that does not apply there and a test-mode reduction are not losses.
+    * ``stale``: tracking folders of no declared split, the pre-split root included, and a folder an older tracking wrote without the split's ``+``. With nothing else on disk the channel is also unresolved.
+    * ``superseded``: per-split folders beside a whole-movie tracking. Its
+      root is the channel's one job, unresolved when tracked over another span than the
+      splits declare.
 
-    ``stale`` names, as ``PosNN/<Channel>/<folder>``, every tracking folder left
-    out because ``splits.split_ranges`` declares splits and none of them is its
-    split: a renamed split's folder, and the channel root's unsplit
-    ``tracking_output/`` from before splits were added, and a folder
-    whose ``tracking_manifest.json`` records the ``+`` split an older tracking
-    wrote into it without the sign, whichever declared split owns its name. No tracking writes them now: with splits declared it writes one
-    marked tree at the channel root. A position/channel whose only
-    tracking output is stale is also unresolved.
-
-    A channel whose root tracking record carries the whole-movie layout marker
-    (`tracked_layout` with ``of="tracking"``) was tracked once over the declared
-    split span: its root ``tracking_output/`` is its one job, never the stale
-    unsplit run, and the per-split folders an earlier tracking left beside it are
-    ``superseded``, named as ``PosNN/<Channel>/<folder>`` and never built. Raises ``ValueError`` on a split
-    declaration two folders would share, and on a switch `_skip_cell_props`
+    Raises ``ValueError`` when two splits would share a folder, or `_skip_cell_props`
     refuses.
     """
     _skip_cell_props(config)
@@ -2819,9 +2913,7 @@ def _resolve_lineage_scope_full(
     stale: list[str] = []
     superseded: list[str] = []
     for pos_name in pos_names:
-        channel_list = [
-            c for c in channels if f"{pos_name}/{c}" not in skip_channels
-        ]
+        channel_list = [c for c in channels if f"{pos_name}/{c}" not in skip_channels]
         if channels and not channel_list:
             # Every configured channel is not applicable here: nothing to build,
             # and nothing lost.
@@ -2850,10 +2942,12 @@ def _resolve_lineage_scope_full(
                 # per-split tracking it superseded.
                 superseded.extend(
                     f"{pos_name}/{channel}/{split_label}"
-                    for _d, split_label in tracking_dirs if split_label is not None
+                    for _d, split_label in tracking_dirs
+                    if split_label is not None
                 )
                 tracking_dirs = [
-                    (d, split_label) for d, split_label in tracking_dirs
+                    (d, split_label)
+                    for d, split_label in tracking_dirs
                     if split_label is None
                 ]
                 if not tracking_dirs:
@@ -2873,7 +2967,8 @@ def _resolve_lineage_scope_full(
                 if tracked.span != declared_span:
                     first, last = tracked.span or (0, 0)
                     wanted = (
-                        "no split is declared now" if declared_span is None
+                        "no split is declared now"
+                        if declared_span is None
                         else "the declared splits span frames "
                         f"{declared_span[0]}-{declared_span[1]}"
                     )
@@ -2891,7 +2986,8 @@ def _resolve_lineage_scope_full(
                 old.lower()
                 for old, _new in (
                     split_folders_spelt_without_sign(channel_output, declared)
-                    if signed_declared and not whole_movie else []
+                    if signed_declared and not whole_movie
+                    else []
                 )
             }
 
@@ -2905,15 +3001,20 @@ def _resolve_lineage_scope_full(
             # Filtered BEFORE test mode keeps the first: that is the root when
             # there is one, and a stale root is not this experiment's split.
             # A whole-movie root reached here alone, and is not stale.
-            left_out = [] if whole_movie else [
-                split_label or STALE_ROOT_FOLDER_LABEL
-                for _d, split_label in tracking_dirs
-                if is_stale(split_label)
-            ]
+            left_out = (
+                []
+                if whole_movie
+                else [
+                    split_label or STALE_ROOT_FOLDER_LABEL
+                    for _d, split_label in tracking_dirs
+                    if is_stale(split_label)
+                ]
+            )
             if left_out:
                 stale.extend(f"{pos_name}/{channel}/{f}" for f in left_out)
                 tracking_dirs = [
-                    (d, split_label) for d, split_label in tracking_dirs
+                    (d, split_label)
+                    for d, split_label in tracking_dirs
                     if not is_stale(split_label)
                 ]
                 if not tracking_dirs:
@@ -2938,9 +3039,14 @@ def _resolve_lineage_scope_full(
                 if test:
                     lineage_base = lineage_base / VERIFICATIONS_DIR_NAME
                 jobs.append(
-                    (pos_name, channel, tracking_dir, split_label,
-                     # lineage-door-exempt: the folder this stage writes into
-                     lineage_base / LINEAGE_DIR_NAME)
+                    (
+                        pos_name,
+                        channel,
+                        tracking_dir,
+                        split_label,
+                        # lineage-door-exempt: the folder this stage writes into
+                        lineage_base / LINEAGE_DIR_NAME,
+                    )
                 )
     return jobs, unresolved, stale, superseded
 
@@ -2991,42 +3097,29 @@ def run(
 ) -> StageResult:
     """Build cell lineages from STRACK tracking tables and write MIDAP-style output.
 
-    Reads:
-      Tracking/PosNN/<Channel>/[<split>/]tracking_output/tracking_table_timeN.csv
-      Segmentation_masks/PosNN/<Channel>/[<split>/]*_cp_masks.tif
-      Tiff/PosNN/<Channel>/*.tif  (crop/stab sidecar applied if present)
+    Reads `Tracking/PosNN/<Channel>/[<split>/]tracking_output/tracking_table_timeN.csv`,
+    the masks and the TIFFs (with crop and stabilisation applied). Writes to the
+    `lineage/` folder beside `tracking_output/`.
 
-    Writes to Tracking/PosNN/<Channel>/[<split>/]lineage/.
+    A channel tracked once over the whole movie is built once, into the channel's root
+    `lineage/`. Split folders that an earlier run left beside it are named in
+    `details["superseded_split_folders"]` and not built. A tracking over another span
+    than the splits now declare is reported as a loss: run tracking again.
 
-    A channel tracked once over the declared split span (its root
-    `tracking_manifest.json` carries the whole-movie layout marker) is built once,
-    into the channel root's `lineage/`, whose `lineage_manifest.json` then carries
-    the marker and the span every reader of `lineage/` asks; the per-split folders
-    an earlier run left beside it are superseded, named in the message and
-    `details["superseded_split_folders"]`, never built. A whole-movie tracking over
-    another span than the splits declare now is named as a loss: re-run tracking.
-
-    While `splits.split_ranges` declares splits, a tracking folder of a split it
-    does not declare (a renamed split) and the channel root's unsplit
-    `tracking_output/` (from before splits were added) are an earlier run's: they
-    are named in the message and `details["stale_split_folders"]`, not built. So is a folder an older tracking wrote a `+` split into without
-    the sign (`CA/` for `+CA`), by its name or, when another declared split
-    owns the name, by the split its `tracking_manifest.json` records; the log
-    gives each one's rename.
+    While `splits.split_ranges` declares splits, the folder of an undeclared split and
+    the root's unsplit `tracking_output/` are an earlier run's. They are named in
+    `details["stale_split_folders"]` and not built. So is a folder that an
+    older tracking wrote for a `+` split without the sign (`CA/` for `+CA`); the log
+    gives its new name.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`);
             `paths.source_directory`, the position selection, lineage's channel
             selection, the `lineage` section, the TIFF root and the sample sheet are
             read.
-        test: Test mode (`--test`): only the highest-numbered position, only the first
-            tracking output of each channel (the channel root's `tracking_output/`
-            when it is a tracking over the declared split span, or the unsplit run
-            and `splits.split_ranges` declares no split; else the first declared
-            split's directory by name), and a stack of at most 5 frames; reads the
-            real `Tracking/` output and writes under
-            `Tracking/PosNN/<Channel>/[<split>/]Verifications/lineage/` instead of the
-            real `lineage/`. Positions without tracking output are not reported as
+        test: Test mode (`--test`): the highest-numbered position, each channel's first
+            tracking output and at most 5 frames, under
+            `[<split>/]Verifications/lineage/`. Positions without tracking are not
             losses.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
@@ -3038,7 +3131,9 @@ def run(
 
     positions = _resolve_positions(config)
     if not positions:
-        return StageResult("lineage", 1, "No positions configured (positions.selected is empty)")
+        return StageResult(
+            "lineage", 1, "No positions configured (positions.selected is empty)"
+        )
 
     channels = _resolve_channels(config, "lineage")
 
@@ -3054,9 +3149,13 @@ def run(
     tracking_root = source_dir / TRACKING_DIR_NAME
 
     if not tracking_root.is_dir():
-        return StageResult("lineage", 1, f"Tracking directory not found: {tracking_root}")
+        return StageResult(
+            "lineage", 1, f"Tracking directory not found: {tracking_root}"
+        )
 
-    pos_names = _test_reduce_positions(positions, test=test)  # [INV-11] shared run/verify scope
+    pos_names = _test_reduce_positions(
+        positions, test=test
+    )  # [INV-11] shared run/verify scope
     max_frames: int | None = TEST_RUN_FRAMES if test else None
 
     _emit(
@@ -3080,10 +3179,11 @@ def run(
     # pre-split root): named, never built.
     stale_note = (
         f" Not built: {len(stale_folders)} tracking folder(s) of splits "
-        "splits.split_ranges does not declare (an earlier run's; delete them or "
-        "re-run tracking; one written without a split's '+' is renamed "
-        f"instead, as friendchip status lists): {'; '.join(stale_folders)}."
-        if stale_folders else ""
+        "splits.split_ranges does not declare. Delete them or re-run tracking; "
+        "rename one that lost its '+' (friendchip status lists them): "
+        f"{'; '.join(stale_folders)}."
+        if stale_folders
+        else ""
     )
     if stale_note:
         _emit(progress_callback, stale_note.strip())
@@ -3094,7 +3194,8 @@ def run(
         f" Not built: {len(superseded_folders)} per-split tracking folder(s) "
         "superseded by their channel's whole-movie tracking (an earlier run's; "
         f"delete them): {'; '.join(superseded_folders)}."
-        if superseded_folders else ""
+        if superseded_folders
+        else ""
     )
     if superseded_note:
         _emit(progress_callback, superseded_note.strip())
@@ -3119,28 +3220,31 @@ def run(
         logger.warning(
             "Lineage: %d requested position/channel(s) produced no job — %s. "
             "Run tracking for them, or narrow positions.selected.",
-            len(requested_without_job), "; ".join(requested_without_job[:8]),
+            len(requested_without_job),
+            "; ".join(requested_without_job[:8]),
         )
     for pos_name, channel, tracking_dir, split_label, output_dir in resolved:
         seg_channel_dir, tiff_channel_dir = _lineage_source_dirs(
             config, pos_name, channel
         )
-        jobs.append((pos_name, channel, tracking_dir, split_label, seg_channel_dir, tiff_channel_dir, output_dir))
+        jobs.append(
+            (
+                pos_name,
+                channel,
+                tracking_dir,
+                split_label,
+                seg_channel_dir,
+                tiff_channel_dir,
+                output_dir,
+            )
+        )
 
-    # The GPU cell-props path uses cuCIM via the in-process ``_cp`` global, so when
-    # GPU is active keep the work in-process on a thread pool (cap 2 for cuCIM
-    # VRAM; cuCIM releases the GIL). On the CPU path the worker is pure and
-    # pyplot-free → default native backend for true multi-process speedup (cap 4).
-    # probe -> size -> cap through the shared planner ([INV-14/16/17/18]): the GPU
-    # path used to be a hand-picked `thread`/cap=2, which halved the concurrency of
-    # the ~90% of this stage that is CPU (DFS, CSV round trips, h5 writes) and put
-    # it under the GIL, while capping no VRAM at all. Spawned workers initialise
-    # CuPy/cuCIM themselves (see _run_lineage_job). The CPU path asks for the
-    # configured backend explicitly: the planner's default fallback is a thread
-    # pool, which put it back under the GIL (4 positions took 3.8x one).
-    # CuPy importing is not a usable device: probe one (kernel + cuFFT, the
-    # shared door) before planning GPU work, and label from the plan, which may
-    # still fall back to the CPU on the allocation.
+    # Probe, size and cap through the shared planner ([INV-14/16/17/18]). An importable
+    # CuPy is not a usable device: probe one (kernel + cuFFT) before planning GPU work.
+    # Label the mode from the plan, which may still fall back to the CPU on the
+    # allocation. A spawned worker initialises CuPy/cuCIM itself
+    # (`_run_lineage_job`). The CPU path must ask for the configured backend (`None`):
+    # the planner's default is a thread pool, and this work holds the GIL.
     gpu_active = (
         not skip_cell_props
         and _ensure_gpu_cell_props()
@@ -3178,8 +3282,7 @@ def run(
     def _collect(job: _LineageJob, result: dict[str, Any]) -> None:
         results.append(result)
         if result.get("ok"):
-            built_tables.setdefault(job[0], []).append(
-                lineage_files(job[6]).raw_csv)
+            built_tables.setdefault(job[0], []).append(lineage_files(job[6]).raw_csv)
         # The resume decision is made in the worker, and worker log records do
         # not reach the stage log — measured on the 2026-08-04 experiment,
         # where a fully-resumed run said "10 already complete" and could not say
@@ -3187,8 +3290,10 @@ def run(
         reason = result.get("resume_reason")
         if reason:
             verb = "skipped" if result.get("skipped") else "rebuilt"
-            _emit(progress_callback,
-                  f"  {job[0]}/{job[1]}/{job[3] or '(root)'}: {verb} — {reason}")
+            _emit(
+                progress_callback,
+                f"  {job[0]}/{job[1]}/{job[3] or '(root)'}: {verb} — {reason}",
+            )
         if not result.get("ok"):
             split_tag = job[3] or "(root)"
             # A geometry refusal names its position itself ("<pos>: ..."): the
@@ -3223,10 +3328,15 @@ def run(
         msg = f"{pos_name}/{channel}/{split_tag}: {exc}"
         logger.error("Lineage failed: %s", msg, exc_info=exc)
         failures.append(msg)
-        results.append({
-            "ok": False, "pos": pos_name, "channel": channel,
-            "split": split_label, "error": str(exc),
-        })
+        results.append(
+            {
+                "ok": False,
+                "pos": pos_name,
+                "channel": channel,
+                "split": split_label,
+                "error": str(exc),
+            }
+        )
 
     gc.collect()
 
@@ -3240,20 +3350,25 @@ def run(
     # Report the losses, not just the survivors: a job that built with blank raw
     # slots is ok, but its intensity is missing on those frames.
     raw_gaps = {
-        f"{r.get('pos')}/{r.get('channel')}/{r.get('split') or '(root)'}":
-            r["raw_invalid_frames"]
-        for r in results if r.get("ok") and r.get("raw_invalid_frames")
+        f"{r.get('pos')}/{r.get('channel')}/{r.get('split') or '(root)'}": r[
+            "raw_invalid_frames"
+        ]
+        for r in results
+        if r.get("ok") and r.get("raw_invalid_frames")
     }
     raw_gap_note = (
         " Raw image missing/unreadable (blank slot, no intensity): "
         + "; ".join(f"{k} frames {v}" for k, v in raw_gaps.items())
-        if raw_gaps else ""
+        if raw_gaps
+        else ""
     )
     # Loops a mixed-cadence channel was not acquired on: no loss.
     not_acquired = {
-        f"{r.get('pos')}/{r.get('channel')}/{r.get('split') or '(root)'}":
-            r["raw_not_acquired"]
-        for r in results if r.get("ok") and r.get("raw_not_acquired")
+        f"{r.get('pos')}/{r.get('channel')}/{r.get('split') or '(root)'}": r[
+            "raw_not_acquired"
+        ]
+        for r in results
+        if r.get("ok") and r.get("raw_not_acquired")
     }
     if not_acquired:
         raw_gap_note += (
@@ -3267,14 +3382,18 @@ def run(
     reporters = reporter_channels(config)
     earlier_tables, earlier_left_out = (
         _earlier_reporter_tables(config, built_tables, test=test)
-        if reporters else ({}, [])
+        if reporters
+        else ({}, [])
     )
     glow_raised, glow_check = (
         _raised_outside_backgrounds(
-            built_tables, reporters, earlier=earlier_tables,
+            built_tables,
+            reporters,
+            earlier=earlier_tables,
             first_frames=TEST_RUN_FRAMES if test else None,
         )
-        if reporters else ([], {})
+        if reporters
+        else ([], {})
     )
     glow_window = GLOW_WINDOW_TEST_RUN if test else GLOW_WINDOW_WHOLE_MOVIE
     for info in glow_check.values():
@@ -3284,17 +3403,24 @@ def run(
         logger.info("Lineage: reporter background check leaves out %s", item)
     for reporter, info in glow_check.items():
         if "not_assessed" in info:
-            logger.info("Lineage: reporter %s background check not run: %s",
-                        reporter, info["not_assessed"])
+            logger.info(
+                "Lineage: reporter %s background check not run: %s",
+                reporter,
+                info["not_assessed"],
+            )
     for r in glow_raised:
         logger.warning(
             "Lineage: %s %s outside-chamber background %.0f is %.0f over the "
             "experiment's floor %.0f, more than the typical cell signal %.0f "
-            "(x%g): a glow over that field; its reporter readout is not usable "
-            "under either background (acquisition.reporter_excluded_positions "
-            "leaves it out, growth kept)",
-            r["position"], r["reporter"], r["outside_background"], r["excess"],
-            r["floor"], r["typical_signal"], REPORTER_GLOW_SIGNAL_MULTIPLE,
+            "(x%g). The field glows, so this position's reporter readout is not "
+            "usable: list it in acquisition.reporter_excluded_positions",
+            r["position"],
+            r["reporter"],
+            r["outside_background"],
+            r["excess"],
+            r["floor"],
+            r["typical_signal"],
+            REPORTER_GLOW_SIGNAL_MULTIPLE,
         )
     glow_note = (
         " Reporter background raised (outside the chamber, over the experiment's "
@@ -3306,14 +3432,16 @@ def run(
         )
         + (f", compared over the {GLOW_WINDOW_TEST_RUN}" if test else "")
         + "."
-        if glow_raised else ""
+        if glow_raised
+        else ""
     )
     raw_gap_note += glow_note
 
     no_job_note = (
         f" {len(requested_without_job)} requested position/channel(s) produced no "
         f"job: {'; '.join(requested_without_job)}."
-        if requested_without_job else ""
+        if requested_without_job
+        else ""
     )
     if failures:
         msg = f"Lineage finished with {fail_count} failure(s): " + "; ".join(failures)
@@ -3366,9 +3494,7 @@ def run(
 # ---------------------------------------------------------------------------
 
 
-def preview_resume(
-    config: Mapping[str, Any], *, test: bool = False
-) -> ResumePreview:
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
     """How many lineage jobs a re-run would SKIP, and how many it would redo.
 
     Read by ``friendchip plan``. Jobs come from
@@ -3420,7 +3546,10 @@ def preview_resume(
             config, pos_name, channel
         )
         inputs, params, legacy_record = _lineage_resume_args(
-            config, pos_name, tracking_dir, output_dir,
+            config,
+            pos_name,
+            tracking_dir,
+            output_dir,
             seg_channel_dir=seg_channel_dir,
             tiff_channel_dir=tiff_channel_dir,
             split_label=split,
@@ -3439,9 +3568,7 @@ def preview_resume(
             continue
         redo += 1
         if len(reasons) < _PREVIEW_REASON_SAMPLE:
-            reasons.append(
-                f"{pos_name}/{channel}/{split or 'root'}: {decision.reason}"
-            )
+            reasons.append(f"{pos_name}/{channel}/{split or 'root'}: {decision.reason}")
 
     # A skip resting on a pre-2026-09-19 record is still a skip — but it rests on
     # a fingerprint that never covered the masks or the raw TIFFs, and a preview
@@ -3479,9 +3606,8 @@ def verify_lineage_outputs(
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); the same
             keys `run()` reads.
-        test: Check what a `test=True` run writes (the highest-numbered position, the
-            first split of each channel, under `[<split>/]Verifications/lineage/`)
-            instead of the full run's outputs, and report no position as unresolved; the
+        test: Check what a `test=True` run writes (under
+            `[<split>/]Verifications/lineage/`) instead of the full run's outputs. The
             scope is `run()`'s own ([INV-11]).
     """
     src_str = source_directory(config)
@@ -3538,7 +3664,10 @@ def verify_lineage_outputs(
         # reported ok=True over the obsolete h5 and CSV.
         _seg_dir, _tiff_dir = _lineage_source_dirs(config, _pos, _channel)
         _inputs, _params, _legacy = _lineage_resume_args(
-            config, _pos, _tracking_dir, output_dir,
+            config,
+            _pos,
+            _tracking_dir,
+            output_dir,
             seg_channel_dir=_seg_dir,
             tiff_channel_dir=_tiff_dir,
             split_label=_split,

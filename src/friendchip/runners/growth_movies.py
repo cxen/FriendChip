@@ -21,6 +21,7 @@ Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): the growth-m
 colour ramp, cell-edge rule and two-slot frame composite. Written for FriendChip from a
 behaviour specification; see THIRD_PARTY_NOTICES.
 """
+
 from __future__ import annotations
 
 import bisect
@@ -253,7 +254,8 @@ def _unfiltered_enabled(config: Mapping[str, Any]) -> bool:
     """Whether the fixed-colour unfiltered movies are on: the one reader, so
     `run`, the resume preview and `verify` cannot read the key three ways ([INV-11])."""
     return config_switch(
-        config, "growth_movies.unfiltered_movies",
+        config,
+        "growth_movies.unfiltered_movies",
         default=bool(_DEFAULTS["unfiltered_movies"]),
     )
 
@@ -299,27 +301,20 @@ def _smooth_sliding_window_dict(
 ) -> dict[tuple[int, int], float]:
     """Smooth each cell's rate over its neighbouring stack indices, for the movie only.
 
-    ``rates`` is ``{(label id, stack index): rate}``. Per label id the entries are
-    ordered by stack index and each one is replaced by a statistic of the
-    ``window`` entries around it — counted in LIST positions, so a gap in the
-    track's frames is not a gap in its window. At a track's ends the window is
-    shifted inward, never shortened (while the track is at least that long).
-    NaNs are left out of a window; a window with fewer than ``min_obs`` values
-    keeps the entry's own rate. ``method`` is ``median``, ``ema`` (alpha =
-    2/(window+1), seeded with the window's first value) or anything else for the
-    mean. ``window <= 1`` or an empty map returns ``rates`` unchanged; otherwise
-    the result has exactly the input's keys, in the input's order.
+    ``rates`` is ``{(label id, stack index): rate}``. Each entry becomes a statistic of
+    the ``window`` entries around it in its label's list; a gap in the frames is not a
+    gap in the window. At a track's ends the window shifts inward. NaNs are left out. An
+    entry with fewer than ``min_obs`` values keeps its own rate.
 
-    ``split_starts`` are the stack indices where each split of a stitched stack
-    begins. Track ids repeat from one split to the next, so a label is smoothed
-    WITHIN a split only: its window never reaches across a boundary to a cell that
-    only shares the number. Empty means one split. Within a split the
-    window is still counted in list positions, as above.
+    ``method`` is ``median``, ``ema`` (alpha = 2/(window+1)) or, for any other name, the
+    mean.
 
-    ``segment_breaks`` maps a label to the stack indices where a new jump-gate
-    segment of it begins (`read_stack_segment_breaks`). The gate cuts a track at a
-    real area jump, yet the segments keep the label, so a window would blend the
-    rates either side of the step; like a split boundary, a break ends the window. Callers hold a ChannelStack and go through `smooth_channel_rates`.
+    A window never crosses one of the ``split_starts``, because track ids repeat between
+    splits. Nor does it cross one of the ``segment_breaks``, where the jump
+    gate cut the track (`read_stack_segment_breaks`).
+
+    The result has the input's keys in the input's order. ``window <= 1`` returns
+    ``rates`` unchanged. Callers with a ChannelStack use `smooth_channel_rates`.
     """
     w = max(1, int(window))
     need = max(1, int(min_obs))
@@ -329,7 +324,9 @@ def _smooth_sliding_window_dict(
     starts = sorted(int(x) for x in split_starts)
     # (label, split, jump-gate segment run)
     by_label: dict[tuple[int, int, int], list[tuple[int, float]]] = {}
-    cuts = {int(k): sorted(int(i) for i in v) for k, v in (segment_breaks or {}).items()}
+    cuts = {
+        int(k): sorted(int(i) for i in v) for k, v in (segment_breaks or {}).items()
+    }
     for (label, index), value in rates.items():
         part = bisect.bisect_right(starts, index)
         seg = bisect.bisect_right(cuts.get(label, ()), index)
@@ -380,7 +377,9 @@ def _slot_base_colour(slot: str, expt_config: str | None) -> tuple[float, float,
     meta = _get_channel_metadata(expt_config)
     if slot not in meta:
         order = channel_display_order(list(meta), expt_config)
-        meta = slot_style(expt_config, dict(zip(RENDERER_SLOTS, order, strict=False))).table
+        meta = slot_style(
+            expt_config, dict(zip(RENDERER_SLOTS, order, strict=False))
+        ).table
     spec = meta[slot]["color"]
     parsed = parse_colour(spec)
     if parsed is None:
@@ -482,30 +481,22 @@ def _brightness_window(
     vals: Iterable[float],
     config: Mapping[str, Any] | None = None,
 ) -> tuple[float, float]:
-    """Resolve the [min, max] growth window brightness is normalised into.
+    """The (min, max) growth rate that brightness is normalised into.
 
-    Governed by ``growth_movies.brightness_scale`` (``growth_radius_movies``
-    reads the same key — one scale per experiment, or the two movie families
-    would disagree about what a brightness means):
+    The mode is ``growth_movies.brightness_scale``. ``growth_radius_movies`` reads the
+    same key, and the two movie families must share one scale.
 
-    - ``hybrid`` (default): the ``range`` percentiles (default [5, 95]) of
-      this movie's own growth distribution, per channel, CLAMPED into the
-      ``clamp`` absolute bounds (default [0, 0.7] h⁻¹). Each channel keeps
-      its own contrast — mCherry's small range still spans the full ramp —
-      but no window can stretch noise past the physical ceiling or put zero
-      growth above the floor. Chosen by the user 2026-09-01 from the frame
-      598 sweep.
-    - ``percentile`` (range [5, 95]): the percentiles alone, unclamped. The
-      pre-hybrid scheme's ceiling was the absolute 1.0 — calibrated for the
-      Applet's log2 doublings/h, so in this package's ln h⁻¹ units every
-      movie rendered systematically ~1.44× too dark (measured 2026-09-01 on
-      20260827 Pos19: ~28% of typical rates' brightness range unused).
-    - ``absolute`` (range [lo, hi] in h⁻¹): one fixed window for every
-      channel, movie and experiment — brightness is comparable across them.
-      A range still at the default percentile pair reads as
+    * ``hybrid`` (default): the ``range`` percentiles (default [5, 95]) of this movie's
+      own rates per channel, clamped into the ``clamp`` bounds (default [0, 0.7] h⁻¹).
+      Each channel keeps its contrast, and noise is not stretched past the bounds (user,
+      2026-09-01).
+    * ``percentile``: the same percentiles, unclamped.
+    * ``absolute``: ``range`` as a fixed window in h⁻¹, comparable across channels,
+      movies and experiments. A range still at the default percentile pair reads as
       ``ABSOLUTE_DEFAULT_WINDOW`` (`_absolute_window`).
-    - ``legacy``: the pre-2026-09-01 mean/sd scheme, for reproducing old
-      renders exactly.
+    * ``legacy``: the mean/sd scheme from before 2026-09-01, to reproduce old renders.
+
+    Without any rate the window is (0, 1), except under ``absolute``.
     """
     raw = _brightness_scale_raw(config)
     mode = config_choice(config, "growth_movies.brightness_scale.mode")
@@ -522,11 +513,11 @@ def _brightness_window(
             max(mean - 2 * sd, 0.0) if mean - sd > 0 else 0.0,
             mean + sd if mean + sd > 1 else 1.0,
         )
-    lo_p, hi_p = (rng if isinstance(rng, list | tuple) and len(rng) == 2 else (5.0, 95.0))
+    lo_p, hi_p = rng if isinstance(rng, list | tuple) and len(rng) == 2 else (5.0, 95.0)
     lo, hi = np.percentile(arr, [float(lo_p), float(hi_p)])
     if mode == "hybrid":
         cl = raw.get("clamp")
-        c_lo, c_hi = (cl if isinstance(cl, list | tuple) and len(cl) == 2 else (0.0, 0.7))
+        c_lo, c_hi = cl if isinstance(cl, list | tuple) and len(cl) == 2 else (0.0, 0.7)
         lo = min(max(float(lo), float(c_lo)), float(c_hi))
         hi = min(max(float(hi), float(c_lo)), float(c_hi))
     if hi - lo < 1e-9:
@@ -590,9 +581,7 @@ def noninterface_tint(slot: str, expt_config: str | None) -> tuple[float, float,
     # Relative luminance (sRGB primaries); never 0, the grey share alone is lit.
     luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
     target = ((NONINTERFACE_LIGHTNESS + 16.0) / 116.0) ** 3
-    r, g, b = (
-        float(min(1.0, _linear_to_srgb(v * target / luminance))) for v in linear
-    )
+    r, g, b = (float(min(1.0, _linear_to_srgb(v * target / luminance))) for v in linear)
     return (r, g, b)
 
 
@@ -663,17 +652,28 @@ def _write_frame_png(
         (_, th), base = cv2.getTextSize("Xg", cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
         line_h = th + base + 4
         x0, y1 = 4, hh - 4
-        tw = max(cv2.getTextSize(ln, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)[0][0] for ln in lines)
+        tw = max(
+            cv2.getTextSize(ln, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)[0][0]
+            for ln in lines
+        )
         y0, x1 = max(0, y1 - line_h * len(lines)), min(ww, x0 + tw + 6)
         strip = bgr[y0:y1, x0:x1]
         strip[:] = (strip * 0.45).astype(np.uint8)
         for i, ln in enumerate(reversed(lines)):
             cv2.putText(
-                bgr, ln, (x0 + 3, y1 - base - 2 - i * line_h), cv2.FONT_HERSHEY_SIMPLEX,
-                scale, (255, 255, 255), 1, cv2.LINE_AA,
+                bgr,
+                ln,
+                (x0 + 3, y1 - base - 2 - i * line_h),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                scale,
+                (255, 255, 255),
+                1,
+                cv2.LINE_AA,
             )
     cv2.imwrite(  # atomic-exempt: PNG frame in a per-run temp dir, read only by the encoder
-        str(png_path), bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1],
+        str(png_path),
+        bgr,
+        [cv2.IMWRITE_PNG_COMPRESSION, 1],
     )
 
 
@@ -710,10 +710,10 @@ def cell_colour(
         expt_config: The colour style: normally a `slot_style` keyed by renderer slot; a
             bare style or preset name fills the slots with its channels in display
             order.
-        t: The stack index of the frame; `None` (default) skips the proximity test and
-            the rate lookup, so the cell draws as a ghost unless `rates` is `None`.
-        rates: The slot's `{(label id, stack index): rate}` map in h⁻¹; `None` (default)
-            draws every cell at zero growth, an empty map draws every cell as a ghost.
+        t: The stack index of the frame. `None` (default) skips the proximity test and
+            the rate lookup: the cell is a ghost unless `rates` is `None`.
+        rates: The slot's `{(label id, stack index): rate}` map in h⁻¹. `None` (default)
+            draws every cell at zero growth, an empty map as a ghost.
         proximity: The slot's `{(label id, stack index): near a partner}` map for
             interface movies; `None` (default) means no interface selection.
         window: The slot's `(lo, hi)` brightness window in h⁻¹ (default `(0.0, 1.0)`).
@@ -859,8 +859,12 @@ def render_growth_frame(
             tint_far_cells=tint_far_cells,
         )
 
-    rgb_a = paint_labels(labels_a, _colours(_SLOT_A, rates_a, proximity_a, window_a), depth=3)
-    rgb_b = paint_labels(labels_b, _colours(_SLOT_B, rates_b, proximity_b, window_b), depth=3)
+    rgb_a = paint_labels(
+        labels_a, _colours(_SLOT_A, rates_a, proximity_a, window_a), depth=3
+    )
+    rgb_b = paint_labels(
+        labels_b, _colours(_SLOT_B, rates_b, proximity_b, window_b), depth=3
+    )
     composite = _two_slot_composite(labels_a, labels_b, rgb_a, rgb_b)
     _write_frame_png(composite, _frame_png_path(out_dir, t), caption)
 
@@ -937,6 +941,7 @@ def _load_h5_labels(h5_path: Path) -> np.ndarray | None:
         return None
     try:
         import h5py
+
         with h5py.File(str(h5_path), "r") as fh:
             if "labels" not in fh:
                 logger.warning("No 'labels' dataset in %s", h5_path)
@@ -1226,22 +1231,20 @@ def _split_start_frame(
 
 
 class StitchedLineage(tuple):
-    """``(labels, sliding_window, frame_map)`` plus the frame identity behind them.
+    """``(labels, sliding_window, frame_map)`` plus the frame numbers behind them.
 
-    It unpacks as the 3-tuple every caller has always received. A caller (or a
-    test stub) that hands back a PLAIN 3-tuple is read by `_stitched_identity`
-    as unnumbered — the legacy positional path — never as numbered.
+    It unpacks as that 3-tuple. A plain 3-tuple is read by `_stitched_identity` as
+    unnumbered.
 
-    ``frames`` is the absolute frame number of every stack index, or ``None``
-    when the retained stack is not fully numbered (a pre-absolute-numbering
-    output, or a mix). ``omitted_splits`` names each lineage directory that was
-    asked for and is NOT in the stack; every other field describes
-    only what was retained, so the four always agree with each other.
-    ``split_starts`` is the stack index at which each retained split begins
-    (``(0,)`` for one split): track ids repeat per split, so a per-label
-    operation along the stack must not cross them.
-    ``segment_breaks`` maps a label to the stack indices where a new jump-gate
-    segment of it begins, which a smoothing window must not cross either.
+    * ``frames``: the absolute frame number of every stack index, or ``None`` when part
+      of the stack has no numbers.
+    * ``omitted_splits``: each lineage directory that was asked for and is not in the
+      stack. The other fields describe only what is in it.
+    * ``split_starts``: the stack index at which each split begins (``(0,)`` for one).
+      Track ids repeat between splits, so an operation along one label must not cross
+      them.
+    * ``segment_breaks``: per label, the stack indices where a new jump-gate segment
+      begins. A smoothing window must not cross these either.
     """
 
     frames: np.ndarray | None
@@ -1299,7 +1302,9 @@ def _frame_record_matches(d: Path, fi: FrameIndex, labels: np.ndarray) -> bool:
     logger.warning(
         "%s: records %d frame number(s) for a %d-frame stack — left out, because "
         "no plane of it can be tied to an acquisition time",
-        d, int(fi.frames.size), int(labels.shape[0]),
+        d,
+        int(fi.frames.size),
+        int(labels.shape[0]),
     )
     return False
 
@@ -1308,21 +1313,22 @@ def _load_stitched_lineage(
     midap_dirs: Sequence[Path | SplitLineage],
     split_ranges: list[tuple[str, int, int]] | None = None,
 ) -> StitchedLineage:
-    """Stitch every split's lineage into one stack, sliding-window dict and frame map.
+    """Stitch every split's lineage into one stack, with its rates and frame map.
 
-    Each split is offset by its start frame (from its own ``tracking_strack.h5``;
-    ``split_ranges`` is a legacy fallback for pre-absolute-numbering outputs) because
-    per-split CSVs restart at frame 0 and trackIDs repeat across splits, so
-    ``(track_id, index)`` keys would alias. Unsplit input passes through unchanged.
+    Splits are ordered by their first recorded frame (``split_ranges`` is the fallback
+    for outputs without absolute frame numbers). They are packed end to end: a gap
+    between two splits is not padded. Rates and segment breaks are offset by each
+    split's place in the stack, because track ids repeat across splits. The frame map
+    carries absolute frames to stack indices.
 
-    **The result is always one coherent timeline**. Splits whose
-    frame dimensions differ cannot share a stack; the earliest split's dimensions
-    win and every other split is left out of ALL four fields and named in
-    ``omitted_splits``. This used to return the first stack with every split's
-    growth keys and frame map, so a later split's frames mapped past the end of
-    the stack it came with — no frames drawn on a real run, an IndexError under
-    ``--test``. A split whose recorded frame numbers do not match its stack
-    length is left out the same way.
+    The result is always one coherent timeline. These splits are left out
+    of every field and named in ``omitted_splits``:
+
+    * a split whose frame size differs from the earliest split's,
+    * a split whose recorded frame numbers do not match its stack length,
+    * a split whose labels cannot be loaded, when there are several splits.
+
+    Splits that overlap in absolute frames give a stack without frame numbers.
     """
     if not midap_dirs:
         return StitchedLineage(None, {}, {})
@@ -1347,9 +1353,12 @@ def _load_stitched_lineage(
         sources.add(source)
         entries.append((start, d, fi))
     if not entries:
-        return StitchedLineage(None, {}, {}, omitted_splits=[
-            str(lineage_files(d).lineage_dir) for d in midap_dirs
-        ])
+        return StitchedLineage(
+            None,
+            {},
+            {},
+            omitted_splits=[str(lineage_files(d).lineage_dir) for d in midap_dirs],
+        )
     entries.sort(key=lambda e: e[0])
     if "config" in sources and len(entries) > 1:
         logger.info(
@@ -1404,7 +1413,9 @@ def _load_stitched_lineage(
             logger.warning(
                 "%s: frame dimensions %s differ from the first split's %s — this "
                 "split is left out of the stitched movie",
-                d, tuple(labels.shape[1:]), tuple(ref_shape),
+                d,
+                tuple(labels.shape[1:]),
+                tuple(ref_shape),
             )
             omitted.append(str(d))
             continue
@@ -1454,8 +1465,13 @@ def _load_stitched_lineage(
             frames = None
     labels_out = stacks[0] if len(stacks) == 1 else np.concatenate(stacks, axis=0)
     return StitchedLineage(
-        labels_out, sw_all, frame_map, frames=frames, omitted_splits=omitted,
-        split_starts=split_starts, segment_breaks=breaks_all,
+        labels_out,
+        sw_all,
+        frame_map,
+        frames=frames,
+        omitted_splits=omitted,
+        split_starts=split_starts,
+        segment_breaks=breaks_all,
     )
 
 
@@ -1541,8 +1557,12 @@ def smooth_channel_rates(
             its own rate (`growth_movies.movie_smoothing_min_obs`).
     """
     return _smooth_sliding_window_dict(
-        stack.sliding_window, window, method, min_obs,
-        split_starts=stack.split_starts, segment_breaks=stack.segment_breaks,
+        stack.sliding_window,
+        window,
+        method,
+        min_obs,
+        split_starts=stack.split_starts,
+        segment_breaks=stack.segment_breaks,
     )
 
 
@@ -1570,28 +1590,23 @@ def _frame_span(frames: np.ndarray) -> str:
 def _align_channel_stacks(
     stacks: Mapping[str, ChannelStack | None],
 ) -> ChannelAlignment:
-    """Put two channels' stacks on ONE timeline before anything pairs them by index.
+    """Put two channels' stacks on one timeline before anything pairs them by index.
 
-    The overlay draws ``gfp[i]`` over ``mch[i]``, and lineage numbers each
-    channel's stack independently from its own mask files, so two stacks of the
-    same shape can still depict different acquisitions: ``[100, 101, 103]``
-    against ``[100, 102, 103]`` paired frame 101 with frame 102.
+    Lineage numbers each channel's stack from its own masks. Two stacks of one shape can
+    therefore hold different acquisitions. The rules:
 
-    Policy — the COMMON timeline:
+    * Both numbered: the frames both have are kept, in order. Growth keys are
+      re-indexed, and the dropped frames are counted per channel for the caller to log.
+      No common frame is refused.
+    * Neither numbered (outputs from before absolute numbering): index ``i`` is paired
+      with index ``i``, only when the lengths agree. Unequal lengths are refused,
+      because trimming the tail would be a guess.
+    * Only one numbered: refused.
+    * Different frame sizes, or a frame record that does not match its stack in order:
+      refused.
 
-    * both channels numbered → keep the frames BOTH have, in order; each channel's
-      growth keys are re-indexed onto it and what was dropped is counted per
-      channel (the caller logs it). No common frame → refused.
-    * neither numbered (outputs from before absolute numbering) → index ``i`` is
-      the only identity there is, so they are paired positionally — the one
-      deliberate legacy fallback — and only when their lengths agree. Unequal
-      lengths → refused: which planes line up is unknowable, and trimming the
-      tail would be a guess.
-    * one numbered, one not → refused; no timeline can be shared.
-    * different frame dimensions → refused.
-
-    A single channel (monoculture) is returned unchanged; its partner is the
-    caller's blank stack, which takes the present channel's frames.
+    A single channel (monoculture) is returned unchanged; the caller supplies the blank
+    partner.
     """
     present = {r: s for r, s in stacks.items() if s is not None}
 
@@ -1689,7 +1704,8 @@ def _log_alignment(note: str, alignment: ChannelAlignment) -> None:
     logger.warning(
         "%s: channels paired on %d common frame(s); dropped %s (frames only the "
         "other channel has)",
-        note, len(alignment.frame_map),
+        note,
+        len(alignment.frame_map),
         ", ".join(f"{r} {n}" for r, n in alignment.dropped.items()),
     )
 
@@ -1792,21 +1808,25 @@ class MovieRecords:
             "output_definition": record.params["output_definition"],
         }
         decision = item_is_complete(
-            self.movies_dir, name, self.items,
-            inputs=record.inputs, params=record.params, force=force,
+            self.movies_dir,
+            name,
+            self.items,
+            inputs=record.inputs,
+            params=record.params,
+            force=force,
         )
         item = self.items.get(name)
         if (
-            not decision.complete and not force
-            and isinstance(item, Mapping) and (self.movies_dir / name).is_file()
+            not decision.complete
+            and not force
+            and isinstance(item, Mapping)
+            and (self.movies_dir / name).is_file()
             and item.get("output_definition") != record.params["output_definition"]
         ):
             return ResumeDecision(False, OTHER_DEFINITION_REASON)
         return decision
 
-    def contradictions(
-        self, records: Mapping[str, MovieRecord]
-    ) -> dict[str, str]:
+    def contradictions(self, records: Mapping[str, MovieRecord]) -> dict[str, str]:
         """``{movie: reason}`` for each recorded movie of ``records`` that a re-run
         would render again: the verifier's half of `item_is_complete`."""
         out: dict[str, str] = {}
@@ -1861,8 +1881,10 @@ class MovieRecords:
             save_json_atomic(
                 self.movies_dir / MOVIES_MANIFEST_NAME,
                 {
-                    **self._header, **self.extra,
-                    "movies": sorted(self.items), "items": self.items,
+                    **self._header,
+                    **self.extra,
+                    "movies": sorted(self.items),
+                    "items": self.items,
                 },
             )
 
@@ -1960,10 +1982,14 @@ def _drawn_lineages(
         for channel in look.channels or tracking_channel_names(pos_tracking):
             lineages = _declared_midap_dirs(
                 channel_lineages(
-                    pos_tracking, channel, cuts=True, unfinished=unfinished,
+                    pos_tracking,
+                    channel,
+                    cuts=True,
+                    unfinished=unfinished,
                     declared=declared,
                 ),
-                split_ranges, set() if stale is None else stale,
+                split_ranges,
+                set() if stale is None else stale,
             )
             if channel.lower() not in look.slot_of:
                 continue
@@ -1992,8 +2018,11 @@ def _cell_props_refusal(
     cut out of date is refused by name too.
     """
     drawn = _drawn_lineages(
-        config, tracking_root, positions,
-        look or _movie_look(config, tracking_root.parent), unfinished=True,
+        config,
+        tracking_root,
+        positions,
+        look or _movie_look(config, tracking_root.parent),
+        unfinished=True,
     )
     lineages = [lin for group in drawn.values() for lin in group]
     return skipped_cell_props_refusal(
@@ -2001,9 +2030,7 @@ def _cell_props_refusal(
     ) or stale_cut_refusal(config, lineages)
 
 
-def preview_resume(
-    config: Mapping[str, Any], *, test: bool = False
-) -> ResumePreview:
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
     """How many positions x splits a re-run would KEEP, and how many it re-renders.
 
     Read by ``friendchip plan``. The jobs, each movie's record
@@ -2024,7 +2051,9 @@ def preview_resume(
     try:
         skip = _skip_movies(config)
     except ValueError as exc:
-        return ResumePreview("growth_movies", note=f"growth_movies would refuse to run: {exc}")
+        return ResumePreview(
+            "growth_movies", note=f"growth_movies would refuse to run: {exc}"
+        )
     if skip:
         return ResumePreview(
             "growth_movies", note="growth_movies.skip_movies is set — no movies render"
@@ -2036,7 +2065,10 @@ def preview_resume(
         # says it and over the same positions.
         tracking_root = Path(src_str) / TRACKING_DIR_NAME
         refusal = _cell_props_refusal(
-            config, tracking_root, _movie_positions(config, tracking_root, test=test), look
+            config,
+            tracking_root,
+            _movie_positions(config, tracking_root, test=test),
+            look,
         )
         if refusal:
             return ResumePreview("growth_movies", note=refusal)
@@ -2079,9 +2111,7 @@ def preview_resume(
             label = f"{pos} ({token})" if token else pos
             reasons.append(f"{label}: {due.reason}")
 
-    return ResumePreview(
-        "growth_movies", skip=skip, redo=redo, reasons=tuple(reasons)
-    )
+    return ResumePreview("growth_movies", skip=skip, redo=redo, reasons=tuple(reasons))
 
 
 def _drop_movie_records(
@@ -2122,7 +2152,10 @@ def _records_of(
     """``movies_dir``'s record, read once per run."""
     if movies_dir not in by_dir:
         by_dir[movies_dir] = MovieRecords(
-            movies_dir, stage="growth_movies", schema_version=_MANIFEST_SCHEMA, keep=keep
+            movies_dir,
+            stage="growth_movies",
+            schema_version=_MANIFEST_SCHEMA,
+            keep=keep,
         )
     return by_dir[movies_dir]
 
@@ -2197,20 +2230,33 @@ def _movie_look(config: Mapping[str, Any], source_dir: Path) -> _MovieLook:
         slot_of=slot_of,
         slot_channels={
             slot_of[ch.lower()]: ch
-            for ch in growth_channels(config) if ch.lower() in slot_of
+            for ch in growth_channels(config)
+            if ch.lower() in slot_of
         },
         expt_config=expt_config,
         position_styles={
             pos: with_figure_colours(style, expt_config)
             for pos, style in position_styles(source_dir, dict(config)).items()
-        } if getattr(expt_config, "table", None) else {},
-        smoothing_window=max(1, int(
-            mv_cfg.get("movie_smoothing_window", _DEFAULTS["movie_smoothing_window"])
-        )),
+        }
+        if getattr(expt_config, "table", None)
+        else {},
+        smoothing_window=max(
+            1,
+            int(
+                mv_cfg.get(
+                    "movie_smoothing_window", _DEFAULTS["movie_smoothing_window"]
+                )
+            ),
+        ),
         smoothing_method=config_choice(config, "growth_movies.movie_smoothing_method"),
-        smoothing_min_obs=max(1, int(
-            mv_cfg.get("movie_smoothing_min_obs", _DEFAULTS["movie_smoothing_min_obs"])
-        )),
+        smoothing_min_obs=max(
+            1,
+            int(
+                mv_cfg.get(
+                    "movie_smoothing_min_obs", _DEFAULTS["movie_smoothing_min_obs"]
+                )
+            ),
+        ),
         brightness_scale=_brightness_scale_setting(config),
         unfiltered=_unfiltered_enabled(config),
     )
@@ -2290,8 +2336,12 @@ def _brightness_scale_setting(config: Mapping[str, Any] | None) -> dict[str, Any
         rng = _absolute_window(rng)
     return {
         "mode": mode,
-        "range": [float(v) for v in rng] if isinstance(rng, list | tuple) and len(rng) == 2 else None,
-        "clamp": [float(v) for v in cl] if isinstance(cl, list | tuple) and len(cl) == 2 else None,
+        "range": [float(v) for v in rng]
+        if isinstance(rng, list | tuple) and len(rng) == 2
+        else None,
+        "clamp": [float(v) for v in cl]
+        if isinstance(cl, list | tuple) and len(cl) == 2
+        else None,
     }
 
 
@@ -2309,12 +2359,10 @@ def run(
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
-        test: Test mode (`--test`): only the first position (the first in
-            `positions.selected` as written, else the first `PosNN` directory), each
-            split's stacks cut to their first `_TEST_FRAMES` (10) frames, each movie
-            drawn and encoded from those frames into
-            `Growth_rates_analysis/Verifications/whole_chamber/movies/` after the earlier
-            test movies there are cleared; no resume record is read or written.
+        test: Test mode (`--test`): the first position and the first `_TEST_FRAMES`
+            frames of each split, under
+            `Growth_rates_analysis/Verifications/whole_chamber/movies/`. No resume
+            record is read or written.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -2379,9 +2427,7 @@ def run(
         # Verifications/ holds no record, so its verifier reads what is on disk:
         # clear the earlier test movies first, or one could vouch for this run.
         for token in [None] + [n for n, _lo, _hi in split_ranges]:
-            _clear_stale_outputs(
-                split_output_dir(movies_dir, token), _TEST_MOVIE_GLOBS
-            )
+            _clear_stale_outputs(split_output_dir(movies_dir, token), _TEST_MOVIE_GLOBS)
     # One record per movies directory, kept true while the run renders.
     records_by_dir: dict[Path, MovieRecords] = {}
     resumed: list[str] = []
@@ -2394,18 +2440,13 @@ def run(
     records_dropped: list[str] = []
     configured_tokens: list[str | None] = [None] + [n for n, _lo, _hi in split_ranges]
 
-    # Stage-level dashboard: this runner fans out per FRAME inside a movie, so the
-    # one run_jobs_parallel builds restarts per movie; drive our own over positions.
-    # Stale clear scoped to THIS runner's filenames: growth_radius_movies writes into
-    # a different tree, and a directory-wide clear deletes another stage's output.
-    # And scoped to THIS run's positions: a `--positions Pos01`
-    # migration must not delete Pos02's full-span movie before Pos02 has its
-    # per-split replacement. Out of scope means leave alone, as for the
-    # interface movies, whose position-scoped run once deleted every other
-    # position's movies. The movies used to live in
-    # `Growth_rates_analysis/movies/` before the scopes: this
-    # run's positions' copies there are superseded by the
-    # `whole_chamber/movies/` ones, flat (pre-split) and per split alike.
+    # This runner fans out per frame inside a movie, and the dashboard of
+    # `run_jobs_parallel` would restart per movie. Drive one over positions below.
+    #
+    # First remove this run's positions' movies from `Growth_rates_analysis/movies/`,
+    # superseded by `whole_chamber/movies/`. Match this runner's
+    # filenames only, and this run's positions only: a `--positions` run must not delete
+    # another position's movies.
     legacy_movies = out_base / MOVIES_DIR_NAME
     if legacy_movies.is_dir():
         legacy_tokens: list[str | None] = [None] + [n for n, _lo, _hi in split_ranges]
@@ -2445,9 +2486,14 @@ def run(
                 movie_skips.append(f"{pos}: no tracking directory")
                 skip_reason_by_pos.setdefault(pos, []).append("no tracking directory")
                 if not test:
-                    records_dropped.extend(_drop_movie_records(
-                        records_by_dir, movies_dir, pos, configured_tokens,
-                    ))
+                    records_dropped.extend(
+                        _drop_movie_records(
+                            records_by_dir,
+                            movies_dir,
+                            pos,
+                            configured_tokens,
+                        )
+                    )
                 if _dash is not None:
                     _dash.on_error(pos)
                 continue
@@ -2464,12 +2510,14 @@ def run(
                 found_lineage = any(
                     _declared_midap_dirs(
                         channel_lineages(pos_tracking, channel, cuts=True),
-                        split_ranges, set(),
+                        split_ranges,
+                        set(),
                     )
                     for channel in look.channels or tracking_channel_names(pos_tracking)
                 )
                 why = (
-                    "no lineage channel fills a renderer slot" if found_lineage
+                    "no lineage channel fills a renderer slot"
+                    if found_lineage
                     else "no lineage output"
                 )
                 logger.warning("%s: %s — no movie", pos, why)
@@ -2493,7 +2541,8 @@ def run(
                 due: set[str] = set()
                 for name, record in wanted.items():
                     note = (
-                        split_note if name == movie_name
+                        split_note
+                        if name == movie_name
                         else f"{split_note} (unfiltered)"
                     )
                     decision = records.item_is_complete(name, record, force=no_resume)
@@ -2521,7 +2570,10 @@ def run(
                     frames, _omitted = _stitched_identity(loaded)
                     logger.info(
                         "[timing] %s/%s (%s): load=%.1fs (h5 %s)",
-                        pos, lin.channel, token or "root", time.monotonic() - _t_load,
+                        pos,
+                        lin.channel,
+                        token or "root",
+                        time.monotonic() - _t_load,
                         f"{labels.shape}" if labels is not None else "none",
                     )
                     if labels is None:
@@ -2534,20 +2586,20 @@ def run(
                     # frames only AFTER the channels are paired, or the two cuts
                     # could land on different acquisitions.
                     roles[look.slot_of[str(lin.channel).lower()]] = ChannelStack(
-                        labels, sw, frames, _stitched_split_starts(loaded),
+                        labels,
+                        sw,
+                        frames,
+                        _stitched_split_starts(loaded),
                         _stitched_segment_breaks(loaded),
                     )
                 # One timeline for both channels before anything pairs them by
-                # index — see `_align_channel_stacks` for the policy.
-                # A channel that has a lineage output and lost its stack is refused
-                # too: the other strain alone is not this split's movie, and only a
-                # channel with no output at all is a monoculture. So
-                # are both channels' stacks lost: a split here has at least one
-                # lineage output, so `roles` empty means every stack failed, and
-                # that is the same refusal, never a skip. A split
-                # with no lineage output never reaches this loop.
+                # index (the policy is `_align_channel_stacks`). A channel
+                # with a lineage output whose stack did not load is refused too: only a
+                # channel with no output makes a monoculture. Both stacks
+                # lost is the same refusal, never a skip.
                 alignment = (
-                    ChannelAlignment({}, {}, {}, "; ".join(unloaded)) if unloaded
+                    ChannelAlignment({}, {}, {}, "; ".join(unloaded))
+                    if unloaded
                     else _align_channel_stacks(roles)
                 )
                 gfp_st = alignment.stacks.get(_SLOT_A)
@@ -2556,8 +2608,7 @@ def run(
                     # A requested movie that cannot be made is a named failure,
                     # not a silent skip (the renderer used to just return).
                     msg = (
-                        f"{split_note}: growth movie not rendered — "
-                        f"{alignment.refused}"
+                        f"{split_note}: growth movie not rendered — {alignment.refused}"
                     )
                     logger.error(msg)
                     failures.append(msg)
@@ -2595,7 +2646,8 @@ def run(
                         mch_st = blank
                     logger.info(
                         "%s: monoculture — rendering the growth movie from the one "
-                        "fluorescence channel present", split_note,
+                        "fluorescence channel present",
+                        split_note,
                     )
 
                 if gfp_st is not None and mch_st is not None:
@@ -2622,14 +2674,17 @@ def run(
                                     # Rates are smoothed over time before they colour.
                                     rates_a, rates_b = (
                                         smooth_channel_rates(
-                                            stack, look.smoothing_window,
+                                            stack,
+                                            look.smoothing_window,
                                             look.smoothing_method,
                                             look.smoothing_min_obs,
                                         )
                                         for stack in (gfp_st, mch_st)
                                     )
                                     render_growth_movie(
-                                        gfp_labels, mch_labels, movie_path,
+                                        gfp_labels,
+                                        mch_labels,
+                                        movie_path,
                                         slot_colours,
                                         rates_a=rates_a,
                                         rates_b=rates_b,
@@ -2640,7 +2695,9 @@ def run(
                                 else:
                                     # Fixed colours, all cells, no growth rate.
                                     render_unfiltered_movie(
-                                        gfp_labels, mch_labels, movie_path,
+                                        gfp_labels,
+                                        mch_labels,
+                                        movie_path,
                                         slot_colours,
                                         config=config,
                                         frames_a=gfp_st.frames,
@@ -2674,19 +2731,25 @@ def run(
                     )
                     movie_skips.append(f"{split_note}: no label stack in either slot")
                     skip_reason_by_pos.setdefault(pos, []).append(
-                        f"{token}: no label stack in either slot" if token
+                        f"{token}: no label stack in either slot"
+                        if token
                         else "no label stack in either slot"
                     )
             # Every split this position did not render in drops its old record (a
             # skip is lost); rendered, reused and refused ones are settled.
             if not test:
-                records_dropped.extend(_drop_movie_records(
-                    records_by_dir, movies_dir, pos,
-                    [
-                        t for t in (*configured_tokens, *lineages_by_split)
-                        if t not in settled
-                    ],
-                ))
+                records_dropped.extend(
+                    _drop_movie_records(
+                        records_by_dir,
+                        movies_dir,
+                        pos,
+                        [
+                            t
+                            for t in (*configured_tokens, *lineages_by_split)
+                            if t not in settled
+                        ],
+                    )
+                )
             if len(failures) > _failures_before:
                 failed_positions.add(pos)
             if _dash is not None:
@@ -2705,7 +2768,8 @@ def run(
     # Asked for, not failed, and no movie under any split: a silent skip used to
     # count as processed while its old movie stayed certified.
     positions_without_movie = [
-        p for p in positions
+        p
+        for p in positions
         if p not in positions_with_movie and p not in failed_positions
     ]
     without_note = ""
@@ -2809,8 +2873,10 @@ def verify_growth_movies_outputs(
     look = _movie_look(config, source_dir)
     if tracking_root.is_dir():
         refusal = _cell_props_refusal(
-            config, tracking_root,
-            _movie_positions(config, tracking_root, test=test), look,
+            config,
+            tracking_root,
+            _movie_positions(config, tracking_root, test=test),
+            look,
         )
         if refusal:
             return {"ok": False, "error": refusal, "found": [], "missing": []}
@@ -2840,10 +2906,15 @@ def verify_growth_movies_outputs(
     # tree has no job: run() renders none and names it, so it owes no movie
     # here, while a split with a job is owed one whatever the selection.
     job_tokens = {token for _pos, token in jobs}
-    tokens: list[str | None] = [
-        name for name in declared
-        if name in job_tokens or not split_left_uncut(config, name)
-    ] if declared else [None]
+    tokens: list[str | None] = (
+        [
+            name
+            for name in declared
+            if name in job_tokens or not split_left_uncut(config, name)
+        ]
+        if declared
+        else [None]
+    )
 
     def _report(base: Path, label: str, pattern: str, *, required: bool) -> None:
         prefix = str(base.parent.relative_to(source_dir))
@@ -2874,7 +2945,9 @@ def verify_growth_movies_outputs(
     # MovieNotWritten); it is a verify gap too, read through the key run()
     # reads.
     _report(
-        movies_dir, MOVIES_DIR_NAME, "*_unfiltered*.mp4",
+        movies_dir,
+        MOVIES_DIR_NAME,
+        "*_unfiltered*.mp4",
         required=_unfiltered_enabled(config),
     )
 

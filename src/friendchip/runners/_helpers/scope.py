@@ -5,6 +5,7 @@ The dependency-free base of the _helpers package: depends only on the stdlib, so
 every other submodule (io, compute, imaging, parallel) can import from it without
 a cycle.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -38,11 +39,13 @@ logger = logging.getLogger("friendchip.runners")
 
 ProgressCallback = Callable[[str], None]
 
+
 def _position_sort_key(name: str) -> tuple[int, str]:
     # The FIRST digit run on purpose: a chamber (``Pos04-02``) sorts beside its
     # image, as its folder does. A sort key, never a position number.
     m = re.search(r"(\d+)", name)
     return (int(m.group(1)) if m else -1, name)
+
 
 def _n_workers(n_jobs: int, *, cap: int = 4) -> int:
     """Bounded, floored worker count for a thread/process pool.
@@ -55,6 +58,7 @@ def _n_workers(n_jobs: int, *, cap: int = 4) -> int:
     ([INV-20]).
     """
     return max(1, min(n_jobs, _effective_cpu_count(), cap))
+
 
 def _test_reduce_positions(positions: list, *, test: bool) -> list:
     """In test mode, reduce to a single deterministic position (highest index).
@@ -84,6 +88,7 @@ def _level_sort_key(value: Any) -> tuple[int, float, str]:
     except (TypeError, ValueError):
         return (1, 0.0, str(value))
 
+
 def test_scope_positions(
     positions: list,
     *,
@@ -111,9 +116,9 @@ def test_scope_positions(
         positions: The stage's positions, as names, numbers or `(number, path)` pairs;
             returned unchanged outside test mode or when there is at most one.
         test: Whether this is a `--test` run; False returns `positions` as is.
-        level_of: Identifier to grouping level (e.g. a `build_group_map` result); `None`
-            or empty reduces to the single highest-index position, as do fewer than two
-            distinct levels. Otherwise a position with no level is not picked.
+        level_of: Identifier to grouping level (a `build_group_map` result). An entry
+            with no level is not picked. With fewer than two levels, or `None`: the
+            highest-index position.
         key: Maps an entry to the identifier `level_of` is keyed by; `None` uses the
             entry itself.
         max_levels: How many distinct levels to keep a position at: the lowest and the
@@ -147,6 +152,7 @@ def test_scope_positions(
         picked.extend(_test_reduce_positions(by_level[level], test=True))
     return picked
 
+
 def split_range_for_token(
     config: Mapping[str, Any], split_token: str | None
 ) -> tuple[int, int] | None:
@@ -160,10 +166,9 @@ def split_range_for_token(
 
     Args:
         config: The experiment config; only `splits.split_ranges` is read.
-        split_token: The sanitised split token (as in a split's output directory),
-            matched against each configured name's sanitised spelling, or its
-            spelling as written ignoring case; `None`, empty or the root token gives
-            `None`.
+        split_token: The sanitised split token, matched against each configured name,
+            sanitised or as written (case ignored). `None`, empty or the root token
+            gives `None`.
     """
     from friendchip.io.splits import ROOT_SPLIT_TOKEN, sanitize_split_label
 
@@ -175,6 +180,7 @@ def split_range_for_token(
         if wanted in (name.strip().lower(), sanitize_split_label(name)):
             return (lo, hi)
     return None
+
 
 def test_frame_window(
     start_frame: int,
@@ -198,9 +204,8 @@ def test_frame_window(
         split_range: The split's configured `(start, end)` frames
             (`split_range_for_token`), a negative end being open-ended; `None` applies
             no clamp.
-        max_frames: How far past the clamped start the window reaches: the returned
-            end is at most start + max_frames and is inclusive, so up to
-            max_frames + 1 frames.
+        max_frames: How far past the clamped start the window reaches. The returned end
+            is inclusive, so the window holds up to max_frames + 1 frames.
     """
     lo, hi = start_frame, end_frame
     if split_range is not None:
@@ -211,6 +216,7 @@ def test_frame_window(
     if hi < 0:
         return lo, lo + max_frames
     return lo, min(hi, lo + max_frames)
+
 
 #: Unrecognised (setting, value) pairs already reported. A resolver runs once per
 #: dispatch, per position or per save, so without this the same typo prints a line
@@ -254,7 +260,11 @@ def _resolve_choice(
         return canonical[folded]
     valid_set = frozenset(str(v) for v in valid)
     legacy_folded = frozenset(str(v).lower() for v in legacy)
-    if warn and folded not in legacy_folded and (setting, folded) not in _warned_choices:
+    if (
+        warn
+        and folded not in legacy_folded
+        and (setting, folded) not in _warned_choices
+    ):
         _warned_choices.add((setting, folded))
         logger.warning(
             "[config] unknown %s %r - using %r instead. Valid values: %s.",
@@ -309,12 +319,21 @@ CONFIG_CHOICES: dict[str, tuple[str, ...]] = {
     "growth_of.analysis_type": ("single", "multi"),
     "movies.layout": ("single", "multipanel"),
     "movies.tiff_source": (
-        "raw", "crop_stab", "lif", "crop_stab_denoised", "lif_no_crop_stab",
+        "raw",
+        "crop_stab",
+        "lif",
+        "crop_stab_denoised",
+        "lif_no_crop_stab",
     ),
     "movies.gpu_encode": ("auto", "gpu", "cpu"),
     "growth_movies.movie_smoothing_method": ("moving_average", "median", "ema"),
     "growth_radius_movies.movie_smoothing_method": ("moving_average", "median", "ema"),
-    "growth_movies.brightness_scale.mode": ("hybrid", "percentile", "absolute", "legacy"),
+    "growth_movies.brightness_scale.mode": (
+        "hybrid",
+        "percentile",
+        "absolute",
+        "legacy",
+    ),
     "segmentation.gfp_derivation.identity_rule": ("validated", "mask_only", "plane"),
     # The movie renderer's colour tables: "default" and every role preset. A
     # hand-edited "protaux" drew the default colours while the webapp's save
@@ -368,13 +387,14 @@ def config_choice(
             ``"optical_flow.pairing_mode"``.
         warn: Whether an unrecognised value is reported; `False` only where the
             same value is resolved, and reported, elsewhere in the same run.
-        name: For a name-keyed key (a ``*`` segment, e.g.
-            ``"movies.channels.*.paint"``), the entry to read (a channel name); it
-            replaces the ``*`` in the path read and in the setting a warning names.
+        name: For a key with a ``*`` segment (``"movies.channels.*.paint"``), the entry
+            to read, such as a channel name. It replaces the ``*``, in warnings too.
     """
     from friendchip.config.store import LEGACY_SCALAR_VALUES
 
-    path = [name if (part == "*" and name is not None) else part for part in key.split(".")]
+    path = [
+        name if (part == "*" and name is not None) else part for part in key.split(".")
+    ]
     node: Any = config
     for part in path:
         node = node.get(part) if isinstance(node, Mapping) else None
@@ -383,8 +403,12 @@ def config_choice(
         {str(k).lower(): str(v).lower() for k, v in legacy.items()} if legacy else None
     )
     return _resolve_choice(
-        node, CONFIG_CHOICES[key], _config_choice_default(key),
-        setting=".".join(path), aliases=aliases, warn=warn,
+        node,
+        CONFIG_CHOICES[key],
+        _config_choice_default(key),
+        setting=".".join(path),
+        aliases=aliases,
+        warn=warn,
     )
 
 
@@ -471,13 +495,15 @@ def config_switch(
             ``"growth_analysis.calculate_growth"``.
         default: The value for an absent or null key; `None` takes the key's
             ``default_config()`` value, and a key with none there raises `KeyError`.
-        name: For a name-keyed key (a ``*`` segment, e.g.
-            ``"movies.channels.*.natural"``), the entry to read (a channel name); it
-            replaces the ``*`` in the path read and in the setting a refusal names.
-        invalid: For a reader that must never raise (the notification senders): the value to use for anything but a JSON bool, after one
-            warning naming the key and the value; `None` (a stage) refuses.
+        name: For a key with a ``*`` segment (``"movies.channels.*.natural"``), the
+            entry to read, such as a channel name. It replaces the ``*``, in refusals
+            too.
+        invalid: For a reader that must never raise: the value used for
+            anything but a JSON bool, after one warning. `None` (a stage) refuses.
     """
-    path = [name if (part == "*" and name is not None) else part for part in key.split(".")]
+    path = [
+        name if (part == "*" and name is not None) else part for part in key.split(".")
+    ]
     node: Any = config
     for part in path:
         node = node.get(part) if isinstance(node, Mapping) else None
@@ -492,7 +518,9 @@ def config_switch(
             logger.warning(
                 "[config] %s = %r is not a switch value: write true or false without "
                 "quotes in friendchip_config.json. Read as %s until then.",
-                setting, node, "on" if invalid else "off",
+                setting,
+                node,
+                "on" if invalid else "off",
             )
         return invalid
     raise ConfigRefusedError(
@@ -553,6 +581,7 @@ def accessory_masks_not_needed(config: Mapping[str, Any]) -> str | None:
 def _section(config: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     value = config.get(name)
     return value if isinstance(value, Mapping) else {}
+
 
 _DEFAULT_PIXEL_SIZE_UM = DEFAULT_PIXEL_SIZE_UM
 
@@ -715,7 +744,8 @@ def _resolve_pixel_size_um(
                 "growth_analysis.pixel_size_um is a per-channel map (pre-schema 12); "
                 "using its first value %g µm/px, as every earlier run did, and NOT "
                 "%s. Run `friendchip migrate` to store one value.",
-                value, ", ".join(f"{v:g}" for v in others),
+                value,
+                ", ".join(f"{v:g}" for v in others),
             )
         return value if value is not None else default
     if isinstance(raw, bool):
@@ -744,9 +774,7 @@ def declared_interval_min(
     raw = _section(config, section).get("time_between_images_min")
     if raw is None:
         return None
-    problem = (
-        f"{section}.time_between_images_min must be a number of minutes > 0, got {raw!r}"
-    )
+    problem = f"{section}.time_between_images_min must be a number of minutes > 0, got {raw!r}"
     if isinstance(raw, bool):
         raise ConfigRefusedError(problem)
     try:
@@ -816,6 +844,7 @@ def _emit(callback: ProgressCallback | None, message: str) -> None:
     else:
         logger.info(message)
 
+
 def frame_pair_stride(frame_numbers: list[int]) -> int | None:
     """The frame step one flow pair spans: the DOMINANT step of a frame list.
 
@@ -874,8 +903,11 @@ def report_positions_without_data(
             f"WARNING: {len(missing)} requested position(s) produced no data and are "
             f"absent from the outputs: {names}",
         )
-        logger.warning("Positions absent from the outputs (no data in any split): %s", names)
+        logger.warning(
+            "Positions absent from the outputs (no data in any split): %s", names
+        )
     return missing
+
 
 def read_registry(registry: Path) -> list[str]:
     """A registry is a JSON array of paths, or a newline-delimited list (# comments).
@@ -889,7 +921,9 @@ def read_registry(registry: Path) -> list[str]:
     try:
         text = Path(registry).expanduser().read_text()
     except OSError as exc:
-        raise FileNotFoundError(f"Registry file not readable: {registry}: {exc}") from exc
+        raise FileNotFoundError(
+            f"Registry file not readable: {registry}: {exc}"
+        ) from exc
     text_stripped = text.strip()
     if text_stripped.startswith("["):
         data = json.loads(text_stripped)
@@ -907,23 +941,21 @@ def expand_roots(
     *,
     exclude: Iterable[str] = (),
 ) -> list[Path]:
-    """Expand root globs (+ an optional registry file) into concrete directories.
+    """Expand root globs, and an optional registry file, into directories.
 
-    The ONE door for "which experiment directories does this cross-experiment
-    command read": ``growth-database``, ``aggregate`` and the study registry all
-    resolve through it, so a glob, a literal path and an exclusion mean the same
-    thing everywhere. Patterns are ``~``-expanded and may be globs (``**``
-    allowed); a literal path is kept as-is. Results are deduplicated on their
-    physical path and returned sorted per pattern, so a registry's order is the
-    output's order.
+    Every command that reads several experiments resolves its roots here:
+    ``growth-database``, ``aggregate`` and the study registry. A glob, a literal path
+    and an exclusion therefore mean the same thing in each.
 
-    ``exclude`` holds literal paths (or globs) that are dropped even when an
-    include pattern matches them — that is how a study keeps a broad include glob
-    and still leaves out the one unusable date, with the reason recorded beside
-    it in the registry rather than in someone's memory.
+    Patterns are ``~``-expanded and may be globs (``**`` allowed). A literal path is
+    kept as it is. Results are deduplicated on their physical path and sorted within
+    each pattern, so a registry's order is the output's order.
 
-    Never auto-globs the cwd (the config-path foot-gun class): an empty result is
-    returned rather than silently ingesting the working tree.
+    ``exclude`` drops paths that an include pattern matches. A study uses it to keep a
+    broad glob and leave out one unusable date, with the reason in its registry.
+
+    The working directory is never searched by default: no pattern gives an empty
+    result.
 
     Args:
         roots: Include patterns: literal paths or globs (`~` expanded, `**` allowed);
@@ -942,9 +974,7 @@ def expand_roots(
             sorted(_glob.glob(pat, recursive=True)) if _glob.has_magic(pat) else [pat]
         )
 
-    excluded = {
-        os.path.realpath(m) for pat in exclude for m in _matches(pat)
-    }
+    excluded = {os.path.realpath(m) for pat in exclude for m in _matches(pat)}
     patterns: list[str] = list(roots or [])
     if registry is not None:
         patterns.extend(read_registry(registry))
@@ -993,7 +1023,10 @@ def with_chambers(config: Mapping[str, Any], names: Iterable[str]) -> list[str]:
 
 
 def _resolve_positions(config: Mapping[str, Any]) -> list[str]:
-    return with_chambers(config, name_list(_section(config, "positions").get("selected")))
+    return with_chambers(
+        config, name_list(_section(config, "positions").get("selected"))
+    )
+
 
 def _resolve_positions_int(config: Mapping[str, Any]) -> list[int]:
     """Return integer position indices of the selected position names.
@@ -1002,7 +1035,9 @@ def _resolve_positions_int(config: Mapping[str, Any]) -> list[int]:
     An image with chambers gives its chambers' numbers (`with_chambers`).
     """
     raw = _section(config, "positions").get("selected") or []
-    names = with_chambers(config, [str(p) for p in raw] if isinstance(raw, list) else [])
+    names = with_chambers(
+        config, [str(p) for p in raw] if isinstance(raw, list) else []
+    )
     result = [n for n in (_parse_position_index(p) for p in names) if n is not None]
     return sorted(set(result))
 
@@ -1021,11 +1056,13 @@ def _file_positions_int(config: Mapping[str, Any]) -> list[int]:
     `_resolve_positions_int`; an empty list means the file selects none."""
     if FILE_POSITIONS_KEY not in config:
         return _resolve_positions_int(config)
-    return _resolve_positions_int({
-        "positions": {"selected": config.get(FILE_POSITIONS_KEY)},
-        # the chambers, so the file's selection expands as the run's does
-        "crop_stabilisation": _section(config, "crop_stabilisation"),
-    })
+    return _resolve_positions_int(
+        {
+            "positions": {"selected": config.get(FILE_POSITIONS_KEY)},
+            # the chambers, so the file's selection expands as the run's does
+            "crop_stabilisation": _section(config, "crop_stabilisation"),
+        }
+    )
 
 
 def fluorescence_is_expression(
@@ -1041,9 +1078,9 @@ def fluorescence_is_expression(
     Args:
         config: The experiment config; only `acquisition.fluorescence_is_expression` is
             read (absent or null means False).
-        invalid: For a reader that must never raise (`friendchip status`, the
-            webapp's hints): the value for anything but a JSON true or false,
-            after one warning naming it; `None` (a stage) refuses.
+        invalid: For a reader that must never raise (`friendchip status`, the webapp's
+            hints): the value for anything but a JSON bool, after one warning. `None`
+            refuses.
 
     Raises:
         ValueError: when the key holds anything but a JSON true or false and
@@ -1069,11 +1106,10 @@ def reporter_channels(config: Mapping[str, Any]) -> list[str]:
     if not fluorescence_is_expression(config):
         return []
     return [
-        c for c in name_list(_section(config, "channels").get("selected"))
+        c
+        for c in name_list(_section(config, "channels").get("selected"))
         if c.lower() not in NON_STRAIN_CHANNELS
     ]
-
-
 
 
 def reporter_background_column(channel: str, background: str) -> str:
@@ -1141,11 +1177,15 @@ def expression_columns(df: Any, channel: str) -> Any:
     import pandas as pd  # scope stays stdlib-only at import
 
     mean = pd.to_numeric(df[reporter_columns(channel)[0]], errors="coerce")
-    return pd.DataFrame({
-        expression_value_column(bg): mean - pd.to_numeric(
-            df[reporter_background_column(channel, bg)], errors="coerce")
-        for bg in REPORTER_BACKGROUNDS
-    })
+    return pd.DataFrame(
+        {
+            expression_value_column(bg): mean
+            - pd.to_numeric(
+                df[reporter_background_column(channel, bg)], errors="coerce"
+            )
+            for bg in REPORTER_BACKGROUNDS
+        }
+    )
 
 
 def missing_reporter_columns(
@@ -1164,10 +1204,7 @@ def missing_reporter_columns(
     """
     have = set(columns)
     return [
-        col
-        for name in reporters
-        for col in reporter_columns(name)
-        if col not in have
+        col for name in reporters for col in reporter_columns(name) if col not in have
     ]
 
 
@@ -1249,18 +1286,18 @@ CELL_PROP_COLUMNS = (
 def skipped_cell_props_refusal(tables: Iterable[Path]) -> str | None:
     """Why a stage cannot read these lineage tables, or ``None``.
 
-    A table lineage built with `lineage.skip_cell_props` on carries none of the
-    `CELL_PROP_COLUMNS` (no area, centroid, axes or intensity), which the growth
-    analyses read and the growth rates the movies draw are fitted from, so the
-    stage refuses it by name rather than fail on a missing column or
-    measure nothing. The text names no stage, as the movies and the Tracking Viewer
-    show it too. A table holding any of them is passed: the
-    setting drops them all together, and a table lacking only some is not its
-    work. It reads
-    what is ON DISK, not the current setting: the table lineage wrote
-    (`RAW_LINEAGE_CSV_NAME`) when it sits beside the one given, since an older
-    growth-rate table there can still carry the columns lineage has since dropped.
-    A table with no rows is passed over. Runs on the driver, before any output.
+    A table built with `lineage.skip_cell_props` on has none of the `CELL_PROP_COLUMNS`
+    (area, centroid, axes, intensity). The growth analyses need them, so the stage
+    refuses the table by name. The text names no stage, because the movies and
+    the Tracking Viewer show it too.
+
+    A table that holds any of these columns passes, and so does a table with no rows:
+    the setting drops all of them together.
+
+    The check reads what is on disk, not the current setting. It reads the table lineage
+    wrote (`RAW_LINEAGE_CSV_NAME`) when that sits beside the one given, since an older
+    growth-rate table can still carry the columns. It runs on the driver, before any
+    output.
 
     Args:
         tables: Lineage tables (either name) or their `lineage/` directories.
@@ -1419,7 +1456,10 @@ def _fit_place(lin: SplitLineage) -> tuple[str, str | None]:
     directory carries neither its channel nor its split."""
     folder = lin.lineage_dir.parent
     above = [folder.name, folder.parent.name, folder.parent.parent.name]
-    if above[2].lower().startswith("pos") and _parse_position_index(above[2]) is not None:
+    if (
+        above[2].lower().startswith("pos")
+        and _parse_position_index(above[2]) is not None
+    ):
         return f"{above[2]}/{above[1]}/{above[0]}", above[0]
     return f"{above[1]}/{above[0]}", None
 
@@ -1438,8 +1478,11 @@ def _stale_fits(
     from friendchip.io.splits import normalize_selected_splits, undeclared_split_folder
 
     declared = [e[0] for e in _resolve_split_ranges(config, refuse_collisions=False)]
-    selecting = bool(normalize_selected_splits(
-        _section(config, "growth_analysis").get("selected_splits")))
+    selecting = bool(
+        normalize_selected_splits(
+            _section(config, "growth_analysis").get("selected_splits")
+        )
+    )
     by_reason: dict[str, list[str]] = {}
     for lin in handles:
         if lin.is_cut or (why := lin.stale_fit_reason()) is None:
@@ -1459,29 +1502,24 @@ def _stale_fits(
 def stale_cut_refusal(
     config: Mapping[str, Any], handles: Iterable[SplitLineage], *, rates: bool = True
 ) -> str | None:
-    """Why a stage cannot read these splits' growth tables, or ``None``: every
-    stale one named, a split's cut and, on a channel that is not cut, a fitted table.
+    """Why a stage cannot read these splits' growth tables, or ``None``.
 
-    A split cut out of a whole-movie lineage table is read only while it is the
-    cut of the current movie table over the window the config declares now
-    (`stale_cut_reason`): after lineage rebuilds the table, or a split is moved,
-    the cut on disk is an earlier one's until growth_analysis cuts it again. A declared split growth_analysis has not cut yet is named
-    too (`NOT_CUT_YET`), so a stage run before it names growth_analysis, never
-    lineage; one declared outside the span the movie was tracked over names
-    tracking and lineage, which growth_analysis would refuse it for
-    (`RETRACK_ADVICE`). A split with no cut folder that
-    ``growth_analysis.selected_splits`` leaves out, which growth_analysis will
-    never cut, is skipped, named in one warning (`LEFT_UNCUT`), as on a
-    per-split tree (user, 2026-12-01); a stale cut of such a split
-    is refused, saying that no stage cuts it again. Runs
-    on the driver, before any output, beside the cell properties
-    refusal; the cut of a split the config no longer declares passes (no stage
-    reads it; growth_analysis removes it).
+    On a whole-movie tree, a split's cut is read only while it matches the current movie
+    table and the window the config declares (`stale_cut_reason`). Refused,
+    each split named:
 
-    An unsplit tree, or one tracked per split, has no cut: there growth_analysis's
-    fitted table beside a lineage table rebuilt since holds another tracking's
-    cells, and is refused the same way, naming growth_analysis
-    (`SplitLineage.stale_fit_reason`, which keeps a table no record speaks of).
+    * a stale cut, also of a split that ``growth_analysis.selected_splits`` leaves out;
+    * a declared split that is not cut yet (`NOT_CUT_YET`);
+    * a split outside the span the movie was tracked over (`RETRACK_ADVICE`).
+
+    A split with no cut that the selection leaves out is skipped with one warning
+    (`LEFT_UNCUT`). The cut of a split no longer declared passes, because no
+    stage reads it.
+
+    On any other tree, a fitted growth table older than its lineage table is refused too
+    (`SplitLineage.stale_fit_reason`).
+
+    Runs on the driver, before any output.
 
     Args:
         config: The experiment config, for each split's declared window.
@@ -1508,12 +1546,17 @@ def stale_cut_refusal(
     if skipped:
         logger.warning("Split(s) not read: %s", "; ".join(skipped))
     fits = _stale_fits(config, handles) if rates else []
-    return "; ".join(
-        f"{what} not readable: {'; '.join(found)}"
-        for what, found in (
-            ("split cut(s)", stale), ("growth table(s) of an earlier lineage run", fits),
-        ) if found
-    ) or None
+    return (
+        "; ".join(
+            f"{what} not readable: {'; '.join(found)}"
+            for what, found in (
+                ("split cut(s)", stale),
+                ("growth table(s) of an earlier lineage run", fits),
+            )
+            if found
+        )
+        or None
+    )
 
 
 #: The bio2tiff export record's per-entry key for a channel's frames the microscope
@@ -1731,25 +1774,20 @@ def reporter_export_refusal(
     return None if seen else f"the export record lists no reporter channel; {fix}"
 
 
-def _resolve_channels(
-    config: Mapping[str, Any], stage: str | None = None
-) -> list[str]:
-    """The channels a stage works on: `channels.selected`, narrowed by `<stage>.channels`.
+def _resolve_channels(config: Mapping[str, Any], stage: str | None = None) -> list[str]:
+    """The channels a stage works on: `channels.selected`, narrowed by
+    `<stage>.channels`.
 
-    `channels.selected` is the experiment's channel set and every stage before
-    tracking needs all of it — Phase is the stabilisation reference and the
-    segmentation source GFP is derived from. But tracking and lineage then run
-    per channel, and no growth analysis reads Phase, so on a co-culture a third
-    of both stages is work nothing consumes (measured on one experiment: 60 of 180
-    jobs each). `<stage>.channels` is the per-stage narrowing. Empty (the default)
-    inherits `channels.selected`, except for STRAIN_DEFAULT_STAGES (tracking and
-    lineage), where it means the strain channels: NON_STRAIN_CHANNELS are dropped
-    unless nothing else is selected (user 2026-11-14; no analysis reads Phase
-    tracks on a co-culture). Listing Phase there tracks it again.
+    The stages before tracking need every selected channel: Phase is the stabilisation
+    reference, and GFP can be derived from it. No growth analysis reads Phase on a
+    co-culture, so `<stage>.channels` can leave it out of later stages.
 
-    A name the experiment does not select is dropped with a warning rather than
-    honoured: the pixels for it do not exist, so passing it through would fail
-    per position instead of once, here.
+    An empty `<stage>.channels` (the default) inherits `channels.selected`. The
+    exception is STRAIN_DEFAULT_STAGES (tracking and lineage), where empty means the
+    strain channels: NON_STRAIN_CHANNELS are dropped unless nothing else is selected. List Phase there to track it.
+
+    A name the experiment does not select is dropped with a warning, because no images
+    exist for it.
     """
     # The 60-of-180 measurement was the 2026-08-13 experiment.
     selected = name_list(_section(config, "channels").get("selected"))
@@ -1765,7 +1803,9 @@ def _resolve_channels(
         # Empty = the strain channels (user, 2026-11-14): Phase is dropped unless it
         # is all there is (label-free or reporter experiments), the rule
         # `configured_growth_channels` applies to the growth stages.
-        default = [c for c in selected if c.lower() not in NON_STRAIN_CHANNELS] or selected
+        default = [
+            c for c in selected if c.lower() not in NON_STRAIN_CHANNELS
+        ] or selected
     override = name_list(_section(config, stage).get("channels"))
     if not override:
         return default
@@ -1776,15 +1816,20 @@ def _resolve_channels(
         logger.warning(
             "%s.channels names %s, which channels.selected does not offer (%s) — "
             "ignoring those.",
-            stage, ", ".join(unknown), ", ".join(selected) or "nothing",
+            stage,
+            ", ".join(unknown),
+            ", ".join(selected) or "nothing",
         )
     if not kept:
         logger.warning(
             "%s.channels selects no channel the experiment has — falling back to "
-            "the stage's default (%s).", stage, ", ".join(default) or "nothing",
+            "the stage's default (%s).",
+            stage,
+            ", ".join(default) or "nothing",
         )
         return default
     return kept
+
 
 def condition_timeline(config: Mapping[str, Any]) -> list[tuple[str | None, int]]:
     """The DISPLAY condition timeline: ``[(label, start frame), ...]`` as declared.
@@ -1851,12 +1896,14 @@ def _resolve_split_ranges(
     problems = split_name_collisions(n for n, _s, _e in result)
     if problems:
         raise ConfigRefusedError(
-            "splits.split_ranges: " + "; ".join(problems)
+            "splits.split_ranges: "
+            + "; ".join(problems)
             + ". Each split needs a folder of its own: two splits in one folder "
             "overwrite each other's outputs, and a reserved folder name is never "
             "read as a split."
         )
     return result
+
 
 def _tiff_root(config: Mapping[str, Any], source_dir: Path) -> Path:
     """Return the TIFF root directory from config, resolved relative to source_dir."""
@@ -1864,6 +1911,7 @@ def _tiff_root(config: Mapping[str, Any], source_dir: Path) -> Path:
     raw = paths.get("tiff_directory") or "Tiff"
     p = Path(str(raw)).expanduser()
     return p if p.is_absolute() else source_dir / p
+
 
 #: Several chambers on one image: chamber k of acquired
 #: position NN is named ``PosNN-kk`` (``Pos02-02``) and numbered
@@ -1894,7 +1942,8 @@ def chamber_name(source: str, k: int) -> str:
     """
     number = _parse_position_index(source)
     if (
-        number is None or not str(source).startswith("Pos")
+        number is None
+        or not str(source).startswith("Pos")
         or not 0 < number <= _names.MAX_CHAMBERED_IMAGE
     ):
         raise ValueError(
@@ -1937,24 +1986,27 @@ def chamber_source(config: Mapping[str, Any] | None, pos_name: str) -> str | Non
     src_number = _parse_position_index(source)
     parts = chamber_parts(number)
     if (
-        parts is not None and src_number == parts[0] and source.startswith("Pos")
+        parts is not None
+        and src_number == parts[0]
+        and source.startswith("Pos")
         and position_name(number) == str(pos_name)
     ):
         return position_name(src_number)
     old = (
-        number is not None and src_number is not None
+        number is not None
+        and src_number is not None
         and number // CHAMBER_NUMBER_BASE == src_number
         and number % CHAMBER_NUMBER_BASE > 0
         and 0 < src_number <= _names.MAX_CHAMBERED_IMAGE
     )
     if old:
         logger.warning(
-            "crop_stabilisation.positions.%s is a chamber of %s under its name "
-            "Pos<NN*100+k>: it is now %s; read as a plain position. To keep it a "
-            "chamber, rename it everywhere it appears (its config entry and "
-            "selection, and every folder and file named after it; never a raw "
-            ".lif/.nd2), then re-run the analyses, whose tables hold the old number",
-            pos_name, source,
+            "crop_stabilisation.positions.%s was named as a chamber of %s by an "
+            "older version: it is now %s, and is read as a plain position. To keep "
+            "the chamber, rename it in the config and in every folder and file "
+            "(never a raw .lif/.nd2), then re-run the analyses",
+            pos_name,
+            source,
             chamber_name(source, number % CHAMBER_NUMBER_BASE),
         )
     else:
@@ -1962,7 +2014,8 @@ def chamber_source(config: Mapping[str, Any] | None, pos_name: str) -> str | Non
             "crop_stabilisation.positions.%s names source %r, which is not the "
             "image a chamber of that name is cut from (chamber k of PosNN is "
             "PosNN-kk); read as a plain position",
-            pos_name, source,
+            pos_name,
+            source,
         )
     return None
 
@@ -2204,7 +2257,8 @@ def chambered_numbers(config: Mapping[str, Any] | None) -> frozenset[int]:
     if not config:
         return frozenset()
     return frozenset(
-        n for n in (_parse_position_index(s) for s in chambered_images(config))
+        n
+        for n in (_parse_position_index(s) for s in chambered_images(config))
         if n is not None
     )
 
@@ -2254,7 +2308,7 @@ def _crop_roi_from_config(
     """Return (x, y, w, h) from config crop_stabilisation rect, or None."""
     cs = _section(config, "crop_stabilisation")
     positions_data = cs.get("positions") or {}
-    pos_data = (positions_data.get(pos_name) or {})
+    pos_data = positions_data.get(pos_name) or {}
     rect = pos_data.get("cropping_rect")
     if isinstance(rect, (list, tuple)) and len(rect) == 4:
         try:
@@ -2263,6 +2317,7 @@ def _crop_roi_from_config(
         except (TypeError, ValueError):
             return None
     return None
+
 
 def _stab_rect_from_config(
     config: Mapping[str, Any], pos_name: str
@@ -2277,6 +2332,7 @@ def _stab_rect_from_config(
         except (TypeError, ValueError):
             pass
     return None
+
 
 class _AngleRefused(ValueError):
     """A hand-edited image angle that is no angle (`_rotation_from_config`).
@@ -2335,7 +2391,9 @@ def _rotation_from_config(config: Mapping[str, Any] | None, pos_name: str) -> fl
     return float(value)
 
 
-def _rotation_record(config: Mapping[str, Any] | None, pos_name: str) -> dict[str, float | str]:
+def _rotation_record(
+    config: Mapping[str, Any] | None, pos_name: str
+) -> dict[str, float | str]:
     """``{"rotation_deg": angle}`` for a resume record, or ``{}`` at 0.
 
     Merged into each stage's geometry record beside ``crop_roi`` / ``stab_rect``.
@@ -2380,34 +2438,22 @@ def crop_stab_geometry_refusal(
     listed_frames: Callable[[], Iterable[int]] | None = None,
     frame_shape: Callable[[], tuple[int, int] | None] | None = None,
 ) -> str | None:
-    """Check a position's crop/stab rectangles where a stage APPLIES them.
+    """Check a position's crop and stabilisation rectangles where a stage applies them.
 
-    Returns a message when the crop and stabilisation rectangles overlap, or
-    either lies outside the frame ([INV-06]: the webapp refuses to save such a
-    rect, but a hand-edited or imported config reaches a stage unchecked, and
-    slicing past the frame would silently truncate), else ``None``. A turned
-    image with no crop is refused too: the turn fills the frame's empty corners
-    by reflection, and only a crop inside the turned picture keeps them out.
-    ``frame_shape()`` is the ``(height, width)`` of the raw frame the rects are
-    drawn on, called lazily, at most once, and only when a rect exists; ``None``
-    from it (no frame to measure) means unknown: no bounds check, no noise. The
-    caller passes the frame the rect REFERS TO, so it is never given a
-    pre-cropped tree's frames. The caller fails
-    THAT position with the message; its siblings proceed. A stage that only reads
-    the geometry (a depth axis) does not call this.
+    Returns a message, else ``None``, when:
 
-    A chamber's crop is also refused when it overlaps the crop of another chamber
-    of the same image: the cells there would be counted in both. The webapp's
-    save refuses it too, but a hand-edited config reached the stages unchecked. Each chamber of such a pair is refused, naming the other; crops on
-    different images never compare.
+    * the two rectangles overlap, or either lies outside the frame ([INV-06]);
+    * the image is turned and has no crop, which would keep its empty corners;
+    * the crop overlaps that of another chamber of the same image, whose cells would be
+      counted twice. Both chambers are refused, each naming the other.
 
-    Also warns, once for this call and never refusing, when
-    ``crop_stabilisation.positions.<pos>.cropping_rect_frame`` (the absolute frame
-    the webapp showed when the rect was drawn) is not among the frames
-    ``listed_frames()`` returns: a re-export that moved the first frame leaves the
-    rect where it was. A missing key is silent (every older config lacks it) and
-    ``listed_frames`` is only called when the key is present, so the listing costs
-    nothing otherwise.
+    The webapp refuses some of these at the save. It does save a turn that breaks one,
+    and a hand-edited config reaches a stage unchecked. The caller fails that position
+    with the message, and the others go on. A stage that only reads the geometry, such
+    as a depth axis, does not call this.
+
+    Also warns, never refuses, when ``cropping_rect_frame`` (the frame the webapp showed
+    when the rectangle was drawn) is not in the current export.
 
     Args:
         config: The experiment config; the position's rectangles and
@@ -2417,8 +2463,8 @@ def crop_stab_geometry_refusal(
         listed_frames: Returns the absolute frame numbers the current export holds for
             the position; called only when `cropping_rect_frame` is recorded. `None`
             skips the check.
-        frame_shape: Returns the raw frame's `(height, width)` in pixels, or `None` when
-            unknown; `None` itself skips the bounds check.
+        frame_shape: Returns the `(height, width)` of the raw frame the rectangles refer
+            to; called at most once. `None`, given or returned, skips the bounds check.
     """
     crop = _crop_roi_from_config(config, pos_name)
     stab = _stab_rect_from_config(config, pos_name)
@@ -2440,8 +2486,8 @@ def crop_stab_geometry_refusal(
         # content as cells (user decision 2026-12-07).
         return (
             f"{pos_name}: the image is turned by {rotation:g} degrees but has no "
-            "crop rectangle, so its empty corners would be read as mirrored "
-            "image; draw a crop in the Crop / Stab page"
+            "crop rectangle, so its empty corners would be read as image; draw a "
+            "crop in the Crop / Stab page"
         )
     crop_rect = None
     if crop is not None:
@@ -2475,8 +2521,8 @@ def crop_stab_geometry_refusal(
         other_name, other_rect, source = sibling
         return (
             f"{pos_name}: the crop rectangle {crop_rect} overlaps the crop "
-            f"{other_rect} of {other_name}, another chamber of {source}: cells there "
-            "would be counted in both chambers; redraw one in the Crop / Stab page"
+            f"{other_rect} of {other_name}, another chamber of {source}, so cells "
+            "would count twice; redraw one in the Crop / Stab page"
         )
     drawn_on = _rect_frame_from_config(config, pos_name)
     if drawn_on is not None and listed_frames is not None:
@@ -2485,7 +2531,10 @@ def crop_stab_geometry_refusal(
             logger.warning(
                 "%s: the crop rectangle was drawn on frame %d, which the current "
                 "export does not hold (frames %d-%d): re-check it",
-                pos_name, drawn_on, min(listed), max(listed),
+                pos_name,
+                drawn_on,
+                min(listed),
+                max(listed),
             )
     return None
 
@@ -2597,32 +2646,29 @@ def positions_without_rois(config: Mapping[str, Any]) -> list[str]:
             rectangles under `crop_stabilisation.positions` are read.
     """
     return [
-        pos for pos in _resolve_positions(config)
+        pos
+        for pos in _resolve_positions(config)
         if _crop_roi_from_config(config, pos) is None
         or _stab_rect_from_config(config, pos) is None
     ]
+
 
 def _chamber_orientation(
     config: Mapping[str, Any], pos_name: str
 ) -> tuple[str, float] | None:
     """Resolve ``(opening_side, crop_height_px)`` for a position, or ``None``.
 
-    The chamber is a dead end with ONE opening, and which edge it is varies per
-    position. The opening is the edge AWAY from the stabilisation rectangle: that
-    rectangle is drawn over the etched position-label band, which sits at the closed
-    end, so a stab rect above the crop (smaller y-centre) means the chamber opens
-    downward. Confirmed on one experiment's chambers of both orientations — one
-    resolves "bottom" and its neighbour "top", and each agrees with the direction
-    its tracked cells actually drift. (An earlier version of this docstring said the opening was the side the
-    stab rect sits toward, which is the opposite of what the code does and of what
-    the data shows.) Returns ``None`` — the caller skips the position, never guesses
-    — when either rectangle is missing, degenerate, or the two y-centres coincide.
+    The chamber has one opening, and its side varies between positions. The opening is
+    the edge away from the stabilisation rectangle, which is drawn over the etched
+    position label at the closed end. A stabilisation rectangle above the crop (smaller
+    y-centre) therefore means that the chamber opens downward.
 
-    Callers: the depth door (``_opening_depth_um`` / ``_depth_um``, through which
-    growth_depth_analysis, partner_effect and single_cell_analysis report depth),
-    single_cell_analysis's exit test, optical_flow's frame sheets and kymograph,
-    and ``growth_of`` (which may only count biomass flux across the OPEN side;
-    the other three are walls where the true flux is zero).
+    Returns ``None``, and the caller skips the position, when either rectangle is
+    missing or degenerate, or the two y-centres coincide.
+
+    Callers: the depth functions (``_opening_depth_um`` / ``_depth_um``),
+    single_cell_analysis's exit test, optical_flow's frame sheets and kymograph, and
+    ``growth_of``, which counts biomass flux only across the open side.
     """
     # Orientation confirmed on the 2026-08-04 experiment 2026-08-12: Pos11 "bottom", Pos12 "top".
     roi = _crop_roi_from_config(config, pos_name)  # (x0, y0, w, h)
@@ -2643,6 +2689,7 @@ def _chamber_orientation(
         return ("bottom", crop_height)
     return None  # equal centres → undecidable → skip
 
+
 def _parse_frame_range(raw: Any) -> tuple[int, int] | None:
     """Parse a [start, end] frame-range value from config, returning (start, end) or None."""
     if isinstance(raw, (list, tuple)) and len(raw) == 2:
@@ -2652,6 +2699,7 @@ def _parse_frame_range(raw: Any) -> tuple[int, int] | None:
         except (TypeError, ValueError):
             pass
     return None
+
 
 def _list_tiff_files(channel_dir: Path) -> list[Path]:
     """Source TIFFs in a channel directory, sorted by frame number.
@@ -2663,13 +2711,15 @@ def _list_tiff_files(channel_dir: Path) -> list[Path]:
 
     """
     files = [
-        p for p in channel_dir.iterdir()
+        p
+        for p in channel_dir.iterdir()
         if p.is_file()
         and p.suffix.lower() in {".tif", ".tiff"}
         and not p.name.startswith(".")
     ]
     files.sort(key=lambda p: (_frame_number_from_name(p), p.name))
     return files
+
 
 def _first_listed_frame(channel_dir: Path, *, default: int = 0) -> int:
     """Frame number of the first TIFF in *channel_dir*'s full listing, or *default*.
@@ -2700,6 +2750,7 @@ def _collect_masks(channel_dir: Path, mask_suffix: str) -> list[Path]:
     files.sort(key=_key)
     return files
 
+
 # Mask types selectable for optical_flow / growth_of -> the suffix each is written
 # with. Only types FriendChip PRODUCES belong here: an unwritten entry is a silent
 # dead end (the stage finds no files and skips).
@@ -2720,6 +2771,7 @@ _MASK_PRODUCER: dict[str, str] = {
     "binary": "accessory_masks",
     "shadow": "accessory_masks",
 }
+
 
 def member_config(exp_dir: Path) -> dict[str, Any] | None:
     """A member experiment's own ``friendchip_config.json``, as stored.
@@ -2749,9 +2801,7 @@ def member_config(exp_dir: Path) -> dict[str, Any] | None:
         return {}
 
 
-def member_tiff_root(
-    exp_dir: Path, config: Mapping[str, Any] | None = None
-) -> Path:
+def member_tiff_root(exp_dir: Path, config: Mapping[str, Any] | None = None) -> Path:
     """A member experiment's TIFF root, as `_tiff_root` resolves it for that member.
 
     For a cross-experiment reader (the aggregate's and the warehouse's frame
@@ -2806,6 +2856,7 @@ def position_numbers(values: Any) -> Any:
         digits = digits.astype(float)
         digits[is_chamber] = pd.to_numeric(chambers, errors="coerce")
     return numeric.where(numeric.notna(), digits)
+
 
 def _discover_tracking_positions(
     tracking_root: Path,
@@ -2971,7 +3022,9 @@ def analysis_positions(
 
 
 def table_position_selection(
-    config: Mapping[str, Any], table: Path, positions: Iterable[Any] | None = None,
+    config: Mapping[str, Any],
+    table: Path,
+    positions: Iterable[Any] | None = None,
 ) -> PositionSelection:
     """`analysis_positions`' twin for a stage that reads a table's rows (a scope's
     ``growth_data.csv``) instead of the tracked tree: ``positions.selected``
@@ -2983,22 +3036,26 @@ def table_position_selection(
         config: The experiment config; ``positions.selected`` is read.
         table: The table the rows are read from, named as each entry's source
             and in `PositionSelection.refusal`.
-        positions: The table's position numbers (`position_numbers` of its
-            ``position`` column; a NaN or a repeat is ignored); `None` reads them
-            from ``table``. A table that cannot be read, or has no ``position``
-            column, holds no position, so nothing is narrowed.
+        positions: The table's position numbers (`position_numbers`; NaN and repeats
+            ignored). `None` reads them from ``table``; a table without readable
+            positions narrows nothing.
     """
     if positions is None:
         positions = _table_position_numbers(table)
-    present = sorted({
-        int(p) for p in positions
-        if p is not None and not (isinstance(p, float) and math.isnan(p))
-    })
+    present = sorted(
+        {
+            int(p)
+            for p in positions
+            if p is not None and not (isinstance(p, float) and math.isnan(p))
+        }
+    )
     selected = _resolve_positions_int(config)
     chosen = set(selected)
     kept = [p for p in present if p in chosen] if selected else present
     return PositionSelection(
-        [(p, table) for p in kept], selected, len(kept) < len(present),
+        [(p, table) for p in kept],
+        selected,
+        len(kept) < len(present),
         chamber_labels(config),
     )
 
@@ -3033,10 +3090,12 @@ def position_selection_record(config: Mapping[str, Any]) -> dict[str, list[int]]
         return {}
     return analysis_positions(config, _resolve_tracking_root(Path(source))).record()
 
+
 def _frame_number_from_name(path: Path) -> int:
     """Extract trailing frame number from a TIFF filename (last integer in stem)."""
     m = re.search(r"(\d+)\D*$", path.stem)
     return int(m.group(1)) if m else -1
+
 
 #: Stems this parser strips before looking for a frame number, LONGEST FIRST.
 #: Derived from `_MASK_SUFFIX_MAP` — the catalogue of what segmentation and
@@ -3049,12 +3108,23 @@ def _frame_number_from_name(path: Path) -> int:
 #: substituted ordinal indices instead, so its outline frames could not be
 #: aligned at all. Longest-first matters: `_cp_outlines` must win
 #: over `_outlines`, or the same truncation comes straight back.
-_FRAME_STRIP_SUFFIXES: tuple[str, ...] = tuple(sorted(
-    {v.removesuffix(".tif") for v in _MASK_SUFFIX_MAP.values()}
-    | {"_cp_masks", "_binary", "_shadow", "_outlines", "_cp_outlines",
-       "_ws", "_probabilities", "_labels"},
-    key=len, reverse=True,
-))
+_FRAME_STRIP_SUFFIXES: tuple[str, ...] = tuple(
+    sorted(
+        {v.removesuffix(".tif") for v in _MASK_SUFFIX_MAP.values()}
+        | {
+            "_cp_masks",
+            "_binary",
+            "_shadow",
+            "_outlines",
+            "_cp_outlines",
+            "_ws",
+            "_probabilities",
+            "_labels",
+        },
+        key=len,
+        reverse=True,
+    )
+)
 
 
 def _frame_number_strict(path: Path) -> int:
@@ -3080,10 +3150,14 @@ def _frame_number_strict(path: Path) -> int:
         return int(m.group(1))
     raise ValueError(f"Cannot parse frame number from {path.name}")
 
-def _filter_by_frame_range(files: list[Path], frame_range: tuple[int, int]) -> list[Path]:
+
+def _filter_by_frame_range(
+    files: list[Path], frame_range: tuple[int, int]
+) -> list[Path]:
     """Return only those files whose frame number falls within [start, end]."""
     start, end = frame_range
     return [f for f in files if start <= _frame_number_from_name(f) <= end]
+
 
 def _resolve_frame_range_for_position(
     config: Mapping[str, Any],
@@ -3133,9 +3207,7 @@ def _resolve_frame_range_for_position(
     return _parse_frame_range(config.get("frame_range"))
 
 
-def _group_holds_position(
-    meta: Mapping[str, Any], detected: Any, pos_idx: int
-) -> bool:
+def _group_holds_position(meta: Mapping[str, Any], detected: Any, pos_idx: int) -> bool:
     """Does this Mark-and-Find group selection hold position *pos_idx*?
 
     The rule bio2tiff exports by (``build_processing_groups``): the inclusive
@@ -3165,6 +3237,7 @@ def _group_holds_position(
                 continue
         return pos_idx in held
     return True
+
 
 # ── growth_of's chamber geometry, shared with optical_flow's figures ─────────
 # growth_of measures the biomass flux across ONE line inside its chamber ROI;
@@ -3253,21 +3326,16 @@ class GrowthOfGeometry(NamedTuple):
 def growth_of_geometry(
     config: Mapping[str, Any], *, warn: bool = True
 ) -> GrowthOfGeometry:
-    """THE reading of ``growth_of``'s geometry keys, for run, verify and figures.
+    """The one reading of ``growth_of``'s geometry keys, for run, verify and figures.
 
-    `run()` and `_verification_provenance` each parsed them, with inline fallbacks
-    that disagreed with ``default_config()`` (``analysis_type`` "single" vs
-    "multi", ``h_slices`` 4 vs 1, ``v_slices`` 3 vs 5); a key changed on one side
-    only reads "stage parameters changed" forever. Fallbacks now come from the
-    store; every config on the share carries all four keys, so no run changes.
+    An absent key takes its ``default_config()`` value, so a run and its verifier agree.
+    An unrecognised `analysis_type` warns and runs the default, `multi`. An
+    absent or unparseable `roi` gives `None`.
 
     Args:
-        config: The experiment config; the `growth_of` section is read, an absent
-            `analysis_type`, `h_slices`, `v_slices` or `margin` taking its
-            `default_config()` value and an absent or unparseable `roi` giving `None`.
-            `analysis_type` resolves through `config_choice`, so an unrecognised
-            value warns and runs the default `multi`.
-            Slice counts are clamped to 1-10 and the margin to 0-200 px.
+        config: The experiment config, read for its `growth_of` section. Absent keys
+            take their `default_config()` value. Slice counts are clamped to 1-10, the
+            margin to 0-200 px.
         warn: Whether an unrecognised `analysis_type` is reported; `False` where
             the stage that owns the key reports it on its own driver.
     """
@@ -3380,7 +3448,10 @@ DISTANCE_DIR = "distance"
 PLOTS_DIR_NAME = "plots"
 
 #: The two fluorescence channels every growth analysis defaults to.
-DEFAULT_FLUOR_CHANNELS: tuple[str, ...] = ("GFP", "mCherry")  # acquisition-level: what to open when nothing is selected
+DEFAULT_FLUOR_CHANNELS: tuple[str, ...] = (
+    "GFP",
+    "mCherry",
+)  # acquisition-level: what to open when nothing is selected
 #: Subdirectories under a channel dir that are NOT split directories: io.splits'
 #: one set, re-exported.
 from friendchip.io.splits import CHANNEL_SPLIT_EXCLUDES  # noqa: E402, F401 - re-exported
@@ -3389,11 +3460,19 @@ from friendchip.io.splits import CHANNEL_SPLIT_EXCLUDES  # noqa: E402, F401 - re
 #: strain identity on a co-culture, so a growth analysis drops them — but they are
 #: dropped only when something else is left, because on a label-free experiment the
 #: strain channel IS one of these (see ``growth_channels``).
-NON_STRAIN_CHANNELS: frozenset[str] = frozenset({
-    "phase", "phase_contrast", "phasecontrast",
-    "brightfield", "bright_field", "bf",
-    "trans", "transmitted", "dic",
-})
+NON_STRAIN_CHANNELS: frozenset[str] = frozenset(
+    {
+        "phase",
+        "phase_contrast",
+        "phasecontrast",
+        "brightfield",
+        "bright_field",
+        "bf",
+        "trans",
+        "transmitted",
+        "dic",
+    }
+)
 
 #: Stages whose empty ``<stage>.channels`` means the strain channels rather than every
 #: selected one (``_resolve_channels``): they run once per channel and nothing reads
@@ -3404,48 +3483,27 @@ STRAIN_DEFAULT_STAGES: frozenset[str] = frozenset({"tracking", "lineage"})
 def configured_growth_channels(
     config: Mapping[str, Any], stage: str | None = None
 ) -> tuple[str, ...]:
-    """`growth_channels` from the CONFIG alone, before the sample sheet narrows it.
+    """`growth_channels` from the config alone, before the sample sheet narrows it.
 
-    Everything below is the config half of that door. It exists separately for
-    one caller: `factors.experiment_fluor_channels` falls back to it when the
-    sheet cannot say, and asking the sheet-narrowed door from there would ask the
-    sheet twice (and recurse). Every analysis calls `growth_channels`.
+    Every analysis calls `growth_channels`. This is called directly only by it, by
+    `factors.experiment_fluor_channels` for a sheet that cannot say, and by the channel
+    pair when fewer than two channels resolve.
 
-    Every growth stage discovers its work per channel: it opens
-    ``Tracking/PosNN/<channel>/`` and, through ``determine_split_run_order``, uses
-    the same set to find which splits exist. Ten runners answered that question
-    with the literal ``("GFP", "mCherry")`` — as ``DEFAULT_FLUOR_CHANNELS``, as a
-    bare tuple, or as ``pos_dir / "GFP"`` — so on an experiment labelled any other
-    way nothing was ever opened. That is not a scope bug, it is DATA LOSS: measured
-    on one label-free experiment (``channels.selected = ["Phase"]``),
-    where lineage had written 95929 tracks over 2020 frames and ``data_quality``
-    still returned rc=1 "No lineage tables found … Run lineage first". The tables
-    were on disk the whole time; nothing looked in ``Phase/``.
+    In order:
 
-    Resolution, in order:
+    1. Take ``channels.selected``, narrowed by ``<stage>.channels``
+       (`_resolve_channels`).
+    2. Drop ``NON_STRAIN_CHANNELS``. On a co-culture this removes Phase.
+    3. If nothing is left, keep the result of step 1: a label-free experiment's strain
+       channel is Phase.
+    4. If step 1 gave nothing, use ``DEFAULT_FLUOR_CHANNELS``.
 
-    1. ``channels.selected``, narrowed by ``<stage>.channels`` where that stage has
-       one — i.e. ``_resolve_channels``, so a per-stage narrowing keeps working.
-    2. Drop ``NON_STRAIN_CHANNELS``. On a co-culture this removes Phase, which has
-       no growth table.
-    3. If step 2 left nothing, keep what step 1 gave. A label-free experiment's
-       strain channel is Phase, and returning nothing is the defect above.
-    4. If step 1 gave nothing either — an empty or absent selection declares
-       nothing — fall back to ``DEFAULT_FLUOR_CHANNELS``.
+    The default pair comes first, in ``DEFAULT_FLUOR_CHANNELS`` order, then the others
+    in config order. Callers that take the first two as the pair, and the figure
+    palette, depend on this order.
 
-    Order is the pair first, in ``DEFAULT_FLUOR_CHANNELS`` order, then anything
-    else in config order. Consumers that take the first two entries as the pair
-    and the per-channel figure palette depend on that order. Sorting here means a
-    config that happens to list mCherry first cannot silently swap either one.
-
-    **A configured GFP+mCherry experiment therefore resolves to exactly the pair it
-    resolved to before this helper existed**, whatever else it selects, so no
-    already-analysed experiment moves. What changes is that an experiment labelled
-    otherwise resolves to the channels it actually has instead of to nothing.
-
-    This widens DISCOVERY only. It does not decide ROLES: a channel's role comes
-    from the sample sheet (``channel_roles``), never from its position in this
-    tuple.
+    This decides which folders are read, never which strain a channel holds. The role
+    comes from the sample sheet (``channel_roles``).
 
     Args:
         config: The experiment config; `channels.selected`,
@@ -3483,26 +3541,20 @@ def forget_sheet_narrowing() -> None:
 def growth_channels(
     config: Mapping[str, Any], stage: str | None = None
 ) -> tuple[str, ...]:
-    """The ONE door for "which channels does a growth analysis read tables under".
+    """The channels whose tables a growth analysis reads.
 
-    `configured_growth_channels` (the config), narrowed by the sample sheet: a
-    channel the sheet declares absent at EVERY selected position is dropped, with
-    ONE log line saying so. A campaign that writes one config template names
-    mCherry in `channels.selected` on its GFP-only experiments too; without this,
-    every growth stage discovers mCherry's absence per position and logs ~200
-    "Channel folder missing" / "Missing lineage directory" warnings a run — the
-    reason is in the log, but as noise, not a statement. Segmentation and tracking already skip such
-    a channel by declaration; this is the same fact reaching the growth
-    stages.
+    This is `configured_growth_channels` narrowed by the sample sheet. A channel the
+    sheet declares absent at every selected position is dropped, with one log line.
+    Without this, a config template that selects mCherry on a GFP-only experiment makes
+    each stage warn about a missing folder at every position.
 
-    The sheet is read through `experiment_fluor_channels`, so its rules hold here:
-    absence of a declaration is not a declaration of absence (no species column,
-    or any selected position the sheet names no channel for, leaves the config's
-    answer untouched), and a mixed experiment (say 15 co-culture + 5
-    monoculture positions) keeps both channels. The narrowing never empties the
-    set — a label-free experiment's only strain channel is Phase, which no sheet
-    names, and returning nothing is the data loss `configured_growth_channels`
-    describes — and never reorders it.
+    The sheet is read through `experiment_fluor_channels`. With no species column, or
+    with a selected position whose channel the sheet does not name, the config's answer
+    stands. An experiment that mixes co-culture and monoculture positions keeps both
+    channels.
+
+    The narrowing never reorders the channels, and it never leaves none: a label-free
+    experiment's only strain channel is Phase, which no sheet names.
 
     Args:
         config: The experiment config; read as `configured_growth_channels` reads it,
@@ -3742,16 +3794,14 @@ def optical_flow_channel_dirs(analysis_dir: Path) -> list[tuple[str, Path]]:
             found.append((child.name, child))
     return found
 
-# The two growth trajectories carried side-by-side by the downstream stats/model
-# stages (growth_significance, growth_model): the positive-only sub-population
-# rate (``growth_rate``) and the signed all-window net rate
-# (``growth_rate_all_windows``). The signed metric keeps shrinking windows, so it
-# reflects net population growth rather than only the still-growing fraction —
-# the data-science review's headline correction. ``"both"`` (the default for the
-# consuming stages) runs both; a specific column name restricts to one.
-# The signed rate is the HEADLINE and runs first: on known synthetic
-# truth the positive-only rate read a slow channel ~2x high at starvedDrug-like noise
-# (0.105 against a planted 0.048 h^-1) while the signed mean stayed unbiased.
+
+# The two growth trajectories the downstream stats/model stages carry side by side
+# (growth_significance, growth_model). ``growth_rate_all_windows`` is signed: it keeps
+# shrinking windows, so it reflects net population growth. ``growth_rate`` is the
+# positive-only rate. The signed one is the HEADLINE and runs first, because
+# on known synthetic truth the positive-only rate read a slow channel too high.
+# ``"both"`` (the default for the consuming stages) runs both; a column name restricts
+# to one.
 GROWTH_TRAJECTORY_METRICS: tuple[str, ...] = (
     "growth_rate_all_windows",
     "growth_rate",
@@ -3795,33 +3845,29 @@ def _resolve_tracking_root(source_dir: Path) -> Path | None:
             logger.warning(
                 "Falling back to legacy '%s' layout under %s; consider migrating "
                 "to '%s/'.",
-                LEGACY_TRACKING_DIR_NAME, legacy, TRACKING_DIR_NAME,
+                LEGACY_TRACKING_DIR_NAME,
+                legacy,
+                TRACKING_DIR_NAME,
             )
         return legacy
     return None
+
 
 _WARNED_EXTRA_STRAINS: set[tuple[str, ...]] = set()
 
 
 def channel_pair(config: Mapping[str, Any]) -> tuple[str, str]:
-    """The two strain channels this stage's statistics are keyed on, IN ORDER.
+    """The two strain channels this stage's statistics are keyed on, in order.
 
-    THE one door for "which pair", so `run()`, `verify_*` and every worker agree
-    ([INV-11]). Everything below used to spell `"GFP"`/`"mCherry"` literally —
-    dict keys, tuple iterations, `chan_a_df`/`chan_b_df`, the two-panel figures — so a
-    genuine two-channel experiment labelled anything else found both channels at
-    DISCOVERY, once discovery was widened, and then raised `KeyError` on the first
-    `ch_res["GFP"]`. Not a regression, an unmoved wall.
+    `run()`, `verify_*` and every worker ask here, so they agree on the pair ([INV-11]),
+    whatever the channels are called.
 
-    Order is `growth_channels`' order and nothing else, which is what makes the
-    focal/partner assignment reproducible: `pair[0]` is the focal of the first
-    A3/A5 direction, `pair[1]` its partner. ROLES are not read from this — they
-    come from the sheet (`channel_roles`), because which strain is the donor is a
-    fact about the experiment, not about the order two directories are listed in.
+    The order is that of `growth_channels`. `pair[0]` is the focal channel of the first
+    A3/A5 direction and `pair[1]` its partner. The pair says nothing about roles, which
+    come from the sheet (`channel_roles`).
 
-    Fewer than two strain channels is a declared monoculture and has no partner;
-    the callers already skip at rc=0 with a stated reason, so this returns the
-    resolved names padded from the legacy pair rather than raising.
+    An experiment with fewer than two strain channels has no partner, and the callers
+    skip it. This function then pads the names from the default pair and does not raise.
 
     Args:
         config: The experiment config, read through `growth_channels` (and
@@ -3835,7 +3881,10 @@ def channel_pair(config: Mapping[str, Any]) -> tuple[str, str]:
         logger.warning(
             "%d strain channels %s: the pairwise analyses use %s and %s; %s "
             "is not paired",
-            len(resolved), resolved, resolved[0], resolved[1],
+            len(resolved),
+            resolved,
+            resolved[0],
+            resolved[1],
             ", ".join(resolved[2:]),
         )
     if len(resolved) >= 2:
@@ -3849,7 +3898,11 @@ def channel_pair(config: Mapping[str, Any]) -> tuple[str, str]:
     ]
     if len(resolved) >= 2:
         return (resolved[0], resolved[1])
-    fallback = [c for c in ("GFP", "mCherry") if c not in resolved]  # acquisition-level: legacy pair padding
+    fallback = [
+        c
+        for c in ("GFP", "mCherry")  # acquisition-level: legacy pair padding
+        if c not in resolved
+    ]
     return (resolved + fallback)[0], (resolved + fallback)[1]
 
 
@@ -3888,8 +3941,14 @@ OTHER_CULTURE_COLOURS: tuple[str, ...] = (
 #: type takes): green GFP, red mCherry; common others by their emission; any
 #: other name grey.
 FLUOROPHORE_COLOURS: dict[str, str] = {
-    "gfp": "#00FF00", "mcherry": "#FF0000", "yfp": "#E6E600", "cfp": "#00B3E6",
-    "bfp": "#3333FF", "rfp": "#FF0000", "tritc": "#FF4D00", "fitc": "#00FF00",
+    "gfp": "#00FF00",
+    "mcherry": "#FF0000",
+    "yfp": "#E6E600",
+    "cfp": "#00B3E6",
+    "bfp": "#3333FF",
+    "rfp": "#FF0000",
+    "tritc": "#FF4D00",
+    "fitc": "#00FF00",
 }
 _UNKNOWN_FLUOROPHORE_COLOUR = "#777777"
 #: A spectral family's colour, for a channel whose name spells a family but no
@@ -3897,7 +3956,10 @@ _UNKNOWN_FLUOROPHORE_COLOUR = "#777777"
 #: ``mScarlet``, ``Cy5``. Without it two such channels with no Culture word drew
 #: grey and grey.
 FAMILY_COLOURS: dict[str, str] = {
-    "blue": "#3333FF", "cyan": "#00B3E6", "green": "#00FF00", "red": "#FF0000",
+    "blue": "#3333FF",
+    "cyan": "#00B3E6",
+    "green": "#00FF00",
+    "red": "#FF0000",
     "far-red": "#B0006E",
 }
 
@@ -3935,27 +3997,28 @@ def _type_ranks(cells: Mapping[str, Mapping[str, Any]]) -> dict[str, tuple[str, 
             by_type.setdefault(key, []).append(ch)
     out: dict[str, tuple[str, int]] = {}
     for key, chans in by_type.items():
-        peers = sorted(chans, key=lambda c: (str(cells[c].get("strain") or "").lower(), c))
+        peers = sorted(
+            chans, key=lambda c: (str(cells[c].get("strain") or "").lower(), c)
+        )
         for ch in chans:
             out[ch] = (key, peers.index(ch))
     return out
 
 
 def study_type_colours(given: Mapping[str, Sequence[str]]) -> dict[str, str]:
-    """Cell type -> colour for a figure that pools several experiments.
+    """Cell type to colour, for a figure that pools several experiments.
 
-    ``given`` holds, per type, the colours its members' identity records drew
-    it in. A member numbers its Culture words with no role colour
-    (`OTHER_CULTURE_COLOURS`) in ITS sheet's order, so the first member's colour
-    for "Type A" can be another's for "Type B", and a study figure that took the
-    first row's colour drew one type in different colours from run to run, or two
-    types in one. Where the members agree — each neutral type
-    in one colour, no two types sharing one — those colours are kept, so the
-    study draws what each member drew. Otherwise every type drawn only in those
-    neutral colours is renumbered over the study, in sorted type order, skipping
-    any colour another type already holds. Every other type keeps the colour
-    its members drew it in most often (a role's colour is the same in every
-    member). A type no member coloured is left out — the caller's fallback.
+    ``given`` holds, for each type, the colours its members' identity records drew it
+    in. A Culture word without a role colour takes one from `OTHER_CULTURE_COLOURS`,
+    numbered in each member's own sheet order, so two members can give it different
+    colours.
+
+    When the members agree (each such type in one colour, no two types sharing one),
+    those colours are kept. Otherwise every type drawn only in those neutral colours is
+    renumbered over the study, in sorted order, skipping colours another type holds.
+
+    Every other type keeps the colour its members used most often. A type that no member
+    coloured is left out, and the caller falls back.
 
     Args:
         given: Cell type to the colours its member experiments' identity records drew it
@@ -3974,7 +4037,11 @@ def study_type_colours(given: Mapping[str, Sequence[str]]) -> dict[str, str]:
             out[str(cell_type)] = max(set(seen), key=lambda c: (seen.count(c), c))
     held = {c.upper() for c in out.values()}
     kept = [next(iter(cs)) for cs in neutral.values() if len(cs) == 1]
-    if len(kept) == len(neutral) and len(set(kept)) == len(kept) and not set(kept) & held:
+    if (
+        len(kept) == len(neutral)
+        and len(set(kept)) == len(kept)
+        and not set(kept) & held
+    ):
         out.update({t: by_upper[next(iter(cs))] for t, cs in neutral.items()})
         return out
     free = [c for c in OTHER_CULTURE_COLOURS if c.upper() not in held]
@@ -4042,7 +4109,10 @@ def identity_table(
     for ch, cell in cells.items():
         word = str(cell.get("culture") or "").strip()
         if ch not in ranks:
-            out[ch] = {"label": f"{ch} {ROLE_NOT_DECLARED}", "color": fluorophore_colour(ch)}  # identity-door: generic preset table
+            out[ch] = {
+                "label": f"{ch} {ROLE_NOT_DECLARED}",
+                "color": fluorophore_colour(ch),
+            }  # identity-door: generic preset table
             continue
         key, rank = ranks[ch]
         if key in CULTURE_COLOURS:
@@ -4051,7 +4121,8 @@ def identity_table(
         else:
             i = slots.index((key, rank))
             colour = (
-                OTHER_CULTURE_COLOURS[i] if i < len(OTHER_CULTURE_COLOURS)
+                OTHER_CULTURE_COLOURS[i]
+                if i < len(OTHER_CULTURE_COLOURS)
                 else fluorophore_colour(ch)
             )
         label = (word or key).capitalize() if word.islower() else (word or key)
@@ -4060,7 +4131,9 @@ def identity_table(
         out[ch] = {"label": label, "color": colour}
     for ch, meta in out.items():
         others = [o for o in out if o != ch]
-        meta["partner_label"] = out[others[0]]["label"] if len(others) == 1 else "partner"
+        meta["partner_label"] = (
+            out[others[0]]["label"] if len(others) == 1 else "partner"
+        )
     return out
 
 
@@ -4102,9 +4175,12 @@ class ExperimentStyle(str):
 
     def __reduce__(
         self,
-    ) -> tuple[Any, tuple[
-        str, dict[str, dict[str, str]], dict[str, str], dict[str, dict[str, str]]
-    ]]:
+    ) -> tuple[
+        Any,
+        tuple[
+            str, dict[str, dict[str, str]], dict[str, str], dict[str, dict[str, str]]
+        ],
+    ]:
         # A process worker receives it pickled (the movie frame jobs); the
         # default str reduction calls __new__ with the name alone and raises.
         return (
@@ -4154,7 +4230,11 @@ def _get_channel_metadata(expt_config: str | None) -> dict[str, dict[str, str]]:
     # Phase as the cells is a drawn channel with its own colour: without a row, a
     # figure that builds its palette from this table drew it grey.
     if "phase" in overrides and not any(ch.lower() == "phase" for ch in out):
-        out["Phase"] = {"label": "Phase", "partner_label": "", "color": overrides["phase"]}
+        out["Phase"] = {
+            "label": "Phase",
+            "partner_label": "",
+            "color": overrides["phase"],
+        }
     return out
 
 
@@ -4174,31 +4254,30 @@ def with_figure_colours(style: str | None, source: str | None) -> str | None:
     if not extra:
         return style
     return ExperimentStyle(
-        str(style or ""), dict(getattr(style, "table", None) or {}),
+        str(style or ""),
+        dict(getattr(style, "table", None) or {}),
         figure_colours={**_figure_colours(style), **extra},
     )
 
 
 def _preset_channel_metadata(expt_config: str) -> dict[str, dict[str, str]]:
-    """Return per-channel label/partner/colour metadata for an experiment type.
+    """Per-channel label, partner and colour metadata for an experiment type.
 
-    An `ExperimentStyle` (what `resolve_expt_config` returns when the sheet
-    declares the cells) answers from its own identity table — the general path,
-    any fluorophores and any Culture words; the preset tables below are the
-    two-channel special cases it reproduces, and what an explicit config preset
-    names.
+    An `ExperimentStyle` (`resolve_expt_config`, when the sheet declares the cells)
+    answers from its own identity table, for any fluorophores and Culture words. The
+    tables below serve an explicit two-channel preset.
 
-    The preset NAMES which channel carries the prototroph (``ProtAux`` = GFP,
-    ``AuxProt`` = mCherry; `factors.PRESET_PROTOTROPH_CHANNEL`), and the preset
-    comes from the sample sheet (`experiment_colour_preset`) — so these tables
-    render a binding that was read, they do not assume one. Purple is always the
-    prototroph and yellow the auxotroph, whichever fluorophore carries it.
+    The preset names the channel that carries the prototroph: ``ProtAux`` is GFP and
+    ``AuxProt`` is mCherry (`factors.PRESET_PROTOTROPH_CHANNEL`). It comes from the
+    sample sheet (`experiment_colour_preset`).
 
-    COLOUR FOLLOWS IDENTITY, never the fluorophore (user, 2026-10-24). Two auxotrophs: the first by strain name is yellow ("Auxotroph
-    1"), the second indigo — ``AuxAux`` when the first is on mCherry,
-    ``AuxAuxSwapped`` when it is on GFP (`colour_preset_for_roles` picks by
-    strain). No preset (the sheet does not bind a role to the channel) keeps
-    the fluorophore colours, green/red, and SAYS the role is not declared.
+    Colour follows the role, never the fluorophore. The prototroph is purple
+    and the auxotroph yellow. Of two auxotrophs, the first by strain name is yellow and
+    the second indigo: ``AuxAux`` when the first is on mCherry, ``AuxAuxSwapped`` on
+    GFP.
+
+    Without a preset, the channels keep green and red, and the labels say that the role
+    is not declared.
     """
     table = getattr(expt_config, "table", None)
     if table:
@@ -4207,28 +4286,69 @@ def _preset_channel_metadata(expt_config: str) -> dict[str, dict[str, str]]:
         return {**{k: v for k, v in fallback.items() if k not in table}, **table}
     if expt_config == "ProtAux":  # role-hardcoded: preset table dispatch
         return {
-            "GFP": {"label": "Prototroph", "partner_label": "Auxotroph", "color": "#800080"},  # role-hardcoded: preset table — the preset itself is read from the sheet
-            "mCherry": {"label": "Auxotroph", "partner_label": "Prototroph", "color": "#B3B300"},  # role-hardcoded: preset table
+            "GFP": {  # role-hardcoded: preset table — the preset itself is read from the sheet
+                "label": "Prototroph",
+                "partner_label": "Auxotroph",
+                "color": "#800080",
+            },
+            "mCherry": {  # role-hardcoded: preset table
+                "label": "Auxotroph",
+                "partner_label": "Prototroph",
+                "color": "#B3B300",
+            },
         }
     if expt_config == "AuxProt":
         return {
-            "mCherry": {"label": "Prototroph", "partner_label": "Auxotroph", "color": "#800080"},  # role-hardcoded: preset table
-            "GFP": {"label": "Auxotroph", "partner_label": "Prototroph", "color": "#B3B300"},  # role-hardcoded: preset table
+            "mCherry": {  # role-hardcoded: preset table
+                "label": "Prototroph",
+                "partner_label": "Auxotroph",
+                "color": "#800080",
+            },
+            "GFP": {  # role-hardcoded: preset table
+                "label": "Auxotroph",
+                "partner_label": "Prototroph",
+                "color": "#B3B300",
+            },
         }
     if expt_config == "AuxAux":
         return {
-            "mCherry": {"label": "Auxotroph 1", "partner_label": "Auxotroph 2", "color": "#B3B300"},  # role-hardcoded: first auxotroph by strain name
-            "GFP": {"label": "Auxotroph 2", "partner_label": "Auxotroph 1", "color": "#4D4DB3"},  # role-hardcoded: second auxotroph
+            "mCherry": {  # role-hardcoded: first auxotroph by strain name
+                "label": "Auxotroph 1",
+                "partner_label": "Auxotroph 2",
+                "color": "#B3B300",
+            },
+            "GFP": {  # role-hardcoded: second auxotroph
+                "label": "Auxotroph 2",
+                "partner_label": "Auxotroph 1",
+                "color": "#4D4DB3",
+            },
         }
     if expt_config == "AuxAuxSwapped":
         return {
-            "GFP": {"label": "Auxotroph 1", "partner_label": "Auxotroph 2", "color": "#B3B300"},  # role-hardcoded: first auxotroph by strain name
-            "mCherry": {"label": "Auxotroph 2", "partner_label": "Auxotroph 1", "color": "#4D4DB3"},  # role-hardcoded: second auxotroph
+            "GFP": {  # role-hardcoded: first auxotroph by strain name
+                "label": "Auxotroph 1",
+                "partner_label": "Auxotroph 2",
+                "color": "#B3B300",
+            },
+            "mCherry": {  # role-hardcoded: second auxotroph
+                "label": "Auxotroph 2",
+                "partner_label": "Auxotroph 1",
+                "color": "#4D4DB3",
+            },
         }
     return {
-        "GFP": {"label": f"GFP {ROLE_NOT_DECLARED}", "partner_label": f"mCherry {ROLE_NOT_DECLARED}", "color": "#00FF00"},  # identity-door: generic preset table
-        "mCherry": {"label": f"mCherry {ROLE_NOT_DECLARED}", "partner_label": f"GFP {ROLE_NOT_DECLARED}", "color": "#FF0000"},  # identity-door: generic preset table
+        "GFP": {  # identity-door: generic preset table
+            "label": f"GFP {ROLE_NOT_DECLARED}",
+            "partner_label": f"mCherry {ROLE_NOT_DECLARED}",
+            "color": "#00FF00",
+        },
+        "mCherry": {  # identity-door: generic preset table
+            "label": f"mCherry {ROLE_NOT_DECLARED}",
+            "partner_label": f"GFP {ROLE_NOT_DECLARED}",
+            "color": "#FF0000",
+        },
     }
+
 
 # Row order a human reads a data file in: position, channel, grouping level, then
 # within-position keys. Position-parallel runners return in completion order, so
@@ -4237,14 +4357,28 @@ _OUTPUT_SORT_PRIORITY: tuple[str, ...] = (
     # Every spelling of the position column a runner emits. `pos` is real: six
     # runners write it, and a frame with no matching column is returned UNTOUCHED,
     # giving non-reproducible bytes across identical runs ([INV-23], `--baseline`).
-    "position", "position_numeric", "Pos", "pos",
+    "position",
+    "position_numeric",
+    "Pos",
+    "pos",
     "channel",
     # every name the grouping level can carry: internal, factor-named, legacy
-    "level", "level_label", "medium", "medium_label",
-    "cm_concentration", "cm_concentration_label",
-    "split_label", "correlation_method", "phenotype", "metric",
-    "circle_radius_microns", "radius_microns", "depth_bin_center_um",
-    "frame", "trackID", "track_id",
+    "level",
+    "level_label",
+    "medium",
+    "medium_label",
+    "cm_concentration",
+    "cm_concentration_label",
+    "split_label",
+    "correlation_method",
+    "phenotype",
+    "metric",
+    "circle_radius_microns",
+    "radius_microns",
+    "depth_bin_center_um",
+    "frame",
+    "trackID",
+    "track_id",
 )
 
 
@@ -4287,9 +4421,8 @@ def presence_window(
         counts_by_frame: Absolute frame number to that frame's count of the channel's
             cells.
         min_cells: The smallest smoothed count that counts as present (default 3).
-        smoothing: The rolling median's width in frames (default 9), centred on each
-            frame: 2 * (smoothing // 2) + 1 frames, so an even value is rounded up;
-            the window shrinks at the ends.
+        smoothing: The centred rolling median's width in frames (default 9). An even
+            value is rounded up, and the window shrinks at the ends.
         missing_is_zero: What a frame absent from `counts_by_frame` means: True counts
             it as 0 cells over the whole span, False leaves it out (not measured).
     """
@@ -4304,9 +4437,11 @@ def presence_window(
     half = max(0, int(smoothing) // 2)
     present: list[int] = []
     for i, f in enumerate(frames):
-        window = sorted(values[max(0, i - half):i + half + 1])
+        window = sorted(values[max(0, i - half) : i + half + 1])
         n = len(window)
-        median = window[n // 2] if n % 2 else 0.5 * (window[n // 2 - 1] + window[n // 2])
+        median = (
+            window[n // 2] if n % 2 else 0.5 * (window[n // 2 - 1] + window[n // 2])
+        )
         if median >= min_cells:
             present.append(f)
     if not present:
@@ -4394,10 +4529,13 @@ def figure_colour_overrides(config: Mapping[str, Any]) -> dict[str, str]:
     cells = [str(ch).lower() for ch in growth_channels(config)]
     if cells == ["phase"]:
         fluor = [
-            str(ch) for ch in _section(config, "channels").get("selected") or []
+            str(ch)
+            for ch in _section(config, "channels").get("selected") or []
             if _is_fluor_channel(str(ch))
         ]
-        out["phase"] = movie_channel_colour(config, fluor[0]) if fluor else PHASE_CELLS_COLOUR
+        out["phase"] = (
+            movie_channel_colour(config, fluor[0]) if fluor else PHASE_CELLS_COLOUR
+        )
     return out
 
 
@@ -4418,17 +4556,27 @@ def channel_color_map(expt_config: str | None) -> ChannelPalette:
             `ExperimentStyle` that `factors.resolve_expt_config` returns; `None` or
             empty gives the role-not-declared table.
     """
-    palette = ChannelPalette({
-        **{ch: meta["color"] for ch, meta in _get_channel_metadata(expt_config).items()},
-        **{ch: c for ch, c in _figure_colours(expt_config).items() if ch != "phase"},
-        "phase": _phase_colour(expt_config),
-    })
+    palette = ChannelPalette(
+        {
+            **{
+                ch: meta["color"]
+                for ch, meta in _get_channel_metadata(expt_config).items()
+            },
+            **{
+                ch: c for ch, c in _figure_colours(expt_config).items() if ch != "phase"
+            },
+            "phase": _phase_colour(expt_config),
+        }
+    )
     labels, _ = channel_style(expt_config)
     palette.labels = {
-        ch: (f"{lab} ({ch_name})"
-             if (expt_config in COLOUR_PRESETS or getattr(expt_config, "table", None))
-             and ch != "phase" and lab.lower() != ch
-             else lab)
+        ch: (
+            f"{lab} ({ch_name})"
+            if (expt_config in COLOUR_PRESETS or getattr(expt_config, "table", None))
+            and ch != "phase"
+            and lab.lower() != ch
+            else lab
+        )
         for ch_name in [*(_get_channel_metadata(expt_config)), "Phase"]
         for ch in [ch_name.lower()]
         for lab in [labels.get(ch, ch_name)]
@@ -4456,9 +4604,9 @@ def channel_colour(palette: Mapping[str, Any] | None, channel: Any) -> str:
     to this.
 
     Args:
-        palette: Channel (or cell type) to colour, e.g. a `channel_color_map` or
-            `channel_style` result; matched exactly, then case-blind. `None`, empty or a
-            falsy entry falls through to the fallbacks.
+        palette: Channel (or cell type) to colour, e.g. a `channel_color_map` result;
+            matched exactly, then ignoring case. `None` or a missing entry uses the
+            fallbacks.
         channel: The channel name or cell type to colour.
     """
     name = str(channel)
@@ -4570,7 +4718,13 @@ def channel_display_order(
             return (4, 0, 0, low, name)
         if ROLE_NOT_DECLARED in label:
             return (3, 0, 0, low, name)
-        rank = 0 if low.startswith("prototroph") else 1 if low.startswith("auxotroph") else 2
+        rank = (
+            0
+            if low.startswith("prototroph")
+            else 1
+            if low.startswith("auxotroph")
+            else 2
+        )
         tail = re.search(r"(\d+)\s*$", label)
         return (rank, 0, int(tail.group(1)) if tail else 0, low, name)
 
@@ -4601,7 +4755,8 @@ def sort_for_output(df: Any) -> Any:
     # cheap checks first: a frame already in order is returned untouched, and the
     # copy happens only when a numeric helper column is actually needed.
     needs_helper = [
-        c for c in ("position", "position_numeric", "Pos", "pos")
+        c
+        for c in ("position", "position_numeric", "Pos", "pos")
         if c in df.columns and not pd.api.types.is_numeric_dtype(df[c])
     ]
     if not needs_helper:
@@ -4679,10 +4834,12 @@ BIOMASS_WEIGHTED_METRICS: dict[str, str] = {
     metric: f"growth_rate_{BIOMASS_WEIGHTED_TOKEN}_{token}"
     for metric, token in METRIC_TOKENS.items()
 }
-METRIC_TOKENS.update({
-    weighted: f"{METRIC_TOKENS[metric]}_{BIOMASS_WEIGHTED_TOKEN}"
-    for metric, weighted in BIOMASS_WEIGHTED_METRICS.items()
-})
+METRIC_TOKENS.update(
+    {
+        weighted: f"{METRIC_TOKENS[metric]}_{BIOMASS_WEIGHTED_TOKEN}"
+        for metric, weighted in BIOMASS_WEIGHTED_METRICS.items()
+    }
+)
 
 #: |biomass-weighted - reported| above this (h^-1) is the signal that cell size or
 #: filamentation is steering a position's reported rate. A starting point, not a
@@ -4801,7 +4958,8 @@ def cell_number_rate(
     nan = float("nan")
     out = dict.fromkeys(CELL_NUMBER_COLUMNS, nan)
     frames = sorted(
-        f for f in frame_area
+        f
+        for f in frame_area
         if frame_cells.get(f, 0) and frame_cells[f] > 0 and frame_area[f] > 0
     )
     if len(frames) < CELL_NUMBER_MIN_FRAMES or not (
@@ -4817,7 +4975,10 @@ def cell_number_rate(
     sxx = sum((t - t_bar) ** 2 for t in hours)
     if sxx <= 0:
         return out
-    slope = sum((t - t_bar) * (y - y_bar) for t, y in zip(hours, ln_mean, strict=True)) / sxx
+    slope = (
+        sum((t - t_bar) * (y - y_bar) for t, y in zip(hours, ln_mean, strict=True))
+        / sxx
+    )
     px2 = float(pixel_size_um) ** 2
     k = max(1, min(int(edge_frames), len(frames)))
     out["mean_cell_area_log_slope"] = slope
@@ -4854,20 +5015,19 @@ def cell_number_series(
         frame_area: Frame to the summed mask area (pixels) of every tracked cell on it.
         frame_cells: Frame to the number of tracked cells on it; frames with no cells or
             no area are left out.
-        frame_window_sums: Frame to `(sum area*rate, sum area)` over the growth windows
-            centred on it, every window of the channel; a frame without a positive sum
-            gets no record.
+        frame_window_sums: Frame to `(sum area*rate, sum area)` over every growth window
+            of the channel centred on it. A frame without a positive sum gets no record.
         frame_interval_min: The nominal interval between frames in minutes; zero,
             negative or empty gives no records.
-        window_frames: The growth windows' length in frames; the size slope on each
-            frame is fitted over the 2 * (window_frames // 2) + 1 frames centred on it
-            (at least 3).
+        window_frames: The growth windows' length in frames. The size slope is fitted
+            over that many frames centred on each frame (odd, at least 3).
         frame_minutes: Absolute frame to recorded acquisition time in minutes; `None`,
             or a record missing any frame, falls back to `frame_interval_min` for the
             whole table.
     """
     frames = sorted(
-        f for f in frame_area
+        f
+        for f in frame_area
         if frame_cells.get(f, 0) and frame_cells[f] > 0 and frame_area[f] > 0
     )
     if not frames or not (frame_interval_min and frame_interval_min > 0):
@@ -4876,9 +5036,13 @@ def cell_number_series(
 
     half = max(1, int(window_frames) // 2)
     present = set(frames)
-    hours_of = dict(zip(
-        frames, frame_hours(frames, frame_minutes, frame_interval_min)[0], strict=True
-    ))
+    hours_of = dict(
+        zip(
+            frames,
+            frame_hours(frames, frame_minutes, frame_interval_min)[0],
+            strict=True,
+        )
+    )
     ln_mean = {f: math.log(frame_area[f] / frame_cells[f]) for f in frames}
     records: list[dict[str, float]] = []
     for f in frames:
@@ -4892,17 +5056,23 @@ def cell_number_series(
         t_bar = sum(hours) / len(hours)
         y_bar = sum(ln_mean[g] for g in span) / len(span)
         sxx = sum((t - t_bar) ** 2 for t in hours)
-        slope = sum(
-            (t - t_bar) * (ln_mean[g] - y_bar) for t, g in zip(hours, span, strict=True)
-        ) / sxx
+        slope = (
+            sum(
+                (t - t_bar) * (ln_mean[g] - y_bar)
+                for t, g in zip(hours, span, strict=True)
+            )
+            / sxx
+        )
         biomass = wr / w
-        records.append({
-            "frame": f,
-            "cell_number_rate": biomass - slope,
-            "biomass_rate": biomass,
-            "mean_cell_area_px": math.exp(ln_mean[f]),
-            "n_cells": float(frame_cells[f]),
-        })
+        records.append(
+            {
+                "frame": f,
+                "cell_number_rate": biomass - slope,
+                "biomass_rate": biomass,
+                "mean_cell_area_px": math.exp(ln_mean[f]),
+                "n_cells": float(frame_cells[f]),
+            }
+        )
     return records
 
 
@@ -4939,34 +5109,52 @@ def biomass_weighted_gaps(growth_data: Any, *, min_cells: float | None = None) -
     """
     import pandas as pd
 
-    cols = ["position", "channel", "split_label", "metric", "reported",
-            "biomass_weighted", "gap", "over_threshold", "sparse"]
+    cols = [
+        "position",
+        "channel",
+        "split_label",
+        "metric",
+        "reported",
+        "biomass_weighted",
+        "gap",
+        "over_threshold",
+        "sparse",
+    ]
     if growth_data is None or getattr(growth_data, "empty", True):
         return pd.DataFrame(columns=cols)
     frames = []
     for metric, weighted in BIOMASS_WEIGHTED_METRICS.items():
         if metric not in growth_data.columns or weighted not in growth_data.columns:
             continue
-        sub = pd.DataFrame({
-            "position": growth_data["position"],
-            "channel": growth_data["channel"].astype(str),
-            "split_label": (
-                growth_data["split_label"] if "split_label" in growth_data.columns
-                else None
-            ),
-            "metric": metric,
-            "reported": pd.to_numeric(growth_data[metric], errors="coerce"),
-            "biomass_weighted": pd.to_numeric(growth_data[weighted], errors="coerce"),
-        })
+        sub = pd.DataFrame(
+            {
+                "position": growth_data["position"],
+                "channel": growth_data["channel"].astype(str),
+                "split_label": (
+                    growth_data["split_label"]
+                    if "split_label" in growth_data.columns
+                    else None
+                ),
+                "metric": metric,
+                "reported": pd.to_numeric(growth_data[metric], errors="coerce"),
+                "biomass_weighted": pd.to_numeric(
+                    growth_data[weighted], errors="coerce"
+                ),
+            }
+        )
         sub = sub.dropna(subset=["reported", "biomass_weighted"])
-        frames.append(sub.assign(
-            _cells=(
-                pd.to_numeric(growth_data.loc[sub.index, "cells_per_frame_median"],
-                              errors="coerce")
-                if "cells_per_frame_median" in growth_data.columns
-                else float("nan")
+        frames.append(
+            sub.assign(
+                _cells=(
+                    pd.to_numeric(
+                        growth_data.loc[sub.index, "cells_per_frame_median"],
+                        errors="coerce",
+                    )
+                    if "cells_per_frame_median" in growth_data.columns
+                    else float("nan")
+                )
             )
-        ))
+        )
     if not frames:
         return pd.DataFrame(columns=cols)
     out = pd.concat(frames, ignore_index=True)
@@ -4976,8 +5164,7 @@ def biomass_weighted_gaps(growth_data: Any, *, min_cells: float | None = None) -
     out["over_threshold"] = out["gap"].abs() > BIOMASS_WEIGHTED_GAP_PER_HOUR + 1e-12
     gate_on = min_cells is not None and float(min_cells) > 0
     out["sparse"] = (
-        out["_cells"].notna() & (out["_cells"] < float(min_cells))
-        if gate_on else False
+        out["_cells"].notna() & (out["_cells"] < float(min_cells)) if gate_on else False
     )
     return out.drop(columns="_cells")[cols]
 
@@ -5085,22 +5272,18 @@ def _clear_stale_outputs(
     *,
     keep: Callable[[Path], bool] | None = None,
 ) -> None:
-    """Remove a runner's own prior output files from *out_dir* (best-effort).
+    """Remove a runner's own earlier output files from *out_dir* (best-effort).
 
-    The ONE door for "clear what the last run left". Only files matching the
-    caller's own ``_OUTPUT_GLOBS`` (widened by :func:`_stale_patterns`) are
-    removed, so an unrelated file a user placed in the directory is untouched.
+    Only files that match the caller's ``_OUTPUT_GLOBS`` (widened by
+    :func:`_stale_patterns`) are removed. Any other file stays.
 
-    Call it after the work has succeeded and before the writes, so a failed run
-    never wipes a prior good one — and once per output directory, not once per
-    metric, or the second metric's clear deletes the first metric's files.
+    Call it after the work has succeeded and before the writes, so a failed run keeps
+    the earlier results. Call it once per output directory: called per metric, the
+    second call deletes the first metric's new files.
 
-    ``keep`` is the OUT-OF-SCOPE guard, and it exists because a position-scoped
-    ``growth_radius_movies`` run once deleted every other position's movies, having read "did not produce this run" as "stale". For anything the
-    run was not asked to produce the correct answer is *unknown — leave it
-    alone*, so a runner whose scope can be narrowed (a metric, a channel, a
-    position) passes a predicate returning True for a matched file it must not
-    touch. Omit it when the run always covers the whole family.
+    ``keep`` protects files this run was not asked to produce. A run narrowed to one
+    metric, channel or position passes a predicate that returns True for each matched
+    file it must leave. Omit it when the run always covers the whole family.
     """
     for declared in globs:
         for pattern in _stale_patterns(declared):
@@ -5136,9 +5319,8 @@ def read_lineage_csv(
         wanted: The columns to read, where present; absent ones are skipped silently.
         required: Columns the header must hold, else `None` is returned without reading
             the body.
-        raise_unreadable: Raise the `OSError` of a read that failed, or a
-            `ValueError` naming the file for a decode or parse error, after
-            logging it, instead of returning `None`.
+        raise_unreadable: True logs a failed read and raises it, instead of returning
+            `None`: the `OSError`, or a `ValueError` naming the file for a parse error.
     """
     import pandas as pd  # scope stays stdlib-only at import
 
@@ -5184,8 +5366,10 @@ def _discover_positions(
         return []
     cut = chambered_numbers(config)
     return sorted(
-        d.name for d in tracking_root.iterdir()
-        if d.is_dir() and re.match(r"Pos\d+", d.name)
+        d.name
+        for d in tracking_root.iterdir()
+        if d.is_dir()
+        and re.match(r"Pos\d+", d.name)
         and _parse_position_index(d.name) not in cut
     )
 
@@ -5209,9 +5393,7 @@ def _is_fluor_channel(name: str) -> bool:
     )
 
 
-def _depth_from_y(
-    y_px: Any, opening_side: str, crop_height_px: float
-) -> Any:
+def _depth_from_y(y_px: Any, opening_side: str, crop_height_px: float) -> Any:
     """Depth INSIDE THE CROP, in pixels, from the imaged opening edge, given the
     raw (crop-relative) centroid-y and the opening side. Not anchored to the true
     chamber mouth: a reported depth adds ``depth_offset_um`` through
@@ -5252,7 +5434,9 @@ def _opening_depth_um(
     """
     return _depth_from_y(y_px, opening_side, crop_height_px) * pixel_size_um + (
         depth_offset_um(
-            crop_height_px, pixel_size_um, chamber_depth_um,
+            crop_height_px,
+            pixel_size_um,
+            chamber_depth_um,
             back_buffer_px=back_buffer_px,
         )
     )
@@ -5310,8 +5494,12 @@ def _depth_um(
     if anchor is None:
         return np.full(y.shape, np.nan, dtype=float)
     return _opening_depth_um(
-        y, anchor.opening_side, anchor.crop_height_px, float(pixel_size_um),
-        _chamber_depth_um(config), back_buffer_px=anchor.back_buffer_px,
+        y,
+        anchor.opening_side,
+        anchor.crop_height_px,
+        float(pixel_size_um),
+        _chamber_depth_um(config),
+        back_buffer_px=anchor.back_buffer_px,
     )
 
 
@@ -5328,26 +5516,21 @@ def renderer_slots(
 ) -> dict[str, str]:
     """``{channel name (lower) → renderer slot}``, from `growth_channels`.
 
-    The slots used to be assigned by substring — ``"gfp" in ch.lower()`` took
-    the first, ``mcherry``/``mch``/``tritc`` the second, and any other name was
-    ``continue``d past. On a label-free experiment the strain channel IS Phase
-    (`growth_channels`), so every position was skipped and the stage reported
-    rc=0 "10 position(s) processed" over an empty ``movies/`` and ``plots/``. The slots were then still NAMED GFP and
-    mCherry and coloured by that name, so a YFP strain took the GFP slot's
-    colour and a label-free Phase was drawn in the first slot's.
+    The channels take the slots in `channel_display_order`, the order in which a legend
+    lists their cell types, prototroph first. A slot is only a draw order, the same for
+    any fluorophore, and says nothing about colour.
 
-    The channels take the slots in `channel_display_order` — the order a legend
-    lists their cell types, prototroph first — so the slot is only a draw order
-    and the same for any fluorophore. Without *expt_config* that order falls back
-    to the channel names. Phase on a co-culture is not a strain channel and is
-    not in the map. A third strain channel has no slot: the renderer is
-    two-channel, and it is skipped with a warning rather than silently dropped.
+    Without *expt_config* the order falls back to the channel names. Phase on a
+    co-culture is not a strain channel and has no slot; on a label-free experiment it is
+    the strain channel and has one.
+
+    The renderer draws two channels. A third strain channel has no slot and is skipped
+    with a warning.
 
     Args:
         config: The experiment config, read through `growth_channels`.
-        expt_config: The experiment type the cell-type order comes from (a preset name
-            or an `ExperimentStyle`); `None` declares no role: channels go by name,
-            except that GFP and mCherry follow any other channel.
+        expt_config: The experiment type that gives the cell-type order (a preset name
+            or an `ExperimentStyle`). `None`: channels go by name, GFP and mCherry last.
     """
     # The empty-movies run was a label-free experiment of 2026-09-15.
     names = [str(c) for c in growth_channels(config) if str(c).strip()]
@@ -5389,10 +5572,14 @@ def slot_style(
     for slot, channel in slot_channels.items():
         key = str(channel).lower()
         known = meta.get(key)
-        table[slot] = dict(known) if known else {
-            "label": labels.get(key, str(channel)),
-            "color": colours.get(key, fluorophore_colour(channel)),
-        }
+        table[slot] = (
+            dict(known)
+            if known
+            else {
+                "label": labels.get(key, str(channel)),
+                "color": colours.get(key, fluorophore_colour(channel)),
+            }
+        )
     return ExperimentStyle(
         str(expt_config or ""), table, figure_colours=_figure_colours(expt_config)
     )
@@ -5409,26 +5596,22 @@ def _split_output_owner(path: Path, token: str) -> bool:
     return path.stem.endswith(f"_{token}")
 
 
-def kept_split_tokens(
-    config: Any, section: str
-) -> tuple[frozenset[str], bool] | None:
-    """``(tokens, root_kept)``: the split folders a reader takes one stage's
-    per-split outputs from, and whether it takes the unsplit run's flat files;
-    ``None`` when ``splits.split_ranges`` declares no split, so every folder is
-    read.
+def kept_split_tokens(config: Any, section: str) -> frozenset[str] | None:
+    """The tokens of the split folders whose outputs a reader takes.
 
-    The tokens (`sanitize_split_label`) are the declared splits, an entry
-    without a valid range left out as every runner leaves it
-    (`_resolve_split_ranges`), plus the splits ``<section>.selected_splits``
-    names. ``root_kept`` is always false: once a split is declared the unsplit
-    run's flat files are an earlier run's, even when the selection names the
-    root (`ROOT_SPLIT_LABEL` / `ROOT_SPLIT_TOKEN`), since every stage refuses
-    the root in a selection then; the readers name them as left
-    out, as they name an undeclared split's folder. Judged by name
-    against the config, never by walking the tracking tree: a study member may
-    have none.
-    The one rule for the aggregate's CSV (its rows, `undeclared_split_rows`)
-    and time course (`growth_time_files`) and the warehouse.
+    ``None`` when ``splits.split_ranges`` declares no split: every folder and the
+    unsplit run's flat files are then read.
+
+    Otherwise the tokens (`sanitize_split_label`) are the declared splits with a valid
+    range (`_resolve_split_ranges`), plus the splits ``<section>.selected_splits``
+    names. The root is never among them, even when the selection names it: with a split
+    declared, the flat files are an earlier run's.
+
+    Folders are judged by name against the config. The tracking tree is not read,
+    because a study member may have none.
+
+    This one rule serves the aggregate's table (`undeclared_split_rows`), its time
+    course (`growth_time_files`) and the warehouse.
 
     Args:
         config: The experiment config (a mapping; anything else declares
@@ -5446,10 +5629,12 @@ def kept_split_tokens(
 
     cfg = config if isinstance(config, Mapping) else {}
     declared = {
-        t for t in (
+        t
+        for t in (
             sanitize_split_label(n)
             for n, _s, _e in _resolve_split_ranges(cfg, refuse_collisions=False)
-        ) if t
+        )
+        if t
     }
     if not declared:
         return None
@@ -5461,7 +5646,7 @@ def kept_split_tokens(
     selected = {
         t for t in (sanitize_split_label(s) for s in selection if s not in root) if t
     }
-    return frozenset(declared | selected), False
+    return frozenset(declared | selected)
 
 
 def undeclared_split_rows(
@@ -5487,13 +5672,13 @@ def undeclared_split_rows(
 
     from friendchip.io.splits import split_label_or_none
 
-    rule = kept_split_tokens(config, section)
-    if rule is None or column not in frame.columns:
+    kept = kept_split_tokens(config, section)
+    if kept is None or column not in frame.columns:
         return frame, []
     tokens = frame[column].map(
         lambda s: None if pd.isna(s) else split_label_or_none(str(s))
     )
-    drop = tokens.notna() & ~tokens.isin(rule[0])
+    drop = tokens.notna() & ~tokens.isin(kept)
     if not drop.any():
         return frame, []
     left_out = sorted({str(s) for s in frame.loc[drop, column]})
@@ -5512,15 +5697,14 @@ def _declared_split_tokens(config: Mapping[str, Any]) -> tuple[set[str], set[str
     stage refuses it.
     """
     _resolve_split_ranges(config)  # raises on a collision, as the stages do
-    rule = kept_split_tokens(config, "")
-    if rule is None:
+    tokens = kept_split_tokens(config, "")
+    if tokens is None:
         return set(), set()
-    declared = set(rule[0])
+    declared = set(tokens)
     kept = set(declared)
     for name, section in config.items():
         if isinstance(section, Mapping):
-            tokens, _root = kept_split_tokens(config, str(name)) or (frozenset(), False)
-            kept |= tokens
+            kept |= kept_split_tokens(config, str(name)) or frozenset()
     return declared, kept
 
 
@@ -5539,7 +5723,7 @@ def _split_parent_dirs(src: Path, root: str) -> list[Path]:
     if not root.startswith(prefix) or SPLIT_ROOT_TOKEN not in root:
         return []
     parent_pattern = root.split(SPLIT_ROOT_TOKEN, 1)[0]
-    glob = _ROOT_PLACEHOLDER.sub("*", parent_pattern[len(prefix):]).rstrip("/")
+    glob = _ROOT_PLACEHOLDER.sub("*", parent_pattern[len(prefix) :]).rstrip("/")
     analysis_root = src / ANALYSIS_DIR_NAME
     out = []
     for base in sorted(analysis_root.glob(glob) if glob else [analysis_root]):
@@ -5552,32 +5736,26 @@ def _split_parent_dirs(src: Path, root: str) -> list[Path]:
 def clear_undeclared_split_outputs(
     config: Mapping[str, Any], output_roots: Sequence[str]
 ) -> list[Path]:
-    """Remove the analysis outputs of splits ``splits.split_ranges`` no longer declares.
+    """Remove the analysis outputs of splits that ``splits.split_ranges`` no longer
+    declares.
 
-    A split removed from the config left its ``<analysis>/<split>/`` folders in every
-    scope and its ``growth_data_<split>.csv`` beside each scope's table, and readers
-    that glob those tables read it (scenario C). Each root is a stage's
-    declared output root under ``Growth_rates_analysis/``: one holding
-    ``[<split>/]`` names split FOLDERS (``<scope>/time_analysis/[<split>/]``), one
-    holding ``<split>`` in a file name names split FILES
-    (``<scope>/growth_data_<split>.csv``); ``<...>`` and ``[...]`` placeholders
-    before them match any name, and the first directory below
-    ``Growth_rates_analysis/`` must be a scope, so a test tree under
-    ``Verifications/`` is never reached.
+    Readers that glob a stage's folders would read them. Each root is a
+    stage's declared output root in a scope under ``Growth_rates_analysis/``:
+    ``[<split>/]`` names split folders, and ``<split>`` in a file name names split
+    files. A test tree under ``Verifications/`` is never reached.
 
-    A folder is removed only when every rule holds: splits are declared at all (with
-    none declared every tracking folder is a split, so nothing is stale); its name is
-    a split token as the analyses spell one (`sanitize_split_label` returns it
-    unchanged) and no declared split's token; and its top-level files are all the
-    split's own (`*_<token>.<ext>`) or a record (``_*``), at least one of them the
-    split's own. A folder holding anything else is left whole and named in a
-    warning. A split a stage's own ``selected_splits`` names counts as declared,
-    since such a list is taken as it stands. Nothing outside
-    ``Growth_rates_analysis/`` is touched: tracking and lineage folders of an
-    undeclared split stay, named by the stages. Best-effort: a delete the
-    filesystem refuses is left, named in a warning, and never raised.
+    A folder goes only when all of this holds:
 
-    Returns the paths removed.
+    * splits are declared, and no declared split or ``selected_splits`` entry has its
+      name;
+    * its name is a split token as `sanitize_split_label` spells it;
+    * its top-level files are all the split's own (`*_<token>.<ext>`) or records
+      (``_*``), with at least one of its own.
+
+    A folder holding anything else is left whole and named in a warning. Tracking and
+    lineage folders are never removed.
+
+    A refused delete is warned about, never raised. Returns the paths removed.
 
     Args:
         config: The experiment config; reads ``splits.split_ranges`` and the
@@ -5618,7 +5796,7 @@ def clear_undeclared_split_outputs(
             parent_pattern, file_pattern = str(Path(root).parent) + "/", Path(root).name
         else:
             continue
-        glob = _ROOT_PLACEHOLDER.sub("*", parent_pattern[len(prefix):]).rstrip("/")
+        glob = _ROOT_PLACEHOLDER.sub("*", parent_pattern[len(prefix) :]).rstrip("/")
         analysis_root = src / ANALYSIS_DIR_NAME
         for base in sorted(analysis_root.glob(glob) if glob else [analysis_root]):
             rel = base.relative_to(analysis_root).parts
@@ -5627,7 +5805,7 @@ def clear_undeclared_split_outputs(
             if file_pattern is not None:
                 head, _, tail = file_pattern.partition("<split>")
                 for table in sorted(base.glob(f"{head}*{tail}")):
-                    name = table.name[len(head): len(table.name) - len(tail)]
+                    name = table.name[len(head) : len(table.name) - len(tail)]
                     if table.is_file() and _stale_token(name) is not None:
                         try:
                             table.unlink()
@@ -5645,8 +5823,7 @@ def clear_undeclared_split_outputs(
                 files = [p for p in folder.iterdir() if p.is_file()]
                 own = [p for p in files if _split_output_owner(p, token)]
                 foreign = [
-                    p for p in files
-                    if p not in own and not p.name.startswith("_")
+                    p for p in files if p not in own and not p.name.startswith("_")
                 ]
                 if not own:
                     continue  # not a split's folder (an unsplit run's `distance/`)
@@ -5655,7 +5832,10 @@ def clear_undeclared_split_outputs(
                         "%s is the folder of split %r, which splits.split_ranges no "
                         "longer declares, but it holds %d file(s) FriendChip did not "
                         "write there (first: %s); left in place",
-                        folder, token, len(foreign), foreign[0].name,
+                        folder,
+                        token,
+                        len(foreign),
+                        foreign[0].name,
                     )
                     continue
                 try:
@@ -5667,7 +5847,9 @@ def clear_undeclared_split_outputs(
     if left:
         logger.warning(
             "Could not remove %d output(s) of splits splits.split_ranges no longer "
-            "declares (left in place): %s", len(left), "; ".join(left[:4]),
+            "declares (left in place): %s",
+            len(left),
+            "; ".join(left[:4]),
         )
     if removed:
         logger.info(
@@ -5770,41 +5952,22 @@ def clear_unsplit_root_outputs(
 ) -> list[Path]:
     """Remove the flat files an unsplit run left beside a stage's split folders.
 
-    Before splits were declared, a stage wrote its outputs flat in
-    ``<analysis>/`` (``time_analysis/all_positions_*.csv``); once they are, every
-    run writes ``<analysis>/<split>/`` and the flat files are the earlier run's,
-    which readers leave out by name. The sibling of
-    `clear_undeclared_split_outputs`, for a stage whose run writes nothing flat
-    there while splits are declared (``StageDefinition.clears_unsplit_root``).
+    With splits declared, a run writes ``<analysis>/<split>/``, and flat files in
+    ``<analysis>/`` are an earlier run's. For stages with
+    ``StageDefinition.clears_unsplit_root``.
 
-    A file goes only when every rule holds: ``splits.split_ranges`` declares
-    splits (a ``selected_splits`` naming the unsplit run keeps nothing then); the directory
-    is a ``[<split>/]`` root's parent in a scope under ``Growth_rates_analysis/``
-    (never a test tree) and holds the folder of a declared or selected split, so
-    this run wrote split outputs there; and the file sits directly in it, its
-    name matching one of ``globs`` exactly, or with the directory's own scope
-    token before the extension (``interaction_model_summary_whole_chamber.csv``
-    for ``interaction_model_summary.csv``: runners put the token in every name,
-    so an unsplit run's files carry it), and no other widening, is
-    not a record
-    (``_*``) or hidden (``.*``) and carries no declared split's suffix. A glob
-    ending in a literal extension counts as declared (``all_positions_*.csv``);
-    an open-ended retired one (``growth_rate*_all_positions_combined*``) counts
-    only for a file whose extension the stage declares literally on another of
-    its globs (``.csv``, ``.png``), so a file of another kind, a raw
-    acquisition included, never matches. A literal glob carrying the grouping
-    axis token (``…_vs_cm.png``, the spelling before the axis was named) also
-    counts with that token as any factor's slug (``…_vs_antibiotic.png``,
-    whatever factor the older run was grouped by, on the sheet or not): no sample sheet is read. A slug of one word
-    counts by name, alone or followed by the directory's own scope token
-    (``…_vs_antibiotic_whole_chamber.png``); one of several (``…_vs_drug_dose.png``) only when the
-    unsplit run's record there lists the file, since by name it is also a copy
-    with a tail (``…_vs_cm_old.png``), which stays. The record
-    (``_job.json``) goes too, once no file it lists is on disk; one that still
-    describes a file, lists nothing or cannot be read stays.
-    Best-effort: a refused delete is left, named in a warning, and never raised.
+    The directory must sit in a scope under ``Growth_rates_analysis/`` and hold a
+    declared or selected split's folder. A file directly in it goes when its name
+    matches one of ``globs`` and carries no declared split's suffix. Records (``_*``)
+    and hidden files stay. A glob also matches:
 
-    Returns the paths removed.
+    * with the scope token before the extension;
+    * with another factor's slug in place of the axis token, when that slug is one word
+      or the run's record lists the file;
+    * open-ended, only for extensions the stage declares.
+
+    ``_job.json`` goes once no file it lists is on disk. A refused delete
+    is warned about, never raised. Returns the paths removed.
 
     Args:
         config: The experiment config; reads ``splits.split_ranges``, every
@@ -5896,7 +6059,9 @@ def clear_unsplit_root_outputs(
     if left:
         logger.warning(
             "Could not remove %d file(s) the unsplit run left beside the split "
-            "folders (left in place): %s", len(left), "; ".join(left[:4]),
+            "folders (left in place): %s",
+            len(left),
+            "; ".join(left[:4]),
         )
     if removed:
         logger.info(

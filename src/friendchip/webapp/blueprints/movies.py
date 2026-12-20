@@ -40,10 +40,13 @@ def api_movies_settings() -> ResponseReturnValue:
     message = f"Saved movies settings to {saved_path}"
     if adjusted:
         message += ". Changed on save: " + "; ".join(adjusted)
-    return jsonify({
-        "message": message, "adjusted": adjusted,
-        "config": state.config,
-    })
+    return jsonify(
+        {
+            "message": message,
+            "adjusted": adjusted,
+            "config": state.config,
+        }
+    )
 
 
 @bp.route("/api/movies/colours", methods=["POST"])
@@ -58,7 +61,9 @@ def api_movies_colours() -> ResponseReturnValue:
     if refused:
         return jsonify({"error": refused}), 400
     asked = payload.get("colours")
-    colours = [c for c in asked if isinstance(c, str)] if isinstance(asked, list) else []
+    colours = (
+        [c for c in asked if isinstance(c, str)] if isinstance(asked, list) else []
+    )
     return jsonify({"readable": {c: parse_colour(c) is not None for c in colours}})
 
 
@@ -78,6 +83,7 @@ def api_movies_test() -> ResponseReturnValue:
 def api_movies_lif_frame_count() -> ResponseReturnValue:
     from friendchip.config.adapters import image_source_directory
     from friendchip.runners.movies import _find_lif_position
+
     state = current_state()
     # The RAW image root, not the output root. `_find_lif_position` reads the
     # .lif itself, and on a staged experiment `source_directory` is the local
@@ -98,6 +104,7 @@ def api_movies_lif_frame_count() -> ResponseReturnValue:
     except Exception:  # noqa: BLE001 - besteffort
         n_frames = None
     return jsonify({"n_frames": n_frames})
+
 
 @bp.route("/api/movies/preview", methods=["POST"])
 def api_movies_preview() -> ResponseReturnValue:
@@ -155,56 +162,76 @@ def api_movies_preview() -> ResponseReturnValue:
         # (measured 2026-09-18 for the live preview). A preview has no reason
         # to be lossless; the crop tab's PNG is right for ITS job, which is drawing
         # rects.
-        ok, buf = cv2.imencode(".jpg", preview.image_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        ok, buf = cv2.imencode(
+            ".jpg", preview.image_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 88]
+        )
         if not ok:
             return jsonify({"error": "Could not encode the preview"}), 500
         data = base64.b64encode(buf.tobytes()).decode("ascii")
     except Exception as exc:  # noqa: BLE001 - http500
         return jsonify({"error": str(exc)}), 500
 
-    return jsonify({
-        "image": f"data:image/jpeg;base64,{data}",
-        # Which frame it is, as provenance — not as a control.
-        "frame": preview.frame_number,
-        # What `_resolve_active_channels` actually decided, effective colours and
-        # all — so the panel can show the phase-off default and the metadata
-        # preset instead of the user having to render a movie to discover them.
-        "channels": [
-            {"name": ch, "colour": paint.colour, "natural": paint.natural,
-             "paint": paint.mode}
-            for ch, paint in preview.channels
-        ],
-        "notes": list(preview.notes),
-        # This frame's raw counts per fluorescence channel (after the channel's
-        # blur), so a display range can be typed in the units it is set in. For a
-        # channel painted per cell, its cells' readings above `background` instead,
-        # and how many cells have none.
-        "counts": [
-            {"name": c.channel, "p1": round(c.p1, 1), "median": round(c.median, 1),
-             "p99_9": round(c.p99_9, 1), "background": c.background,
-             "unread": c.unread}
-            for c in preview.counts
-        ],
-        # Each fluorescence channel with a range: the experiment-wide readings the
-        # movie's range is set against, as a histogram (`edges` log-spaced over the
-        # positive readings, `bins` the count in each; `nonpositive` the readings at
-        # or below 0), and the counts the range maps (`min`, `max`; for a range in
-        # percentiles what they resolved to, null with a `reason` when they did not).
-        # The same resolution the run makes.
-        "ranges": [
-            {"name": r.channel, "unit": r.unit, "paint": r.mode,
-             "background": r.background,
-             "percentiles": list(r.percentiles) if r.percentiles else None,
-             "min": r.counts[0] if r.counts else None,
-             "max": r.counts[1] if r.counts else None,
-             "readings": r.readings, "nonpositive": r.nonpositive,
-             "sampled": r.sampled, "reason": r.reason,
-             "edges": list(r.edges), "bins": list(r.bins),
-             # the reading at every 0.1 %: a dragged line's percentile
-             "quantiles": list(r.quantiles)}
-            for r in preview.ranges
-        ],
-    })
+    return jsonify(
+        {
+            "image": f"data:image/jpeg;base64,{data}",
+            # Which frame it is, as provenance — not as a control.
+            "frame": preview.frame_number,
+            # What `_resolve_active_channels` actually decided, effective colours and
+            # all — so the panel can show the phase-off default and the metadata
+            # preset instead of the user having to render a movie to discover them.
+            "channels": [
+                {
+                    "name": ch,
+                    "colour": paint.colour,
+                    "natural": paint.natural,
+                    "paint": paint.mode,
+                }
+                for ch, paint in preview.channels
+            ],
+            "notes": list(preview.notes),
+            # This frame's raw counts per fluorescence channel (after the channel's
+            # blur), so a display range can be typed in the units it is set in. For a
+            # channel painted per cell, its cells' readings above `background` instead,
+            # and how many cells have none.
+            "counts": [
+                {
+                    "name": c.channel,
+                    "p1": round(c.p1, 1),
+                    "median": round(c.median, 1),
+                    "p99_9": round(c.p99_9, 1),
+                    "background": c.background,
+                    "unread": c.unread,
+                }
+                for c in preview.counts
+            ],
+            # Each fluorescence channel with a range: the experiment-wide readings the
+            # movie's range is set against, as a histogram (`edges` log-spaced over the
+            # positive readings, `bins` the count in each; `nonpositive` the readings at
+            # or below 0), and the counts the range maps (`min`, `max`; for a range in
+            # percentiles what they resolved to, null with a `reason` when they did not).
+            # The same resolution the run makes.
+            "ranges": [
+                {
+                    "name": r.channel,
+                    "unit": r.unit,
+                    "paint": r.mode,
+                    "background": r.background,
+                    "percentiles": list(r.percentiles) if r.percentiles else None,
+                    "min": r.counts[0] if r.counts else None,
+                    "max": r.counts[1] if r.counts else None,
+                    "readings": r.readings,
+                    "nonpositive": r.nonpositive,
+                    "sampled": r.sampled,
+                    "reason": r.reason,
+                    "edges": list(r.edges),
+                    "bins": list(r.bins),
+                    # the reading at every 0.1 %: a dragged line's percentile
+                    "quantiles": list(r.quantiles),
+                }
+                for r in preview.ranges
+            ],
+        }
+    )
 
 
 @bp.route("/api/movies/preview-positions")
@@ -221,7 +248,8 @@ def api_movies_preview_positions() -> ResponseReturnValue:
     mv_cfg = state.config.get("movies") or {}
     chosen = [str(p).strip() for p in (mv_cfg.get("positions") or []) if str(p).strip()]
     entries = [
-        entry for entry in srv._positions_for_crop(state.config)
+        entry
+        for entry in srv._positions_for_crop(state.config)
         if isinstance(entry, dict) and entry.get("name")
     ]
     available = [str(entry["name"]) for entry in entries]
@@ -230,4 +258,6 @@ def api_movies_preview_positions() -> ResponseReturnValue:
     # chambers, as the run does.
     labels = {str(e["name"]): str(e.get("label") or e["name"]) for e in entries}
     chosen = with_chambers(state.config, chosen) if chosen else []
-    return jsonify({"positions": chosen or available, "all": available, "labels": labels})
+    return jsonify(
+        {"positions": chosen or available, "all": available, "labels": labels}
+    )

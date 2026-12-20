@@ -1,31 +1,20 @@
-"""The webapp says when it is running a stage, so an idle one is not counted as a run.
+"""A marker file that says the webapp is running a stage.
 
-`friendchip configure` can stay open for hours doing nothing, and it can also run
-heavy work in its own process (a Bio2TIFF export, a movies render). Something
-outside the process — a run guard asking "is a FriendChip run live on this box?" —
-cannot tell the two apart from the process list. So while the webapp runs a stage
-it keeps a marker file, and only then:
+`friendchip configure` can be open for hours without work, or run an export or a
+movie render in its own process. From outside, the two look the same. While a stage
+runs, the webapp therefore keeps this file, which holds the names of the runs::
 
     ~/.cache/friendchip/webapp-busy/<host>/<pid>
 
-named by the webapp's pid, holding the names of the runs in progress. The reader
-counts the webapp only while a marker naming a live pid exists, so a webapp
-killed mid-run leaves a marker that no longer counts (and the next run here
-sweeps it). The host directory keeps a home shared between machines from
-crossing their pids. The marker lives in the home of the user who started the
-webapp, so it speaks only for that user's webapps: a reader run by another user
-cannot see it, and the developer run guard counts another user's webapp whenever
-it is open.
+A reader counts the webapp as busy only while a marker names a live pid, so the marker
+of a killed webapp no longer counts. The host keeps apart machines that share a home
+directory. The marker is in the home of the user who started the webapp, so it says
+nothing to other users.
 
-The path is the same in every environment on purpose: it reads ``HOME`` and
-nothing else (no ``XDG_*`` variable). The webapp and the reader run in different
-shells, and a path that followed their environments could differ between them,
-which would make a busy webapp read as idle. ``FRIENDCHIP_WEBAPP_BUSY_DIR``
-replaces ``~/.cache/friendchip/webapp-busy`` for tests; the developer run guard (a
-shell hook, not shipped) spells the same rule.
+The path depends only on ``HOME``, because the webapp and the reader run in different
+shells. ``FRIENDCHIP_WEBAPP_BUSY_DIR`` replaces it in tests.
 
-Standard library only: ``friendchip.webapp`` imports its server lazily so the CLI
-never loads the imaging stack, and this module must not undo that.
+Imports only the standard library, as the CLI imports this package.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 /* movies.js — Movies tab */
 
-import { storedOn, api, log, escapeText, _shipped, availablePositions, renderPositionBoxes, chamberBoxValues, chambersByImage, availableChannels, renderEmptyState, elsewhereNote, setTerminalLines, _splitRow, wireAutosave, autoSave, debounce, saveAdjustedNote, showSaveAdjusted, fillSelect, optionEl, presetLabel, hasUnsavedEdits, asTyped } from './utils.js';
+import { storedOn, api, log, escapeText, _shipped, availablePositions, renderPositionBoxes, chamberBoxValues, chambersByImage, availableChannels, renderEmptyState, noneDetected, elsewhereNote, setTerminalLines, _splitRow, wireAutosave, autoSave, debounce, saveAdjustedNote, showSaveAdjusted, fillSelect, optionEl, presetLabel, hasUnsavedEdits, asTyped } from './utils.js';
 import { state } from './state.js';
 
 // Auto-save the movies settings section. Used both by the debounced section
@@ -505,7 +505,7 @@ function renderMoviesChannels(config) {
     // and a text node would be squeezed into its first (name) column.
     const note = elsewhereNote(config);
     if (note) container.appendChild(Object.assign(document.createElement("p"), { className: "field-help", textContent: note }));
-    else renderEmptyState(container, { text: "No channels detected yet — they come from the Bio2TIFF scan.", goto: "setup" });
+    else renderEmptyState(container, { text: noneDetected("channels"), goto: "setup" });
     return;
   }
   for (const ch of allChannels) {
@@ -1024,7 +1024,6 @@ export async function loadMoviesPreviewPositions(config) {
     const labels = data.labels || {};
     fillSelect(pos, list, name => labels[name] || name);
     if (previous && list.includes(previous)) pos.value = previous;
-    if (!list.length) _setPreviewMessage("No positions yet — they come from the Bio2TIFF scan.");
   } catch (_) { /* leave whatever is there; the refresh button retries */ }
 }
 
@@ -1039,7 +1038,8 @@ async function _fetchMoviesPreview() {
   const { img, placeholder, pos, channels, notes } = _previewEls();
   if (!img || !pos) return;
   const position = pos.value;
-  if (!position) { _setPreviewMessage("Pick a position to preview."); return; }
+  // A filled select always has one picked: nothing picked is nothing to pick.
+  if (!position) { _setPreviewMessage(noneDetected("positions")); return; }
   const seq = ++_previewSeq;
   if (placeholder && img.style.display === "none") placeholder.textContent = "Rendering…";
   let res, data;

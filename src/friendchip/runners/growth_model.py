@@ -1,50 +1,29 @@
-"""
-Multi-experiment growth rate analysis: Greulich model fit + comparison plots.
+"""Dose-response fit of growth rates (the Greulich model), with its figures.
 
 Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): the Greulich et al.
-(2015) dose-response fit of growth normalised to the drug-free mean, started from the
-dose where the data cross half the baseline, and the per-dose growth-rate summary
-figures. Written for FriendChip from a behaviour specification; see THIRD_PARTY_NOTICES.
+(2015) fit of growth normalised to the drug-free mean. Written for FriendChip from a
+behaviour specification; see THIRD_PARTY_NOTICES.
 
-Reads:
-  unified_growth_data.csv  (output of ``friendchip aggregate``)
-    Required columns: position, channel, growth_rate,
-                      ``chloramphenicol_concentration``, date
+Reads ``unified_growth_data.csv`` (``friendchip aggregate``), or one experiment's
+``growth_data.csv`` with its dose column or ``cm_concentrations.csv``.
 
-  OR: growth_data.csv + cm_concentrations.csv for single-experiment mode.
+Writes to ``[<scope>/]growth_model/[<split>/]`` under the experiment's analysis root,
+the study or ``--output-dir``. Every name is
+``<descriptor>_<trajectory>[_<scope>][_<split>].ext`` (``decorate_output_name``), with
+``positive_only`` or ``all_windows`` as the trajectory. The descriptors:
 
-Writes to ``[<scope>/]growth_model/[<split>/]`` under the experiment's analysis root
-(the stage) or the study / ``--output-dir`` (the command). Every name is built by
-``decorate_output_name`` as ``<descriptor>_<trajectory>[_<scope>][_<split>].ext``:
-``<trajectory>`` is the metric token (``positive_only`` or ``all_windows``); the scope
-token comes from a table's ``scope`` column, else from the scope its directory names,
-and is absent outside a scope directory; an unsplit run has no split token:
-  greulich_model_fit_<trajectory>[_<scope>][_<split>].png
-      IC50/λ0* fit per channel (+ MIC markers)
-  greulich_model_results_<trajectory>[_<scope>][_<split>].csv
-      fit params (+95% CI), R², RMSE, model+data MIC per channel
-  greulich_model_results_<trajectory>_biomass_weighted[_<scope>][_<split>].csv
-      the SECOND fit, on the biomass-weighted rate; also one extra panel in
-      the fit figure. Skipped when the input lacks the column.
-  mic_per_channel_<trajectory>[_<scope>][_<split>].png
-      MIC bar chart per channel (model vs data, 95% CI); only when a channel has a MIC
-  normalized_growth_rates_<trajectory>[_<scope>][_<split>].png
-      normalised by dose 0
-  # multi-replicate input only (more than one date); over one experiment these
-  # would repeat growth_analysis's growth_rates_* figures:
-  greulich_growth_rates_<trajectory>[_<scope>][_<split>].png
-      mean ± SD by dose
-  greulich_growth_rates_bw_<trajectory>[_<scope>][_<split>].png
-      box-and-whisker of the distribution the fit is over
-  multi_growth_rates_<trajectory>[_<scope>][_<split>].png
-      replicate overlay + average
-  multi_normalized_growth_rates_<trajectory>[_<scope>][_<split>].png
-  multi_growth_rates_bw_<trajectory>[_<scope>][_<split>].png
+* ``greulich_model_fit``, ``greulich_model_results``: the fit and its table. The table
+  of the second fit, on the biomass-weighted rate, adds ``_biomass_weighted``;
+* ``mic_per_channel``, only when a channel has a MIC;
+* ``normalized_growth_rates``;
+* with more than one acquisition (date and microscope): ``greulich_growth_rates``,
+  ``greulich_growth_rates_bw``, ``multi_growth_rates``,
+  ``multi_normalized_growth_rates``, ``multi_growth_rates_bw``.
 
-Two entry points: ``run()``, the registry stage (last in
-``GROWTH_ANALYSIS_STAGE_ORDER``), and ``run_from_paths()``, the path-driven
-``growth-model`` command that also fits a study.
+``run()`` is the registry stage. ``run_from_paths()`` is the ``growth-model`` command,
+which also fits a study.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -69,6 +48,7 @@ from friendchip.io.scopes import (
     is_scope,
     scope_file_suffix,
     scopes_available,
+    selects_both_channels,
     table_home,
     table_scope,
 )
@@ -93,6 +73,7 @@ from friendchip.runners._helpers import (
     DOSE_LEVEL_COLUMN,
     JOB_MANIFEST_NAME,
     LEGACY_LEVEL_COLUMNS,
+    LEGEND_WRAP_CHARS,
     LEVEL_COLUMN,
     PLOT_DPI,
     PLOTS_DIR_NAME,
@@ -140,6 +121,7 @@ from friendchip.runners._helpers import (
     has_positive_baseline,
     inputs_fingerprint_matches,
     left_out_items,
+    legend_beside_panels,
     level_coverage,
     level_group_label,
     levels_are_dose,
@@ -172,6 +154,7 @@ from friendchip.runners._helpers import (
     table_position_selection,
     unscoped_analysis_root,
     wrap_footnote,
+    wrap_labels,
     write_job_manifest,
 )
 from friendchip.runners._helpers import (
@@ -199,7 +182,10 @@ _LEGACY_PLOTS_GLOBS: tuple[str, ...] = (
 )
 #: The growth-rate summary family, which shares ``growth_model/[<split>/]`` with
 #: the fit: a split the dose does not reach holds these alone.
-_SUMMARY_FAMILY_GLOBS: tuple[str, ...] = ("normalized_growth_rates_*.png", "multi_*.png")
+_SUMMARY_FAMILY_GLOBS: tuple[str, ...] = (
+    "normalized_growth_rates_*.png",
+    "multi_*.png",
+)
 #: The across-replicate counterparts of that family, drawn only on more than one
 #: replicate. One list for the writer and its clear, so the two cannot drift.
 _MULTI_SUMMARY_NAMES: tuple[str, ...] = (
@@ -256,9 +242,11 @@ def _style(expt_config: str | None) -> dict[str, dict]:
     Every channel the style names is keyed too, as its table spells it: a
     channel called ``Green`` fell to grey under its raw name."""
     labels, colours = channel_style(expt_config)
-    names = tuple(dict.fromkeys(
-        (*_get_channel_metadata(expt_config), "GFP", "mCherry", "Phase", "phase")
-    ))
+    names = tuple(
+        dict.fromkeys(
+            (*_get_channel_metadata(expt_config), "GFP", "mCherry", "Phase", "phase")
+        )
+    )
 
     def _look(name: str) -> tuple[str, str, float]:
         # A mixed plate's group is labelled "<cell type> (<channel>)": its look
@@ -307,9 +295,39 @@ def _group_by_cell_type(df: Any) -> Any:
     out["channel"] = cell_type_of(df)
     out[CELL_TYPE_COLOUR_COLUMN] = (
         df["identity_colour"].fillna("").astype(str)
-        if "identity_colour" in df.columns else ""
+        if "identity_colour" in df.columns
+        else ""
     )
     return out
+
+
+def _cell_type_kept_whole(df: Any, scope: str) -> str | None:
+    """The cell type every row of a study's ``interface_<R>um`` table says the
+    scope keeps over the whole chamber, as the figures' legends name it, or
+    None (the scope line then says "partner").
+
+    A study has no scope record to ask, as one experiment's figures do, but
+    growth_analysis keeps the prototroph whole, so it is the cell type of the
+    rows declared prototroph, whichever channel carries it in a member. None
+    when nothing says (an aggregate without the identity columns, or any strain
+    row its member's record does not bind, whose kept channel is unknown) and
+    when the members name different types.
+
+    Args:
+        df: The scope's rows of the study's table, before any gate.
+        scope: The scope's name.
+    """
+    if not is_interface_scope(scope) or selects_both_channels(scope):
+        return None
+    if not {"channel", "identity_role", "identity_label"} <= set(df.columns):
+        return None
+    strains = df[df["channel"].astype(str).map(_is_fluor_channel)]
+    named = strains["identity_label"].fillna("").astype(str).str.strip()
+    if not len(strains) or named.eq("").any():
+        return None
+    role = strains["identity_role"].fillna("").astype(str).str.strip().str.lower()
+    kept = set(cell_type_of(strains)[role == "prototroph"])
+    return kept.pop() if len(kept) == 1 else None
 
 
 def _by_cell_type(df: Any) -> bool:
@@ -329,18 +347,23 @@ def _cell_type_style(df: Any, expt_config: str | None) -> dict[str, dict]:
     naming the roles, an unbound GFP type was drawn in the prototroph's purple. A declared type with no colour keeps the preset's."""
     base = _style(expt_config)
     style: dict[str, dict] = {k: {} for k in base}
-    agreed = study_type_colours({
-        str(t): [
-            c for c in rows[CELL_TYPE_COLOUR_COLUMN].fillna("").astype(str) if c.strip()
-        ]
-        for t, rows in df.groupby("channel")
-    })
+    agreed = study_type_colours(
+        {
+            str(t): [
+                c
+                for c in rows[CELL_TYPE_COLOUR_COLUMN].fillna("").astype(str)
+                if c.strip()
+            ]
+            for t, rows in df.groupby("channel")
+        }
+    )
     for cell_type, rows in df.groupby("channel"):
         name = str(cell_type)
         given = [agreed[name]] if name in agreed else []
         fluor = str(rows["fluor_channel"].iloc[0]) if "fluor_channel" in rows else name
         marker, ls, off = _ROLE_PLOT_STYLE.get(name.lower()) or (
-            base["marker"].get(fluor, "o"), base["ls"].get(fluor, "-"),
+            base["marker"].get(fluor, "o"),
+            base["ls"].get(fluor, "-"),
             base["off"].get(fluor, 0.0),
         )
         style["label"][name] = name
@@ -348,7 +371,8 @@ def _cell_type_style(df: Any, expt_config: str | None) -> dict[str, dict]:
             rows["identity_label"].fillna("").astype(str).str.strip().ne("").any()
         )
         fallback = (
-            channel_colour(None, fluor) if unbound and _is_fluor_channel(fluor)
+            channel_colour(None, fluor)
+            if unbound and _is_fluor_channel(fluor)
             else base["colour"].get(fluor)
         )
         colour = given[0] if given else fallback
@@ -382,22 +406,22 @@ def _blank(value: Any) -> bool:
 
 
 def _grouping_factor_apart_from_dose(df: Any, dose_factor: str | None) -> str | None:
-    """The grouping factor a STUDY's dose-response is fitted WITHIN, or None.
+    """The grouping factor a STUDY's dose-response is fitted within, or None.
 
-    When the members bind ``analysis.factors.group_by`` to one factor (a medium)
-    and ``analysis.factors.dose`` to another (an antibiotic), one curve per cell
-    type pooled every level of the first into one dose-response, so its IC50
-    and MIC described no medium (user, 2026-12-07): each level gets
-    its own curve. That is the factor's name here, when the frame (an aggregate:
-    `growth_aggregate`'s ``axis_factor`` / ``level``) binds ONE grouping factor,
-    other than ``dose_factor``, with MORE THAN ONE level; None otherwise, so a
-    study on one level, an ungrouped one, and one whose two roles bind the same
-    factor fit exactly as before. The rule cannot tell a medium from any other
-    treatment, so any such factor splits the curve (a numeric inducer too).
+    Members may bind ``analysis.factors.group_by`` to one factor (a medium) and
+    ``analysis.factors.dose`` to another (an antibiotic). Each level of the first then
+    gets its own curve, because one curve pooled over them describes no medium (user,
+    2026-12-07).
 
-    Never raises: two grouping factors (which `friendchip aggregate` refuses)
-    split nothing, and the dose is the one the caller resolved past the gates
-    (`_pooled_dose_name`), so a member the gates leave out has no say in it.
+    The name is returned when the frame, an aggregate with ``axis_factor`` and
+    ``level``, binds exactly ONE grouping factor other than ``dose_factor``, with more
+    than one level. Otherwise the answer is None and the curve is not split. The rule
+    cannot tell a medium from any other treatment, so a numeric inducer splits the curve
+    too.
+
+    Never raises: two grouping factors, which `friendchip aggregate` refuses, split
+    nothing. The caller resolves the dose past the gates (`_pooled_dose_name`), so a
+    member the gates leave out has no say in it.
 
     Args:
         df: A study's rows, read for ``axis_factor`` and ``level``; a frame
@@ -419,26 +443,28 @@ def _grouping_factor_apart_from_dose(df: Any, dose_factor: str | None) -> str | 
 
 
 def _experiment_grouping_levels(
-    root: Path, config: Mapping[str, Any], table: Any,
-    *, declared: Iterable[int] = (),
+    root: Path,
+    config: Mapping[str, Any],
+    table: Any,
+    *,
+    declared: Iterable[int] = (),
 ) -> tuple[str, dict[int, Any]] | None:
-    """``(factor, {position: level})`` when ONE experiment's dose-response is
-    fitted within each level of its grouping factor, else None.
+    """``(factor, {position: level})`` when ONE experiment is fitted within levels, else
+    None.
 
-    `_grouping_factor_apart_from_dose`'s rule for a single experiment, read off
-    its sample sheet rather than an aggregate's columns (user, 2026-12-07): ``analysis.factors.group_by`` binds a factor other than the one
-    ``analysis.factors.dose`` binds, and the positions ``table`` holds carry
-    more than one of its levels. Counted on ``table`` before the sparse and
-    coupled gates, so a verdict drawn from the data cannot rename a group.
+    This is `_grouping_factor_apart_from_dose`'s rule for one experiment, read off its
+    sample sheet (user, 2026-12-07). ``analysis.factors.group_by`` must bind
+    a factor other than the dose's, and the positions in ``table`` must carry more than
+    one of its levels. Count the levels on ``table`` before the sparse and coupled
+    gates: a verdict drawn from the data must not rename a group.
 
-    The positions the user DECLARED excluded are not counted: they
-    leave every per-level statistic, so a blank level on one is no
-    gap in the levels fitted, and a level only they carry adds no curve. The
-    declaration is the config's, never the data's, so this does not breach the
-    rule above.
+    Positions the user DECLARED excluded are not counted, because they
+    leave every per-level statistic. A blank level on one is no gap, and a
+    level only they carry adds no curve.
 
-    Raises `PartialLevelCoverage` when the sheet gives some of the counted
-    positions a level and not others: a data error, the stage's named rc=1.
+    Raises `PartialLevelCoverage` when the sheet gives a level to some of the counted
+    positions and not to others. That is a data error, and the stage returns a named
+    rc=1 for it.
 
     Args:
         root: The experiment's source directory (the sample sheet's home).
@@ -465,9 +491,10 @@ def _experiment_grouping_levels(
     coverage = level_coverage(positions, covered)
     if coverage.status == "partial":
         raise PartialLevelCoverage(
-            coverage.missing, group_axis(root, dict(config)),
+            coverage.missing,
+            group_axis(root, dict(config)),
             extra="The dose-response is fitted once per level of this factor, "
-                  "so a position without one has no curve to join.",
+            "so a position without one has no curve to join.",
         )
     levels = {level_group_label(v) for v in covered.values() if not _blank(v)}
     return (axis, covered) if len(levels) > 1 else None
@@ -510,10 +537,16 @@ def _group_by_level(df: Any, factor: str | None) -> Any:
     blank = df[LEVEL_COLUMN].map(_blank)
     if blank.any():
         keys = [c for c in ("date", "microscope") if c in df.columns]
-        members = sorted({
-            "/".join(str(r[c]) for c in keys if not _blank(r[c])) or "(unnamed)"
-            for _i, r in df.loc[blank, keys].iterrows()
-        }) if keys else ["(unnamed)"]
+        members = (
+            sorted(
+                {
+                    "/".join(str(r[c]) for c in keys if not _blank(r[c])) or "(unnamed)"
+                    for _i, r in df.loc[blank, keys].iterrows()
+                }
+            )
+            if keys
+            else ["(unnamed)"]
+        )
         raise ValueError(
             f"{', '.join(members)}: no {factor!r} level on some rows, while the "
             f"study fits one dose-response per {factor!r} level. Re-run "
@@ -536,29 +569,39 @@ def _group_by_level(df: Any, factor: str | None) -> Any:
 
 def _level_order(levels: Any) -> list[str]:
     """Levels in figure order: numbers ascending, then text."""
+
     def key(text: str) -> tuple:
         try:
             return (0, float(text), "")
         except ValueError:
             return (1, 0.0, text)
+
     return sorted({str(v) for v in levels}, key=key)
 
 
 def _level_style(base: dict[str, dict], df: Any) -> dict[str, dict]:
     """``base`` (keyed by cell type or channel) extended to every per-level key
-    in ``df``: the cell type's colour and label words, the level's line style
-    and marker, so two levels of one cell type are told apart."""
+    in ``df``: the cell type's colour and label words with the level after them
+    (``Prototroph [Medium: M9]``, never the raw key's ``GFP``), the
+    level's line style and marker, so two levels of one cell type are told
+    apart."""
     style = {k: dict(v) for k, v in base.items()}
     if _GROUP_BASE not in df.columns:
         return style
-    groups = df[[_GROUP_BASE, _GROUP_LEVEL, "channel"]].drop_duplicates("channel")
+    groups = df[[_GROUP_BASE, _GROUP_FACTOR, _GROUP_LEVEL, "channel"]].drop_duplicates(
+        "channel"
+    )
     order = _level_order(groups[_GROUP_LEVEL].dropna())
     for _i, row in groups.iterrows():
         key, cell = str(row["channel"]), str(row[_GROUP_BASE])
         if key == cell:
             continue
         rank = order.index(str(row[_GROUP_LEVEL]))
-        style["label"][key] = key
+        style["label"][key] = _level_group_name(
+            _series_look(base, cell)[3],
+            str(row[_GROUP_FACTOR]),
+            str(row[_GROUP_LEVEL]),
+        )
         style["colour"][key] = channel_colour(base["colour"], cell)
         style["marker"][key] = _LEVEL_MARKERS[rank % len(_LEVEL_MARKERS)]
         style["ls"][key] = _LEVEL_LINESTYLES[rank % len(_LEVEL_LINESTYLES)]
@@ -573,7 +616,8 @@ def _figure_style(df: Any, expt_config: str | None) -> dict[str, dict]:
     if _GROUP_BASE in df.columns:
         plain = df.assign(channel=df[_GROUP_BASE])
     base = (
-        _cell_type_style(plain, expt_config) if _by_cell_type(plain)
+        _cell_type_style(plain, expt_config)
+        if _by_cell_type(plain)
         else _style(expt_config)
     )
     return _level_style(base, df)
@@ -594,15 +638,19 @@ def _as_written(table: Any, source: Any) -> Any:
     if _GROUP_BASE in getattr(source, "columns", ()):
         groups = (
             source[["channel", _GROUP_BASE, _GROUP_FACTOR, _GROUP_LEVEL]]
-            .drop_duplicates("channel").set_index("channel")
+            .drop_duplicates("channel")
+            .set_index("channel")
         )
         keys = table["channel"].astype(str)
         table = table.copy()
         at = list(table.columns).index("channel")
         table["channel"] = keys.map(groups[_GROUP_BASE]).fillna(keys)
         level = keys.map(groups[_GROUP_LEVEL])
-        table.insert(at + 1, AXIS_FACTOR_COLUMN,
-                     keys.map(groups[_GROUP_FACTOR]).where(level.notna()))
+        table.insert(
+            at + 1,
+            AXIS_FACTOR_COLUMN,
+            keys.map(groups[_GROUP_FACTOR]).where(level.notna()),
+        )
         table.insert(at + 2, LEVEL_COLUMN, level)
     if not _by_cell_type(source):
         return table
@@ -695,6 +743,7 @@ def _greulich_at_bound(ic50: float, lambda0_star: float, ic50_ceiling: float) ->
     vs a planted 21.25 at rho 4), so it stays drawn, with its intervals.
     """
     import numpy as np
+
     clauses = []
     for name, value, lo, hi in (
         ("rho = lambda0*/lambda0", lambda0_star, *GREULICH_RHO_BOUNDS),
@@ -711,8 +760,12 @@ def _greulich_at_bound(ic50: float, lambda0_star: float, ic50_ceiling: float) ->
 
 
 def _greulich_fit_status(
-    r2: float, ic50: float, ic50_se: float, lambda0_star: float,
-    ic50_ceiling: float, misfit: str | None = None,
+    r2: float,
+    ic50: float,
+    ic50_se: float,
+    lambda0_star: float,
+    ic50_ceiling: float,
+    misfit: str | None = None,
 ) -> str:
     """The fit's verdict, in the ladder's order (held to the notebook copies).
 
@@ -721,6 +774,7 @@ def _greulich_fit_status(
     naming every cause that applies; anything else is ``fit ok``.
     """
     import numpy as np
+
     if not np.isfinite(r2) or r2 <= 0:
         return f"refused: no dose-response (R² = {r2:.3f} ≤ 0)"
     if misfit is not None:
@@ -757,12 +811,15 @@ def _ci_text(lo: float, hi: float) -> str:
     and open at the fit's box, so a figure printing ``± SE`` told a
     different story from the table beside it."""
     import numpy as np
+
     lo, hi = float(lo), float(hi)
     if np.isnan(lo) and np.isnan(hi):
         return "[CI not available]"
     lo_text = f"{lo:.3g}" if np.isfinite(lo) else "?"
-    hi_text = "no upper bound" if np.isposinf(hi) else (
-        f"{hi:.3g}" if np.isfinite(hi) else "?"
+    hi_text = (
+        "no upper bound"
+        if np.isposinf(hi)
+        else (f"{hi:.3g}" if np.isfinite(hi) else "?")
     )
     return f"[{lo_text}, {hi_text}]"
 
@@ -781,6 +838,7 @@ def _unconstrained_causes(row: Any) -> str:
     """The causes `_unconstrained_text` names, without its lead: what a figure
     that already says "not constrained" adds."""
     import numpy as np
+
     status = str(row.get("status", ""))
     ic50 = float(row.get("IC50", np.nan))
     se = float(row.get("IC50_se", np.nan))
@@ -806,6 +864,7 @@ def _greulich_fold(lambda0_star: float) -> float:
     5.05 at l = 0.1). NaN at or above the threshold: no fold.
     """
     import numpy as np
+
     lam = float(lambda0_star)
     if not 0.0 < lam < GREULICH_BISTABLE_BELOW:
         return float("nan")
@@ -817,55 +876,27 @@ def _greulich_fold(lambda0_star: float) -> float:
 
 
 def _greulich_roots(a: Any, IC50: float, lambda0_star: float) -> Any:
-    """
-    Normalised growth rate from the Greulich 2015 2-parameter model.
-    Solves a cubic for each concentration; returns the real root in [0,1].
+    """Normalised growth rate of the Greulich 2015 two-parameter model, per
+    concentration.
 
-    **This function must be CONTINUOUS in both parameters**, because `curve_fit`
-    differentiates it numerically. It was not: at c = 0 the model is exactly 1.0
-    (no drug, no inhibition) and the cubic has that root, but it comes back from
-    `np.roots` carrying a tiny imaginary residue that `np.isclose(imag, 0)`
-    INTERMITTENTLY rejected — leaving no candidate, so the old code fell back to
-    0.0. The anchor point therefore flipped between 1.0 and 0.0 on floating-point
-    noise: measured at IC50 = 9.59, stepping lambda0_star by 0.05 from 0.60 to
-    1.40 flipped it six times in seventeen steps while every other concentration
-    moved smoothly.
+    Solves the model's cubic and returns its largest real root in [0, 1]. `curve_fit`
+    differentiates this function numerically, so it must be CONTINUOUS in both
+    parameters:
 
-    The optimiser was thus minimising a discontinuous surface. Profile chi2 on
-    the 2025-05-29 experiment's drug split read 5.7 at lambda0_star 0.966 and 2787 at 0.8 — the
-    spikes are exactly the anchor flipping, since a residual of 1.0 at a point
-    with sigma 0.019 costs (1/0.019)^2 ~ 2800. The reported covariance was
-    meaningless with it (lambda0_star_se ~ 5e-10), and IC50 ranged 3.97-10.22
-    across the profile while the figure printed +/- 0.24.
+    * c = 0 returns exactly 1.0, the model's definition. Solving can lose that root to
+      rounding.
+    * A root is real when its imaginary part is below 1e-6 of its magnitude. An absolute
+      tolerance has no scale.
+    * With no root in [0, 1] the result is NaN, never a made-up 0.0.
 
-    Three changes, each load-bearing:
-
-    * **c = 0 returns 1.0 analytically.** It is the model's definition, not
-      something to rediscover numerically, and it is the point every other value
-      is normalised against.
-    * **Root selection is relative, not absolute.** The candidate whose imaginary
-      part is smallest RELATIVE to its magnitude is the real one; an absolute
-      `isclose` to 0 has no scale and is what mis-rejected a root of size 1.
-    * **No silent 0.0.** If no root lies in [0, 1] the model genuinely has no
-      prediction there, and NaN says so. A fabricated 0.0 is a data point the
-      model never made, and it is what turned an unrepresentable parameter into a
-      deep spurious minimum.
-
-    **One discontinuity remains, and it belongs to the model, not the solver.**
-    Below ``lambda0_star = 2/(3√3) ≈ 0.385`` (``GREULICH_BISTABLE_BELOW``) the
-    cubic has three real roots in [0, 1] over a band of doses. That is Greulich's
-    bistable regime: slow-growing cells collapse abruptly at a threshold dose. At
-    the critical ``lambda0_star`` itself the cubic is ``(z − 1/3)³``, a triple
-    root at ``c = 16·IC50 / (27·lambda0_star)``; below it the collapse dose is the
-    fold, ``_greulich_fold``. Taking the largest root follows the
-    growing branch for as long as it exists, then drops to the lower one. So the
-    curve jumps in c, and in the parameters too wherever that jump crosses a
-    measured dose. Measured 2026-09-25 at IC50 9.59: a jump of 0.44 at
-    lambda0_star 0.20, 0.23 at 0.35, and none from 0.40 up. ``fit_greulich``
-    warns when a fit lands below the threshold, because a curve_fit covariance
-    taken next to a jump is not a real uncertainty.
+    One discontinuity belongs to the model. Below ``lambda0_star`` = 2/(3√3) ≈ 0.385
+    (``GREULICH_BISTABLE_BELOW``) the cubic has three real roots in [0, 1] over a band
+    of doses. The largest follows the growing branch, then drops at the fold
+    (``_greulich_fold``). ``fit_greulich`` warns there, because a covariance
+    next to a jump is not a real uncertainty.
     """
     import numpy as np
+
     concentrations = np.atleast_1d(np.asarray(a, dtype=float))
     roots = np.empty_like(concentrations, dtype=float)
     for i, c in enumerate(concentrations):
@@ -948,34 +979,24 @@ def _normalising_rows(df: Any, metric: str, *, quiet: bool = False) -> Any:
     from exactly the rows it normalised."""
     import pandas as pd
 
-    if df.empty or metric not in df.columns or "chloramphenicol_concentration" not in df.columns:
+    if (
+        df.empty
+        or metric not in df.columns
+        or "chloramphenicol_concentration" not in df.columns
+    ):
         return None
 
     df = df.copy()
     if "date" not in df.columns:
         df["date"] = "unknown"
     df["date"] = df["date"].astype(str)
-    # THE REPLICATE IS THE ACQUISITION. Normalising and counting per DATE pooled
-    # two instruments imaged on the same day — supported input since
-    # cross-microscope studies, and three (pair, date) keys in this corpus.
-    #
-    # The damage here is not a biased mean: averaging one instrument at
-    # 0.50/0.35 = 1.43 with the other at 0.20/0.35 = 0.57 gives exactly 1.0, so
-    # the fitted points look right and the figure shows nothing. What is
-    # corrupted is the SPREAD. Measured on a two-instrument fixture whose
-    # positions are identical within each instrument — true within-instrument
-    # spread ZERO — the pooled normalisation reported within_sem 0.1917 at the
-    # anchor, 19% manufactured entirely by mixing two magnitudes.
-    #
-    # That column is now load-bearing: propagating the baseline's uncertainty
-    # made the Greulich fit WEIGHTED from it and gave the c=0 anchor
-    # the largest weight, so the spurious 19% would feed every IC50 and CI on a
-    # study aggregate spanning both instruments. Before that change the fit was
-    # unweighted and this was invisible — the two interact, which is why it is
-    # fixed here.
-    #
-    # Single-experiment growth_data.csv carries no `microscope`, so that path is
-    # unchanged; only an aggregate can reach this.
+    # THE REPLICATE IS THE ACQUISITION, date plus microscope where one is recorded,
+    # never the date alone. Two instruments imaged on one day have different
+    # baselines. Pooled, the normalised means can still look right, but `within_sem` at
+    # the anchor takes in the gap between the instruments. The fit is weighted by that
+    # column, so the false spread would reach every IC50 and CI. A single
+    # experiment's growth_data.csv has no `microscope`, so only an aggregate is
+    # affected.
     df["_replicate"] = _replicate_key(df)
     df[metric] = pd.to_numeric(df[metric], errors="coerce")
     df["chloramphenicol_concentration"] = pd.to_numeric(
@@ -992,7 +1013,9 @@ def _normalising_rows(df: Any, metric: str, *, quiet: bool = False) -> Any:
         logger.warning(
             "Dropping %d row(s) missing %s or "
             "chloramphenicol_concentration "  # lab-term-exempt: the column it reads
-            "before the dose-response fit", dropped, metric,
+            "before the dose-response fit",
+            dropped,
+            metric,
         )
     if df.empty:
         return None
@@ -1074,7 +1097,9 @@ def with_baseline_columns(
     """
     out = results.copy()
     base = level0_baselines(df, metric)
-    sens = level0_baselines(sensitivity_df, metric) if sensitivity_df is not None else None
+    sens = (
+        level0_baselines(sensitivity_df, metric) if sensitivity_df is not None else None
+    )
     chans = out["channel"].astype(str)
     out[BASELINE_COLUMN] = chans.map(base).astype(float)
     out[BASELINE_SENSITIVITY_COLUMN] = (
@@ -1084,7 +1109,9 @@ def with_baseline_columns(
     return out, differs
 
 
-def baselines_differ(base: Mapping[str, float], sens: Mapping[str, float] | None) -> bool:
+def baselines_differ(
+    base: Mapping[str, float], sens: Mapping[str, float] | None
+) -> bool:
     """Does the 40-cell baseline move any channel's (or take its baseline away)?
 
     Args:
@@ -1119,23 +1146,21 @@ def _date_level_normalised(df: Any, metric: str) -> Any:
         return pd.DataFrame()
 
     df = df.merge(baseline, on=["_replicate", "channel"], how="left")
-    # THE DENOMINATOR MUST BE STRICTLY POSITIVE. `!= 0` let a NEGATIVE drug-free
-    # baseline through, and the signed metric (`growth_rate_all_windows`) can
-    # legitimately be negative — a shrinking population. Dividing by it REVERSES
-    # the order: baseline −1 and dosed −0.5 normalise to 1 and 0.5, so a signed
-    # rate that ROSE is filed as reduced relative growth, and that number then
-    # reaches every fit, MIC and figure. This is not a noisy denominator, a
-    # matter of degree: the ratio means the OPPOSITE of what it says.
-    # The soft-but-positive baseline keeps its warning-only policy
-    # (`BASELINE_REL_ERR_WARN`), which is a different question.
+    # THE DENOMINATOR MUST BE STRICTLY POSITIVE; non-zero is not enough.
+    # The signed metric (`growth_rate_all_windows`) can be negative, and dividing by a
+    # negative baseline REVERSES the order: a rate that rose would be filed as reduced
+    # growth. A noisy but positive baseline is a different question and only warns
+    # (`BASELINE_REL_ERR_WARN`).
     valid = has_positive_baseline(df["_cm0"])
     excluded = baseline[~has_positive_baseline(baseline["_cm0"])]
     for _, row in excluded.iterrows():
         logger.warning(
-            "%s / %s: the drug-free baseline is %.4g — not strictly positive, so "
-            "there is no ratio to normalise against. This acquisition/channel is "
-            "excluded from the normalised values, the fit and the MIC.",
-            row["_replicate"], row["channel"], float(row["_cm0"]),
+            "%s / %s: the drug-free baseline is %.4g, not above zero, so nothing "
+            "can be normalised to it. This acquisition and channel leave the "
+            "normalised values, the fit and the MIC.",
+            row["_replicate"],
+            row["channel"],
+            float(row["_cm0"]),
         )
     df["_norm"] = np.where(valid, df[metric] / df["_cm0"], np.nan)
     df = df.dropna(subset=["_norm"])
@@ -1172,25 +1197,20 @@ BASELINE_REL_ERR_WARN = 0.30
 
 
 def _propagate_baseline_error(out: Any) -> Any:
-    """Fold each replicate's own Cm=0 uncertainty into its dosed points.
+    """Fold each replicate's own drug-free uncertainty into its dosed points.
 
-    ``within_sem`` is the spread of the NUMERATOR only, scaled by ``1/z̄`` — it
-    treats the replicate's drug-free mean as exact. For a ratio ``R = x/z`` of
-    independent samples the relative variances ADD, so that understates every
-    dosed point, worst exactly where the baseline is softest (measured
-    on the 2025-05-29 experiment's drug split: the mCherry point at Cm 20 carried ±1.12 where
-    propagation gives ±2.10).
+    On entry ``within_sem`` is the spread of the numerator only, scaled by the baseline
+    mean. A normalised value is a ratio of independent samples, so the relative
+    variances ADD. Without this step every dosed error is too small, most of
+    all where the baseline is noisiest.
 
-    The Cm=0 row is the exception and must NOT be propagated: ``value`` there is
-    1.0 by construction because numerator and denominator are the same sample,
-    so quadrature would invent a spread the ratio cannot have. Its bar already
-    IS the baseline's own relative spread, which is what tells a reader whether
-    the other points can be trusted at all.
+    The drug-free row must NOT be propagated. Its value is 1.0 by construction, and its
+    error is already the baseline's own relative spread. A dosed point keeps its error
+    when its replicate has no usable baseline spread.
 
-    This used to live in ``_normalise_by_zero``, which only the figure called —
-    so the FIT, which the baseline-uncertainty change had just made
-    weighted, was weighting points by an understated error. One door now: the
-    fit and the normalised figure read the same numbers (`_normalised_group`).
+    Warns when a baseline's relative spread is above ``BASELINE_REL_ERR_WARN``. Changes
+    ``out`` in place and returns it. The fit and the normalised figure both read these
+    numbers (`_normalised_group`).
     """
     import numpy as np
 
@@ -1200,7 +1220,8 @@ def _propagate_baseline_error(out: Any) -> Any:
     rel_z = (
         out[at_zero]
         .set_index(["_replicate", "channel"])["within_sem"]
-        .groupby(level=[0, 1]).first()
+        .groupby(level=[0, 1])
+        .first()
     )
     keys = list(zip(out["_replicate"], out["channel"], strict=True))
     rel = np.array([rel_z.get(k, np.nan) for k in keys], dtype=float)
@@ -1219,7 +1240,10 @@ def _propagate_baseline_error(out: Any) -> Any:
                 "%s / %s: the drug-free baseline has a relative spread of "
                 "%.0f%% — above the %.0f%% mark, so a fold change against it is "
                 "largely denominator noise.",
-                rep, ch, r * 100, BASELINE_REL_ERR_WARN * 100,
+                rep,
+                ch,
+                r * 100,
+                BASELINE_REL_ERR_WARN * 100,
             )
     return out
 
@@ -1254,32 +1278,20 @@ SEM_ACROSS_POSITIONS = "across positions (single replicate)"
 
 
 def _build_fit_input(df: Any, metric: str) -> Any:
-    """
-    Normalise growth rates by each date's Cm=0 mean per channel, then aggregate
-    to mean ± SEM per (channel, Cm).
-    Returns columns: channel, chloramphenicol_concentration, value, sem,
-    n_dates, sem_basis.
+    """Mean ± SEM per (channel, dose), each replicate normalised to its own dose-0 mean.
 
-    **Which spread the SEM is of depends on how many dates there are, and the
-    answer used to be "none" for one date.** The replication unit for this
-    experiment family is the DATE — positions are media-coupled technical
-    replicates — so with ≥2 dates the SEM is across dates and that is right.
-    But ``std(ddof=1)`` over a single value is NaN, so on one date every sem came
-    out NaN; ``_plot_greulich`` then drew no error bars at all and
-    ``fit_greulich`` fitted UNWEIGHTED, while reporting an IC50 ± from the
-    unweighted covariance of four points. growth_model runs per experiment, so
-    that was every experiment in the corpus (measured 2026-09-12 on the 2025-05-29 experiment:
-    all 8 rows NaN).
+    Returns the columns channel, chloramphenicol_concentration, value, sem, n_dates,
+    sem_basis and n_sem, or an empty frame when nothing can be normalised.
 
-    With one date the honest uncertainty is the spread across POSITIONS within
-    it — smaller than a true across-date SEM, and not a substitute for
-    replication, which is why ``sem_basis`` says so and the figure prints it.
+    The replicate is the acquisition, so ``n_dates`` counts two instruments on one day
+    as two. With two or more, ``sem`` is the SEM across them. One alone has no
+    such SEM, so ``sem`` is then the spread across the POSITIONS within it. That is
+    smaller than a true across-date SEM and no substitute for replication: ``sem_basis``
+    says which one it is, and the figure prints it.
 
-    ``n_sem`` is how many units that SEM is the spread OF — the dates on the
-    across-dates basis, the positions on the across-positions one. The
-    Greulich CIs take their Student-t degrees of freedom from it
-    (``_greulich_ci_df``), so it is counted here, beside the SEM it
-    describes, and nowhere else.
+    ``n_sem`` is the number of units behind that SEM, dates or positions.
+    ``_greulich_ci_df`` takes the Student-t degrees of freedom from it, so
+    count it here and nowhere else.
     """
     import pandas as pd
 
@@ -1340,7 +1352,7 @@ def _normalised_group(df: Any, metric: str) -> Any:
 DEFAULT_MIC_THRESHOLD = 0.01  # growth = 1% of drug-free baseline (99% inhibition)
 #: The level whose crossing is the half-inhibition dose.
 HALF_INHIBITION_LEVEL = 0.5
-_MIC_SEARCH_MULT = 10.0       # search MIC out to this multiple of the max tested Cm
+_MIC_SEARCH_MULT = 10.0  # search MIC out to this multiple of the max tested Cm
 
 
 def _mic_from_curve(
@@ -1386,17 +1398,21 @@ def _compute_data_mic(df: Any, metric: str, threshold: float) -> Any:
         return pd.DataFrame()
 
     per_date: list[dict[str, Any]] = []
-    for (_rep, channel), g in date_level.groupby(["_replicate", "channel"], dropna=False):
+    for (_rep, channel), g in date_level.groupby(
+        ["_replicate", "channel"], dropna=False
+    ):
         if str(channel).lower() == "phase":
             continue
         g = g.sort_values("chloramphenicol_concentration")
         inhibited = g[g["value"] <= threshold]
         if inhibited.empty:
             continue  # never inhibited within tested range → censored for this date
-        per_date.append({
-            "channel": channel,
-            "mic": float(inhibited["chloramphenicol_concentration"].iloc[0]),
-        })
+        per_date.append(
+            {
+                "channel": channel,
+                "mic": float(inhibited["chloramphenicol_concentration"].iloc[0]),
+            }
+        )
 
     if not per_date:
         return pd.DataFrame()
@@ -1412,36 +1428,31 @@ def _compute_data_mic(df: Any, metric: str, threshold: float) -> Any:
             half = float(student_t.ppf(0.975, n - 1)) * sem
         else:
             half = float("nan")
-        rows.append({
-            "channel": channel,
-            "mic_data": mean,
-            "mic_data_ci95_low": mean - half if np.isfinite(half) else float("nan"),
-            "mic_data_ci95_high": mean + half if np.isfinite(half) else float("nan"),
-            "n_dates_mic": int(n),
-        })
+        rows.append(
+            {
+                "channel": channel,
+                "mic_data": mean,
+                "mic_data_ci95_low": mean - half if np.isfinite(half) else float("nan"),
+                "mic_data_ci95_high": mean + half
+                if np.isfinite(half)
+                else float("nan"),
+                "n_dates_mic": int(n),
+            }
+        )
     return pd.DataFrame(rows)
 
 
 def _fit_sigma(x: Any, sem: Any, channel: Any) -> Any:
     """The per-point sigma handed to ``curve_fit``, or None for an unweighted fit.
 
-    **The drug-free anchor is exempt from the "every sigma is usable" test.**
-    Each replicate normalises against its OWN Cm=0 mean, so on two or more
-    replicates every anchor value is 1.0 by construction and their SEM across
-    replicates is 0 (or rounding). The old all-or-nothing test read that as
-    "uncertainty missing" and dropped the weights of EVERY dose, so each
-    multi-replicate fit ran unweighted and its IC50 ± came from an unweighted
-    covariance (Astra follow-up at 0c8ec41).
+    Every DOSED point needs a usable SEM, finite and above 1e-12. If one lacks it the
+    fit runs unweighted and a warning says so. Mixing in a made-up weight would rank the
+    points by a number nobody measured. With no dosed point the answer is None too.
 
-    The anchor's residual is exactly zero: the model returns 1.0 analytically at
-    c = 0 and the value is 1.0 by construction. The weight on a zero
-    residual has no effect, so it gets the smallest sigma the other doses carry.
-    That value is finite, positive and inert. On one replicate the anchor keeps
-    its own across-position SEM, as before.
-
-    A DOSED point without a usable SEM still makes the fit unweighted. Mixing
-    real weights with a made-up one would rank the points by a number nobody
-    measured. That case is now logged, not silent.
+    The drug-free anchor is exempt from that test. On two or more replicates
+    its value is 1.0 in each by construction, so its SEM is 0 and is no sign of missing
+    uncertainty. It takes the smallest sigma of the dosed points. That weight has no
+    effect, because the model is exactly 1.0 at c = 0 and the residual is zero. On one replicate the anchor keeps its own across-position SEM.
     """
     import numpy as np
 
@@ -1456,7 +1467,9 @@ def _fit_sigma(x: Any, sem: Any, channel: Any) -> Any:
         logger.warning(
             "%s: %d of %d dosed point(s) have no usable SEM — the Greulich fit "
             "runs UNWEIGHTED, and its IC50 ± comes from the unweighted covariance.",
-            channel, int((~usable[dosed]).sum()), int(dosed.sum()),
+            channel,
+            int((~usable[dosed]).sum()),
+            int(dosed.sum()),
         )
         return None
     sem[anchor & ~usable] = float(np.min(sem[dosed]))
@@ -1479,22 +1492,17 @@ CI_METHOD_UNWEIGHTED = "unweighted_anchor_free_t"
 def _covariance_rule(x: Any, sigma: Any) -> tuple[bool, float]:
     """``(absolute_sigma, pcov_factor)`` for the Greulich ``curve_fit``.
 
-    **Weighted** (the SEMs are known): ``absolute_sigma=True``, factor 1. The
-    covariance is the SEMs' own, not rescaled by how well four points happen to
-    fall on the curve. The user's decision (2026-10-26); the SEMs' own
-    uncertainty enters through the t's degrees of freedom instead
+    Weighted: ``(True, 1.0)``. The SEMs are taken as known, so the covariance is not
+    rescaled by how well the points fall on the curve (the user's decision, 2026-10-26).
+    The SEMs' own uncertainty enters through the t's degrees of freedom
     (``_greulich_ci_df``).
 
-    **Unweighted** (``_fit_sigma`` returned None — a dosed point with no usable
-    SEM, e.g. one position at a dose on one date): there is no known sigma, so
-    the residuals must estimate it — ``absolute_sigma=False``. But scipy divides
-    chi2 by (n − 2) with the anchor counted, and the anchor is 1.0 by
-    construction with a residual of exactly zero: it adds a point and
-    no information. The factor moves the divisor to (n_dosed − 2). The anchor's
-    Jacobian row is zero too (the model is 1.0 at c = 0 for every parameter), so
-    it adds nothing to the unscaled covariance either.
+    Unweighted (``_fit_sigma`` returned None): the residuals must estimate sigma, so
+    ``absolute_sigma`` is False. By default scipy divides chi2 by (n − 2) with the
+    anchor counted, but the anchor's residual is zero by construction. The
+    factor changes the divisor to (n_dosed − 2), at least 1.
 
-    Held to the notebook copies by ``GreulichParityTests``.
+    ``GreulichParityTests`` holds the notebook copies to this rule.
     """
     import numpy as np
 
@@ -1507,25 +1515,19 @@ def _covariance_rule(x: Any, sigma: Any) -> tuple[bool, float]:
 
 
 def _greulich_ci_df(x: Any, n_sem: Any, sem: Any, weighted: bool) -> int:
-    """Student-t degrees of freedom for every Greulich CI.
+    """Student-t degrees of freedom for every Greulich CI, never below 1.
 
-    **Weighted**: the replicate units behind each SEM, minus one —
-    ``_build_fit_input``'s ``n_sem``: dates when the SEM is across dates (a
-    study, or an experiment spanning several dates), positions when it is
-    across the positions of one date (5 positions → df 4). When the points
-    disagree the SMALLEST n wins (the least-known SEM sets the tail), so a dose
-    imaged on fewer dates lowers the df for the whole fit. The anchor's n
-    counts only where its own spread was folded into the dosed SEMs
-    (``_propagate_baseline_error``: one acquisition, with a usable across-
-    position SEM at c = 0). On several dates its SEM is 0 by construction and
-    ``_fit_sigma``'s stand-in is not a measurement; its n is then at least
-    every dosed point's anyway, since a replicate's dosed values exist only
-    against its own baseline.
+    Weighted: the replicate units behind each SEM (``_build_fit_input``'s ``n_sem``),
+    minus one. The units are dates when the SEM is across dates, and positions when it
+    is across one date's positions (5 positions → df 4). Where the points differ the
+    SMALLEST n wins, so a dose imaged on fewer dates lowers the df for the whole fit.
 
-    **Unweighted**: the residuals estimated sigma, from the dosed points only
-    (``_covariance_rule``): df = n_dosed − 2.
+    The anchor's n counts only when its own SEM is usable, because only then was its
+    spread folded into the dosed SEMs (``_propagate_baseline_error``). On several dates
+    that SEM is 0 by construction, and ``_fit_sigma``'s stand-in is not a measurement.
 
-    Never below 1.
+    Unweighted: the dosed points' residuals estimated sigma (``_covariance_rule``), so
+    df = n_dosed − 2.
     """
     import numpy as np
 
@@ -1603,28 +1605,22 @@ def _status_on_figure(status: str) -> str:
 def _lack_of_fit(
     x: Any, y: Any, fitted: Any, sigma: Any, df: int
 ) -> tuple[float, float, float, str | None]:
-    """``(F, residual_df, p, refusal)`` — does the curve miss the points by more
-    than their own SEMs allow?
+    """``(F, residual_df, p, refusal)``: does the curve miss the points beyond their
+    SEMs?
 
-    **Why it exists.** The CI coverage fix took the SEMs as known
-    (``absolute_sigma``), so
-    the IC50 standard error no longer grows when the curve misses the points. A
-    shape the model cannot draw — a rebound above the drug-free rate under the
-    monotonicity guard's tolerance, which an interaction between strains can
-    produce — then read ``fit ok`` up to 90% of the time. The ``unconstrained`` rule cannot
-    see it; this test can.
+    The fit takes the SEMs as known (``_covariance_rule``), so the IC50
+    standard error does not grow when the curve misses. This test refuses a shape the
+    model cannot draw, such as a rebound above the drug-free rate. The
+    ``unconstrained`` rule cannot see one.
 
-    **The statistic.** chi2 = sum(((y − fit) / SEM)^2) over the DOSED points,
-    with residual df nu1 = n_dosed − 2: the anchor is 1.0 by construction and
-    its residual exactly zero, so it is not a degree of freedom. With
-    exact SEMs chi2/nu1 would be chi2(nu1)/nu1; the SEMs are themselves
-    estimated from ``df`` + 1 units (``_greulich_ci_df``, the same df the CIs
-    use), so the ratio is referred to F(nu1, df). Refused when its upper-tail p
-    is below ``LACK_OF_FIT_ALPHA``.
+    chi2 is the sum of ((y − fit) / SEM)² over the DOSED points, with nu1 = n_dosed − 2.
+    The anchor does not count: its residual is zero by construction. The SEMs
+    are estimated from ``df`` + 1 units (``_greulich_ci_df``), so chi2/nu1 is referred
+    to F(nu1, ``df``). The fit is refused when the upper-tail p is below
+    ``LACK_OF_FIT_ALPHA``.
 
-    **Unweighted fits are not tested** (``sigma is None``): the residuals there
-    ARE the estimate of the spread (``_covariance_rule``), so there is no
-    independent error to test them against. NaNs, never a refusal.
+    An unweighted fit (``sigma`` None) gives NaNs, never a refusal: its residuals ARE
+    the estimate of the spread. Nor is a fit tested when nu1 or ``df`` is below 1.
     """
     import numpy as np
     from scipy.stats import f as f_dist
@@ -1720,8 +1716,8 @@ def _fold_roots(lambda0_star: Any) -> tuple[Any, Any]:
     bistable = (lam > 0) & (lam < GREULICH_BISTABLE_BELOW)
     if bistable.any():
         comp = np.zeros((int(bistable.sum()), 3, 3))
-        comp[:, 0, 0] = 0.5            # z³ − z²/2 + 0·z + l²/8
-        comp[:, 0, 2] = -lam[bistable] ** 2 / 8.0
+        comp[:, 0, 0] = 0.5  # z³ − z²/2 + 0·z + l²/8
+        comp[:, 0, 2] = -(lam[bistable] ** 2) / 8.0
         comp[:, 1, 0] = 1.0
         comp[:, 2, 1] = 1.0
         ev = np.sort(np.linalg.eigvals(comp).real, axis=-1)
@@ -1808,28 +1804,22 @@ def _replicate_design(df: Any, metric: str, channel: Any, doses: Any) -> Any:
 def _interval_covariances(
     design: Any, doses: Any, sems: Any, weights: Any, popt: Any
 ) -> dict[str, Any] | None:
-    """The covariances the interval cut is scaled by.
+    """The covariances the interval cut is scaled by, or None when the design has none.
 
-    The fit weights each dosed mean by ``weights`` (1/SEM², or the residual
-    scale of an unweighted fit) as if the doses were independent. They are not:
-    each replicate divides every dose by its own noisy drug-free mean, an error
-    those doses share, and a day-to-day effect moves a replicate's doses
-    together. Linearised, the estimates are ``B y`` with
-    ``B = (J'WJ)⁻¹ J'W``, so their covariance under the real error ``S`` is the
-    sandwich ``B S B'``. Two estimates of ``S``:
+    The fit weights the dosed means as if they were independent.
+    They are not: a replicate's doses share one drug-free mean and one day effect.
+    Linearised, the estimates are ``B y`` with ``B = (J'WJ)⁻¹ J'W``. Their covariance
+    under the real error ``S`` is ``B S B'``, with ``S`` estimated twice:
 
-    * structured (``V_bp``): each dose's position variance, the shared baseline
-      term ``y_i y_j v_b / R`` off the diagonal, and any across-replicate
-      SEM² beyond the positions' as a per-dose day term; its Satterthwaite df
-      from the position terms (their positions − 1) and the day terms (R − 1);
-    * cluster-robust (``V_cr``, R ≥ 2): the replicates' own residual vectors,
-      scaled R/(R − 1), df R − 1. It catches a day effect shared across doses
-      that the structured form does not model.
+    * ``V_bp``, structured: each dose's position variance, the baseline term
+      ``y_i y_j v_b / R`` the doses share, and a per-dose day term for any SEM² beyond
+      these;
+    * ``V_cr``, cluster-robust (R ≥ 2, df R − 1): the replicates' own residual vectors,
+      which catch a day effect shared across doses.
 
-    A replicate that skipped a dose leaves only that dose out of its terms; a
-    mean on a single position borrows the per-position CV pooled over the
-    others (and that pool's df). Returns None when the design cannot carry it.
-    ``V_model`` is ``(J'WJ)⁻¹``, the fit's own covariance on the same Jacobian.
+    ``V_model`` is ``(J'WJ)⁻¹``, the fit's own covariance. A replicate that skipped a
+    dose leaves only that dose out. A one-position mean borrows the others' pooled CV
+    and df.
     """
     import numpy as np
 
@@ -1892,9 +1882,15 @@ def _interval_covariances(
         u = np.where(present, y_d - _greulich_roots(xd, *p), 0.0) / k
         V_cr = B @ ((u.T @ u) * R / (R - 1)) @ B.T
     return {
-        "B": B, "S_pos": s_pos, "S_day": np.diag(day), "df_pos": df_pos,
-        "df_day": max(R - 1, 1), "R": R, "V_model": A,
-        "V_bp": B @ (s_pos + np.diag(day)) @ B.T, "V_cr": V_cr,
+        "B": B,
+        "S_pos": s_pos,
+        "S_day": np.diag(day),
+        "df_pos": df_pos,
+        "df_day": max(R - 1, 1),
+        "R": R,
+        "V_model": A,
+        "V_bp": B @ (s_pos + np.diag(day)) @ B.T,
+        "V_cr": V_cr,
     }
 
 
@@ -1970,10 +1966,17 @@ def _profile_interval(
     lv = float("nan") if fraction is None else fraction
 
     def chi(ic: Any, rho: Any) -> Any:
-        ic, rho = np.broadcast_arrays(np.atleast_1d(np.asarray(ic, dtype=float)),
-                                      np.atleast_1d(np.asarray(rho, dtype=float)))
-        inside = ((ic >= ic_lo) & (ic <= ic_hi) & (rho >= rho_lo) & (rho <= rho_hi)
-                  & np.isfinite(ic))
+        ic, rho = np.broadcast_arrays(
+            np.atleast_1d(np.asarray(ic, dtype=float)),
+            np.atleast_1d(np.asarray(rho, dtype=float)),
+        )
+        inside = (
+            (ic >= ic_lo)
+            & (ic <= ic_hi)
+            & (rho >= rho_lo)
+            & (rho <= rho_hi)
+            & np.isfinite(ic)
+        )
         out = np.full(ic.shape, np.inf)
         if inside.any():
             r = yd - _greulich_roots_batch(xd, ic[inside], rho[inside])
@@ -1984,7 +1987,9 @@ def _profile_interval(
     if target == "rho":
         grid = np.exp(np.linspace(np.log(ic_lo), np.log(ic_hi), _PROFILE_NUISANCE_GRID))
     else:
-        grid = np.exp(np.linspace(np.log(rho_lo), np.log(rho_hi), _PROFILE_NUISANCE_GRID))
+        grid = np.exp(
+            np.linspace(np.log(rho_lo), np.log(rho_hi), _PROFILE_NUISANCE_GRID)
+        )
     factors = _dose_factor(grid, lv) if target == "dose" else None
 
     def curve_at(t: float, u: Any, k: Any = None) -> tuple[Any, Any]:
@@ -2014,9 +2019,12 @@ def _profile_interval(
             # golden-section step, so nothing is wrong but the warning, which
             # only alarmed a stage log. Silencing it changes no value.
             with np.errstate(invalid="ignore"):
-                res = minimize_scalar(lambda u: float(chi(*curve_at(t, u))[0]),
-                                      bounds=(a, b), method="bounded",
-                                      options={"xatol": 1e-6 * b})
+                res = minimize_scalar(
+                    lambda u: float(chi(*curve_at(t, u))[0]),
+                    bounds=(a, b),
+                    method="bounded",
+                    options={"xatol": 1e-6 * b},
+                )
             best = min(best, float(res.fun))
         cache[t] = best
         return best
@@ -2033,8 +2041,12 @@ def _profile_interval(
     # The grid index nearest the fit's own nuisance value: the probe's start.
     nuisance = p[0] if target == "rho" else p[1]
     start = int(np.argmin(np.abs(np.log(grid) - np.log(nuisance))))
-    steps = np.concatenate([np.linspace(0.01, 0.3, 30),
-                            np.linspace(0.35, np.log(_PROFILE_SEARCH_SPAN), 50)])
+    steps = np.concatenate(
+        [
+            np.linspace(0.01, 0.3, 30),
+            np.linspace(0.35, np.log(_PROFILE_SEARCH_SPAN), 50),
+        ]
+    )
 
     def excess(t: float) -> float:
         return prof(t) - floor - cut
@@ -2077,8 +2089,9 @@ def _profile_interval(
                 return open_end
             if e > 0:
                 try:
-                    return float(brentq(excess, min(prev, t), max(prev, t),
-                                        xtol=1e-9 * t))
+                    return float(
+                        brentq(excess, min(prev, t), max(prev, t), xtol=1e-9 * t)
+                    )
                 except ValueError:
                     return float(t)
             prev = t
@@ -2104,22 +2117,20 @@ def _greulich_intervals(
 ) -> dict[str, Any]:
     """Every 95% interval of one fit, and how it was cut.
 
-    Each is a profile-likelihood interval of the fit's own weighted chi²
-    (``_profile_interval``), so it is centred on the reported estimate, follows
-    the curve's asymmetry and never runs below zero; its cut is scaled by the
-    covariance that carries the shared baseline and day errors
-    (``_interval_cut``). The fit, its estimates and its status are untouched.
+    ``IC50``, ``lambda0_star``, ``half`` and ``mic`` each hold (low, high, df). Each is
+    a profile-likelihood interval of the fit's own weighted chi²
+    (``_profile_interval``). It is centred on the reported estimate, follows the curve's
+    asymmetry and never runs below zero. Its cut is scaled by the covariance that
+    carries the shared baseline and day errors (``_interval_cut``); ``method`` says when
+    only the fit's own covariance was available.
 
-    Why not the earlier intervals: a symmetric IC50* ± t·SE ran below zero
-    (-0.82 to 19.9 on a real study) and a multivariate-t draw that
-    drops its out-of-domain draws pulled the upper bound down, because IC50*
-    and rho are strongly anti-correlated (IC50* coverage 0.88 on one
-    date at CV 0.20); the fit's diagonal covariance ignored the shared baseline
-    error (model-MIC coverage 0.81). Scored on planted curves before
-    it shipped (validation part i, recorded in the interval method's notes).
+    Two simpler intervals failed: IC50* ± t·SE ran below zero, and dropping
+    out-of-domain parameter draws pulled the upper bound down. The fit's
+    diagonal covariance alone ignores the shared baseline error.
 
-    The MIC keeps its censoring convention: an upper end past ``mic_ceiling``
-    is +inf, and a lower end past it reads ``mic_ceiling`` ("MIC > ceiling").
+    The MIC is censored: an upper end past ``mic_ceiling`` is +inf, and a lower end past
+    it reads ``mic_ceiling`` ("MIC > ceiling"). Without finite weights every interval is
+    NaN and ``method`` is blank.
     """
     import numpy as np
 
@@ -2138,15 +2149,18 @@ def _greulich_intervals(
     if not np.all(np.isfinite(weights[dosed])):
         nan = float("nan")
         return {k: (nan, nan, nan) for k in ("IC50", "lambda0_star", "half", "mic")} | {
-            "method": ""}
+            "method": ""
+        }
     design = _replicate_design(df, metric, channel, x)
     cov = _interval_covariances(design, x, sems, weights, p)
 
     def gradient(fraction: float) -> Any:
         k0 = float(_dose_factor(p[1], fraction)[0])
         h = max(abs(p[1]) * 1e-5, 1e-7)
-        dk = float((_dose_factor(p[1] + h, fraction) - _dose_factor(p[1] - h, fraction))[0]
-                   / (2 * h))
+        dk = float(
+            (_dose_factor(p[1] + h, fraction) - _dose_factor(p[1] - h, fraction))[0]
+            / (2 * h)
+        )
         return np.array([k0, p[0] * dk])
 
     out: dict[str, Any] = {}
@@ -2158,7 +2172,14 @@ def _greulich_intervals(
     ):
         cut, cut_df = _interval_cut(g, cov, ci_df)
         lo, hi = _profile_interval(
-            x, values, weights, p, bounds, target, cut, fraction=fraction,
+            x,
+            values,
+            weights,
+            p,
+            bounds,
+            target,
+            cut,
+            fraction=fraction,
             open_above=mic_ceiling if key == "mic" else float("inf"),
         )
         if key == "mic" and np.isfinite(lo) and lo > mic_ceiling:
@@ -2174,54 +2195,32 @@ def fit_greulich(
     *,
     mic_threshold: float = DEFAULT_MIC_THRESHOLD,
 ) -> tuple[Any, Any]:
-    """Fit the Greulich model per channel to the normalised dose-response.
+    """Fit the Greulich model per channel to growth over its acquisition's dose-0 mean.
 
-    Returns ``(results, curve)``: one row per channel with the estimates, their
-    95% CIs, R²/RMSE, the model MIC and a ``status``, and the fitted curve of
-    every channel whose fit is usable (``fit ok`` or ``unconstrained``).
+    Returns ``(results, curve)``: one row per channel with the estimates, their 95% CIs,
+    R²/RMSE, the model MIC and a ``status``, and the curve of every usable fit.
 
-    The ladder, first match wins: phase is skipped; fewer than
-    ``GREULICH_MIN_DOSES`` doses is skipped; a non-monotone response is REFUSED,
-    never fitted (an interaction between strains can make a dose response
-    non-monotone, and the model is monotone-decreasing by construction);
-    an optimiser error is ``fit failed``; R² not above 0 is ``refused`` (its
-    numbers kept as diagnostics); a significant lack of fit is ``refused: lack
-    of fit`` (likewise kept); an IC50 standard error reaching the IC50 is
-    ``unconstrained``, and so is one whose standard error could not be estimated
-    (a singular covariance); anything else is ``fit ok``. R² and RMSE
-    are unweighted even when the fit is weighted by ``_fit_sigma``.
+    ``status``, first match wins:
 
-    **The standard errors**: with SEMs the covariance is the SEMs'
-    own (``absolute_sigma``); without SEMs the residuals scale it, with the
-    anchor out of the dof (``_covariance_rule``). ``ci_df`` is the replicate
-    units behind each SEM − 1 (``_greulich_ci_df``); the ``unconstrained`` rule
-    and the lack-of-fit test read these.
+    * ``skipped``: Phase, fewer than ``GREULICH_MIN_DOSES`` doses, or a non-monotone
+      response;
+    * ``fit failed``: the optimiser raised an error;
+    * ``refused``: R² is not above 0;
+    * ``refused: lack of fit``: the curve misses its points by more than their SEMs
+      allow (``_lack_of_fit``);
+    * ``unconstrained``: the IC50 or ρ is at a bound, or the IC50's standard
+      error is unknown or reaches it;
+    * ``fit ok``.
 
-    **The 95% CIs**: every interval — IC50*, λ0*, the
-    half-inhibition dose and the model MIC — is a profile-likelihood interval
-    of the fit's own weighted chi², with its cut scaled by the covariance that
-    carries the shared baseline and day errors (``_greulich_intervals``). Each
-    holds its estimate, follows the curve's asymmetry and never runs below zero;
-    an end that reaches the fit's box is open (0 or +inf). The row records the
-    method (``ci_method``) and each cut's df (``*_ci_df``).
+    Refused fits keep their numbers. R² and RMSE are unweighted.
 
-    **Lack of fit**: a weighted fit whose curve misses its points by
-    more than their SEMs allow (``_lack_of_fit``, F test at
-    ``LACK_OF_FIT_ALPHA``) is ``refused: lack of fit``, after the R² refusal and
-    before ``unconstrained``; its numbers stay as diagnostics, with
-    ``lack_of_fit_F`` / ``_df`` / ``_p`` on every fitted row.
-
-    Every row carries the same columns in the same order, ``IC50_extrapolated``
-    (NaN until a fit returns) just before ``status``, so the CSV header does not
-    depend on which channel fitted first.
+    Standard errors follow ``_covariance_rule``. The CIs are
+    profile-likelihood intervals (``_greulich_intervals``), never below zero.
+    An end that reaches the fit's bounds is open (0 or +inf).
 
     Args:
-        df: A growth table, one row per position and channel (with one acquisition,
-            each row counts as one position in the SEM), not yet normalised, with
-            `channel`, the dose column `chloramphenicol_concentration`, `metric`, and
-            `date` / `microscope` when known (`date` defaults to ``"unknown"``); it is
-            normalised to each acquisition's dose-0 mean and reduced to mean ± SEM per
-            dose here.
+        df: A growth table, one row per position and channel, not normalised. Without
+            the dose or `metric` column both results are empty.
         metric: The growth-rate column to fit.
         mic_threshold: The inhibition cutoff for the model MIC, as a fraction of the
             drug-free baseline (default 0.01, i.e. growth at 1% of it).
@@ -2311,29 +2310,40 @@ def fit_greulich(
         # absolute_sigma + t(replicate units − 1); no SEMs → residual-scaled,
         # with the anchor out of the dof.
         absolute, pcov_factor = _covariance_rule(doses, sigma)
-        n_sem = (mine["n_sem"].to_numpy(dtype=float) if "n_sem" in mine.columns
-                 else np.full(doses.shape, np.nan))
+        n_sem = (
+            mine["n_sem"].to_numpy(dtype=float)
+            if "n_sem" in mine.columns
+            else np.full(doses.shape, np.nan)
+        )
         ci_df = _greulich_ci_df(doses, n_sem, sems, weighted=sigma is not None)
         ci_basis = _ci_basis(
             doses,
-            mine["sem_basis"].to_numpy() if "sem_basis" in mine.columns
+            mine["sem_basis"].to_numpy()
+            if "sem_basis" in mine.columns
             else [""] * len(doses),
             weighted=sigma is not None,
         )
         if "sem_basis" in mine.columns and mine["sem_basis"].nunique() > 1:
             logger.warning(
-                "%s: some doses were imaged on one replicate only, so their SEM "
-                "is across positions while the others' is across replicates; "
-                "the CIs take the smallest count behind any SEM (t df %d).",
-                channel, ci_df,
+                "%s: some doses have one replicate only, so their SEM is across "
+                "positions and the others' across replicates. The CIs take the "
+                "smallest count behind any SEM (t df %d).",
+                channel,
+                ci_df,
             )
         try:
             c_top = np.nanmax(doses)
             ic50_ceiling = _greulich_ic50_ceiling(c_top)
-            start = float(np.clip(_ic50_start(doses, values), 0.0101, 0.999 * ic50_ceiling))
+            start = float(
+                np.clip(_ic50_start(doses, values), 0.0101, 0.999 * ic50_ceiling)
+            )
             popt, pcov = curve_fit(
-                _greulich_roots, doses, values,
-                p0=[start, 1.0], sigma=sigma, absolute_sigma=absolute,
+                _greulich_roots,
+                doses,
+                values,
+                p0=[start, 1.0],
+                sigma=sigma,
+                absolute_sigma=absolute,
                 bounds=(
                     [GREULICH_IC50_FLOOR, GREULICH_RHO_BOUNDS[0]],
                     [ic50_ceiling, GREULICH_RHO_BOUNDS[1]],
@@ -2352,10 +2362,21 @@ def fit_greulich(
             mic = _mic_from_curve(ic50, lam, mic_threshold, mic_ceiling)
             try:
                 ci = _greulich_intervals(
-                    df, metric, channel, doses, values, sems, sigma, popt,
-                    ([GREULICH_IC50_FLOOR, GREULICH_RHO_BOUNDS[0]],
-                     [ic50_ceiling, GREULICH_RHO_BOUNDS[1]]),
-                    ci_df, mic_threshold=mic_threshold, mic_ceiling=mic_ceiling,
+                    df,
+                    metric,
+                    channel,
+                    doses,
+                    values,
+                    sems,
+                    sigma,
+                    popt,
+                    (
+                        [GREULICH_IC50_FLOOR, GREULICH_RHO_BOUNDS[0]],
+                        [ic50_ceiling, GREULICH_RHO_BOUNDS[1]],
+                    ),
+                    ci_df,
+                    mic_threshold=mic_threshold,
+                    mic_ceiling=mic_ceiling,
                 )
             except Exception as exc:  # noqa: BLE001 - besteffort: the fit stands without its intervals
                 logger.warning("%s: no confidence intervals (%s)", channel, exc)
@@ -2427,42 +2448,53 @@ def fit_greulich(
         curve_rows.extend(drawn)
         if status.startswith(FIT_STATUS_LACK_OF_FIT):
             logger.warning(
-                "%s: %s — the model's monotone curve cannot draw this "
-                "dose-response, so no curve, IC50 or MIC is reported as usable. "
-                "Check the points for a small rebound above the drug-free "
-                "rate.", channel, status,
+                "%s: %s. The model's curve only falls with dose and cannot follow "
+                "these points, so no curve, IC50 or MIC is reported as usable. "
+                "Check for a small rebound above the drug-free rate.",
+                channel,
+                status,
             )
             continue
         if status.startswith("refused"):
             logger.warning(
                 "%s: %s — the model explains none of the dose-response, so no "
-                "curve, IC50 or MIC is reported as usable.", channel, status,
+                "curve, IC50 or MIC is reported as usable.",
+                channel,
+                status,
             )
             continue
         if status.startswith(FIT_STATUS_UNCONSTRAINED) and at_bound:
             logger.warning(
-                "%s: %s — the data push that parameter past the fit's box, so "
-                "IC50* and rho (and the MIC derived from them) are not determined "
-                "and their ± is a covariance taken at the bound. The curve and its "
-                "half-inhibition dose may still be.", channel, at_bound,
+                "%s: %s. That parameter is at a bound of the fit, so IC50*, rho and "
+                "the MIC are not determined and their ± is unreliable. The curve "
+                "and its half-inhibition dose may still hold.",
+                channel,
+                at_bound,
             )
         elif status.startswith(FIT_STATUS_UNCONSTRAINED):
             logger.warning(
-                "%s: the IC50 standard error (%.3g) reaches the IC50 (%.3g), so its "
-                "1-sigma interval includes zero: neither the potency nor the MIC "
-                "derived from it is constrained. R² (%.3f) describes the curve, "
-                "not the parameter.", channel, se[0], ic50, r2,
+                "%s: the IC50's standard error (%.3g) reaches the IC50 (%.3g), so "
+                "the data constrain neither the potency nor the MIC. R² (%.3f) "
+                "describes the curve, not the parameter.",
+                channel,
+                se[0],
+                ic50,
+                r2,
             )
         if lam < GREULICH_BISTABLE_BELOW:
             logger.warning(
-                "%s: rho = lambda0*/lambda0 = %.3g is below %.3f, the Greulich model's "
-                "bistable regime — the curve collapses abruptly near c* = "
-                "%.3g (the fold that ends its growing branch), so the reported "
-                "± is a covariance taken beside that jump.",
-                channel, lam, GREULICH_BISTABLE_BELOW, _greulich_fold(lam) * ic50,
+                "%s: rho = lambda0*/lambda0 = %.3g is below %.3f, where the Greulich "
+                "curve collapses abruptly near c* = %.3g. The ± is estimated beside "
+                "that jump, so do not rely on it.",
+                channel,
+                lam,
+                GREULICH_BISTABLE_BELOW,
+                _greulich_fold(lam) * ic50,
             )
 
-    return pd.DataFrame(rows), (pd.DataFrame(curve_rows) if curve_rows else pd.DataFrame())
+    return pd.DataFrame(rows), (
+        pd.DataFrame(curve_rows) if curve_rows else pd.DataFrame()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2474,6 +2506,12 @@ def fit_greulich(
 #: factor, a box per curve) and the boxes go in a grid under the panels, where
 #: they cannot cover a curve or a point.
 PARAMETER_BOXES_IN_PANEL_MAX = 2
+
+#: The largest share of the second fit's panel its IC50* comparison note may
+#: take. The panel's range is raised until no point or curve lies under the
+#: note, so a taller note would squeeze the data into the rest; it hangs under
+#: the panel instead.
+COMPARISON_NOTE_MAX_SHARE = 0.5
 
 # The fit figure's grey-keyed marks, each as (line style, width, opacity), read
 # by the drawn artist and by its legend swatch alike so the two cannot drift
@@ -2499,7 +2537,9 @@ _MIC_PROVISIONAL_MARK: dict[str, Any] = {"ls": (0, (1, 3)), "lw": 1.2, "alpha": 
 # styles), so the curve also stands apart from the second fit's own curve of
 # the same colour beside it.
 _REPORTED_FIT_MARK: dict[str, Any] = {
-    "ls": (0, (6, 2, 1, 2, 1, 2)), "lw": 1.2, "alpha": 0.7,
+    "ls": (0, (6, 2, 1, 2, 1, 2)),
+    "lw": 1.2,
+    "alpha": 0.7,
 }
 
 
@@ -2511,7 +2551,9 @@ def _channel_namer(expt_config: Callable[[], Any]) -> Callable[[str], str]:
     return lambda channel: _series_look(_style(expt_config()), channel)[3]
 
 
-def _series_look(style: dict[str, dict], channel: Any) -> tuple[str, str, str, str, float]:
+def _series_look(
+    style: dict[str, dict], channel: Any
+) -> tuple[str, str, str, str, float]:
     """One channel's (marker, line style, colour, label, x-offset) from `_style`."""
     return (
         style["marker"].get(channel, "o"),
@@ -2565,12 +2607,6 @@ def _draw_dose_series(
     return float(lowest), float(highest)
 
 
-
-#: A legend line, in characters: a group's label or a refusal reason wider than
-#: this is wrapped, so a legend stays a few inches wide whatever the group
-#: names. Every figure of this runner with a group legend wraps to it.
-_LEGEND_WRAP_CHARS = 60
-
 #: The characters a row of bar labels shares under one axis: each bar's label is
 #: wrapped to its share, never narrower than `_TICK_WRAP_MIN_CHARS`, so the
 #: labels of neighbouring bars do not run into each other.
@@ -2582,16 +2618,30 @@ _TICK_LINES_IN_FIGURE = 3
 _TICK_LINE_IN = 0.17
 
 
-def _wrapped(labels: Iterable[str], width: int = _LEGEND_WRAP_CHARS) -> list[str]:
-    """Each label wrapped to ``width`` characters, broken only at spaces: a long
-    group name (a level of 166 characters) makes its legend or tick label
-    taller, never the saved figure inches wider. A word
-    longer than ``width`` (a strain pair, ``A-R``) is kept whole on its line."""
-    return [
-        textwrap.fill(str(label), width, break_long_words=False,
-                      break_on_hyphens=False)
-        for label in labels
-    ]
+def _fitted_and_refused(results_df: Any, fit_input: Any) -> tuple[set[str], set[str]]:
+    """``(fitted, refused)``: the groups of one fit, and of its plotted groups
+    (Phase apart) those it declined. "Fitted" is the usability contract's, not
+    ``== "fit ok"``: an `unconstrained` fit is provisional, its curve is drawn,
+    so its points belong with it."""
+    import pandas as pd
+
+    fitted = set()
+    if not results_df.empty and "status" in results_df.columns:
+        fitted = {
+            str(r["channel"])
+            for _, r in results_df.iterrows()
+            if pd.notna(r["channel"]) and fit_usability(r.get("status")) != "refused"
+        }
+    plotted = (
+        {
+            str(c)
+            for c in fit_input["channel"].dropna().unique()
+            if str(c).lower() != "phase"
+        }
+        if not fit_input.empty
+        else set()
+    )
+    return fitted, plotted - fitted
 
 
 def _plot_greulich(
@@ -2611,48 +2661,44 @@ def _plot_greulich(
     _ensure_mpl_agg()
     import matplotlib.pyplot as plt
     import numpy as np
-    import pandas as pd
 
     # A channel whose fit was REFUSED goes in its own panel, sharing the dose
-    # axis. Both are normalised — a fold change is the quantity that travels
-    # across dates, where an absolute rate moves with the medium — but a
-    # monotone-decreasing fit lives in 0–1 while a refused channel rebounds to
-    # 11–18x, and on one axis that leaves the fitted curve, the whole point of
-    # the figure, as a flat line in the bottom 5% under the legend (
-    # measured on the 2025-05-29 experiment). The split is keyed on the FIT STATUS, not on a
-    # strain role, so it holds for any channel pairing — and when every channel
-    # fits, or none does, there is nothing to separate and it stays one panel.
-    # "Fits" is the usability contract's, not `== "fit ok"`: an `unconstrained`
-    # fit is provisional, its curve, parameter box and MIC marker are drawn on
-    # the upper panel, so its points belong there too.
-    fitted = set()
-    if not results_df.empty and "status" in results_df.columns:
-        fitted = {str(r["channel"]) for _, r in results_df.iterrows()
-                  if pd.notna(r["channel"])
-                  and fit_usability(r.get("status")) != "refused"}
-    plotted = {str(c) for c in fit_input["channel"].dropna().unique()
-               if str(c).lower() != "phase"} if not fit_input.empty else set()
-    refused = plotted - fitted
+    # axis. A monotone fit lives in 0–1, while a refused channel can rebound
+    # to many times its baseline and would flatten the fitted curve on one axis. The
+    # split is keyed on the FIT STATUS, not on a strain role, so it holds for any
+    # channel pairing. When every channel fits, or none does, there is one panel.
+    fitted, refused = _fitted_and_refused(results_df, fit_input)
     split = bool(fitted) and bool(refused)
 
-    ax_bw = None
+    ax_bw = ax_bw_lo = None
     if biomass_weighted is not None:
-        # One extra panel, on the right and spanning the full height, so the
-        # reported fit's own layout (one panel, or fitted-over-refused) is the
-        # same figure it always was on the left.
-        fig = plt.figure(figsize=(17, 8 if split else 6))
-        gs = fig.add_gridspec(
-            2 if split else 1, 2, width_ratios=[10, 7],
-            hspace=0.12 if split else None, wspace=0.18,
+        # The second fit on the right, laid out by the same rule on its OWN
+        # verdicts (the two fits can refuse different groups): its refused
+        # groups' points under its fitted ones, or one panel.
+        bw_fitted, bw_refused = _fitted_and_refused(
+            biomass_weighted[0], biomass_weighted[2]
         )
-        ax = fig.add_subplot(gs[0, 0])
-        ax_lo = fig.add_subplot(gs[1, 0], sharex=ax) if split else ax
-        if split:
-            ax.tick_params(labelbottom=False)
-        ax_bw = fig.add_subplot(gs[:, 1])
+        bw_split = bool(bw_fitted) and bool(bw_refused)
+        fig = plt.figure(figsize=(17, 8 if split or bw_split else 6))
+        left, right = fig.add_gridspec(1, 2, width_ratios=[10, 7], wspace=0.18)
+
+        def _column(cell: Any, two: bool) -> tuple[Any, Any]:
+            if not two:
+                only = fig.add_subplot(cell)
+                return only, only
+            rows = cell.subgridspec(2, 1, hspace=0.12)
+            top = fig.add_subplot(rows[0])
+            top.tick_params(labelbottom=False)
+            return top, fig.add_subplot(rows[1], sharex=top)
+
+        ax, ax_lo = _column(left, split)
+        ax_bw, ax_bw_lo = _column(right, bw_split)
     elif split:
         fig, (ax, ax_lo) = plt.subplots(
-            2, 1, figsize=(10, 8), sharex=True,
+            2,
+            1,
+            figsize=(10, 8),
+            sharex=True,
             gridspec_kw={"hspace": 0.12, "height_ratios": [1, 1]},
         )
     else:
@@ -2681,7 +2727,8 @@ def _plot_greulich(
                 yerr=sigma,
                 fmt=style["marker"].get(ch, "o"),
                 color=colour,
-                markersize=8, capsize=4,
+                markersize=8,
+                capsize=4,
                 label=f"{label} data",
             )
 
@@ -2698,7 +2745,8 @@ def _plot_greulich(
                 c["chloramphenicol_concentration"],
                 c["value"],
                 style["ls"].get(ch, "-"),
-                color=colour, lw=2,
+                color=colour,
+                lw=2,
                 label=f"{label} fit",
             )
 
@@ -2728,21 +2776,28 @@ def _plot_greulich(
             half = row.get("half_inhibition_dose", float("nan"))
             half_extrap = (
                 " (extrapolated)"
-                if _flag_true(row.get("half_inhibition_dose_extrapolated")) else ""
+                if _flag_true(row.get("half_inhibition_dose_extrapolated"))
+                else ""
             )
             half_text = (
-                f"{half:.3g} " + _ci_text(
+                f"{half:.3g} "
+                + _ci_text(
                     row.get("half_inhibition_dose_ci95_low", np.nan),
                     row.get("half_inhibition_dose_ci95_high", np.nan),
-                ) + half_extrap
-                if np.isfinite(half) else "beyond the search range"
+                )
+                + half_extrap
+                if np.isfinite(half)
+                else "beyond the search range"
             )
             # The table's 95% CIs, not ± SE: they are profile intervals,
             # asymmetric and often open at the top.
-            ic50_ci = _ci_text(row.get("IC50_ci95_low", np.nan),
-                               row.get("IC50_ci95_high", np.nan))
-            lam_ci = _ci_text(row.get("lambda0_star_ci95_low", np.nan),
-                              row.get("lambda0_star_ci95_high", np.nan))
+            ic50_ci = _ci_text(
+                row.get("IC50_ci95_low", np.nan), row.get("IC50_ci95_high", np.nan)
+            )
+            lam_ci = _ci_text(
+                row.get("lambda0_star_ci95_low", np.nan),
+                row.get("lambda0_star_ci95_high", np.nan),
+            )
             text = (
                 f"{label}  (95% CI)\n"
                 f"IC50* (scale) = {row['IC50']:.3g} {ic50_ci}{extrap}\n"
@@ -2771,25 +2826,35 @@ def _plot_greulich(
     # half-inhibition dose — NOT the fitted IC50*, which is Greulich's
     # concentration scale and crosses 0.5 only when λ0* = 1.
     ax.axhline(1.0, color="grey", **_BASELINE_MARK, label=_BASELINE_LABEL)
-    ax.axhline(0.5, color="grey", lw=0.8, ls="--", alpha=0.4,
-               label="Half baseline (half-inhibition dose)")
+    ax.axhline(
+        0.5,
+        color="grey",
+        lw=0.8,
+        ls="--",
+        alpha=0.4,
+        label="Half baseline (half-inhibition dose)",
+    )
     if split:
         # The lower panel is normalised too, so 1.0 means the same thing there
         # and a reader needs it to see that the channel ROSE. The half-baseline
         # and MIC lines are properties of a fit and would be furniture without
         # one, so they stay on the fitted panel.
-        ax_lo.axhline(1.0, color="grey", **_BASELINE_MARK,
-                      label=_BASELINE_LABEL)
+        ax_lo.axhline(1.0, color="grey", **_BASELINE_MARK, label=_BASELINE_LABEL)
 
     # MIC: threshold line + per-channel vertical marker at the model MIC.
     # Markers beyond the plotted x-range (extrapolated MICs) are left off the plot
     # to avoid distorting the axis — they remain in greulich_model_results.csv.
     x_plot_max = (
         float(curve_df["chloramphenicol_concentration"].max())
-        if not curve_df.empty else None
+        if not curve_df.empty
+        else None
     )
     ax.axhline(
-        mic_threshold, color="grey", lw=0.8, ls="-.", alpha=0.5,
+        mic_threshold,
+        color="grey",
+        lw=0.8,
+        ls="-.",
+        alpha=0.5,
         label=f"MIC threshold ({mic_threshold:g})",
     )
     drew_mic_marker = False
@@ -2811,7 +2876,8 @@ def _plot_greulich(
             ch = row["channel"]
             provisional = usability == "provisional"
             ax.axvline(
-                float(mic), color=channel_colour(style["colour"], ch),
+                float(mic),
+                color=channel_colour(style["colour"], ch),
                 **(_MIC_PROVISIONAL_MARK if provisional else _MIC_MARK),
             )
             drew_mic_marker = True
@@ -2825,19 +2891,23 @@ def _plot_greulich(
         # that is not there is the same lie as a missing one.
         from matplotlib.lines import Line2D
 
-        mic_marks.append((
-            Line2D([], [], color="grey", **_MIC_MARK),
-            "Model MIC (per channel)",
-        ))
+        mic_marks.append(
+            (
+                Line2D([], [], color="grey", **_MIC_MARK),
+                "Model MIC (per channel)",
+            )
+        )
         if drew_provisional_marker:
             # A provisional MIC comes off a fit whose IC50 error spans zero. It
             # is drawn faintly so it cannot be mistaken for a measured one, and
             # the legend has to say which mark is which or the difference is
             # just an unexplained change of ink.
-            mic_marks.append((
-                Line2D([], [], color="grey", **_MIC_PROVISIONAL_MARK),
-                "Model MIC (provisional — IC50 unconstrained)",
-            ))
+            mic_marks.append(
+                (
+                    Line2D([], [], color="grey", **_MIC_PROVISIONAL_MARK),
+                    "Model MIC (provisional — IC50 unconstrained)",
+                )
+            )
 
     _apply_plot_style(
         ax,
@@ -2856,10 +2926,12 @@ def _plot_greulich(
         for _, row in results_df.iterrows():
             if str(row.get("channel")) in refused and row.get("status"):
                 lbl = style["label"].get(row["channel"], row["channel"])
-                reasons.append(textwrap.fill(
-                    f"{lbl}: {_status_on_figure(row['status'])}",
-                    width=_LEGEND_WRAP_CHARS,
-                ))
+                reasons.append(
+                    textwrap.fill(
+                        f"{lbl}: {_status_on_figure(row['status'])}",
+                        width=LEGEND_WRAP_CHARS,
+                    )
+                )
                 if fit_usability(row.get("status")) == "refused":
                     declined.append(reasons[-1])
     # The reasons head the figure's one legend, as its title, so the two share
@@ -2889,9 +2961,14 @@ def _plot_greulich(
     drew_reported_fit = False
     if ax_bw is not None and biomass_weighted is not None:
         drew_reported_fit = _draw_biomass_weighted_panel(
-            ax_bw, *biomass_weighted,
-            reported_results=results_df, reported_curve=curve_df,
-            style=style, axis=axis, dose_xlim=ax.get_xlim(),
+            ax_bw,
+            ax_bw_lo,
+            *biomass_weighted,
+            reported_results=results_df,
+            reported_curve=curve_df,
+            style=style,
+            axis=axis,
+            dose_xlim=ax.get_xlim(),
         )
     if not split and ax_bw is None:
         # Not beside the second fit's panel: its grid sets its own spacing,
@@ -2929,10 +3006,16 @@ def _plot_greulich(
     # thousands of pixels wider.
     ax.legend(
         handles,
-        _wrapped(labels),
-        fontsize=9, title=legend_title, title_fontsize=8, alignment="left",
+        wrap_labels(labels),
+        fontsize=9,
+        title=legend_title,
+        title_fontsize=8,
+        alignment="left",
     )
-    _legend_beside_panels(fig, ax, panels=(ax, ax_lo, ax_bw))
+    # The right is the one side free in every layout: a lower panel of refused
+    # groups below, the second fit's panel to the right, the parameter boxes
+    # under the panels when there are many.
+    legend_beside_panels(ax, panels=(ax, ax_lo, ax_bw, ax_bw_lo))
     # The basis joins the stamped foot caption (below any run-wide note): a text
     # of its own in the corner ran into the caption once it wrapped.
     with active_footnote(wrap_footnote(fig, basis)):
@@ -2959,9 +3042,12 @@ def _parameter_box_grid(
         return PaddedBox(
             TextArea(text, textprops={"color": colour, "fontsize": 8}),
             # 0.3 × the 8 pt font: the padding the boxes had as text bboxes.
-            pad=2.4, draw_frame=True,
+            pad=2.4,
+            draw_frame=True,
             patch_attrs={
-                "facecolor": "white", "alpha": 0.75, "edgecolor": colour,
+                "facecolor": "white",
+                "alpha": 0.75,
+                "edgecolor": colour,
                 # The frame's units are pixels, so the corner the boxes had as
                 # text bboxes (0.3 × 8 pt) is converted at the saving dpi.
                 "boxstyle": f"round,pad=0,rounding_size={2.4 * PLOT_DPI / 72:g}",
@@ -2975,14 +3061,21 @@ def _parameter_box_grid(
         # HPacker packs left to right, so a row that starts at the right is
         # reversed.
         ordered = list(reversed(row)) if first_right else row
-        return HPacker(children=[_framed(*b) for b in ordered],
-                       align="top", pad=0, sep=4)
+        return HPacker(
+            children=[_framed(*b) for b in ordered], align="top", pad=0, sep=4
+        )
 
     def _grid(columns: int) -> Any:
-        rows = [boxes[i:i + columns] for i in range(0, len(boxes), columns)]
-        packer = _row(rows[0]) if len(rows) == 1 else VPacker(
-            children=[_row(row) for row in rows],
-            align="right" if first_right else "left", pad=0, sep=4,
+        rows = [boxes[i : i + columns] for i in range(0, len(boxes), columns)]
+        packer = (
+            _row(rows[0])
+            if len(rows) == 1
+            else VPacker(
+                children=[_row(row) for row in rows],
+                align="right" if first_right else "left",
+                pad=0,
+                sep=4,
+            )
         )
         packer.set_figure(fig)  # measured before it is added, so it needs the dpi
         return packer
@@ -3027,9 +3120,7 @@ def _parameter_box_grid(
     return packer
 
 
-def _draw_parameter_boxes(
-    fig: Any, ax: Any, boxes: list[tuple[str, str, bool]]
-) -> Any:
+def _draw_parameter_boxes(fig: Any, ax: Any, boxes: list[tuple[str, str, bool]]) -> Any:
     """The fit figure's per-group parameter boxes, inside the panel.
 
     ``boxes`` is ``(text, colour, provisional)`` per group, the first drawn
@@ -3050,8 +3141,12 @@ def _draw_parameter_boxes(
         fig, boxes, 0.96 * ax.get_window_extent(renderer).width, first_right=True
     )
     anchored = AnchoredOffsetbox(
-        loc="upper right", child=packer, pad=0.0, borderpad=0.0,
-        frameon=False, bbox_to_anchor=(0.98, 0.97),
+        loc="upper right",
+        child=packer,
+        pad=0.0,
+        borderpad=0.0,
+        frameon=False,
+        bbox_to_anchor=(0.98, 0.97),
         bbox_transform=ax.transAxes,
     )
     ax.add_artist(anchored)
@@ -3078,14 +3173,25 @@ def _hang_parameter_boxes_below(
     below = ax.get_tightbbox(renderer).y0 - 6.0  # under the dose axis label
     y = ax.transAxes.inverted().transform((0.0, below))[1]
     anchored = AnchoredOffsetbox(
-        loc="upper left", child=packer, pad=0.0, borderpad=0.0,
-        frameon=False, bbox_to_anchor=(0.0, y), bbox_transform=ax.transAxes,
+        loc="upper left",
+        child=packer,
+        pad=0.0,
+        borderpad=0.0,
+        frameon=False,
+        bbox_to_anchor=(0.0, y),
+        bbox_transform=ax.transAxes,
     )
     # Unclipped, so the panel's drawn extent counts the boxes: the foot
     # caption measures that extent to find its room.
     anchored.set_clip_on(False)
     ax.add_artist(anchored)
-    bottom = anchored.get_window_extent(renderer).y0
+    _grow_foot(fig, anchored.get_window_extent(renderer).y0)
+
+
+def _grow_foot(fig: Any, bottom: float) -> None:
+    """Make the figure taller at its foot until something hung under a panel,
+    whose lowest edge is ``bottom`` (display units), is on it. Every panel
+    keeps its size in inches."""
     margin = 4.0  # px, at the figure's own dpi
     if bottom >= margin:
         return
@@ -3093,10 +3199,14 @@ def _hang_parameter_boxes_below(
     height = float(fig.get_figheight())
     for panel in fig.axes:
         pos = panel.get_position(original=True)
-        panel.set_position([
-            pos.x0, (pos.y0 * height + grow) / (height + grow), pos.width,
-            pos.height * height / (height + grow),
-        ])
+        panel.set_position(
+            [
+                pos.x0,
+                (pos.y0 * height + grow) / (height + grow),
+                pos.width,
+                pos.height * height / (height + grow),
+            ]
+        )
     fig.set_figheight(height + grow)
 
 
@@ -3111,65 +3221,88 @@ def _clear_parameter_boxes(fig: Any, ax: Any, anchored: Any) -> None:
     A box taller than four fifths of the panel cannot be cleared this way, so
     the scale is left alone.
     """
+    renderer = fig.canvas.get_renderer()
+    _raise_range_clear_of(ax, anchored.get_window_extent(renderer), max_share=0.8)
+
+
+def _raise_range_clear_of(ax: Any, box: Any, *, max_share: float) -> bool:
+    """Raise ``ax``'s top until nothing plotted lies under ``box``, a drawn
+    extent (display units) that stays put near the panel's top. False, the
+    range left alone, when the box takes ``max_share`` of the panel or more.
+    """
     import numpy as np
 
-    renderer = fig.canvas.get_renderer()
-    box = anchored.get_window_extent(renderer)
+    # The share of the panel left below the box, less a little air.
+    bottom = ax.transAxes.inverted().transform((box.x0, box.y0))[1] - 0.02
+    if bottom <= 1.0 - max_share:
+        return False
     tops: list[float] = []
     for line in ax.lines:
         if line.get_transform() is not ax.transData:
             continue
-        xy = np.column_stack([
-            np.asarray(line.get_xdata(), dtype=float),
-            np.asarray(line.get_ydata(), dtype=float),
-        ])
+        xy = np.column_stack(
+            [
+                np.asarray(line.get_xdata(), dtype=float),
+                np.asarray(line.get_ydata(), dtype=float),
+            ]
+        )
         xy = xy[np.isfinite(xy).all(axis=1)]
         if not len(xy):
             continue
         x_disp = ax.transData.transform(xy)[:, 0]
         under = (x_disp >= box.x0) & (x_disp <= box.x1)
         tops.extend(xy[under, 1].tolist())
-    if not tops:
-        return
-    bottom = ax.transAxes.inverted().transform((box.x0, box.y0))[1] - 0.02
-    if bottom <= 0.2:
-        return
     lo, hi = ax.get_ylim()
-    top = max(tops)
-    if (top - lo) / (hi - lo) <= bottom:
-        return
-    ax.set_ylim(lo, lo + (top - lo) / bottom)
+    if tops and (max(tops) - lo) / (hi - lo) > bottom:
+        ax.set_ylim(lo, lo + (max(tops) - lo) / bottom)
+    return True
 
 
-def _legend_beside_panels(fig: Any, ax: Any, *, panels: tuple[Any, ...]) -> None:
-    """Hang ``ax``'s legend outside every panel, right of the rightmost one's
-    extent (tick labels and notes included), top-aligned with ``ax``.
+def _place_comparison_note(ax: Any, lowest: Any, text: str) -> None:
+    """The second fit's IC50* comparison (and its refusals), placed where it
+    covers nothing plotted: under the panel's top right with the range raised
+    clear of it, or, taller than `COMPARISON_NOTE_MAX_SHARE` of the panel, under
+    the dose axis label of ``lowest``, the column's bottom panel (``ax`` itself
+    when the column has one).
 
-    The right is the one side free in every layout of the fit figure: a lower
-    panel of refused groups below, the second fit's panel to the right, the
-    parameter boxes under the panels when there are many. The saved figure is
-    cropped to its artists, so it widens to hold the legend.
-
-    Args:
-        fig: The figure.
-        ax: The panel holding the legend; the legend's top meets its top.
-        panels: Every panel of the figure (a panel listed twice, or None, is
-            harmless).
+    Placed by its DRAWN extent. The headroom was once a guess per line of text,
+    so a note of long group names lay over the points and curves.
+    Call it once the panel is styled: styling moves the range.
     """
-    legend = ax.get_legend()
-    if legend is None:
+    fig = ax.figure
+    look: dict[str, Any] = {
+        "va": "top",
+        "fontsize": 8,
+        "color": "0.25",
+        # Opaque: a reference line under the note would run through its text.
+        "bbox": {"facecolor": "white", "edgecolor": "0.8", "boxstyle": "round,pad=0.3"},
+    }
+
+    def _drawn(note: Any) -> Any:
+        renderer = fig.canvas.get_renderer()
+        note.update_bbox_position_size(renderer)
+        return note.get_bbox_patch().get_window_extent(renderer)
+
+    note = ax.text(0.98, 0.97, text, transform=ax.transAxes, ha="right", **look)
+    if _raise_range_clear_of(ax, _drawn(note), max_share=COMPARISON_NOTE_MAX_SHARE):
         return
-    renderer = fig.canvas.get_renderer()
-    legend.set_in_layout(False)  # the panels' own extent, without the legend
-    edge = max(p.get_tightbbox(renderer).x1 for p in panels if p is not None) + 6.0
-    legend.set_in_layout(True)
-    x = ax.transAxes.inverted().transform((edge, 0.0))[0]
-    legend.set_loc("upper left")
-    legend.set_bbox_to_anchor((x, 1.0), transform=ax.transAxes)
+    note.remove()
+    frame = 0.3 * 8 * fig.dpi / 72  # px: the note's frame stands off its text
+    x = ax.get_window_extent().x0 + frame
+    y = lowest.get_tightbbox(fig.canvas.get_renderer()).y0 - 6.0 - frame
+    note = ax.text(
+        *ax.transAxes.inverted().transform((x, y)),
+        text,
+        transform=ax.transAxes,
+        ha="left",
+        **look,
+    )
+    _grow_foot(fig, _drawn(note).y0)
 
 
 def _draw_biomass_weighted_panel(
     ax: Any,
+    ax_refused: Any,
     results_df: Any,
     curve_df: Any,
     fit_input: Any,
@@ -3180,30 +3313,50 @@ def _draw_biomass_weighted_panel(
     axis: GroupAxis | None,
     dose_xlim: tuple[float, float] | None = None,
 ) -> bool:
-    """The SECOND fit's panel: the Greulich model fitted to the
-    biomass-weighted rate, beside the reported one.
+    """Draw the SECOND fit's panel: the Greulich model on the biomass-weighted rate.
 
-    ``dose_xlim`` is the reported panel's dose range. A panel where every channel
-    was refused draws no data, and matplotlib then gave it a bare 0–1 x-axis
-    under the "Not fitted" note instead of the doses (a co-culture
-    experiment of 2026-08-27, whole_chamber, its drug split); it borrows the reported panel's range instead.
+    A channel this fit accepted or left ``unconstrained`` is drawn as points and curve.
+    The REPORTED fit's curve goes over it dash-dot-dot in the same colour, so the
+    overlap shows the agreement. 1.0 is each channel's drug-free baseline.
 
-    Only channels the second fit accepted are drawn (points + curve), each with
-    the REPORTED fit's curve dash-dot-dot in the same colour, so agreement is read off
-    the overlap. A refused channel is named with its reason instead of drawn:
-    a rebound to many times baseline would flatten the fitted curves here the
-    same way it did on the main panel before refused channels got their own. Normalised like the main panel, so 1.0 is each channel's
-    drug-free baseline.
+    A refused channel is drawn as its points alone, on ``ax_refused``, and the note
+    names it with its reason (user, 2026-12-19). ``ax_refused`` is a lower
+    panel when the fit accepted some groups and refused others, else ``ax``. On one axis
+    a rebound far above baseline would flatten the fitted curves.
 
-    It draws no legend: its groups wear the reported panel's colours, markers
-    and line styles, so the figure's one legend names them. Returns
-    whether a reported-rate curve was drawn, for that legend's entry.
+    With no point to draw, the panel takes ``dose_xlim``, the reported panel's dose
+    range. It draws no legend, because the figure's one legend names its
+    groups. Returns whether a reported-rate curve was drawn, for that
+    legend's entry.
     """
     import numpy as np
 
     shown: list[str] = []
     refused: list[str] = []
     drew_reported = False
+
+    def _points(panel: Any, ch: str) -> bool:
+        if fit_input is None or fit_input.empty:
+            return False
+        d = fit_input[fit_input["channel"].astype(str) == ch].sort_values(
+            "chloramphenicol_concentration"
+        )
+        if d.empty:
+            return False
+        sem = d["sem"].to_numpy(dtype=float)
+        panel.errorbar(
+            d["chloramphenicol_concentration"] + style["off"].get(ch, 0),
+            d["value"],
+            yerr=sem if np.isfinite(sem).all() else None,
+            fmt=style["marker"].get(ch, "o"),
+            color=channel_colour(style["colour"], ch),
+            markersize=7,
+            capsize=3,
+            label=f"{style['label'].get(ch, ch)} data (biomass-weighted)",
+        )
+        return True
+
+    drew_points = False
     if results_df is not None and not results_df.empty:
         for _, row in results_df.iterrows():
             ch = str(row["channel"])
@@ -3215,37 +3368,48 @@ def _draw_biomass_weighted_panel(
                 shown.append(ch)
             else:
                 refused.append(f"{label}: {_status_on_figure(status) or 'not fitted'}")
+                drew_points = _points(ax_refused, ch) or drew_points
     for ch in shown:
         colour = channel_colour(style["colour"], ch)
         label = style["label"].get(ch, ch)
-        if fit_input is not None and not fit_input.empty:
-            d = fit_input[fit_input["channel"].astype(str) == ch].sort_values(
-                "chloramphenicol_concentration")
-            sem = d["sem"].to_numpy(dtype=float)
-            ax.errorbar(
-                d["chloramphenicol_concentration"] + style["off"].get(ch, 0),
-                d["value"], yerr=sem if np.isfinite(sem).all() else None,
-                fmt=style["marker"].get(ch, "o"), color=colour, markersize=7,
-                capsize=3, label=f"{label} data (biomass-weighted)",
-            )
+        drew_points = _points(ax, ch) or drew_points
         if curve_df is not None and not curve_df.empty:
             c = curve_df[curve_df["channel"].astype(str) == ch].sort_values(
-                "chloramphenicol_concentration")
-            ax.plot(c["chloramphenicol_concentration"], c["value"],
-                    style["ls"].get(ch, "-"), color=colour, lw=2,
-                    label=f"{label} fit (biomass-weighted)")
+                "chloramphenicol_concentration"
+            )
+            ax.plot(
+                c["chloramphenicol_concentration"],
+                c["value"],
+                style["ls"].get(ch, "-"),
+                color=colour,
+                lw=2,
+                label=f"{label} fit (biomass-weighted)",
+            )
         if reported_curve is not None and not reported_curve.empty:
             r = reported_curve[reported_curve["channel"].astype(str) == ch]
             if not r.empty:
                 r = r.sort_values("chloramphenicol_concentration")
-                ax.plot(r["chloramphenicol_concentration"], r["value"],
-                        color=colour, **_REPORTED_FIT_MARK,
-                        label=f"{label} fit (reported rate)")
+                ax.plot(
+                    r["chloramphenicol_concentration"],
+                    r["value"],
+                    color=colour,
+                    **_REPORTED_FIT_MARK,
+                    label=f"{label} fit (reported rate)",
+                )
                 drew_reported = True
     ax.axhline(1.0, color="grey", **_BASELINE_MARK, label=_BASELINE_LABEL)
-    ax.axhline(0.5, color="grey", lw=0.8, ls="--", alpha=0.4,
-               label="Half baseline (half-inhibition dose)")
-    if not shown and dose_xlim is not None:
+    ax.axhline(
+        0.5,
+        color="grey",
+        lw=0.8,
+        ls="--",
+        alpha=0.4,
+        label="Half baseline (half-inhibition dose)",
+    )
+    if ax_refused is not ax:
+        # What its points are a multiple of, as on the reported fit's own.
+        ax_refused.axhline(1.0, color="grey", **_BASELINE_MARK, label=_BASELINE_LABEL)
+    if not shown and not drew_points and dose_xlim is not None:
         ax.set_xlim(dose_xlim)
 
     def _ic50(frame: Any, ch: str, *, cause: bool) -> str:
@@ -3261,8 +3425,11 @@ def _draw_biomass_weighted_panel(
         if str(r.get("status", "")).startswith("unconstrained"):
             # The cause once, for this panel's own fit; the reported fit's is in
             # its parameter box on the left.
-            text += (f", not constrained ({_unconstrained_causes(r)})" if cause
-                     else ", not constrained")
+            text += (
+                f", not constrained ({_unconstrained_causes(r)})"
+                if cause
+                else ", not constrained"
+            )
         return text
 
     lines = [
@@ -3274,21 +3441,19 @@ def _draw_biomass_weighted_panel(
         lines += [NOT_FITTED_SECOND, *refused]
     if not shown and not refused:
         lines = ["No channel to fit on the biomass-weighted rate"]
-    import textwrap
-
     lines = [w for line in lines for w in textwrap.wrap(line, 58) or [""]]
-    # Headroom for the note, grown from the drawn envelope, so it never lands on
-    # the drug-free point at 1.0.
-    lo_lim, hi_lim = ax.get_ylim()
-    ax.set_ylim(lo_lim, hi_lim + (0.08 * len(lines) + 0.05) * (hi_lim - lo_lim))
-    ax.text(0.98, 0.97, "\n".join(lines), transform=ax.transAxes,
-                   ha="right", va="top", fontsize=8, color="0.25",
-                   bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "0.8",
-                         "boxstyle": "round,pad=0.3"})
     _apply_plot_style(
-        ax, xlabel=axis_label(axis), ylabel="Normalised growth rate",
+        # With a lower panel the dose axis is that one's.
+        ax,
+        xlabel=axis_label(axis) if ax_refused is ax else "",
+        ylabel="Normalised growth rate",
         title="Second fit — biomass-weighted rate",
     )
+    if ax_refused is not ax:
+        _apply_plot_style(
+            ax_refused, xlabel=axis_label(axis), ylabel="Normalised growth rate"
+        )
+    _place_comparison_note(ax, ax_refused, "\n".join(lines))
     return drew_reported
 
 
@@ -3337,7 +3502,9 @@ def decorate_output_name(
 
 
 def _plot_mic_bar(
-    results_df: Any, style: dict[str, dict], out_dir: Path,
+    results_df: Any,
+    style: dict[str, dict],
+    out_dir: Path,
     filename: str = "mic_per_channel.png",
     axis: GroupAxis | None = None,
 ) -> bool:
@@ -3361,7 +3528,8 @@ def _plot_mic_bar(
     has_data = "mic_data" in results_df.columns
 
     rows = [
-        r for _, r in results_df.iterrows()
+        r
+        for _, r in results_df.iterrows()
         if str(r["channel"]).lower() != "phase"
         and (
             np.isfinite(_usable_model_mic(r))
@@ -3377,22 +3545,29 @@ def _plot_mic_bar(
         # wholly above its estimate (lower bound at the search ceiling),
         # and a negative whisker raised inside matplotlib and failed
         # the whole metric; that side is said in words below.
-        lo = [max(v - lo_i, 0.0) if (np.isfinite(v) and np.isfinite(lo_i)) else 0.0
-              for v, lo_i in zip(vals, los, strict=False)]
-        hi = [max(hi_i - v, 0.0) if (np.isfinite(v) and np.isfinite(hi_i)) else 0.0
-              for v, hi_i in zip(vals, his, strict=False)]
+        lo = [
+            max(v - lo_i, 0.0) if (np.isfinite(v) and np.isfinite(lo_i)) else 0.0
+            for v, lo_i in zip(vals, los, strict=False)
+        ]
+        hi = [
+            max(hi_i - v, 0.0) if (np.isfinite(v) and np.isfinite(hi_i)) else 0.0
+            for v, hi_i in zip(vals, his, strict=False)
+        ]
         return np.array([lo, hi])
 
     share = max(_TICK_WRAP_MIN_CHARS, _TICK_ROW_CHARS // len(rows))
-    labels = _wrapped(
-        [style["label"].get(r["channel"], r["channel"]) for r in rows], share)
+    labels = wrap_labels(
+        [style["label"].get(r["channel"], r["channel"]) for r in rows], share
+    )
     colours = [channel_colour(style["colour"], r["channel"]) for r in rows]
     x = np.arange(len(rows))
 
     model = [_usable_model_mic(r) for r in rows]
-    model_err = _yerr(model,
-                      [r.get("mic_model_ci95_low", np.nan) for r in rows],
-                      [r.get("mic_model_ci95_high", np.nan) for r in rows])
+    model_err = _yerr(
+        model,
+        [r.get("mic_model_ci95_low", np.nan) for r in rows],
+        [r.get("mic_model_ci95_high", np.nan) for r in rows],
+    )
     # Hollow = provisional. A filled bar and an empty one are distinguishable
     # at a glance; a legend entry alone would not be.
     face = ["none" if p else c for c, p in zip(colours, provisional, strict=True)]
@@ -3402,37 +3577,76 @@ def _plot_mic_bar(
     # bar's share, so neighbouring labels do not meet.
     widest = max(len(line) for label in labels for line in label.split("\n"))
     tallest = max(label.count("\n") + 1 for label in labels)
-    fig, ax = plt.subplots(figsize=(
-        7 * max(1.0, widest / share),
-        5 + _TICK_LINE_IN * max(0, tallest - _TICK_LINES_IN_FIGURE),
-    ))
+    fig, ax = plt.subplots(
+        figsize=(
+            7 * max(1.0, widest / share),
+            5 + _TICK_LINE_IN * max(0, tallest - _TICK_LINES_IN_FIGURE),
+        )
+    )
     if has_data:
         data = [float(r.get("mic_data", np.nan)) for r in rows]
-        data_err = _yerr(data,
-                         [r.get("mic_data_ci95_low", np.nan) for r in rows],
-                         [r.get("mic_data_ci95_high", np.nan) for r in rows])
+        data_err = _yerr(
+            data,
+            [r.get("mic_data_ci95_low", np.nan) for r in rows],
+            [r.get("mic_data_ci95_high", np.nan) for r in rows],
+        )
         w = 0.38
-        ax.bar(x - w / 2, model, w, yerr=model_err, capsize=4, color=face,
-               edgecolor=colours, linewidth=1.4)
-        ax.bar(x + w / 2, data, w, yerr=data_err, capsize=4, color=colours,
-               hatch="///", alpha=0.55)
+        ax.bar(
+            x - w / 2,
+            model,
+            w,
+            yerr=model_err,
+            capsize=4,
+            color=face,
+            edgecolor=colours,
+            linewidth=1.4,
+        )
+        ax.bar(
+            x + w / 2,
+            data,
+            w,
+            yerr=data_err,
+            capsize=4,
+            color=colours,
+            hatch="///",
+            alpha=0.55,
+        )
         handles = [
             Patch(facecolor="#777", label="Model MIC"),
             Patch(facecolor="#777", hatch="///", alpha=0.55, label="Data MIC"),
         ]
         if any(provisional):
-            handles.append(Patch(facecolor="none", edgecolor="#777",
-                                 label="Model MIC provisional (IC50 unconstrained)"))
+            handles.append(
+                Patch(
+                    facecolor="none",
+                    edgecolor="#777",
+                    label="Model MIC provisional (IC50 unconstrained)",
+                )
+            )
         ax.legend(handles=handles, fontsize=9)
     else:
-        ax.bar(x, model, 0.6, yerr=model_err, capsize=4, color=face,
-               edgecolor=colours, linewidth=1.4)
+        ax.bar(
+            x,
+            model,
+            0.6,
+            yerr=model_err,
+            capsize=4,
+            color=face,
+            edgecolor=colours,
+            linewidth=1.4,
+        )
         if any(provisional):
-            ax.legend(handles=[
-                Patch(facecolor="#777", label="Model MIC"),
-                Patch(facecolor="none", edgecolor="#777",
-                      label="Model MIC provisional (IC50 unconstrained)"),
-            ], fontsize=9)
+            ax.legend(
+                handles=[
+                    Patch(facecolor="#777", label="Model MIC"),
+                    Patch(
+                        facecolor="none",
+                        edgecolor="#777",
+                        label="Model MIC provisional (IC50 unconstrained)",
+                    ),
+                ],
+                fontsize=9,
+            )
 
     # An upper bound past the search ceiling is +inf in the table,
     # and a lower bound can sit above the estimate: `_yerr` draws no
@@ -3452,8 +3666,14 @@ def _plot_mic_bar(
         if np.isinf(hi):
             words.append("no upper bound")
         if words:
-            ax.annotate("↑ " + ", ".join(words), (xi, v), xytext=(0, 4),
-                        textcoords="offset points", ha="center", fontsize=8)
+            ax.annotate(
+                "↑ " + ", ".join(words),
+                (xi, v),
+                xytext=(0, 4),
+                textcoords="offset points",
+                ha="center",
+                fontsize=8,
+            )
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
@@ -3499,8 +3719,8 @@ def _plot_single(
     # Beside the panel, as on the fit figure: inside, a long group name's
     # wrapped legend sat over the points.
     handles, labels = ax.get_legend_handles_labels()
-    ax.legend(handles, _wrapped(labels), fontsize=9)
-    _legend_beside_panels(fig, ax, panels=(ax,))
+    ax.legend(handles, wrap_labels(labels), fontsize=9)
+    legend_beside_panels(ax, panels=(ax,))
     _save_figure_atomic(fig, out_dir / fname, dpi=PLOT_DPI, bbox_inches="tight")
     plt.close(fig)
 
@@ -3575,7 +3795,8 @@ def _clear_fit_outputs(split_dir: Path, *, split: str, scope: str | None) -> int
     if scope:
         suffix = scope_file_suffix(scope) + split_file_suffix(split)
         mine = [
-            f for f in split_dir.iterdir()
+            f
+            for f in split_dir.iterdir()
             if f.stem.endswith(suffix) or f.name == JOB_MANIFEST_NAME
         ]
     else:
@@ -3653,10 +3874,16 @@ def _report_cleared(
     unexplained reads like a lost one."""
     if not removed:
         return
-    logger.info("Removed %d earlier growth_model output(s) (%s): %s", len(removed),
-                reason, ", ".join(str(p) for p in removed))
-    _emit(progress_callback,
-          f"  Removed {len(removed)} earlier output(s) of this metric ({reason})")
+    logger.info(
+        "Removed %d earlier growth_model output(s) (%s): %s",
+        len(removed),
+        reason,
+        ", ".join(str(p) for p in removed),
+    )
+    _emit(
+        progress_callback,
+        f"  Removed {len(removed)} earlier output(s) of this metric ({reason})",
+    )
 
 
 def _splits_left_alone(
@@ -3693,8 +3920,12 @@ def _splits_left_alone(
 
 
 def _plot_bw(
-    df: Any, style: dict[str, dict], out_dir: Path, metric: str = "growth_rate",
-    filename: str = "greulich_growth_rates_bw.png", axis: GroupAxis | None = None,
+    df: Any,
+    style: dict[str, dict],
+    out_dir: Path,
+    metric: str = "growth_rate",
+    filename: str = "greulich_growth_rates_bw.png",
+    axis: GroupAxis | None = None,
 ) -> None:
     """Box-and-whisker of the distribution the Greulich fit is taken over.
 
@@ -3708,8 +3939,10 @@ def _plot_bw(
     """
     df = df.copy()
     df["channel_label"] = df["channel"].map(style["label"]).fillna(df["channel"])
-    palette = {style["label"].get(ch, ch): channel_colour(style["colour"], ch)
-               for ch in df["channel"].unique()}
+    palette = {
+        style["label"].get(ch, ch): channel_colour(style["colour"], ch)
+        for ch in df["channel"].unique()
+    }
 
     # Shared dose-response BW plot (also used by growth_movies); growth_model look:
     # "tight" bbox, no zero line. `axis` labels the figure after the BOUND factor
@@ -3765,17 +3998,12 @@ def _plot_multi(
         avg = _normalised_group(df, metric)
     else:
         per_date = [proc(df[reps == r]) for r in labels]
-        # THE BOLD CURVE IS THE MEAN OF THE CURVES BESIDE IT. `proc` is
-        # `_dose_summary`, which averages every POSITION row — so unequal position
-        # coverage weighted the acquisitions unequally and the "(avg)" trace was
-        # not the mean of the traces it accompanies. One acquisition with a
-        # single row at 1 and another with three rows at 3 drew replicate means
-        # of 1 and 3 under a bold 2.5, and the error bar was position spread, not
-        # spread across replicates. Positions are media-coupled
-        # TECHNICAL replicates; the acquisition is the unit, which is what
-        # `_replicate_means` (the multi box) and `_normalised_group` (the
-        # normalised path) already use. `_dose_summary` stays for the per-replicate
-        # traces, which ARE position-level by construction.
+        # The bold curve is the mean of the replicate curves beside it.
+        # Positions are media-coupled TECHNICAL replicates and the acquisition is the
+        # unit, as in `_replicate_means` and `_normalised_group`. Averaging every
+        # POSITION row (`proc`, `_dose_summary`) would weight an acquisition by its
+        # position count. The per-replicate traces do use it, because they are
+        # position-level by construction.
         avg = proc(_replicate_means(df, metric))
 
     # NOTHING to draw is not a blank figure. On a categorical axis with no
@@ -3788,7 +4016,8 @@ def _plot_multi(
     if avg.empty and all(p.empty for p in per_date):
         logger.info(
             "Skipping %s: no normalisable data on this axis (a normalised view "
-            "needs a zero-dose level to divide by)", fname,
+            "needs a zero-dose level to divide by)",
+            fname,
         )
         return
 
@@ -3814,8 +4043,8 @@ def _plot_multi(
     seen: dict[str, Any] = {}
     for h, lbl in zip(handles, labels, strict=False):
         seen.setdefault(lbl, h)
-    ax.legend(seen.values(), _wrapped(seen.keys()), fontsize=9)
-    _legend_beside_panels(fig, ax, panels=(ax,))
+    ax.legend(seen.values(), wrap_labels(seen.keys()), fontsize=9)
+    legend_beside_panels(ax, panels=(ax,))
     _save_figure_atomic(fig, out_dir / fname, dpi=PLOT_DPI, bbox_inches="tight")
     plt.close(fig)
 
@@ -3823,6 +4052,7 @@ def _plot_multi(
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
+
 
 def run_growth_model(
     df: Any,
@@ -3838,47 +4068,30 @@ def run_growth_model(
     fit: bool = True,
     scope: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Run the full growth model analysis on a (unified) growth DataFrame.
+    """Run the full growth model analysis on one growth table.
 
-    ``scope`` is the analysis scope the frame describes, carried into every
-    filename (``decorate_output_name``); None for a study.
+    ``df`` must contain position, channel, growth_rate,
+    ``chloramphenicol_concentration`` and date.
 
-    ``plots_dir`` is where the growth-rate SUMMARY figures go. ``None`` (every
-    FriendChip caller) keeps them here, beside the fit whose
-    input they are; a separate directory is still honoured for a library caller.
+    With ``fit=False`` only the summary figures are drawn. A split without the drug gets
+    no fit but still gets these figures: they show whether the chambers were alike
+    before the drug.
 
-    ``fit=False`` draws that summary family and nothing else. A split where the
-    dose does not apply (``baseline``/``starved`` — the drug is present only in
-    ``starvedDrug``) gets no dose-response fit, but it still gets these figures
-    rather than being skipped whole. Normalising a split's rates to the chambers
-    that will later carry dose 0 is a CONTROL view, not a dose-response — it is how you see the
-    chambers were equivalent before the drug — so the fit's gate has no business
-    suppressing it.
+    ``axis`` defaults to None (the Cm wording), because a table pooled over experiments
+    has no single bound factor. A caller with one experiment should always pass it, or
+    another dose is mislabelled.
 
-    ``axis`` is the bound dose factor, used for the x-axis label. It defaults to
-    None (the Cm wording) because this entry point is also fed a unified
-    cross-experiment frame that has no single bound factor; a per-experiment
-    caller should always pass it, or a non-Cm dose is mislabelled.
-
-    df must contain: position, channel, growth_rate,
-                     ``chloramphenicol_concentration``, date.
-    ``mic_threshold`` is the inhibition cutoff (fraction of the drug-free
-    baseline) used for both the model-based and data-driven MIC.
-    Returns a stats dict with keys: plots_written, fit_status, mic.
+    Returns a stats dict with keys plots_written, fit_status and mic.
 
     Args:
-        df: The growth table of one split (and one scope), with the columns listed
-            above; a copy is used, the input is not modified. A frame whose
-            ``split_label`` names more than one split raises `ValueError`
+        df: The growth table of one split and one scope, with the columns above; not
+            modified. Several splits in ``split_label`` raise `ValueError`
             (`refuse_pooled_splits`).
         out_dir: The directory every fit table and figure of this call is written to
             (created if needed).
-        expt_config: The experiment type that names and colours each channel in the
-            figures (a colour preset name, or the `ExperimentStyle`
-            `resolve_expt_config` returns); `None` gives the role-not-declared labels.
-            On a study (rows with cell identity) each cell type takes its identity
-            record's colour, the preset's only where the rows carry none.
+        expt_config: The experiment type (preset name or `ExperimentStyle`) that names
+            and colours each channel; `None` labels the role not declared. A study's
+            identity record wins.
         metric: The growth-rate column to fit; a frame without it raises `ValueError`.
         mic_threshold: The inhibition cutoff for the model and data MIC, as a fraction
             of the drug-free baseline.
@@ -3899,9 +4112,7 @@ def run_growth_model(
     style = _figure_style(df, expt_config)
     # Every output carries its metric and (when split) its split, so the two
     # trajectories coexist in ONE directory — see decorate_output_name.
-    name = partial(
-        decorate_output_name, metric=metric, split=split_label, scope=scope
-    )
+    name = partial(decorate_output_name, metric=metric, split=split_label, scope=scope)
 
     # Ensure numeric types
     df = df.copy()
@@ -3926,7 +4137,9 @@ def run_growth_model(
     # figures. The tables carry the numbers.
     baseline_moves = baselines_differ(
         level0_baselines(df, metric),
-        level0_baselines(sensitivity_df, metric) if sensitivity_df is not None else None,
+        level0_baselines(sensitivity_df, metric)
+        if sensitivity_df is not None
+        else None,
     )
 
     # ONE acquisition-count contract for the whole runner. `date.nunique()` was the odd
@@ -3937,7 +4150,10 @@ def run_growth_model(
     # `_plot_multi` had already been corrected; its caller kept it out of reach.
     n_dates = int(_replicate_key(df).nunique())
     multi = n_dates > 1
-    _emit(progress_callback, f"growth_model: {n_dates} replicate(s), expt_config={expt_config!r}")
+    _emit(
+        progress_callback,
+        f"growth_model: {n_dates} replicate(s), expt_config={expt_config!r}",
+    )
 
     plots: list[str] = []
     mic_summary: dict[str, dict[str, float]] = {}
@@ -3945,8 +4161,13 @@ def run_growth_model(
 
     if fit:
         plots, mic_summary, fit_status = _fit_and_plot(
-            df, out_dir, style=style, metric=metric, name=name,
-            mic_threshold=mic_threshold, axis=axis,
+            df,
+            out_dir,
+            style=style,
+            metric=metric,
+            name=name,
+            mic_threshold=mic_threshold,
+            axis=axis,
             progress_callback=progress_callback,
             split_label=split_label,
             summary_moved=(
@@ -3959,10 +4180,20 @@ def run_growth_model(
         )
 
     return _summary_plots(
-        df, out_dir, plots_dir, style=style, metric=metric, name=name,
-        axis=axis, multi=multi, n_dates=n_dates, plots=plots,
-        mic_summary=mic_summary, fit_status=fit_status,
-        mic_threshold=mic_threshold, progress_callback=progress_callback,
+        df,
+        out_dir,
+        plots_dir,
+        style=style,
+        metric=metric,
+        name=name,
+        axis=axis,
+        multi=multi,
+        n_dates=n_dates,
+        plots=plots,
+        mic_summary=mic_summary,
+        fit_status=fit_status,
+        mic_threshold=mic_threshold,
+        progress_callback=progress_callback,
         baseline_moves=baseline_moves,
     )
 
@@ -4018,8 +4249,12 @@ def _fit_and_plot(
     # in the fit figure. Not a twin of the summary figures — those stay on the
     # reported rate alone.
     second = _biomass_weighted_second_fit(
-        df, metric, mic_threshold=mic_threshold, name=name,
-        out_dir=out_dir, progress_callback=progress_callback,
+        df,
+        metric,
+        mic_threshold=mic_threshold,
+        name=name,
+        out_dir=out_dir,
+        progress_callback=progress_callback,
         sensitivity_df=sensitivity_df,
     )
     if second is not None:
@@ -4030,7 +4265,11 @@ def _fit_and_plot(
         with active_footnote(_BASELINE_FOOTNOTE if baseline_moves else None):
             _plot_greulich(
                 axis,
-                results_df, curve_df, fit_input, style, out_dir,
+                results_df,
+                curve_df,
+                fit_input,
+                style,
+                out_dir,
                 mic_threshold=mic_threshold,
                 filename=name("greulich_model_fit.png"),
                 biomass_weighted=second[:3] if second is not None else None,
@@ -4038,14 +4277,16 @@ def _fit_and_plot(
         plots.append(name("greulich_model_fit.png"))
         _emit(progress_callback, f"  Saved {name('greulich_model_fit.png')}")
 
-        if _plot_mic_bar(results_df, style, out_dir,
-                         filename=name("mic_per_channel.png"), axis=axis):
+        if _plot_mic_bar(
+            results_df, style, out_dir, filename=name("mic_per_channel.png"), axis=axis
+        ):
             plots.append(name("mic_per_channel.png"))
             _emit(progress_callback, f"  Saved {name('mic_per_channel.png')}")
 
         save_csv_atomic(
             out_dir / name("greulich_model_results.csv"),
-            _as_written(results_df, df), index=False,
+            _as_written(results_df, df),
+            index=False,
         )
         plots.append(name("greulich_model_results.csv"))
 
@@ -4058,7 +4299,8 @@ def _fit_and_plot(
             mic_summary[str(r["channel"])] = {
                 "mic_model": _usable_model_mic(r),
                 "mic_data": float(r.get("mic_data", float("nan")))
-                if "mic_data" in results_df.columns else float("nan"),
+                if "mic_data" in results_df.columns
+                else float("nan"),
                 "status": str(r.get("status", "")),
                 "mic_model_usability": usability,
             }
@@ -4080,12 +4322,27 @@ def _fit_and_plot(
     # draws them; a study's fit (`growth-model --base-dir <study>`) still does. `greulich_`
     # because `growth_rates[_<metric>].png` is growth_analysis' filename in `plots/`.
     if multi:
-        _plot_single(axis, df, _stats, style, out_dir,
-                     name("greulich_growth_rates.png"), "Growth rate (h⁻¹)")
-        _plot_bw(df, style, out_dir, metric,
-                 filename=name("greulich_growth_rates_bw.png"), axis=axis)
-        plots += [name("greulich_growth_rates.png"),
-                  name("greulich_growth_rates_bw.png")]
+        _plot_single(
+            axis,
+            df,
+            _stats,
+            style,
+            out_dir,
+            name("greulich_growth_rates.png"),
+            "Growth rate (h⁻¹)",
+        )
+        _plot_bw(
+            df,
+            style,
+            out_dir,
+            metric,
+            filename=name("greulich_growth_rates_bw.png"),
+            axis=axis,
+        )
+        plots += [
+            name("greulich_growth_rates.png"),
+            name("greulich_growth_rates_bw.png"),
+        ]
     return plots, mic_summary, fit_status
 
 
@@ -4136,9 +4393,11 @@ def _biomass_weighted_second_fit(
     if weighted is None:
         return None
     if weighted not in df.columns or not df[weighted].notna().any():
-        _emit(progress_callback,
-              f"  No {weighted} in the input (growth_data.csv predates it — re-run "
-              "growth_analysis); the biomass-weighted second fit is skipped")
+        _emit(
+            progress_callback,
+            f"  No {weighted} in the input (growth_data.csv predates it — re-run "
+            "growth_analysis); the biomass-weighted second fit is skipped",
+        )
         return None
     sub = df.dropna(subset=[weighted])
     results, curve = _fit_with_data_mic(sub, weighted, mic_threshold)
@@ -4147,7 +4406,8 @@ def _biomass_weighted_second_fit(
         return None
     sens_sub = (
         sensitivity_df.dropna(subset=[weighted])
-        if sensitivity_df is not None and weighted in sensitivity_df.columns else None
+        if sensitivity_df is not None and weighted in sensitivity_df.columns
+        else None
     )
     results, _ = with_baseline_columns(results, sub, sens_sub, weighted)
     # The caller's namer (split and scope bound), with the WEIGHTED metric.
@@ -4204,7 +4464,8 @@ def _summary_plots(
     # longer had. This call's exact names only: a glob here deleted another
     # metric's figures once.
     cleared = [
-        fname for fname in (name(base) for base in _SUMMARY_NAMES)
+        fname
+        for fname in (name(base) for base in _SUMMARY_NAMES)
         if (norm_dir / fname).is_file()
     ]
     for fname in cleared:
@@ -4220,9 +4481,11 @@ def _summary_plots(
         logger.info("Skipping the normalised figures: %s", reason)
         _emit(progress_callback, f"  Skipping normalised figures — {reason}")
         if cleared:
-            _emit(progress_callback,
-                  f"  Removed the earlier run's {', '.join(cleared)} (not drawn: "
-                  f"{reason})")
+            _emit(
+                progress_callback,
+                f"  Removed the earlier run's {', '.join(cleared)} (not drawn: "
+                f"{reason})",
+            )
         return {
             "plots_written": plots,
             "normalised_plots": summary,
@@ -4236,31 +4499,64 @@ def _summary_plots(
     # The normalised family says when its baseline moves at 40 cells per frame;
     # the numbers are in the fit table's baseline columns.
     with active_footnote(_BASELINE_FOOTNOTE if baseline_moves else None):
-        _plot_single(axis, df, _stats, style, norm_dir,
-                     name("normalized_growth_rates.png"), "Normalised growth rate",
-                     norm=True, metric=metric)
+        _plot_single(
+            axis,
+            df,
+            _stats,
+            style,
+            norm_dir,
+            name("normalized_growth_rates.png"),
+            "Normalised growth rate",
+            norm=True,
+            metric=metric,
+        )
     _record(name("normalized_growth_rates.png"))
 
     if multi:
-        _emit(progress_callback,
-              f"  Generating mean-over-replicate plots ({n_dates} replicates)")
-        _plot_multi(axis, df, _stats, style, norm_dir,
-                    name("multi_growth_rates.png"), "Growth rate (h⁻¹)",
-                    metric=metric)
+        _emit(
+            progress_callback,
+            f"  Generating mean-over-replicate plots ({n_dates} replicates)",
+        )
+        _plot_multi(
+            axis,
+            df,
+            _stats,
+            style,
+            norm_dir,
+            name("multi_growth_rates.png"),
+            "Growth rate (h⁻¹)",
+            metric=metric,
+        )
         with active_footnote(_BASELINE_FOOTNOTE if baseline_moves else None):
-            _plot_multi(axis, df, _stats, style, norm_dir,
-                        name("multi_normalized_growth_rates.png"),
-                        "Normalised growth rate", norm=True, metric=metric)
-        _plot_bw(_replicate_means(df, metric), style, norm_dir, metric,
-                 filename=name("multi_growth_rates_bw.png"), axis=axis)
+            _plot_multi(
+                axis,
+                df,
+                _stats,
+                style,
+                norm_dir,
+                name("multi_normalized_growth_rates.png"),
+                "Normalised growth rate",
+                norm=True,
+                metric=metric,
+            )
+        _plot_bw(
+            _replicate_means(df, metric),
+            style,
+            norm_dir,
+            metric,
+            filename=name("multi_growth_rates_bw.png"),
+            axis=axis,
+        )
         for fname in _MULTI_SUMMARY_NAMES:
             _record(name(fname))
     else:
         gone = [f for f in cleared if f in {name(b) for b in _MULTI_SUMMARY_NAMES}]
         if gone:
-            _emit(progress_callback,
-                  f"  Removed the earlier run's {', '.join(gone)} (not drawn: "
-                  f"{n_dates} replicate)")
+            _emit(
+                progress_callback,
+                f"  Removed the earlier run's {', '.join(gone)} (not drawn: "
+                f"{n_dates} replicate)",
+            )
 
     # A split whose fit was skipped or refused leaves an EMPTY `growth_model/`
     # subdirectory behind, which reads as a fit that produced nothing rather
@@ -4273,8 +4569,11 @@ def _summary_plots(
     _emit(
         progress_callback,
         f"  Done — {len(plots)} output(s) in {out_dir}"
-        + (f", {len(summary)} summary figure(s) in {norm_dir}"
-           if norm_dir != out_dir else ""),
+        + (
+            f", {len(summary)} summary figure(s) in {norm_dir}"
+            if norm_dir != out_dir
+            else ""
+        ),
     )
     return {
         "plots_written": plots,
@@ -4295,8 +4594,9 @@ def _replicate_means(df: Any, metric: str) -> Any:
     """
     out = (
         df.assign(_replicate=_replicate_key(df))
-        .groupby(["_replicate", "channel", "chloramphenicol_concentration"],
-                 as_index=False)[metric]
+        .groupby(
+            ["_replicate", "channel", "chloramphenicol_concentration"], as_index=False
+        )[metric]
         .mean()
     )
     return out.assign(date=out["_replicate"])
@@ -4305,23 +4605,17 @@ def _replicate_means(df: Any, metric: str) -> Any:
 def splits_with_dose(
     labels: list[str], config: Mapping[str, Any] | None
 ) -> tuple[list[str], list[str]]:
-    """Split the label list into (fit these, skip these) by the dose factor's scope.
+    """Split the label list into (fit these, skip these) by where the dose applies.
 
-    ``analysis.factors.dose_splits`` declares which splits the dose applies to,
-    and fitting every split found would fit a Greulich dose-response in
-    splits where the drug is not present at all. When splits are sequential
-    MEDIA SWITCHES (``baseline`` → ``starved`` → ``starvedDrug``) and the drug
-    exists only in ``starvedDrug``, a position's dose label outside it is a
-    position-block identifier, useful only as a NOISE FLOOR for the drug effect.
-    Fitting an IC50 to it fits the noise floor. Measured over one corpus-wide
-    run: of 103 successful fits, all 37 in the drug-free splits had an unusable
-    IC50 while every usable one was in the drug split.
+    ``analysis.factors.dose_splits`` declares the splits that hold the drug. Splits can
+    be sequential media switches (``baseline`` → ``starved`` → ``starvedDrug``) with the
+    drug only in the last. Outside it, a position's dose label only says which block of
+    positions it is in, and an IC50 fitted to it describes the noise between positions.
 
-    READ, never inferred from the split NAME — a name is not a declaration,
-    which is why the key exists. An empty or absent ``dose_splits`` means the
-    experiment has not declared one and every split is fitted as before: that is
-    the single-window design, not a licence to guess. Matching is
-    case-insensitive because configs say ``starvedDrug`` while the data's
+    The declaration is read, never inferred from a split's name. When ``dose_splits`` is
+    empty or absent, every split is fitted.
+
+    Matching ignores case, because configs say ``starvedDrug`` while the data's
     ``split_label`` is ``starveddrug``.
 
     Args:
@@ -4374,45 +4668,42 @@ def _member_dose_splits(source_file: Any) -> list[str] | None:
 def splits_with_dose_across_members(
     labels: list[str], df: Any, config: Mapping[str, Any] | None
 ) -> tuple[list[str], list[str], dict[str, str]]:
-    """``(fit these, skip these, {skipped label: reason})`` for a possibly-study frame.
+    """``(fit these, skip these, {skipped label: reason})``, also for a study's table.
 
-    A STUDY root holds a registry and outputs — no experiment config — so
-    ``growth-model --base-dir`` reaches ``run_from_paths`` with ``config=None``,
-    ``splits_with_dose``'s absent-declaration policy applies, and every split is
-    fitted. Experiments that individually declare only ``starvedDrug`` are correctly
-    skipped for ``baseline``/``starved`` per experiment and then FITTED there after
-    aggregation — the declaration is lost exactly where the pooling happens.
+    A study has no experiment config, so each member's own declaration of
+    ``analysis.factors.dose_splits`` is read through the ``source_file`` column.
 
-    Precedence: a declaration on the config passed in wins (the per-experiment
-    run, unchanged). Otherwise each contributing member is asked, per split,
-    through the ``source_file`` provenance its own rows carry. The reconciliation
-    policy, stated rather than inferred:
+    A declaration on the config passed in decides alone. Otherwise, per split:
 
-    * **No contributing member declares** → fit, exactly as before. Silence is
-      the single-window design, never a licence to guess from the split's NAME.
-    * **Every declaring member includes the split** → fit.
-    * **Every declaring member excludes it** → skip; the dose is not there.
-    * **They disagree** → skip, naming the disagreement. Pooling a split where
-      the drug is present for one experiment and absent for another is precisely
-      what the per-experiment skip exists to prevent, and there is no defensible
-      way to average across that.
+    * No contributing member declares: fit.
+    * Every declaring member includes the split: fit.
+    * Every declaring member excludes it: skip, because the dose is not there.
+    * They disagree: skip, and name the disagreement. The drug is present in one
+      experiment and absent in another, and the two cannot be averaged.
 
     Args:
         labels: The split labels found in the data.
-        df: The (possibly cross-experiment) growth table; its `split_label` and
-            `source_file` columns name which member each row came from. `None`, or a
-            frame without those columns, keeps every split.
+        df: The growth table, possibly of several experiments. Its `split_label` and
+            `source_file` columns name each row's member; without them every split is
+            kept.
         config: The experiment config, or `None` for a study; a config that declares
             `analysis.factors.dose_splits` decides alone.
     """
     if _declared_dose_splits(config):
         keep, skip = splits_with_dose(labels, config)
-        return keep, skip, {
-            lab: "the config's analysis.factors.dose_splits does not list it"
-            for lab in skip
-        }
-    if df is None or "split_label" not in getattr(df, "columns", ()) \
-            or "source_file" not in getattr(df, "columns", ()):
+        return (
+            keep,
+            skip,
+            {
+                lab: "the config's analysis.factors.dose_splits does not list it"
+                for lab in skip
+            },
+        )
+    if (
+        df is None
+        or "split_label" not in getattr(df, "columns", ())
+        or "source_file" not in getattr(df, "columns", ())
+    ):
         return list(labels), [], {}
 
     cache: dict[str, list[str] | None] = {}
@@ -4430,11 +4721,13 @@ def splits_with_dose_across_members(
         sub = df[df["split_label"].astype(str).str.strip() == label]
         members = sorted({str(s) for s in sub["source_file"].dropna().unique()})
         applies = {
-            m for m in members
+            m
+            for m in members
             if (d := _for(m)) is not None and _split_token(label) in d
         }
         excludes = {
-            m for m in members
+            m
+            for m in members
             if (d := _for(m)) is not None and _split_token(label) not in d
         }
         if excludes and applies:
@@ -4490,7 +4783,8 @@ def _dose_levels_for_fit(
         logger.info(
             "No factor is bound to analysis.factors.dose; fitting the grouping "
             "factor %r, which is the single-axis design (bind `dose` explicitly "
-            "if the two differ)", group.name,
+            "if the two differ)",
+            group.name,
         )
     return build_group_map(root, config), group_axis(root, config)
 
@@ -4498,21 +4792,16 @@ def _dose_levels_for_fit(
 def iter_channel_entries(
     section: Mapping[str, Any] | None,
 ) -> list[tuple[str | None, str, Any]]:
-    """``(split, channel, value)`` for a `fit_status`/`mic` map of EITHER shape.
+    """``(split, channel, value)`` for a `fit_status` or `mic` map of either shape.
 
-    `run_from_paths` returns a flat ``{channel: value}`` for an unsplit experiment
-    and a split-nested ``{split: {channel: value}}`` for a split one, and the shape
-    is not announced anywhere. The CLI summary assumed the flat one, so on every
-    split experiment it compared a whole channel dict against ``"fit ok"`` (never
-    equal, so each split printed as skipped even when all its fits succeeded) and
-    read ``mic_model`` off a channel map (so every split printed ``nan``) — a false
-    summary over correct output. This is the one door that tells the
-    two apart, so a caller renders what actually happened.
+    `run_from_paths` returns a flat ``{channel: value}`` for an unsplit experiment and
+    ``{split: {channel: value}}`` for a split one, and nothing in the result says which.
+    Read it through this function: code that assumes the flat shape reports a split
+    experiment's fits as skipped.
 
-    A split's value is a MAP of channels; a channel's value is a status string or a
-    MIC record. That is what distinguishes them, and it is checked per entry rather
-    than once, so a mixed result (a split that was skipped outright beside one that
-    fitted) still reads correctly.
+    A split's value is a map of channels. A channel's value is a status string or a MIC
+    record. Each entry is checked on its own, so a result that mixes a skipped split
+    with a fitted one is read correctly.
 
     Args:
         section: The `fit_status` or `mic` map of a `run_from_paths` result, flat or
@@ -4531,6 +4820,11 @@ def iter_channel_entries(
 class OutputDirNamedLikeScope(ValueError):
     """A fit by path was given an output directory inside a directory named
     like a scope; nothing was read further, written or removed."""
+
+
+class TableOlderThanItsLineage(ValueError):
+    """An experiment's scope table was given by path, and a lineage table it was
+    pooled from has been rebuilt since; nothing was written or removed."""
 
 
 def _where(target: Path, root: Path) -> str:
@@ -4557,10 +4851,10 @@ def scope_named_output_refusal(out_root: Path) -> str | None:
     if not is_scope(name):
         return None
     return (
-        f"--output-dir is named like a scope ('{name}'): in an experiment, that "
-        f"directory's {OUTPUT_DIR_NAME}/ belongs to the growth_model stage. Give "
-        "the experiment's analysis directory or a directory not named like a "
-        "scope. Nothing was written or removed."
+        f"--output-dir is named like a scope ('{name}'), and that directory's "
+        f"{OUTPUT_DIR_NAME}/ belongs to the growth_model stage. Give the "
+        "experiment's analysis directory, or one not named like a scope. "
+        "Nothing was written or removed."
     )
 
 
@@ -4596,13 +4890,11 @@ def unscoped_table_refusal(
     here = data_path.parent
     return (
         f"{data_path.name} carries no scope (no '{SCOPE_COLUMN}' column, and "
-        f"{here.name}/ is not a scope directory), and {_where(target, root)}, "
-        f"where {OUTPUT_DIR_NAME}/ is shared by the fits of "
-        "its scope tables: a scope-less fit's file names carry no scope, and "
-        "its clear of a split without a dose removes theirs. "
-        "Nothing was written or removed. Give a scope's own table "
-        f"(--growth-data {growth_data_csv(root, WHOLE_CHAMBER)}), or give "
-        "--output-dir a directory outside the experiment's analysis directory."
+        f"{here.name}/ is not a scope directory), and {_where(target, root)}. "
+        f"{OUTPUT_DIR_NAME}/ there holds the scope tables' fits, which this would "
+        "mix with. Nothing was written or removed. Give a scope's own table "
+        f"(--growth-data {growth_data_csv(root, WHOLE_CHAMBER)}), or an "
+        "--output-dir outside the experiment's analysis directory."
     )
 
 
@@ -4630,19 +4922,15 @@ def scoped_table_refusal(
     """
     data_path = Path(data_path)
     # The shared door decides; the target is only for the message.
-    root = scoped_analysis_root(
-        data_path, out_root, has_scope_column=has_scope_column
-    )
+    root = scoped_analysis_root(data_path, out_root, has_scope_column=has_scope_column)
     if root is None:
         return None
     target = Path(out_root) if out_root is not None else table_home(data_path)
     return (
         f"{data_path.name} carries a '{SCOPE_COLUMN}' column, so each scope is "
-        f"fitted into <dir>/<scope>/{OUTPUT_DIR_NAME}/, and {_where(target, root)}, "
-        f"where <scope>/{OUTPUT_DIR_NAME}/ holds "
-        "the growth_model stage's own fits: this would replace them under the "
-        "same names, and remove them for a scope the table does not carry. "
-        "Nothing was written or removed. Give --output-dir a directory outside "
+        f"fitted into <dir>/<scope>/{OUTPUT_DIR_NAME}/, and {_where(target, root)}. "
+        "That would replace or remove the growth_model stage's own fits. "
+        "Nothing was written or removed. Give an --output-dir outside "
         "the experiment's analysis directory."
     )
 
@@ -4667,61 +4955,53 @@ def run_from_paths(
     positions: Collection[int] | None = None,
     gate: ReplicateGate | None = None,
 ) -> dict[str, Any]:
-    """
-    Load data from disk and run run_growth_model.
+    """Load a growth table from disk and run `run_growth_model` on it.
 
-    data_path: unified_growth_data.csv (already has ``chloramphenicol_concentration``)
-               OR growth_data.csv (requires cm_path).
-    cm_path:   cm_concentrations.csv — only needed when data_path lacks
-               ``chloramphenicol_concentration``.
+    The table is ``unified_growth_data.csv``, or a ``growth_data.csv`` with its dose
+    column or a ``cm_path``.
+
+    Refused, with nothing written or removed:
+
+    * `UnscopedTableInAnalysisRoot`: a table with no scope whose fit would land in an
+      experiment's analysis directory;
+    * `ScopedTableInAnalysisRoot`: a table with a `scope` column whose scope directories
+      would land there;
+    * `OutputDirNamedLikeScope`: no `scope` given, and an `out_dir` inside a directory
+      named like a scope;
+    * `TableOlderThanItsLineage`: an experiment's own table older than a lineage table
+      it was pooled from.
+
+    A table without a `scope` column takes the scope its directory names, and every file
+    name carries it.
 
     Args:
         data_path: The growth table to fit: a single experiment's `growth_data.csv` or a
             study's `unified_growth_data.csv`. A missing file raises
             `FileNotFoundError`.
-        cm_path: The legacy per-position dose table (`cm_concentrations.csv`), read only
-            when the table has no dose column; `None` looks for one at the table's
-            analysis root (the parent of a scope directory).
-        out_dir: The output directory; `None` writes to `growth_model/` at the table's
-            analysis root, or to `<scope>/growth_model/` there for a table with a
-            `scope` column. A table holding several scopes gets one directory per
-            scope, the scope inserted above `out_dir`'s last part. One experiment's
-            scope table is written to `out_dir` itself, never a `<scope>/` level.
-        expt_config: The experiment type that names and colours each channel in the
-            figures; `None` gives the role-not-declared labels. On a study (rows with
-            cell identity) each cell type takes its identity record's colour, the
-            preset's only where the rows carry none.
+        cm_path: The older per-position dose table (`cm_concentrations.csv`), read only
+            when the table has no dose column. `None` looks at the table's analysis
+            root.
+        out_dir: The output directory. `None` uses `growth_model/` at the table's
+            analysis root. With a `scope` column and no `scope` given, `<scope>/` goes
+            above the last part.
+        expt_config: The experiment type that names and colours each channel; `None`
+            labels the role as not declared. On a study the rows' identity record wins.
         metric: The growth-rate column to fit.
         mic_threshold: The inhibition cutoff for the MIC, as a fraction of the drug-free
             baseline.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
-        config: The experiment config (the loaded `friendchip_config.json`) of a
-            single-experiment fit; it sets the replicate gate, the dose axis and
-            `analysis.factors.dose_splits`. `None` (a study) uses the study gate,
-            groups by cell type and fits the aggregate's `dose` column.
-        source_dir: The experiment's source directory, where the sample sheet and cell
-            identity are read; `None` resolves the dose axis from the analysis root's
-            parent and reads no cell identity, so no channel is split by cell type.
-        scope: The analysis scope the table is; `None` fits each scope a `scope` column
-            names, separately, and a table without that column takes the scope its
-            directory names (`<analysis>/<scope>/growth_data.csv`), so the scope
-            token is in every file name. A table with no scope at
-            all whose fit would land in or below an experiment's analysis
-            directory raises `UnscopedTableInAnalysisRoot`, nothing written or
-            removed (`unscoped_table_refusal`); a table with a `scope` column
-            whose scope directories would be in or below an experiment's
-            raises `ScopedTableInAnalysisRoot` (`scoped_table_refusal`); and,
-            with no `scope` given, an `out_dir` inside a directory named like a
-            scope raises `OutputDirNamedLikeScope`
-            (`scope_named_output_refusal`).
-        positions: The position numbers whose rows are fitted, as if the table
-            held no other; `None` fits every row. Only the experiment stage passes
-            it, from ``positions.selected``: a study, or a table fitted
-            by path, is never narrowed by an experiment's positions.
-        gate: The replicate gate the fit is drawn under, the one the experiment
-            stage built once for every scope and metric and names in its records; `None` builds it here from `config` (`replicate_gate`),
-            or the study gate when `config` is `None`.
+        config: The experiment config: replicate gate, dose axis and
+            `analysis.factors.dose_splits`. `None` (a study) uses the study gate, cell
+            types and the `dose` column.
+        source_dir: The experiment's source directory, for the sample sheet and cell
+            identity. `None` reads no identity, so no channel is split by cell type.
+        scope: The table's analysis scope. `None` takes it from the `scope` column, one
+            fit each, or from the table's directory.
+        positions: The position numbers whose rows are fitted; `None` fits every row.
+            Only the experiment stage passes it, from ``positions.selected``.
+        gate: The fit's replicate gate, built once by the stage for every scope and
+            metric. `None` builds it from `config`, or the study gate.
     """
     data_path = Path(data_path).expanduser().resolve()
     if not data_path.exists():
@@ -4742,8 +5022,13 @@ def run_from_paths(
     # A numeric dose that lost nothing keeps its numbers.
     df = read_csv_keeping_text(
         data_path,
-        (LEVEL_COLUMN, AXIS_FACTOR_COLUMN, DOSE_LEVEL_COLUMN, DOSE_FACTOR_COLUMN,
-         *LEGACY_LEVEL_COLUMNS),
+        (
+            LEVEL_COLUMN,
+            AXIS_FACTOR_COLUMN,
+            DOSE_LEVEL_COLUMN,
+            DOSE_FACTOR_COLUMN,
+            *LEGACY_LEVEL_COLUMNS,
+        ),
     )
     if positions is not None and "position" in df.columns:
         df = df[position_numbers(df["position"]).isin(list(positions))]
@@ -4774,7 +5059,8 @@ def run_from_paths(
                     gone / analysis_name, metric=metric, scope=gone.name
                 )
                 _report_cleared(
-                    removed, f"scope '{gone.name}' is not in the table any more",
+                    removed,
+                    f"scope '{gone.name}' is not in the table any more",
                     progress_callback,
                 )
         for scope_name, sub in frames_by_scope(df):
@@ -4791,18 +5077,29 @@ def run_from_paths(
                 metric not in sub.columns or bool(sub[metric].isna().all())
             ):
                 results[scope_name] = _skip_absent_metric(
-                    target, metric=metric, scope=scope_name,
+                    target,
+                    metric=metric,
+                    scope=scope_name,
                     progress_callback=progress_callback,
                 )
                 continue
-            with active_scope(scope_name):
+            # An interface figure names the cell type kept whole, as one
+            # experiment's does from its scope record.
+            with active_scope(scope_name, whole=_cell_type_kept_whole(sub, scope_name)):
                 results[scope_name] = _run_from_frame(
-                    sub.drop(columns=[SCOPE_COLUMN]), data_path, data_home,
-                    cm_path, target,
-                    expt_config=expt_config, metric=metric,
+                    sub.drop(columns=[SCOPE_COLUMN]),
+                    data_path,
+                    data_home,
+                    cm_path,
+                    target,
+                    expt_config=expt_config,
+                    metric=metric,
                     mic_threshold=mic_threshold,
-                    progress_callback=progress_callback, config=config,
-                    source_dir=source_dir, scope=scope_name, gate=gate,
+                    progress_callback=progress_callback,
+                    config=config,
+                    source_dir=source_dir,
+                    scope=scope_name,
+                    gate=gate,
                 )
         return _merge_scope_results(results)
     if scope is None and SCOPE_COLUMN not in df.columns:
@@ -4812,16 +5109,36 @@ def run_from_paths(
         # The output directory stays the caller's.
         inferred = table_scope(data_path)
         if inferred is not None:
+            # The stage's own table in place, so the stage's own refusal: its
+            # rows are another tracking's. Only the
+            # table the scope record describes, not another file beside it.
+            if data_path == growth_data_csv(data_home, inferred):
+                refusal = pooled_table_refusal(
+                    data_home, Path(source_dir or data_home.parent)
+                )
+                if refusal:
+                    raise TableOlderThanItsLineage(refusal)
             # Its figures name the channel the experiment's scope record keeps
             # whole, as their legends do.
-            with active_scope(inferred, record_dir=data_home,
-                              legend=_channel_namer(lambda: expt_config)):
+            with active_scope(
+                inferred,
+                record_dir=data_home,
+                legend=_channel_namer(lambda: expt_config),
+            ):
                 return _run_from_frame(
-                    df, data_path, data_home, cm_path, out_dir,
-                    expt_config=expt_config, metric=metric,
+                    df,
+                    data_path,
+                    data_home,
+                    cm_path,
+                    out_dir,
+                    expt_config=expt_config,
+                    metric=metric,
                     mic_threshold=mic_threshold,
-                    progress_callback=progress_callback, config=config,
-                    source_dir=source_dir, scope=inferred, gate=gate,
+                    progress_callback=progress_callback,
+                    config=config,
+                    source_dir=source_dir,
+                    scope=inferred,
+                    gate=gate,
                 )
         # No scope anywhere: in an experiment's analysis directory its un-tokened
         # fit shares `growth_model/` with the scope tables' fits, and its clear
@@ -4834,10 +5151,19 @@ def run_from_paths(
         if refusal:
             raise UnscopedTableInAnalysisRoot(refusal)
     return _run_from_frame(
-        df, data_path, data_home, cm_path, out_dir,
-        expt_config=expt_config, metric=metric, mic_threshold=mic_threshold,
-        progress_callback=progress_callback, config=config,
-        source_dir=source_dir, scope=scope, gate=gate,
+        df,
+        data_path,
+        data_home,
+        cm_path,
+        out_dir,
+        expt_config=expt_config,
+        metric=metric,
+        mic_threshold=mic_threshold,
+        progress_callback=progress_callback,
+        config=config,
+        source_dir=source_dir,
+        scope=scope,
+        gate=gate,
     )
 
 
@@ -4857,7 +5183,8 @@ def _merge_scope_results(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "skipped": bool(r.get("skipped")),
             **(
                 {"skipped_reason": str(r["skipped_reason"])}
-                if r.get("skipped") and r.get("skipped_reason") else {}
+                if r.get("skipped") and r.get("skipped_reason")
+                else {}
             ),
             "sparse_excluded": list(r.get("sparse_excluded") or []),
             "coupled_excluded": list(r.get("coupled_excluded") or []),
@@ -4869,7 +5196,8 @@ def _merge_scope_results(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
             + len(r.get("normalised_plots") or []),
             **(
                 {"dose_axis_note": str(r["dose_axis_note"])}
-                if r.get("dose_axis_note") else {}
+                if r.get("dose_axis_note")
+                else {}
             ),
         }
         for s, r in results.items()
@@ -4896,26 +5224,22 @@ def _run_from_frame(
     scope: str | None,
     gate: ReplicateGate | None = None,
 ) -> dict[str, Any]:
-    """`run_from_paths` over a table already read — one scope's rows.
+    """`run_from_paths` over a table already read: one scope's rows, one metric.
 
-    THE SPARSE-CHANNEL GATE is applied here, once, before anything is normalised
-    or fitted: a position x channel holding a handful of cells is not a replicate
-    of the condition, and growth_significance / growth_movies already drop it
-    through the same door. It matters more here, because the level-0
-    mean is the Greulich normalisation BASELINE: on a co-culture experiment,
-    2026-08-27, one 2-cell mCherry chamber inflated it 2.5x and drew a
-    clean-looking inhibition curve for the prototroph's partner (
-    GM-2).
+    The gates are applied here, once, before anything is normalised or fitted:
 
-    The same door leaves out the positions the user DECLARED excluded: one experiment's from its config, a study's from each row's own
-    ``declared_excluded`` (``config`` None — `friendchip aggregate` stamps it per
-    member). Each figure names them with the reason.
+    * an acquisition data_quality judged untrustworthy leaves a study's table;
+    * THE SPARSE-CHANNEL GATE leaves out a position x channel with too few cells. The level-0 mean is the normalisation BASELINE, so one sparse chamber
+      there distorts the whole curve;
+    * the same door leaves out positions the user DECLARED excluded, from
+      the config, or from each row's ``declared_excluded`` in a study (``config`` None).
+      Each figure names them with the reason.
 
-    The verdict is returned (``sparse_excluded``, ``declared_excluded``, and
-    per split ``sparse_gate_notes``: the sparse gate's own "could not run"
-    reason and the coupled gate's "not applied" note)
-    rather than logged: this runs once per METRIC, and the
-    callers name the exclusion once per scope. ``gate`` is the stage's one gate; ``None`` builds it here, the study gate without a config.
+    The verdicts are returned, not logged, because this runs once per METRIC and the
+    callers name them once per scope: ``sparse_excluded``, ``coupled_excluded``,
+    ``declared_excluded`` and, per split, ``sparse_gate_notes``, what a gate could not
+    do. ``gate`` is the stage's one gate; ``None`` builds it
+    here.
     """
     # A whole-table skip below fits and draws nothing, so this metric's earlier
     # outputs here, in every split, would otherwise look current.
@@ -4924,11 +5248,14 @@ def _run_from_frame(
 
     def _skip(stats: dict[str, Any]) -> dict[str, Any]:
         removed = _clear_metric_outputs(
-            resolved_out, metric=metric, scope=scope,
+            resolved_out,
+            metric=metric,
+            scope=scope,
             drawn=_splits_left_alone(config, table, resolved_out),
         )
-        _report_cleared(removed, f"not fitted: {stats['skipped_reason']}",
-                        progress_callback)
+        _report_cleared(
+            removed, f"not fitted: {stats['skipped_reason']}", progress_callback
+        )
         return {**stats, "removed_outputs": [str(p) for p in removed]}
 
     # An acquisition data_quality judged untrustworthy leaves a STUDY's fit, the
@@ -4938,15 +5265,20 @@ def _run_from_frame(
     if dq.dropped:
         df = dq.kept
         if getattr(df, "empty", False):
-            return _skip({
-                "plots_written": [], "fit_status": {}, "mic": {},
-                "skipped": True,
-                "skipped_reason": "every acquisition is judged untrustworthy by "
-                f"data_quality ({', '.join(dq.dropped)})",
-                "sparse_excluded": [], "coupled_excluded": [],
-                "declared_excluded": {},
-                "dq_untrustworthy_excluded": list(dq.dropped),
-            })
+            return _skip(
+                {
+                    "plots_written": [],
+                    "fit_status": {},
+                    "mic": {},
+                    "skipped": True,
+                    "skipped_reason": "every acquisition is judged untrustworthy by "
+                    f"data_quality ({', '.join(dq.dropped)})",
+                    "sparse_excluded": [],
+                    "coupled_excluded": [],
+                    "declared_excluded": {},
+                    "dq_untrustworthy_excluded": list(dq.dropped),
+                }
+            )
     if gate is None:
         gate = replicate_gate(config) if config is not None else study_replicate_gate()
     declared = declared_positions(df, gate)
@@ -4983,30 +5315,41 @@ def _run_from_frame(
         # in the group columns only: `_fit_frame` reads the dose off the sheet
         # where the table has no level column, so none is left behind.
         within = _experiment_grouping_levels(
-            Path(source_dir), config, table, declared=gate.excluded or {},
+            Path(source_dir),
+            config,
+            table,
+            declared=gate.excluded or {},
         )
         if within is not None:
             factor, level_map = within
             pos = position_numbers(kept["position"])
             kept = _group_by_level(
-                kept.assign(**{LEVEL_COLUMN: [
-                    level_map.get(int(p)) if p == p else None for p in pos
-                ]}),
+                kept.assign(
+                    **{
+                        LEVEL_COLUMN: [
+                            level_map.get(int(p)) if p == p else None for p in pos
+                        ]
+                    }
+                ),
                 factor,
             ).drop(columns=[LEVEL_COLUMN])
     if (sparse.dropped or sparse.coupled or declared) and getattr(
         sparse.kept, "empty", False
     ):
-        return _skip({
-            "plots_written": [], "fit_status": {}, "mic": {},
-            "skipped": True,
-            "skipped_reason": "every row is a sparse channel or declared excluded "
-            f"({sparse.reason or 'growth_analysis.excluded_positions'})",
-            "sparse_excluded": list(sparse.dropped),
-            "coupled_excluded": list(sparse.coupled),
-            "declared_excluded": declared,
-            "dq_untrustworthy_excluded": list(dq.dropped),
-        })
+        return _skip(
+            {
+                "plots_written": [],
+                "fit_status": {},
+                "mic": {},
+                "skipped": True,
+                "skipped_reason": "every row is a sparse channel or declared excluded "
+                f"({sparse.reason or 'growth_analysis.excluded_positions'})",
+                "sparse_excluded": list(sparse.dropped),
+                "coupled_excluded": list(sparse.coupled),
+                "declared_excluded": declared,
+                "dq_untrustworthy_excluded": list(dq.dropped),
+            }
+        )
     # An aggregate written before the dose columns is fitted on its grouping level
     # (the reader in `_fit_frame`); said here, once per scope and metric.
     dose_note = (
@@ -5020,10 +5363,18 @@ def _run_from_frame(
     # draws one directory per split, so it opens the block per split with THAT
     # split's chambers from this verdict.
     stats = _fit_frame(
-        kept, data_path, data_home, cm_path, out_dir,
-        expt_config=expt_config, metric=metric, mic_threshold=mic_threshold,
-        progress_callback=progress_callback, config=config,
-        source_dir=source_dir, scope=scope,
+        kept,
+        data_path,
+        data_home,
+        cm_path,
+        out_dir,
+        expt_config=expt_config,
+        metric=metric,
+        mic_threshold=mic_threshold,
+        progress_callback=progress_callback,
+        config=config,
+        source_dir=source_dir,
+        scope=scope,
         exclusions=(declared, sparse, gate),
     )
     stats["sparse_excluded"] = list(sparse.dropped)
@@ -5052,7 +5403,8 @@ def coupled_exclusions(stats: Mapping[str, Any]) -> dict[str | None, list[str]]:
     if isinstance(scopes, Mapping):
         return {
             str(s): list(r.get("coupled_excluded") or [])
-            for s, r in scopes.items() if r.get("coupled_excluded")
+            for s, r in scopes.items()
+            if r.get("coupled_excluded")
         }
     gone = list(stats.get("coupled_excluded") or [])
     return {None: gone} if gone else {}
@@ -5091,7 +5443,8 @@ def sparse_exclusions(stats: Mapping[str, Any]) -> dict[str | None, list[str]]:
     if isinstance(scopes, Mapping):
         return {
             str(s): list(r.get("sparse_excluded") or [])
-            for s, r in scopes.items() if r.get("sparse_excluded")
+            for s, r in scopes.items()
+            if r.get("sparse_excluded")
         }
     dropped = list(stats.get("sparse_excluded") or [])
     return {None: dropped} if dropped else {}
@@ -5134,13 +5487,18 @@ def _fit_frame(
         # Nothing is fitted or drawn, so this metric's earlier outputs go, in
         # every split: a fit from when the axis was a dose is not current.
         removed = _clear_metric_outputs(
-            resolved_out, metric=metric, scope=scope,
+            resolved_out,
+            metric=metric,
+            scope=scope,
             drawn=_splits_left_alone(config, df, resolved_out),
         )
         _report_cleared(removed, cleared, progress_callback)
         return {
-            "plots_written": [], "fit_status": {}, "mic": {},
-            "skipped": True, "skipped_reason": reason,
+            "plots_written": [],
+            "fit_status": {},
+            "mic": {},
+            "skipped": True,
+            "skipped_reason": reason,
             "removed_outputs": [str(p) for p in removed],
         }
 
@@ -5188,9 +5546,11 @@ def _fit_frame(
             df = (
                 df.assign(_pos_num=position_numbers(df["position"]))
                 .merge(
-                    cm_df.assign(_pos_num=position_numbers(cm_df["position"]))
-                    .drop(columns=["position"]),
-                    on="_pos_num", how="left",
+                    cm_df.assign(_pos_num=position_numbers(cm_df["position"])).drop(
+                        columns=["position"]
+                    ),
+                    on="_pos_num",
+                    how="left",
                 )
                 .drop(columns=["_pos_num"])
             )
@@ -5219,19 +5579,16 @@ def _fit_frame(
             # position otherwise became a silent `None` and the fit grouped over a quiet
             # subset at rc=0. Raises, because this is a loader; the stage turns it
             # into a named rc=1 (`_run_scope`).
-            covered = {
-                int(v): gmap.get(int(v)) for v in pos.dropna().unique()
-            }
+            covered = {int(v): gmap.get(int(v)) for v in pos.dropna().unique()}
             coverage = level_coverage(sorted(covered), covered)
             if coverage.status == "partial":
                 raise PartialLevelCoverage(
-                    coverage.missing, axis_here,
+                    coverage.missing,
+                    axis_here,
                     extra="A dose-response fit over a partly-covered sheet would "
-                          "silently drop them.",
+                    "silently drop them.",
                 )
-            df[LEVEL_COLUMN] = [
-                gmap.get(int(p)) if pd.notna(p) else None for p in pos
-            ]
+            df[LEVEL_COLUMN] = [gmap.get(int(p)) if pd.notna(p) else None for p in pos]
             sheet_axis = axis_here
             df[AXIS_FACTOR_COLUMN] = axis_here.name or "Cm"
             logger.info(
@@ -5259,9 +5616,9 @@ def _fit_frame(
         resolved_axis = sheet_axis
     if level_col is None:
         raise ValueError(
-            "The growth data carries no dose column, so there is nothing to fit "
-            "a dose response to. Run `friendchip aggregate` (it records the bound "
-            "factor), or check that the experiment binds `analysis.factors.dose`."
+            "The growth data has no dose column, so no dose response can be "
+            "fitted. Run `friendchip aggregate`, or check that the experiment "
+            "binds `analysis.factors.dose`."
         )
     if level_col != CM_COLUMN:
         # The aggregate writes a Cm axis twice (`chloramphenicol_concentration` and
@@ -5299,10 +5656,13 @@ def _fit_frame(
     # `split_label` and stays flat, so its output is unchanged.
     labels: list[str] = []
     if "split_label" in df.columns:
-        labels = sorted({
-            str(v).strip() for v in df["split_label"].dropna().unique()
-            if str(v).strip()
-        })
+        labels = sorted(
+            {
+                str(v).strip()
+                for v in df["split_label"].dropna().unique()
+                if str(v).strip()
+            }
+        )
         # Every label is joined onto `resolved_out`, and a skipped one is then
         # DELETED there, so a hand-assembled CSV must not be able to name a
         # path outside it. Refuse before anything is touched.
@@ -5315,7 +5675,9 @@ def _fit_frame(
     # and they go. Each drawn split clears its own names in
     # `run_growth_model`.
     removed = _clear_metric_outputs(
-        resolved_out, metric=metric, scope=scope,
+        resolved_out,
+        metric=metric,
+        scope=scope,
         drawn=[*(labels or [None]), *_splits_left_alone(config, df, resolved_out)],
     )
     _report_cleared(removed, "a split the table no longer holds", progress_callback)
@@ -5324,9 +5686,14 @@ def _fit_frame(
         _clear_legacy_summary(legacy_plots_root)
         with _excluded(None):
             return run_growth_model(
-                df, resolved_out, expt_config=expt_config, metric=metric,
-                mic_threshold=mic_threshold, progress_callback=progress_callback,
-                axis=resolved_axis, scope=scope,
+                df,
+                resolved_out,
+                expt_config=expt_config,
+                metric=metric,
+                mic_threshold=mic_threshold,
+                progress_callback=progress_callback,
+                axis=resolved_axis,
+                scope=scope,
             )
 
     all_labels = list(labels)
@@ -5337,16 +5704,11 @@ def _fit_frame(
         labels, df, config
     )
     if skipped_splits:
-        # REMOVE what a previous run put there. Skipping a split and leaving its
-        # old fits on disk is worse than having fitted them: the tree then shows
-        # a dose-response the runner has just decided not to make, with nothing
-        # saying it is superseded, and every existence check downstream is
-        # satisfied by it. Measured 2026-09-12: after the skip landed, `rich/`
-        # and `starved/` still held 15:58 results beside a 16:16 `starveddrug/`, and an
-        # audit read them as current.
-        # Files, not the directory: the split's summary figures live there too
-        # (since they moved out of `plots/`), and this runs once per
-        # METRIC, so a rmtree deleted the previous metric's figures. Its record
+        # REMOVE what a previous run fitted in a split this run skips. Left on disk, the
+        # old fits show a dose-response the runner has decided not to make, and every
+        # existence check accepts them. Remove files, not the directory: the split's
+        # summary figures live there too, and this runs once per METRIC,
+        # so an rmtree would delete the previous metric's figures. The split's record
         # goes too; `run()` writes the current one.
         for lab in skipped_splits:
             stale_dir = split_output_dir(resolved_out, lab)
@@ -5356,11 +5718,14 @@ def _fit_frame(
                 if removed:
                     logger.info(
                         "Removed %d fit output(s) from %s: fitted before the dose "
-                        "factor's scope was honoured", removed, stale_dir,
+                        "factor's scope was honoured",
+                        removed,
+                        stale_dir,
                     )
         for lab in skipped_splits:
             logger.info(
-                "Skipping the dose-response fit in %r: %s", lab,
+                "Skipping the dose-response fit in %r: %s",
+                lab,
                 skip_reasons.get(lab, "the dose factor does not apply there"),
             )
         _emit(
@@ -5371,8 +5736,12 @@ def _fit_frame(
         )
 
     merged: dict[str, Any] = {
-        "plots_written": [], "normalised_plots": [], "fit_status": {},
-        "mic": {}, "splits": labels, "splits_skipped_no_dose": skipped_splits,
+        "plots_written": [],
+        "normalised_plots": [],
+        "fit_status": {},
+        "mic": {},
+        "splits": labels,
+        "splits_skipped_no_dose": skipped_splits,
         "splits_skipped_reasons": skip_reasons,
     }
     # EVERY split gets the summary figures; only the dose splits get a fit. The
@@ -5386,10 +5755,14 @@ def _fit_frame(
         _clear_legacy_summary(split_output_dir(legacy_plots_root, label))
         with _excluded(label):
             stats = run_growth_model(
-                sub, split_output_dir(resolved_out, label), expt_config=expt_config,
+                sub,
+                split_output_dir(resolved_out, label),
+                expt_config=expt_config,
                 metric=metric,
-                mic_threshold=mic_threshold, progress_callback=progress_callback,
-                split_label=label, axis=resolved_axis,
+                mic_threshold=mic_threshold,
+                progress_callback=progress_callback,
+                split_label=label,
+                axis=resolved_axis,
                 fit=label in labels,
                 scope=scope,
             )
@@ -5415,35 +5788,27 @@ def run(
     test: bool = False,
     progress_callback: ProgressCallback | None = None,
 ) -> StageResult:
-    """Fit the Greulich dose-response for ONE experiment, from its config.
+    """Fit the Greulich dose-response for one experiment, from its config.
 
-    growth_model is also path-driven (``--base-dir`` / ``--growth-data``). Reached
-    only through a private CLI adapter, it would sit outside
-    ``GROWTH_ANALYSIS_STAGE_ORDER`` — the list `run_pipeline.sh`, `friendchip
-    batch pipeline` and the SLURM `final` case all render from — and a batch
-    rerun would silently produce **no growth_model output anywhere**, because the
-    only caller that ran it is a command a batch never uses.
+    This is the registry stage, so every pipeline script, `friendchip batch` and the
+    SLURM scripts run it and it writes a stage report. The ``growth-model``
+    command fits a study, or one table by its path.
 
-    This is that adapter as a stage, so the one list reaches every consumer and
-    the stage writes a report `friendchip status` and `batch` can read. The
-    cross-experiment CLI is unchanged: it still fits a whole study from a path.
+    It makes one fit per analysis scope growth_analysis wrote (``scopes_available``),
+    each in ``<scope>/growth_model/`` with its summary figures. Scopes are never pooled.
 
-    One fit per analysis scope growth_analysis wrote (``scopes_available``),
-    each into ``<scope>/growth_model/`` with its summary figures beside it — never pooled. The whole chamber decides
-    the stage's success; an interface scope that cannot be fitted is reported.
-    A metric column an interface scope's table does not carry (the cell-number
-    rate is whole-chamber only) skips that scope with the reason, rc=0; on the
-    whole chamber it fails the metric.
+    The whole chamber decides the stage's success. An interface scope that cannot be
+    fitted is reported. A metric that an interface scope's table lacks (the cell-number
+    rate is whole-chamber only) skips that scope with the reason; on the whole chamber
+    it fails the metric.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`);
             `paths.source_directory`, the dose factor, the replicate gate and the
             `growth_significance` metric and experiment type are read.
-        test: Test mode (`--test`): fits the full run's `growth_data.csv` of each
-            scope and the real scope record, with no reduction, and writes under
-            `Growth_rates_analysis/Verifications/<scope>/growth_model/` instead of the
-            real tree. Never the tables `growth_analysis --test` wrote: those keep
-            one position per level, too few for a dose-response fit.
+        test: Test mode: fits the full run's tables, since `growth_analysis --test`
+            keeps too few positions. Writes under
+            `Growth_rates_analysis/Verifications/<scope>/growth_model/`.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -5465,13 +5830,17 @@ def run(
     results: dict[str, StageResult] = {}
     # How the figures name a channel, resolved only when a scope keeps one whole.
     namer = _channel_namer(
-        lambda: resolve_expt_config(config, Path(src_str), "growth_significance"))
+        lambda: resolve_expt_config(config, Path(src_str), "growth_significance")
+    )
     for scope in scopes_available(_input_root(Path(src_str))):
         # Every figure saved for an interface scope says so on its face, naming
         # the channel kept whole as the legends do.
         with active_scope(scope, record_dir=_input_root(Path(src_str)), legend=namer):
             results[scope] = _run_scope(
-                config, analysis_scope=scope, gate=gate, test=test,
+                config,
+                analysis_scope=scope,
+                gate=gate,
+                test=test,
                 progress_callback=progress_callback,
             )
     whole = results[WHOLE_CHAMBER]
@@ -5512,15 +5881,18 @@ def _output_dir(source_dir: Path, scope: str, *, test: bool) -> Path:
 _NO_DOSE_REASON = "no numeric dose axis is bound — a dose-response fit does not apply"
 #: Said when a study aggregate predates the `dose` / `dose_factor` columns.
 _PRE_DOSE_AGGREGATE_NOTE = (
-    "this aggregate predates its dose columns (dose, dose_factor), so its "
-    "grouping level is fitted as the dose, which is right only where every member "
-    "binds analysis.factors.group_by and analysis.factors.dose to one factor; "
+    "this aggregate has no dose columns (dose, dose_factor), so its grouping level "
+    "is fitted as the dose, which is wrong where a member binds two factors; "
     "re-run `friendchip aggregate`"
 )
 
 
 def _resolve_scope_job(
-    config: Mapping[str, Any], source_dir: Path, analysis_scope: str, *, test: bool,
+    config: Mapping[str, Any],
+    source_dir: Path,
+    analysis_scope: str,
+    *,
+    test: bool,
     quiet: bool = False,
 ) -> tuple[Path, Path, str | None]:
     """``(growth_csv, out_dir, skip_reason)`` for one scope — the ONE derivation
@@ -5645,12 +6017,14 @@ def _settings_moved(data: Any, current: Mapping[str, Any]) -> str | None:
     if isinstance(recorded, Mapping):
         gate = current[REPLICATE_GATE_KEY]
         changed = [
-            key for key in sorted({*recorded, *gate})
+            key
+            for key in sorted({*recorded, *gate})
             if recorded.get(key) != gate.get(key)
         ]
         if changed:
             reasons.append(
-                "drawn under another replicate gate (" + ", ".join(changed)
+                "drawn under another replicate gate ("
+                + ", ".join(changed)
                 + " changed)"
             )
     if not reasons:
@@ -5715,9 +6089,15 @@ def _skip_absent_metric(
     removed = _clear_metric_outputs(out_dir, metric=metric, scope=scope)
     _report_cleared(removed, "this scope's table has no such column", progress_callback)
     return {
-        "plots_written": [], "normalised_plots": [], "fit_status": {}, "mic": {},
-        "skipped": True, "skipped_reason": reason,
-        "sparse_excluded": [], "coupled_excluded": [], "declared_excluded": {},
+        "plots_written": [],
+        "normalised_plots": [],
+        "fit_status": {},
+        "mic": {},
+        "skipped": True,
+        "skipped_reason": reason,
+        "sparse_excluded": [],
+        "coupled_excluded": [],
+        "declared_excluded": {},
         "dq_untrustworthy_excluded": [],
         "removed_outputs": [str(p) for p in removed],
     }
@@ -5749,12 +6129,14 @@ def _run_scope(
     )
     if not growth_csv.is_file():
         return StageResult(
-            "growth_model", 1,
+            "growth_model",
+            1,
             f"growth_data.csv not found: {growth_csv}. Run growth_analysis first"
             + (
                 " (a full run: --test fits the full run's table, because the one "
                 "`growth_analysis --test` writes holds one position per level)."
-                if test else "."
+                if test
+                else "."
             ),
         )
     # positions.selected (which --positions sets for one run) narrows the rows
@@ -5797,12 +6179,15 @@ def _run_scope(
             for record in out_dir.rglob(JOB_MANIFEST_NAME):
                 record.unlink(missing_ok=True)
         removed = [
-            p for m in metrics
+            p
+            for m in metrics
             for p in _clear_metric_outputs(out_dir, metric=m, scope=analysis_scope)
         ]
         _report_cleared(removed, "no numeric dose factor is bound", progress_callback)
         return StageResult(
-            "growth_model", 0, msg,
+            "growth_model",
+            0,
+            msg,
             {"skipped": "no numeric dose axis", "removed_outputs": len(removed)},
         )
 
@@ -5849,7 +6234,8 @@ def _run_scope(
             pd.read_csv(growth_csv, usecols=["split_label", "position"], dtype=str)
             if {"split_label", "position"} <= columns
             else pd.read_csv(growth_csv, usecols=["split_label"], dtype=str)
-            if "split_label" in columns else pd.DataFrame()
+            if "split_label" in columns
+            else pd.DataFrame()
         )
         if read_positions is not None and "position" in held.columns:
             held = held[position_numbers(held["position"]).isin(read_positions)]
@@ -5866,7 +6252,8 @@ def _run_scope(
             logger.info("growth_model [%s]: %s", analysis_scope, reason)
             _report_cleared(
                 _clear_metric_outputs(out_dir, metric=metric, scope=analysis_scope),
-                "this scope's table has no such column", progress_callback,
+                "this scope's table has no such column",
+                progress_callback,
             )
             skipped.append(reason)
             continue
@@ -5899,7 +6286,9 @@ def _run_scope(
             # never a traceback that leaves the report open.
             _emit(progress_callback, f"growth_model: {exc}")
             return StageResult(
-                "growth_model", 1, str(exc),
+                "growth_model",
+                1,
+                str(exc),
                 {"missing_level_positions": exc.labels},
             )
         except ValueError:
@@ -5926,8 +6315,10 @@ def _run_scope(
     if sparse_excluded:
         logger.warning(
             "growth_model [%s]: excluded sparse channel(s) %s (below "
-            "growth_analysis.min_cells_per_frame=%g)", analysis_scope,
-            ", ".join(sorted(sparse_excluded)), min_cells_per_frame(config),
+            "growth_analysis.min_cells_per_frame=%g)",
+            analysis_scope,
+            ", ".join(sorted(sparse_excluded)),
+            min_cells_per_frame(config),
         )
         _emit(
             progress_callback,
@@ -5938,7 +6329,9 @@ def _run_scope(
         logger.warning(
             "growth_model [%s]: excluded %s because the prototroph / auxotroph "
             "partner is below growth_analysis.min_cells_per_frame=%g (coupled "
-            "gate)", analysis_scope, ", ".join(sorted(coupled_excluded)),
+            "gate)",
+            analysis_scope,
+            ", ".join(sorted(coupled_excluded)),
             min_cells_per_frame(config),
         )
         _emit(
@@ -5955,45 +6348,49 @@ def _run_scope(
         # carry one level and no zero). rc=0 with the reason, and a record the
         # verifier reads, or it reports the absent directory as a loss
         # (found on 20260910, 2026-09-17).
-        save_json_atomic(out_dir / SKIP_RECORD_NAME, {
-            "stage": "growth_model",
-            "reason": skipped[0],
-            "inputs_fingerprint": fingerprint_inputs([growth_csv]),
-            # The positions read, only when the selection narrowed the run, so
-            # the verifier reads a skip from another selection as stale.
-            **selection.record(),
-            # A skip reached under another grouping or gate is not current.
-            **settings,
-        })
+        save_json_atomic(
+            out_dir / SKIP_RECORD_NAME,
+            {
+                "stage": "growth_model",
+                "reason": skipped[0],
+                "inputs_fingerprint": fingerprint_inputs([growth_csv]),
+                # The positions read, only when the selection narrowed the run, so
+                # the verifier reads a skip from another selection as stale.
+                **selection.record(),
+                # A skip reached under another grouping or gate is not current.
+                **settings,
+            },
+        )
         # A narrowed run says so on every outcome, as in the other analyses.
         msg = f"Skipping growth_model: {skipped[0]}" + selection.note()
         _emit(progress_callback, msg)
         return StageResult(
-            "growth_model", 0, msg, {"skipped": skipped[0], **selection.record()},
+            "growth_model",
+            0,
+            msg,
+            {"skipped": skipped[0], **selection.record()},
         )
 
     if failures and not written and not normalised:
         return StageResult(
-            "growth_model", 1,
+            "growth_model",
+            1,
             f"growth_model produced no output: {'; '.join(failures[:3])}"
             + selection.note(),
             {"failures": failures, **selection.record()},
         )
-    # The record THIS run wrote, beside the outputs it describes — nothing clears
-    # this directory, so without it the verifier is satisfied by the last run's fit.
-    # PER SPLIT DIRECTORY, because `write_job_manifest` records BASENAMES: one
-    # manifest at the root cannot describe files living in `<split>/`, and reports
-    # all 30 of them missing. `growth_depth_analysis` carries the same note; this
-    # was still got wrong here and was caught on real data, not by the suite
-    # ([INV-23]). An unsplit experiment has one group, keyed ROOT_SPLIT_TOKEN.
-    # The normalised figures share those directories since they moved out of
-    # `plots/` (a split the dose does not reach holds them alone), so
-    # ONE record per directory names both families.
+    # The record THIS run wrote, beside the outputs it describes. Without it the
+    # verifier could accept an earlier run's fit. Write one PER SPLIT DIRECTORY:
+    # `write_job_manifest` records BASENAMES, so one manifest at the root would report
+    # every file in `<split>/` missing ([INV-23]). The normalised figures share those
+    # directories, so ONE record names both families. An unsplit
+    # experiment has one group, keyed ROOT_SPLIT_TOKEN.
     by_dir: dict[Path, list[str]] = {}
     for w in written:
         rel = Path(w)
-        by_dir.setdefault(out_dir / rel.parent if rel.parent != Path(".") else out_dir,
-                          []).append(rel.name)
+        by_dir.setdefault(
+            out_dir / rel.parent if rel.parent != Path(".") else out_dir, []
+        ).append(rel.name)
     for n in normalised:
         path = Path(n)
         by_dir.setdefault(path.parent, []).append(path.name)
@@ -6008,24 +6405,28 @@ def _run_scope(
             # of the table out: an all-positions selection moves no existing
             # record.
             params={
-                "metrics": list(metrics), "expt_config": expt_config,
+                "metrics": list(metrics),
+                "expt_config": expt_config,
                 **selection.record(),
             },
             extra=settings,
         )
     if by_dir:
-        save_json_atomic(out_dir / RUN_RECORD_NAME, {
-            "stage": "growth_model",
-            "scope": analysis_scope,
-            "metrics": list(metrics),
-            "dirs": sorted(
-                "." if d == out_dir else d.relative_to(out_dir).as_posix()
-                for d in by_dir
-            ),
-            "inputs_fingerprint": fingerprint_inputs([growth_csv]),
-            **selection.record(),
-            **settings,
-        })
+        save_json_atomic(
+            out_dir / RUN_RECORD_NAME,
+            {
+                "stage": "growth_model",
+                "scope": analysis_scope,
+                "metrics": list(metrics),
+                "dirs": sorted(
+                    "." if d == out_dir else d.relative_to(out_dir).as_posix()
+                    for d in by_dir
+                ),
+                "inputs_fingerprint": fingerprint_inputs([growth_csv]),
+                **selection.record(),
+                **settings,
+            },
+        )
 
     where = f"{out_dir}" + (" (test mode)" if test else "")
     msg = (
@@ -6038,7 +6439,9 @@ def _run_scope(
     # hold is named, as in the other analyses.
     positions_missing = report_positions_without_data(
         selection.requested(test=test, analysed=selection.numbers),
-        selection.numbers, callback=progress_callback, config=config,
+        selection.numbers,
+        callback=progress_callback,
+        config=config,
     )
     if positions_missing:
         msg += (
@@ -6053,12 +6456,13 @@ def _run_scope(
         msg += f"; excluded sparse channel(s): {', '.join(sorted(sparse_excluded))}"
     if coupled_excluded:
         msg += (
-            "; excluded with a sparse partner: "
-            f"{', '.join(sorted(coupled_excluded))}"
+            f"; excluded with a sparse partner: {', '.join(sorted(coupled_excluded))}"
         )
     msg += selection.note()
     return StageResult(
-        "growth_model", 0, msg,
+        "growth_model",
+        0,
+        msg,
         {
             "files_written": len(written) + len(normalised),
             "metrics": list(metrics),
@@ -6079,9 +6483,9 @@ def _run_scope(
             **selection.record(),
             "positions_without_data": positions_missing,
             # What a notification carries: the whole chamber's only.
-            "key_plots": [
-                p for p in written if str(p).endswith(".png")
-            ] if analysis_scope == WHOLE_CHAMBER else [],
+            "key_plots": [p for p in written if str(p).endswith(".png")]
+            if analysis_scope == WHOLE_CHAMBER
+            else [],
             "normalised_plots": normalised,
         },
     )
@@ -6109,9 +6513,9 @@ def verify_growth_model_outputs(
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
-        test: Check what a `test=True` run writes (the fit of each scope's full
-            table, under `Growth_rates_analysis/Verifications/<scope>/growth_model/`)
-            instead of the full run's outputs; the scope is `run()`'s own ([INV-11]).
+        test: Check what a `test=True` run writes, under
+            `Growth_rates_analysis/Verifications/<scope>/growth_model/`, instead of the
+            full run's outputs, in the same scope ([INV-11]).
     """
     src_str = source_directory(config)
     if not src_str:
@@ -6142,9 +6546,7 @@ def verify_growth_model_outputs(
         "found": [f for r in parts.values() for f in r.get("found") or []],
         "missing": [m for r in parts.values() for m in r.get("missing") or []],
     }
-    stale = "; ".join(
-        f"{s}: {r['stale']}" for s, r in parts.items() if r.get("stale")
-    )
+    stale = "; ".join(f"{s}: {r['stale']}" for s, r in parts.items() if r.get("stale"))
     if stale:
         out["stale"] = stale
     skipped = {s: r["skipped"] for s, r in parts.items() if r.get("skipped")}
@@ -6157,8 +6559,12 @@ def verify_growth_model_outputs(
 
 
 def _verify_scope(
-    config: Mapping[str, Any], source_dir: Path, analysis_scope: str, *,
-    gate: ReplicateGate, test: bool,
+    config: Mapping[str, Any],
+    source_dir: Path,
+    analysis_scope: str,
+    *,
+    gate: ReplicateGate,
+    test: bool,
 ) -> dict[str, Any]:
     """One scope's fit against the record its run wrote, under ``gate``, the
     one `verify_growth_model_outputs` built for every scope."""
@@ -6186,16 +6592,28 @@ def _verify_scope(
         ):
             return {
                 "ok": False,
-                "stale": [f"{skip_record.name}: recorded for a different growth_data.csv"],
-                "found": [], "missing": [],
+                "stale": [
+                    f"{skip_record.name}: recorded for a different growth_data.csv"
+                ],
+                "found": [],
+                "missing": [],
             }
         moved = selection.moved_from(rec) or _settings_moved(
             rec, _recorded_settings(config, source_dir, gate)
         )
         if moved:
-            return {"ok": False, "stale": [f"{skip_record.name}: {moved}"],
-                    "found": [], "missing": []}
-        return {"ok": True, "skipped": rec.get("reason", ""), "found": [], "missing": []}
+            return {
+                "ok": False,
+                "stale": [f"{skip_record.name}: {moved}"],
+                "found": [],
+                "missing": [],
+            }
+        return {
+            "ok": True,
+            "skipped": rec.get("reason", ""),
+            "found": [],
+            "missing": [],
+        }
     if not out_dir.is_dir():
         return {"ok": False, "missing": [str(out_dir)], "found": []}
 
@@ -6215,11 +6633,13 @@ def _verify_scope(
     records = sorted(out_dir.rglob(JOB_MANIFEST_NAME))
     settings = (
         _recorded_settings(config, source_dir, gate)
-        if records or run_record.is_file() else {}
+        if records or run_record.is_file()
+        else {}
     )
     stale_parts += [
         f"{r.parent.name}: {moved}"
-        for r in records if (moved := _record_moved(r, settings))
+        for r in records
+        if (moved := _record_moved(r, settings))
     ]
     # The normalised figures are in these same directories, named
     # by the same record. The run record says which directories those are, so a

@@ -1,151 +1,23 @@
-"""Lineage-selection runner (Phase C of the interaction-analytics expansion).
+"""Selection on a phenotype, from a colony's genealogy.
 
-Infers **selection on phenotypic states** from a growing colony's genealogy, after
-Nozoe, Kussell & Wakamoto 2017 (*PLoS Genet* 10.1371/journal.pgen.1006653). Two
-ways of sampling a lineage from the *same* tree are contrasted:
+After Nozoe, Kussell & Wakamoto 2017 (*PLoS Genet* 10.1371/journal.pgen.1006653). One
+tree is sampled forward in time (chronological) and back from its last cells
+(retrospective). The difference is selection: ``S_KL = D_KL(p_retro ‖ p_chrono)``,
+``Δ⟨s⟩`` and the landscape ``h(s)``. The wiki page lists where this departs from the
+paper.
 
-- **Chronological (forward)** statistics follow individual cells forward in time
-  with no regard to reproductive success: start at a founder and at each division
-  pick one daughter at random, so every founder lineage is weighted equally. A
-  track is reached with forward probability ``(1/n_founders)·Π_div(1/branching)``
-  (``≈ 2^-generation`` for binary divisions). This is "what a typical cell
-  experiences".
-- **Retrospective (backward)** statistics sample a cell present in the *final*
-  windowed population uniformly and trace its ancestry: a track is represented in
-  proportion to how many surviving descendants it has (``n_leaf`` — its subtree's
-  leaf count). This is "what the surviving population came from".
+The forest ends at ``T*``, before more than 1% of a frame's cells touch an edge. A
+chamber full from the first frame has no such window, so its group is
+``applicable = False`` with NaN scalars.
 
-The gap between the two **is** selection. For a phenotype ``s`` (per-track mean
-signed growth; outside reporter mode, per-track mean fluorescence intensity
-when ``lineage_selection.intensity_phenotype`` is on; in reporter mode, each
-reporter channel's background-subtracted expression) we report, per (channel,
-dose):
+Each scalar is computed per colony and averaged over positions, ± a Student-t 95% CI. Sparse, coupled and declared-excluded colonies are left out and counted.
+A level whose divisions fail validation is refused.
 
-- **selection strength** ``S_KL = D_KL(p_retro ‖ p_chrono)`` — how hard selection
-  acts on that phenotype (0 ⇒ selectively neutral); the headline vs dose;
-- **selection differential** ``Δ⟨s⟩ = ⟨s⟩_retro − ⟨s⟩_chrono`` — the interpretable
-  units-of-``s`` covariance of phenotype with reproductive success;
-- **fitness landscape** ``h(s) = ln[p_retro(s)/p_chrono(s)]`` — which phenotypic
-  states are selected for (``>0``) / against (``<0``).
-
-**An adaptation, not the paper's estimator** (read against Nozoe 2017 + S1 Text).
-The two samplings are theirs; the rest are FriendChip's choices:
-
-- The paper's selection strength is the symmetric (Jeffreys) divergence per unit
-  time (Eq 9); one-direction ``D_KL(retro ‖ chrono)`` is one of the candidate
-  measures its framework admits (S1 p. 5). ``S_KL`` here is that one direction,
-  not divided by the window length.
-- The paper weights each END cell equally (Eq 1) and assumes no deaths. Here a
-  track's retrospective weight is its leaf count, and lineages may die inside the
-  window (a non-surviving leaf).
-- "Selection differential" is FriendChip's name; the paper's ``S[x]`` is the mean
-  of the fitness landscape, not a phenotype difference.
-- The paper bins at α·IQR (α 0.3–0.4, chosen for stability; S falls toward 0 as
-  bins widen). Here, a FriendChip choice, each (channel, level, phenotype) group
-  gets ``n_phenotype_bins`` (default 20) equal-width bins over the 1st-99th
-  percentile of its per-track values (``_phenotype_edges``): the tails fall in no
-  bin, so they leave S_KL and h(s) but not Δ⟨s⟩, and each level is binned at its
-  own width.
-
-**Boundary windowing (design decision 1D).** Cells that leave the field of view
-before the last frame would be miscounted as non-survivors and bias the
-retrospective weights. Rather than correct that after the fact, the whole forest is
-restricted to frames ``≤ T*``, the last observed frame before more than 1%
-(``_BOUNDARY_TOUCH_FRACTION_EPS``) of a frame's cells have their centroid within
-``boundary_margin_um`` of an edge, so one stray edge cell does not end the window.
-Within it almost no lineage has exited, so the bias is *designed out*; a track
-ending inside the
-window with no daughters then genuinely died (a non-surviving leaf). ``T*``,
-``n_frames_used`` and ``window_fraction`` are computed per (position, channel);
-the summary reports their median over a group's track rows. ``T*`` is an absolute
-frame number the table holds; ``window_fraction`` is ``(T* − first) / (last −
-first)`` over the table's own observed frames, so it does
-not depend on where the frame numbering starts.
-
-**Geometry applicability.** This windowing — and the NKW model itself — assumes an
-*isolated expanding colony* with a genuine interior period. A **FOV-filling
-family-machine chamber** (cells packed to the edges from frame 0) has continuous
-edge turnover, so a lineage's absence at ``T*`` cannot be separated from emigration
-and the selection scalars are biased by FOV censoring. Such a colony collapses
-windowing to the full-window fallback (``window_mode = "full_fallback"``); the
-summary then marks the group ``applicable = False`` with ``na_reason =
-"fov_filling_geometry"`` and **NaNs S_KL / Δ⟨s⟩** rather than reporting a censoring
-artefact as selection. The method stays valid (and runs normally) for agar-pad
-geometry, where an interior period exists (``window_mode = "full"``/``"boundary"``). A colony
-whose boundary could not be tested (no crop, no centroids, margin <= 0) is
-``window_mode = "unchecked"`` and refused the same way (``na_reason =
-"boundary_unchecked"``).
-
-Aggregation is **per colony then CI** (decision 3A): ``S_KL`` / ``Δ⟨s⟩`` are
-computed per (position, channel) and averaged across positions, ± a 95%
-half-width of the Student-t quantile (n - 1 df) × SEM, so a row resting on two
-colonies gets 12.71 × SEM — one microcolony is one replicate,
-matching the growth_significance / single_cell_analysis pseudoreplication
-discipline.
-
-**Sparse channels are not replicates**. A (position, channel)
-below ``growth_analysis.min_cells_per_frame`` tracked cells per frame (the count is
-the whole chamber's ``growth_data.csv``, ``sparse_channel_pairs`` /
-``drop_sparse_channels``) is left out of every per-(channel, level) statistic: the
-per-colony means, the pooled landscape and the track-row medians. It is counted in
-``n_positions_excluded_sparse`` (so ``n_positions_requested`` = contributing +
-geometry + no-weights + sparse + coupled + declared), named in the log and
-``details["sparse_excluded"]``. A colony left out only because its prototroph /
-auxotroph partner is below the threshold (the coupled gate) leaves the
-same statistics and is counted apart in ``n_positions_excluded_coupled``
-(``coupled_pairs_of``), named in ``details["coupled_excluded"]``:
-its own count may be above the threshold. A position the user DECLARED excluded
-(``growth_analysis.excluded_positions``) leaves the same statistics,
-both channels, counted in ``n_positions_excluded_declared`` and named with its
-reason in ``details["declared_excluded"]``.
-Measured on one experiment's drug split (a 2-cell/frame mCherry chamber): on that
-FOV-filling corpus every level scalar is already NaN and the one emitted level
-number, ``population_growth_rate``, is a median over track rows (that chamber
-~120 of ~6,995 dose-0 tracks), so nothing emitted there moves. On an applicable geometry
-S_KL / Δ⟨s⟩ / ⟨s⟩ are means over colonies, 1/n per chamber — the pooling that
-moved the time and depth per-level views.
-
-**Division links are judged before any estimate.** A lineage statistic needs
-every link from founder to leaf to be real, so each colony's linked
-divisions (a mother with a daughter in the window) take their verdict from
-``validate_divisions`` against the mask stack, and each (channel, level) is
-judged by single_cell_analysis's rule (``division_refusal``) over the colonies
-the replicate gate keeps. A ``refused`` level keeps its row with every scalar NaN
-and no landscape, its colonies counted in ``n_positions_excluded_divisions``, and
-is named in the message, ``details["division_refused"]`` and the figures' foot
-caption; ``details["division_unvalidated"]`` names the levels with no mask stack.
-
-Reads (position-parallel, both channels)
-  <source_dir>/Tracking/PosNN/<ch>/[split/]lineage/track_output_strack_updated.csv
-      (trackID, trackID_mother, first_frame, last_frame, frame, x, y,
-       growth_rate_sliding_window, intensity_mean, and labelID, the bounding
-       box, area and trackID_d1/d2 for the division check)
-  the segmentations_strack.h5 mask stack beside it (the division check)
-  the grouping levels from the sample sheet (``group_map_or_pooled``; never
-  ``cm_concentrations.csv``), the whole chamber's ``growth_data.csv`` for the
-  sparse gate, ``Tiff/_frame_times.json`` for Λ
-
-Writes to <source_dir>/Growth_rates_analysis/whole_chamber/lineage_selection/[<split>/],
-every name ending ``_whole_chamber[_<split>]`` (shown bare below):
-  NOTE: ``<axis>`` is the bound grouping factor's slug (``axis_slug``) — the literal
-  ``cm`` on a Cm axis, ``antibiotic`` / ``medium`` / … otherwise. These files are
-  written only when the axis is NUMERIC; a categorical axis skips them with a
-  stated reason and the per-level tables above are written either way.
-  lineage_selection_summary.csv                  — per (channel, dose, phenotype): the scalars (the verifiable core)
-  lineage_selection_landscape.csv                — per (channel, dose, phenotype, bin): p_chrono / p_retro / fitness_h
-  lineage_selection_strength_vs_<axis>.png       — S_KL vs the axis (both channels, per phenotype)
-  lineage_selection_differential_vs_<axis>.png   — Δ⟨s⟩ vs the axis (both channels, per phenotype)
-  lineage_fitness_landscape_<channel>_<phenotype>.png       — h(s) vs phenotype, one line per dose
-  lineage_selection_distributions_<channel>_<phenotype>.png — chronological vs retrospective distributions per dose
-
-The summary CSV + the strength-vs-axis plot are the verifiable core ([INV-11]); the
-landscape/distribution plots are best-effort. Every (channel, dose, phenotype) group
-is best-effort: too few tracks, fewer than ``_MIN_POSITIONS`` colonies with
-usable weights, or a phenotype with no spread is skipped with a log line, never
-fatal. Beyond the input and metadata refusals, the run fails when no forest is
-built or no group has a row in any split.
+Writes ``Growth_rates_analysis/whole_chamber/lineage_selection/[<split>/]``. The summary
+CSV and the strength figure are what verification checks.
 """
-# The sparse-chamber measurement above: a co-culture experiment, 2026-08-27,
+
+# The sparse-chamber rule was measured on a co-culture experiment, 2026-08-27,
 # drug split, Pos02 mCherry.
 from __future__ import annotations
 
@@ -299,8 +171,6 @@ PROVENANCE_SCOPE = "inputs+params"
 _OUTPUT_DEFINITION = "empty-bin-nan.student-t-ci95.coupled-apart.division-refusal-v3"
 
 
-
-
 _COL_TRACK = "trackID"
 _COL_MOTHER = "trackID_mother"
 _COL_FIRST = "first_frame"
@@ -316,9 +186,14 @@ _COL_AREA = "area"
 #: pooled counts the refusal judged, its reference and its status with the
 #: reason. Present only when the caller judged the divisions.
 _DIVISION_SUMMARY_COLUMNS: tuple[str, ...] = (
-    "n_divisions", "n_divisions_checked", "n_divisions_validated",
-    "division_keep_fraction", "reference_level", "reference_keep_fraction",
-    "division_metrics_status", "division_status_reason",
+    "n_divisions",
+    "n_divisions_checked",
+    "n_divisions_validated",
+    "division_keep_fraction",
+    "reference_level",
+    "reference_keep_fraction",
+    "division_metrics_status",
+    "division_status_reason",
 )
 
 # The phenotypes the selection contrast is computed on. Keyed by the per-track
@@ -333,7 +208,7 @@ _PHENOTYPES: tuple[tuple[str, str], ...] = (
 
 #: What a level whose division links were refused is, as the figures' left-out
 #: line names it.
-_REFUSED_PHRASE = "left out (division links refused)"
+_REFUSED_PHRASE = "left out (divisions unreliable)"
 
 
 def _is_expression(pheno: str) -> bool:
@@ -356,7 +231,8 @@ def _phenotypes(
     reporters = reporter_channels(config)
     if not reporters:
         return tuple(
-            (col, lbl) for col, lbl in _PHENOTYPES
+            (col, lbl)
+            for col, lbl in _PHENOTYPES
             if col != "intensity" or intensity_phenotype
         )
     return (
@@ -454,33 +330,23 @@ def _resolve_window_end(
     boundary_margin_px: float,
     analysis_end_frame: int | None,
 ) -> tuple[int, str]:
-    """Resolve the analysis end-frame T* (decision 1D — temporal windowing).
+    """Resolve the last frame of the analysis window, T*, and how it was chosen.
 
-    Returns ``(t_star, window_mode)`` where ``window_mode`` is one of:
+    T* is the last observed frame before more than ``_BOUNDARY_TOUCH_FRACTION_EPS`` of
+    the cells lie within ``boundary_margin_px`` of an edge. ``analysis_end_frame`` can
+    only shorten it. Returns ``(t_star, window_mode)``:
 
-    * ``"full"`` — the colony is interior for the whole movie; T* = last observed
-      frame.
-    * ``"unchecked"`` — the boundary could not be tested (margin ≤ 0 or no frame
-      dims); T* = last observed frame, and the colony is NOT applicable, since
-      nothing showed an interior period.
-    * ``"boundary"`` — a boundary breach truncated the window and the remaining
-      window is usable (≥ ``_MIN_WINDOW_FRAMES`` frames); T* = last interior frame.
-    * ``"full_fallback"`` — a breach would collapse the window below
-      ``_MIN_WINDOW_FRAMES`` frames (no meaningful interior period — the
-      FOV-filling microfluidic case); windowing is **disabled** and T* falls back
-      to the last frame. The caller warns so the fallback is never silent.
+    * ``"full"``: no breach; T* is the last observed frame.
+    * ``"boundary"``: a breach, or an explicit end on a ``full`` window, shortened it.
+    * ``"full_fallback"``: a breach would leave fewer than ``_MIN_WINDOW_FRAMES``
+      frames, as in a chamber that fills the field. T* is the last frame, and the caller
+      warns.
+    * ``"unchecked"``: no margin or no frame size to test against. The colony is not
+      applicable, because nothing showed an interior period.
 
-    T* is otherwise the last frame at which the colony is still fully interior:
-    the last frame before the fraction of cells whose centroid is within
-    ``boundary_margin_px`` of any edge first exceeds a small tolerance. An explicit
-    ``analysis_end_frame`` clamps the result.
-
-    T* is always a frame the table HOLDS: the last observed frame
-    before the breach, or at/before the explicit end — never ``breach − 1`` or the
-    raw override. Frames are absolute and may be gapped (every other frame, a
-    split exported as 200-600), and a T* nobody was imaged at has no cells, so
-    every childless track would end before it and read as dead. On contiguous
-    frames the two are the same frame.
+    T* must be a frame the table holds. On any other frame every childless
+    track would read as dead. An explicit end before the first observed frame is kept as
+    given.
     """
     frames = pd.to_numeric(df[_COL_FRAME], errors="coerce").dropna()
     if frames.empty:
@@ -500,8 +366,12 @@ def _resolve_window_end(
             | (y > h - boundary_margin_px)
         )
         frac_by_frame = (
-            pd.DataFrame({"frame": pd.to_numeric(df[_COL_FRAME], errors="coerce"),
-                          "touch": touch.astype(float)})
+            pd.DataFrame(
+                {
+                    "frame": pd.to_numeric(df[_COL_FRAME], errors="coerce"),
+                    "touch": touch.astype(float),
+                }
+            )
             .dropna(subset=["frame"])
             .groupby("frame")["touch"]
             .mean()
@@ -625,7 +495,8 @@ def _build_forest(
         logger.warning(
             "lineage_selection: mother links form a cycle through track %d; "
             "treating it as a founder (the tracking table links it to a "
-            "descendant of its own).", cur,
+            "descendant of its own).",
+            cur,
         )
         children[parent[cur]].remove(cur)  # ty: ignore[invalid-argument-type]
         parent[cur] = None
@@ -645,7 +516,8 @@ def _build_forest(
             kids = children[node]
             if expanded:
                 n_leaf[node] = (
-                    sum(n_leaf[k] for k in kids) if kids
+                    sum(n_leaf[k] for k in kids)
+                    if kids
                     else (1 if effective_last[node] >= t_star else 0)
                 )
                 continue
@@ -745,13 +617,22 @@ def _analyse_channel_csv(
     df = read_lineage_csv(
         csv,
         wanted=(
-            _COL_TRACK, _COL_MOTHER, _COL_FIRST, _COL_LAST, _COL_FRAME,
-            _COL_X, _COL_Y, _COL_GROWTH, _COL_INTENSITY,
+            _COL_TRACK,
+            _COL_MOTHER,
+            _COL_FIRST,
+            _COL_LAST,
+            _COL_FRAME,
+            _COL_X,
+            _COL_Y,
+            _COL_GROWTH,
+            _COL_INTENSITY,
             # Provenance for the jump-gate split policy — see restore_track_identity.
-            "source_trackID", "segment_index",
+            "source_trackID",
+            "segment_index",
             # Division validation: each row's mask label, bounding box
             # and area, and the daughters each dividing track names.
-            *DIVISION_LINEAGE_COLUMNS, _COL_AREA,
+            *DIVISION_LINEAGE_COLUMNS,
+            _COL_AREA,
             # The reporters' columns, only under fluorescence_is_expression;
             # an off run reads exactly the columns it always did.
             *(c for name in reporters for c in reporter_columns(name)),
@@ -806,15 +687,17 @@ def _analyse_channel_csv(
             "lineage_selection: %s %s boundary not tested (no crop rectangle, "
             "no centroid columns, or boundary_margin_um <= 0); the colony is "
             "reported not applicable.",
-            channel, shown,
+            channel,
+            shown,
         )
     if window_mode == "full_fallback":
         logger.warning(
-            "lineage_selection: %s %s boundary windowing disabled — the "
-            "colony spans the FOV edge from the first frame (no interior period); "
-            "using the full window (T*=%d). Selection numbers carry the FOV "
-            "censoring caveat; boundary windowing does not fit this geometry.",
-            channel, shown, t_star,
+            "lineage_selection: %s %s: the colony reaches the frame edge from the "
+            "first frame, so no boundary window fits and the full window is used "
+            "(T*=%d). Cells lost at the edge bias these numbers.",
+            channel,
+            shown,
+            t_star,
         )
     forest = _build_forest(df, t_star=t_star, phenotype_columns=expression_cols)
     if forest.empty:
@@ -873,7 +756,8 @@ def _forest_division_counts(
         ).dropna()
         linked = sorted({int(m) for m in mothers})
     rows = [
-        {"division_check": "unvalidated"} if verdicts is None
+        {"division_check": "unvalidated"}
+        if verdicts is None
         else dict(verdicts.get(m, {"division_check": "unverifiable"}))
         for m in linked
     ]
@@ -909,12 +793,18 @@ def _lineage_selection_job(
             continue
         csv = lin.updated_csv
         forest = _analyse_channel_csv(
-            csv, channel=ch, position=pos_num, cm=cm,
-            pixel_size_um=pixel_size_um, dt_h=dt_h, frame_dims=frame_dims,
+            csv,
+            channel=ch,
+            position=pos_num,
+            cm=cm,
+            pixel_size_um=pixel_size_um,
+            dt_h=dt_h,
+            frame_dims=frame_dims,
             boundary_margin_um=boundary_margin_um,
             analysis_end_frame=analysis_end_frame,
             frame_minutes=(frame_minutes or {}).get(pos_num),
-            reporters=reporters, position_label=(labels or {}).get(pos_num),
+            reporters=reporters,
+            position_label=(labels or {}).get(pos_num),
         )
         if not forest.empty:
             frames.append(forest)
@@ -956,22 +846,33 @@ def _load_forests(
         pos_entries,
         partial(
             _lineage_selection_job,
-            cm_map=cm_map, channels=channels, pixel_size_um=pixel_size_um,
-            dt_h=dt_h, crop_dims=crop_dims, boundary_margin_um=boundary_margin_um,
-            analysis_end_frame=analysis_end_frame, split_token=split_token,
-            frame_minutes=frame_minutes, reporters=reporters,
+            cm_map=cm_map,
+            channels=channels,
+            pixel_size_um=pixel_size_um,
+            dt_h=dt_h,
+            crop_dims=crop_dims,
+            boundary_margin_um=boundary_margin_um,
+            analysis_end_frame=analysis_end_frame,
+            split_token=split_token,
+            frame_minutes=frame_minutes,
+            reporters=reporters,
             labels=chamber_labels(config),
         ),
         config=config,
         ram_per_job_bytes=_LINEAGE_SELECTION_RAM_PER_JOB_BYTES,
         on_result=lambda job, _res: _emit(
-            progress_callback, f"Built lineage forest: {display_position_number(config, job[0])}"
+            progress_callback,
+            f"Built lineage forest: {display_position_number(config, job[0])}",
         ),
         progress_callback=progress_callback,
         dashboard_title=f"lineage_selection · {split_token}",
     )
     for job, exc in failures:
-        logger.warning("Lineage-selection read failed for %s: %s", display_position_number(config, job[0]), exc)
+        logger.warning(
+            "Lineage-selection read failed for %s: %s",
+            display_position_number(config, job[0]),
+            exc,
+        )
 
     frames = [r for r in results if isinstance(r, pd.DataFrame) and not r.empty]
     forest = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
@@ -983,7 +884,9 @@ def _load_forests(
 # ---------------------------------------------------------------------------
 
 
-def _weighted_hist(values: np.ndarray, weights: np.ndarray, edges: np.ndarray) -> np.ndarray:
+def _weighted_hist(
+    values: np.ndarray, weights: np.ndarray, edges: np.ndarray
+) -> np.ndarray:
     """Normalised weighted histogram (sums to 1; all-zero weights → empty)."""
     finite = np.isfinite(values) & np.isfinite(weights)
     if not finite.any():
@@ -1030,8 +933,12 @@ def _position_selection(
     are degenerate.
     """
     s = pd.to_numeric(track_df[phenotype_col], errors="coerce").to_numpy(dtype=float)
-    retro = pd.to_numeric(track_df["retro_weight"], errors="coerce").to_numpy(dtype=float)
-    chrono = pd.to_numeric(track_df["chrono_weight"], errors="coerce").to_numpy(dtype=float)
+    retro = pd.to_numeric(track_df["retro_weight"], errors="coerce").to_numpy(
+        dtype=float
+    )
+    chrono = pd.to_numeric(track_df["chrono_weight"], errors="coerce").to_numpy(
+        dtype=float
+    )
     finite = np.isfinite(s) & np.isfinite(retro) & np.isfinite(chrono)
     if finite.sum() < 2 or retro[finite].sum() <= 0 or chrono[finite].sum() <= 0:
         return None
@@ -1044,9 +951,7 @@ def _position_selection(
         return None
     return {
         "selection_strength_kl": _kl_divergence(p_retro, p_chrono),
-        "selection_differential": float(
-            np.sum(s * retro_n) - np.sum(s * chrono_n)
-        ),
+        "selection_differential": float(np.sum(s * retro_n) - np.sum(s * chrono_n)),
         "mean_retro": float(np.sum(s * retro_n)),
         "mean_chrono": float(np.sum(s * chrono_n)),
     }
@@ -1149,7 +1054,9 @@ def _division_status(
         return pd.DataFrame()
     df = forest.dropna(subset=["level"])
     per_colony = (
-        df.groupby(["channel", "level", "position"], sort=False)[cols].first().reset_index()
+        df.groupby(["channel", "level", "position"], sort=False)[cols]
+        .first()
+        .reset_index()
     )
     kept = [
         (int(pos), str(ch)) not in sparse_pairs
@@ -1183,59 +1090,45 @@ def _analyse_groups(
     axis: GroupAxis | None = None,
     division_status: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Per (channel, Cm, phenotype): per-colony selection scalars → mean ± t·SEM,
-    plus the pooled (per-position-normalised) fitness landscape.
+    """Selection statistics per (channel, level, phenotype): ``(summary, landscape)``.
 
-    ``intensity_phenotype`` adds the fluorescence-intensity phenotype; off by
-    default (a constitutive marker's intensity is an activity/size proxy, not a
-    meaningful selected phenotype). Growth is always included.
+    Scalars are the mean ± 95% CI over colonies. The fitness landscape pools
+    distributions normalised per position. ``intensity_phenotype`` adds the brightness
+    phenotype when ``phenotypes`` is not given. ``axis`` only names levels in the log
+    (`level_text`).
 
-    Applicability is settled per colony **before** any estimate: a FOV-filling
-    (``full_fallback``) colony contributes nothing — not a scalar, not a pooled
-    distribution, not a count. See ``_non_applicable_positions``.
+    Colonies leave in this order, each counted once in its ``n_positions_excluded_*``
+    column:
 
-    A ``(position, channel)`` in ``sparse_pairs`` (below
-    ``growth_analysis.min_cells_per_frame``, decided by ``drop_sparse_channels``)
-    is not a replicate of its level and leaves the group before anything else —
-    scalars, landscape, track-row medians — counted in
-    ``n_positions_excluded_sparse``. A pair in the coupled subset
-    (``coupled_pairs_of(sparse_pairs)``: out only because its partner is below the
-    gate) is counted in ``n_positions_excluded_coupled`` instead, and a
-    declared position in ``n_positions_excluded_declared``. A level
-    whose only colonies are gated is skipped with a log line.
+    * ``sparse``, ``coupled`` or ``declared``: the replicate gate, ``sparse_pairs``. A level with no colony left is skipped.
+    * ``geometry``: the colony is not applicable (``_non_applicable_positions``).
+    * ``reporter``: in ``reporter_excluded``, for the expression phenotypes only.
+    * ``divisions``: the level is ``refused`` in ``division_status``. Without
+      that table the column is absent.
 
-    A colony whose position is in ``reporter_excluded``
-    (``acquisition.reporter_excluded_positions``) leaves the EXPRESSION
-    phenotypes' scalars and landscape only, after the gate and the geometry, and
-    is counted in ``n_positions_excluded_reporter`` (0 on the growth rows, which
-    keep it); the counts still reconcile.
-
-    ``axis`` names a level in the log lines (`level_text`: ``Cm 12`` only on the
-    Cm axis); it changes no number.
-
-    ``division_status`` (`_division_status`) carries each (channel,
-    level)'s division verdict onto its rows (``_DIVISION_SUMMARY_COLUMNS``). A
-    ``refused`` level, where validation removed far more of the forest's
-    recorded divisions than at the reference, keeps its row with every scalar
-    NaN and no landscape, as a non-applicable one does: its colonies are counted
-    in ``n_positions_excluded_divisions``, so the counts still reconcile. Without
-    it (a caller that never judged the divisions) the rows are unchanged.
-
-    Returns (summary, landscape).
+    A level that is refused, or has no applicable colony, keeps its row with NaN scalars
+    and no landscape. The counts, ``no_weights`` included, must add up to
+    ``n_positions_requested``.
     """
     # ``phenotypes`` (from ``_phenotypes(config)``) wins; without it the legacy
     # growth-plus-optional-intensity pair, so a caller that never passed it is
     # unchanged.
-    active_phenotypes = list(phenotypes) if phenotypes is not None else [
-        (col, lbl) for col, lbl in _PHENOTYPES
-        if col != "intensity" or intensity_phenotype
-    ]
+    active_phenotypes = (
+        list(phenotypes)
+        if phenotypes is not None
+        else [
+            (col, lbl)
+            for col, lbl in _PHENOTYPES
+            if col != "intensity" or intensity_phenotype
+        ]
+    )
     summary_rows: list[dict[str, Any]] = []
     landscape_rows: list[dict[str, Any]] = []
     judged = division_status is not None
     verdict_by_group: dict[tuple[str, Any], dict[str, Any]] = (
         {(str(r["channel"]), r["level"]): r for r in division_status.to_dict("records")}
-        if division_status is not None and not division_status.empty else {}
+        if division_status is not None and not division_status.empty
+        else {}
     )
     df = forest.dropna(subset=["level"])
     cms = sorted(df["level"].dropna().unique())
@@ -1250,13 +1143,15 @@ def _analyse_groups(
             # chamber holding a handful of this strain's cells is not a replicate
             # of the level, whatever its geometry.
             gated_positions = {
-                pos for pos in group["position"].dropna().unique()
+                pos
+                for pos in group["position"].dropna().unique()
                 if (int(pos), str(ch)) in sparse_pairs
             }
             # A declared position rides the same pairs as the whole
             # chamber; counted apart, so the reason stays legible.
             declared_positions = {
-                pos for pos in gated_positions
+                pos
+                for pos in gated_positions
                 if (int(pos), ANY_CHANNEL) in sparse_pairs
             }
             # A colony out ONLY because its partner is below the gate (the coupled
@@ -1265,7 +1160,8 @@ def _analyse_groups(
             # the counts reconcile whatever the two sets share.
             coupled_pairs = coupled_pairs_of(sparse_pairs)
             coupled_positions = {
-                pos for pos in gated_positions - declared_positions
+                pos
+                for pos in gated_positions - declared_positions
                 if (int(pos), str(ch)) in coupled_pairs
             }
             sparse_positions = gated_positions - declared_positions - coupled_positions
@@ -1276,21 +1172,16 @@ def _analyse_groups(
                         "lineage_selection: %s %s skipped — every colony is "
                         "sparse (below growth_analysis.min_cells_per_frame), "
                         "coupled out by its partner, or declared excluded",
-                        ch, level_text(cm, axis),
+                        ch,
+                        level_text(cm, axis),
                     )
                     continue
             if len(group) < min_tracks:
                 continue
-            # NKW selection is applicable or not PER COLONY, and the gate has to
-            # run before the estimate rather than after it. Deciding it from the
-            # mode of `window_mode` over the group's TRACK ROWS let whichever
-            # colony happened to hold the most tracks speak for its neighbours in
-            # both directions: a large interior colony admitted a full_fallback
-            # colony's censoring artefacts into an "applicable" mean, and a large
-            # full_fallback colony discarded a valid neighbour's measurement
-            # outright. Excluding by colony keeps the settled policy that
-            # full_fallback is not a measurement without making it
-            # depend on relative colony size.
+            # NKW selection applies or not per colony, and this gate must run before the
+            # estimate. Never decide it from the group's track rows: the colony with the
+            # most tracks would then decide for its neighbours. A
+            # `full_fallback` colony is not a measurement.
             excluded_positions = _non_applicable_positions(group)
             usable = (
                 group[~group["position"].isin(excluded_positions)]
@@ -1306,9 +1197,12 @@ def _analyse_groups(
                 logger.info(
                     "lineage_selection: %s %s — %d of %d colony/ies excluded "
                     "(FOV-filling or boundary not tested); %s",
-                    ch, level_text(cm, axis), len(excluded_positions),
+                    ch,
+                    level_text(cm, axis),
+                    len(excluded_positions),
                     n_positions_requested,
-                    "estimating from the rest" if group_applicable
+                    "estimating from the rest"
+                    if group_applicable
                     else "no usable colony, reporting N/A",
                 )
             group_est = est
@@ -1323,7 +1217,8 @@ def _analyse_groups(
                 reporter_positions: set[Any] = set()
                 if reporter_excluded and group_applicable and _is_expression(pheno_col):
                     reporter_positions = {
-                        pos for pos in est["position"].dropna().unique()
+                        pos
+                        for pos in est["position"].dropna().unique()
                         if int(pos) in reporter_excluded
                     }
                     if reporter_positions:
@@ -1333,14 +1228,18 @@ def _analyse_groups(
                                 "lineage_selection: %s %s %s skipped — every usable "
                                 "colony's reporter readout is declared out "
                                 "(acquisition.reporter_excluded_positions)",
-                                ch, level_text(cm, axis), pheno_col,
+                                ch,
+                                level_text(cm, axis),
+                                pheno_col,
                             )
                             continue
                 n_leaves = int(est["is_leaf"].sum())  # surviving leaves at T*
                 if pheno_col not in est.columns:
                     continue
                 edges = _phenotype_edges(
-                    pd.to_numeric(est[pheno_col], errors="coerce").to_numpy(dtype=float),
+                    pd.to_numeric(est[pheno_col], errors="coerce").to_numpy(
+                        dtype=float
+                    ),
                     n_bins,
                 )
                 if edges is None:
@@ -1355,14 +1254,24 @@ def _analyse_groups(
                         continue
                     per_pos.append(stats)
                     # Per-position-normalised pooled distributions for the landscape.
-                    s = pd.to_numeric(pos_df[pheno_col], errors="coerce").to_numpy(dtype=float)
-                    retro = pd.to_numeric(pos_df["retro_weight"], errors="coerce").to_numpy(dtype=float)
-                    chrono = pd.to_numeric(pos_df["chrono_weight"], errors="coerce").to_numpy(dtype=float)
+                    s = pd.to_numeric(pos_df[pheno_col], errors="coerce").to_numpy(
+                        dtype=float
+                    )
+                    retro = pd.to_numeric(
+                        pos_df["retro_weight"], errors="coerce"
+                    ).to_numpy(dtype=float)
+                    chrono = pd.to_numeric(
+                        pos_df["chrono_weight"], errors="coerce"
+                    ).to_numpy(dtype=float)
                     fin = np.isfinite(s) & np.isfinite(retro) & np.isfinite(chrono)
                     if fin.sum() < 2 or retro[fin].sum() <= 0 or chrono[fin].sum() <= 0:
                         continue
-                    pooled_retro += _weighted_hist(s[fin], retro[fin] / retro[fin].sum(), edges)
-                    pooled_chrono += _weighted_hist(s[fin], chrono[fin] / chrono[fin].sum(), edges)
+                    pooled_retro += _weighted_hist(
+                        s[fin], retro[fin] / retro[fin].sum(), edges
+                    )
+                    pooled_chrono += _weighted_hist(
+                        s[fin], chrono[fin] / chrono[fin].sum(), edges
+                    )
                     pooled_positions += 1
                 # The minimum-position guard counts the colonies that actually
                 # contributed, not the ones that were asked for. It cannot gate the
@@ -1372,7 +1281,11 @@ def _analyse_groups(
                     logger.info(
                         "lineage_selection: %s %s %s skipped "
                         "(%d positions with usable weights < %d)",
-                        ch, level_text(cm, axis), pheno_col, len(per_pos), min_positions,
+                        ch,
+                        level_text(cm, axis),
+                        pheno_col,
+                        len(per_pos),
+                        min_positions,
                     )
                     continue
 
@@ -1410,9 +1323,11 @@ def _analyse_groups(
                     retro_mean = chrono_mean = math.nan
                     n_contributing = 0
                     logger.info(
-                        "lineage_selection: %s %s %s — division links refused (%s); "
+                        "lineage_selection: %s %s %s: too many divisions failed validation (%s); "
                         "scalars set NaN.",
-                        ch, level_text(cm, axis), pheno_col,
+                        ch,
+                        level_text(cm, axis),
+                        pheno_col,
                         verdict.get("division_status_reason"),
                     )
                 elif applicable:
@@ -1432,86 +1347,113 @@ def _analyse_groups(
                     logger.info(
                         "lineage_selection: %s %s %s — selection not applicable "
                         "(%s); scalars set NaN.",
-                        ch, level_text(cm, axis), pheno_col, na_reason,
+                        ch,
+                        level_text(cm, axis),
+                        pheno_col,
+                        na_reason,
                     )
 
-                summary_rows.append({
-                    "channel": ch,
-                    "phenotype": pheno_col,
-                    "level": cm,
-                    # The eight position counts reconcile: requested = contributing
-                    # + excluded_geometry + no_weights + excluded_sparse
-                    # + excluded_coupled + excluded_declared + excluded_reporter.
-                    "n_positions": n_contributing,
-                    "n_positions_requested": n_positions_requested,
-                    "n_positions_excluded_geometry": len(excluded_positions),
-                    "n_positions_excluded_no_weights": (
-                        n_positions_requested
-                        - len(excluded_positions)
-                        - len(gated_positions)
-                        - len(reporter_positions)
-                        - n_weighted
-                    ),
-                    "n_positions_excluded_sparse": len(sparse_positions),
-                    "n_positions_excluded_coupled": len(coupled_positions),
-                    "n_positions_excluded_declared": len(declared_positions),
-                    "n_positions_excluded_reporter": len(reporter_positions),
-                    # The ninth count, only where the divisions were judged:
-                    # colonies of a level refused for its division links.
-                    **(
-                        {"n_positions_excluded_divisions": n_weighted if refused else 0}
-                        if judged else {}
-                    ),
-                    "n_tracks": int(len(est)),
-                    "n_leaves": n_leaves,
-                    "n_founders": int(_median("n_founders")) if "n_founders" in est.columns else 0,
-                    "selection_strength_kl": kl_mean,
-                    "selection_strength_kl_ci95": kl_ci,
-                    "selection_differential": diff_mean,
-                    "selection_differential_ci95": diff_ci,
-                    "mean_retro": retro_mean,
-                    "mean_chrono": chrono_mean,
-                    "population_growth_rate": _median("population_growth_rate"),
-                    "analysis_end_frame": _median("analysis_end_frame"),
-                    "n_frames_used": _median("n_frames_used"),
-                    "window_fraction": _median("window_fraction"),
-                    "window_mode": _mode_str("window_mode"),
-                    "applicable": applicable,
-                    "na_reason": na_reason,
-                    # Only an expression phenotype's row carries the column, so a
-                    # table without one (the mode off) keeps its columns exactly.
-                    **(
-                        {"bleed_through_correction": "none"}
-                        if _is_expression(pheno_col) else {}
-                    ),
-                    **(
-                        {col: verdict.get(col, math.nan if col in (
-                            "n_divisions", "n_divisions_checked",
-                            "n_divisions_validated", "division_keep_fraction",
-                            "reference_keep_fraction") else None)
-                         for col in _DIVISION_SUMMARY_COLUMNS}
-                        if judged else {}
-                    ),
-                })
+                summary_rows.append(
+                    {
+                        "channel": ch,
+                        "phenotype": pheno_col,
+                        "level": cm,
+                        # The eight position counts reconcile: requested = contributing
+                        # + excluded_geometry + no_weights + excluded_sparse
+                        # + excluded_coupled + excluded_declared + excluded_reporter.
+                        "n_positions": n_contributing,
+                        "n_positions_requested": n_positions_requested,
+                        "n_positions_excluded_geometry": len(excluded_positions),
+                        "n_positions_excluded_no_weights": (
+                            n_positions_requested
+                            - len(excluded_positions)
+                            - len(gated_positions)
+                            - len(reporter_positions)
+                            - n_weighted
+                        ),
+                        "n_positions_excluded_sparse": len(sparse_positions),
+                        "n_positions_excluded_coupled": len(coupled_positions),
+                        "n_positions_excluded_declared": len(declared_positions),
+                        "n_positions_excluded_reporter": len(reporter_positions),
+                        # The ninth count, only where the divisions were judged:
+                        # colonies of a level refused for its division links.
+                        **(
+                            {
+                                "n_positions_excluded_divisions": n_weighted
+                                if refused
+                                else 0
+                            }
+                            if judged
+                            else {}
+                        ),
+                        "n_tracks": int(len(est)),
+                        "n_leaves": n_leaves,
+                        "n_founders": int(_median("n_founders"))
+                        if "n_founders" in est.columns
+                        else 0,
+                        "selection_strength_kl": kl_mean,
+                        "selection_strength_kl_ci95": kl_ci,
+                        "selection_differential": diff_mean,
+                        "selection_differential_ci95": diff_ci,
+                        "mean_retro": retro_mean,
+                        "mean_chrono": chrono_mean,
+                        "population_growth_rate": _median("population_growth_rate"),
+                        "analysis_end_frame": _median("analysis_end_frame"),
+                        "n_frames_used": _median("n_frames_used"),
+                        "window_fraction": _median("window_fraction"),
+                        "window_mode": _mode_str("window_mode"),
+                        "applicable": applicable,
+                        "na_reason": na_reason,
+                        # Only an expression phenotype's row carries the column, so a
+                        # table without one (the mode off) keeps its columns exactly.
+                        **(
+                            {"bleed_through_correction": "none"}
+                            if _is_expression(pheno_col)
+                            else {}
+                        ),
+                        **(
+                            {
+                                col: verdict.get(
+                                    col,
+                                    math.nan
+                                    if col
+                                    in (
+                                        "n_divisions",
+                                        "n_divisions_checked",
+                                        "n_divisions_validated",
+                                        "division_keep_fraction",
+                                        "reference_keep_fraction",
+                                    )
+                                    else None,
+                                )
+                                for col in _DIVISION_SUMMARY_COLUMNS
+                            }
+                            if judged
+                            else {}
+                        ),
+                    }
+                )
                 if applicable and not refused and pooled_positions > 0:
                     pr = pooled_retro / pooled_positions
                     pc = pooled_chrono / pooled_positions
                     centres = 0.5 * (edges[:-1] + edges[1:])
                     for b in range(n_bins):
-                        landscape_rows.append({
-                            "channel": ch,
-                            "phenotype": pheno_col,
-                            "level": cm,
-                            "phenotype_bin": float(centres[b]),
-                            "p_chrono": float(pc[b]),
-                            "p_retro": float(pr[b]),
-                            "fitness_h": _fitness_h(float(pr[b]), float(pc[b])),
-                        })
+                        landscape_rows.append(
+                            {
+                                "channel": ch,
+                                "phenotype": pheno_col,
+                                "level": cm,
+                                "phenotype_bin": float(centres[b]),
+                                "p_chrono": float(pc[b]),
+                                "p_retro": float(pr[b]),
+                                "fitness_h": _fitness_h(float(pr[b]), float(pc[b])),
+                            }
+                        )
     summary = pd.DataFrame(summary_rows)
     if not summary.empty:
-        summary = summary.sort_values(
-            ["channel", "phenotype", "level"]
-        ).reset_index(drop=True)
+        summary = summary.sort_values(["channel", "phenotype", "level"]).reset_index(
+            drop=True
+        )
     landscape = pd.DataFrame(landscape_rows)
     return summary, landscape
 
@@ -1555,7 +1497,8 @@ def _plot_scalar_vs_cm(
     phenos = [p for p, _ in phenotypes if p in set(df["phenotype"])]
     if df.empty or not phenos:
         applicable = (
-            summary["applicable"].astype(bool) if "applicable" in summary.columns
+            summary["applicable"].astype(bool)
+            if "applicable" in summary.columns
             else pd.Series(True, index=summary.index)
         )
         refused = (
@@ -1566,52 +1509,63 @@ def _plot_scalar_vs_cm(
         geometry_na = not summary.empty and not (applicable & ~refused).any()
         if not geometry_na:
             return []
-        unchecked_only = (
-            "na_reason" in summary.columns
-            and set(summary.loc[~applicable, "na_reason"].dropna().astype(str))
-            == {_NA_REASON_BY_MODE["unchecked"]}
-        )
+        unchecked_only = "na_reason" in summary.columns and set(
+            summary.loc[~applicable, "na_reason"].dropna().astype(str)
+        ) == {_NA_REASON_BY_MODE["unchecked"]}
         # What was refused, in a line each; why the method does not apply is the
         # wiki's How to interpret.
         whys: list[str] = []
         if (~applicable).any():
             whys.append(
                 "Boundary not tested: no crop rectangle, or boundary_margin_um ≤ 0."
-                if unchecked_only else
-                "Cells fill the field of view: a lineage leaving\n"
+                if unchecked_only
+                else "Cells fill the field of view: a lineage leaving\n"
                 "cannot be told from one dying."
             )
         if (applicable & refused).any():
             whys.append("Division links refused.")
         why = "\n".join(whys)
         columns = ", ".join(
-            name for name, present in (
+            name
+            for name, present in (
                 ("applicable=False, na_reason", bool((~applicable).any())),
-                ("division_metrics_status, division_status_reason",
-                 bool((applicable & refused).any())),
-            ) if present
+                (
+                    "division_metrics_status, division_status_reason",
+                    bool((applicable & refused).any()),
+                ),
+            )
+            if present
         )
         fig, ax = plt.subplots(figsize=(7, 5))
         ax.axis("off")
         ax.text(
-            0.5, 0.5,
-            "Not applicable for this experiment\n\n" + why
+            0.5,
+            0.5,
+            "Not applicable for this experiment\n\n"
+            + why
             + f"\nSee lineage_selection_summary.csv ({columns}).",
-            ha="center", va="center", fontsize=10, wrap=True,
+            ha="center",
+            va="center",
+            fontsize=10,
+            wrap=True,
         )
         ax.set_title(_fit_title(ax, title), fontsize=13)
         fig.tight_layout()
         _save_figure_atomic(
-            fig, out / fname, dpi=PLOT_DPI,
+            fig,
+            out / fname,
+            dpi=PLOT_DPI,
             uninformative=(
                 "not applicable: FOV-filling geometry (applicable=False)"
-                if not (applicable & refused).any() else
-                f"not applicable: no group drawn ({columns})"
+                if not (applicable & refused).any()
+                else f"not applicable: no group drawn ({columns})"
             ),
         )
         plt.close(fig)
         return [fname]
-    fig, axes = plt.subplots(1, len(phenos), figsize=(6.5 * len(phenos), 5), squeeze=False)
+    fig, axes = plt.subplots(
+        1, len(phenos), figsize=(6.5 * len(phenos), 5), squeeze=False
+    )
     for ax, pheno in zip(axes[0], phenos, strict=True):
         sub_p = df[df["phenotype"] == pheno]
         if zero_line:
@@ -1623,22 +1577,34 @@ def _plot_scalar_vs_cm(
             ci = pd.to_numeric(sub[ci_col], errors="coerce").to_numpy(dtype=float)
             ci = np.where(np.isfinite(ci), ci, 0.0)
             ax.errorbar(
-                cms, vals, yerr=ci, fmt="o-", capsize=3,
-                label=channel_legend(color_map, ch), color=channel_colour(color_map, ch),
+                cms,
+                vals,
+                yerr=ci,
+                fmt="o-",
+                capsize=3,
+                label=channel_legend(color_map, ch),
+                color=channel_colour(color_map, ch),
             )
-        _apply_plot_style(ax, xlabel=axis_label(axis), ylabel=ylabel, title=f"{title} — {pheno}")
+        _apply_plot_style(
+            ax, xlabel=axis_label(axis), ylabel=ylabel, title=f"{title} — {pheno}"
+        )
         ax.legend(fontsize=9)
     fig.tight_layout()
     # The note joins the stamped foot caption, never a text of its own over it.
-    with active_footnote(wrap_footnote(fig, BLEED_THROUGH_NOTE)
-                         if any(_is_expression(p) for p in phenos) else None):
+    with active_footnote(
+        wrap_footnote(fig, BLEED_THROUGH_NOTE)
+        if any(_is_expression(p) for p in phenos)
+        else None
+    ):
         _save_figure_atomic(fig, out / fname, dpi=PLOT_DPI)
     plt.close(fig)
     return [fname]
 
 
 def _plot_fitness_landscape(
-    landscape: pd.DataFrame, out: Path, suffix: str = "",
+    landscape: pd.DataFrame,
+    out: Path,
+    suffix: str = "",
     palette: Mapping[str, str] | None = None,
     phenotypes: Sequence[tuple[str, str]] = _PHENOTYPES,
     axis: GroupAxis | None = None,
@@ -1666,19 +1632,26 @@ def _plot_fitness_landscape(
                 ax.plot(
                     d["phenotype_bin"].to_numpy(dtype=float),
                     d["fitness_h"].to_numpy(dtype=float),
-                    "o-", markersize=3, color=colours[cm], label=level_text(cm, axis),
+                    "o-",
+                    markersize=3,
+                    color=colours[cm],
+                    label=level_text(cm, axis),
                 )
             label = next((lbl for p, lbl in phenotypes if p == pheno), pheno)
             _apply_plot_style(
-                ax, xlabel=label,
+                ax,
+                xlabel=label,
                 ylabel="Fitness landscape  h(s) = ln(p_retro / p_chrono)",
                 title=f"{channel_legend(palette, ch)} selection on {pheno}",
             )
             ax.legend(fontsize=8)
             fig.tight_layout()
             fname = f"lineage_fitness_landscape_{ch}_{pheno}{suffix}.png"
-            with active_footnote(wrap_footnote(fig, BLEED_THROUGH_NOTE)
-                                 if _is_expression(pheno) else None):
+            with active_footnote(
+                wrap_footnote(fig, BLEED_THROUGH_NOTE)
+                if _is_expression(pheno)
+                else None
+            ):
                 _save_figure_atomic(fig, out / fname, dpi=PLOT_DPI)
             plt.close(fig)
             written.append(fname)
@@ -1686,7 +1659,9 @@ def _plot_fitness_landscape(
 
 
 def _plot_distributions(
-    landscape: pd.DataFrame, out: Path, suffix: str = "",
+    landscape: pd.DataFrame,
+    out: Path,
+    suffix: str = "",
     palette: Mapping[str, str] | None = None,
     phenotypes: Sequence[tuple[str, str]] = _PHENOTYPES,
     axis: GroupAxis | None = None,
@@ -1706,26 +1681,41 @@ def _plot_distributions(
             if sub.empty:
                 continue
             doses = sorted(sub["level"].unique())
-            colours = level_colours(doses)   # by rank — see _plot_fitness_landscape
+            colours = level_colours(doses)  # by rank — see _plot_fitness_landscape
             fig, ax = plt.subplots(figsize=(7, 5))
             for cm in doses:
                 d = sub[sub["level"] == cm].sort_values("phenotype_bin")
                 colour = colours[cm]
                 x = d["phenotype_bin"].to_numpy(dtype=float)
-                ax.plot(x, d["p_retro"].to_numpy(dtype=float), "-", color=colour,
-                        label=f"{level_text(cm, axis)} (retro)")
-                ax.plot(x, d["p_chrono"].to_numpy(dtype=float), "--", color=colour,
-                        alpha=0.7)
+                ax.plot(
+                    x,
+                    d["p_retro"].to_numpy(dtype=float),
+                    "-",
+                    color=colour,
+                    label=f"{level_text(cm, axis)} (retro)",
+                )
+                ax.plot(
+                    x,
+                    d["p_chrono"].to_numpy(dtype=float),
+                    "--",
+                    color=colour,
+                    alpha=0.7,
+                )
             label = next((lbl for p, lbl in phenotypes if p == pheno), pheno)
             _apply_plot_style(
-                ax, xlabel=label, ylabel="Probability",
+                ax,
+                xlabel=label,
+                ylabel="Probability",
                 title=f"{channel_legend(palette, ch)} {pheno}: retrospective (—) vs chronological (--)",
             )
             ax.legend(fontsize=7)
             fig.tight_layout()
             fname = f"lineage_selection_distributions_{ch}_{pheno}{suffix}.png"
-            with active_footnote(wrap_footnote(fig, BLEED_THROUGH_NOTE)
-                                 if _is_expression(pheno) else None):
+            with active_footnote(
+                wrap_footnote(fig, BLEED_THROUGH_NOTE)
+                if _is_expression(pheno)
+                else None
+            ):
                 _save_figure_atomic(fig, out / fname, dpi=PLOT_DPI)
             plt.close(fig)
             written.append(fname)
@@ -1764,7 +1754,9 @@ def _measurement_params(
         # A quoted "false" raises, naming the key, where `bool()` read it as on;
         # the record keeps a plain bool under the same key.
         "intensity_phenotype": config_switch(
-            config, "lineage_selection.intensity_phenotype", default=bool(_DEFAULTS["intensity_phenotype"])
+            config,
+            "lineage_selection.intensity_phenotype",
+            default=bool(_DEFAULTS["intensity_phenotype"]),
         ),
         "time_between_images_h": _resolve_dt_h(config),
         "pixel_size_um": float(_resolve_pixel_size_um(config)),
@@ -1800,7 +1792,9 @@ def _resolve_dt_h(config: Mapping[str, Any]) -> float:
     return (frame_interval_min(config) if own is None else own) / 60.0
 
 
-def _crop_dims(config: Mapping[str, Any], pos_entries: list[tuple[int, Path]]) -> dict[str, tuple[int, int]]:
+def _crop_dims(
+    config: Mapping[str, Any], pos_entries: list[tuple[int, Path]]
+) -> dict[str, tuple[int, int]]:
     """Cropped (width, height) per position name, for the boundary-window detection."""
     dims: dict[str, tuple[int, int]] = {}
     for _num, pos_dir in pos_entries:
@@ -1832,7 +1826,9 @@ def _cell_props_refusal(
     # A stale split cut is among them, to be named.
     handles = [
         lin
-        for pos_dir in pos_dirs for token in split_order for ch in channels
+        for pos_dir in pos_dirs
+        for token in split_order
+        for ch in channels
         if (lin := split_lineage(pos_dir, ch, token, unfinished=True)) is not None
     ]
     return skipped_cell_props_refusal(
@@ -1861,20 +1857,24 @@ def _report_division_status(
     for r in status.to_dict("records"):
         name = f"{r['channel']} {level_text(r['level'], axis)}"
         keep = r["division_keep_fraction"]
-        rows.append({
-            "channel": str(r["channel"]),
-            "level": level_text(r["level"], axis),
-            "n_divisions_checked": int(r["n_divisions_checked"])
-            if pd.notna(r["n_divisions_checked"]) else None,
-            "division_keep_fraction": float(keep) if pd.notna(keep) else None,
-            "division_metrics_status": r["division_metrics_status"],
-            "division_status_reason": r["division_status_reason"],
-        })
+        rows.append(
+            {
+                "channel": str(r["channel"]),
+                "level": level_text(r["level"], axis),
+                "n_divisions_checked": int(r["n_divisions_checked"])
+                if pd.notna(r["n_divisions_checked"])
+                else None,
+                "division_keep_fraction": float(keep) if pd.notna(keep) else None,
+                "division_metrics_status": r["division_metrics_status"],
+                "division_status_reason": r["division_status_reason"],
+            }
+        )
         if r["division_metrics_status"] == "refused":
             refused.setdefault(split, []).append(name)
             logger.warning(
                 "Lineage selection: %s refused, %s",
-                _in_split(split, name), r["division_status_reason"],
+                _in_split(split, name),
+                r["division_status_reason"],
             )
         elif r["division_metrics_status"] == "unvalidated":
             unvalidated.setdefault(split, []).append(name)
@@ -1900,12 +1900,16 @@ def _division_refused_entries(
     """
     if "division_metrics_status" not in summary.columns or summary.empty:
         return []
-    shown = summary[summary["applicable"].astype(bool)
-                    & summary["division_metrics_status"].eq("refused")]
-    names = list(dict.fromkeys(
-        f"{ch} {level_text(lvl, axis)}"
-        for ch, lvl in zip(shown["channel"], shown["level"], strict=True)
-    ))
+    shown = summary[
+        summary["applicable"].astype(bool)
+        & summary["division_metrics_status"].eq("refused")
+    ]
+    names = list(
+        dict.fromkeys(
+            f"{ch} {level_text(lvl, axis)}"
+            for ch, lvl in zip(shown["channel"], shown["level"], strict=True)
+        )
+    )
     return [(_REFUSED_PHRASE, None, names)] if names else []
 
 
@@ -1950,16 +1954,13 @@ def run(
     record, and the run returns rc=1.
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`); reads the
-            source directory, the `lineage_selection` section, the frame interval and
-            pixel size, the crop rectangles, the grouping factor and the replicate gate.
-        test: Test mode (`--test`): only the first `_TEST_MAX_POSITIONS` positions
-            read, with a group kept from 4 tracks (instead of
-            `lineage_selection.min_tracks_per_group`) and from one position (instead
-            of two); writes under
-            `Growth_rates_analysis/Verifications/whole_chamber/lineage_selection/`
-            instead of the real tree. The sparse-channel gate still reads the real
-            whole-chamber `growth_data.csv`.
+        config: The experiment config: the source directory, the `lineage_selection`
+            section, frame interval, pixel size, crop rectangles, grouping factor and
+            replicate gate.
+        test: Test mode (`--test`): the first `_TEST_MAX_POSITIONS` positions, with
+            smaller groups allowed, under
+            `Growth_rates_analysis/Verifications/whole_chamber/lineage_selection/`. The
+            sparse gate reads the real `growth_data.csv`.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -1994,16 +1995,21 @@ def run(
 
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
     # A genealogy is a whole-chamber object: whole chamber only.
-    base_out = analysis_output_dir(analysis_dir, WHOLE_CHAMBER, LINEAGE_SELECTION_DIR_NAME)
+    base_out = analysis_output_dir(
+        analysis_dir, WHOLE_CHAMBER, LINEAGE_SELECTION_DIR_NAME
+    )
     if test:
         base_out = analysis_output_dir(
-            analysis_dir / VERIFICATIONS_DIR_NAME, WHOLE_CHAMBER, LINEAGE_SELECTION_DIR_NAME
+            analysis_dir / VERIFICATIONS_DIR_NAME,
+            WHOLE_CHAMBER,
+            LINEAGE_SELECTION_DIR_NAME,
         )
 
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
         return StageResult(
-            "lineage_selection", 1,
+            "lineage_selection",
+            1,
             "No tracking output found. Run tracking + lineage first.",
         )
     # No `cm_concentrations.csv` existence gate: that table is DERIVED by this
@@ -2027,7 +2033,9 @@ def run(
     try:
         axis, cm_map = group_map_or_pooled(source_dir, dict(config), discovered)
     except (GroupingUnavailable, ValueError, OSError) as exc:
-        return StageResult("lineage_selection", 1, f"Cannot resolve the grouping axis: {exc}")
+        return StageResult(
+            "lineage_selection", 1, f"Cannot resolve the grouping axis: {exc}"
+        )
     set_active_axis(axis)  # [INV-22] figures must not name another factor
 
     # Fail-fast on partial dose metadata, decided at the one door (`level_coverage`,
@@ -2040,7 +2048,8 @@ def run(
     coverage = level_coverage(analysed, cm_map)
     if coverage.status == "partial":
         return StageResult(
-            "lineage_selection", 1,
+            "lineage_selection",
+            1,
             coverage_message(coverage, axis),
         )
 
@@ -2074,7 +2083,9 @@ def run(
     if reporters:
         refusal = reporter_table_refusal(
             [d for _, d in pos_entries][:max_positions],
-            channels, split_order, reporters,
+            channels,
+            split_order,
+            reporters,
         )
         if refusal:
             return StageResult("lineage_selection", 1, refusal)
@@ -2117,9 +2128,7 @@ def run(
     failed_by_split: dict[str, list[int]] = {}
     failed_words: list[str] = []
     for split_token in split_order:
-        split_label = (
-            split_label_or_none(split_token)
-        )
+        split_label = split_label_or_none(split_token)
         out_dir = split_output_dir(base_out, split_token)
         # Both halves of the one split output layout: the
         # subdirectory for globs, the filename suffix so a figure still
@@ -2128,21 +2137,33 @@ def run(
         if split_label:
             _emit(progress_callback, f"── lineage-selection split '{split_label}' ──")
         forest, read_failures = _load_forests(
-            source_dir, cm_map, channels, pixel_size_um, dt_h, crop_dims,
-            boundary_margin_um, analysis_end_frame, config, progress_callback,
-            max_positions=max_positions, split_token=split_token,
-            frame_minutes=frame_minutes, reporters=reporters,
+            source_dir,
+            cm_map,
+            channels,
+            pixel_size_um,
+            dt_h,
+            crop_dims,
+            boundary_margin_um,
+            analysis_end_frame,
+            config,
+            progress_callback,
+            max_positions=max_positions,
+            split_token=split_token,
+            frame_minutes=frame_minutes,
+            reporters=reporters,
         )
         if read_failures:
             # Missing from this split's estimates, never "no forest".
             failed_by_split[split_label or "root"] = read_failures
             failed_words.append(
                 f"{split_log_phrase(split_label)}: "
-                + display_position_list(config, read_failures))
+                + display_position_list(config, read_failures)
+            )
             logger.error(
                 "Lineage selection, %s: %d position(s) could not be read: %s. "
                 "They are missing from this split's estimates.",
-                split_log_phrase(split_label), len(read_failures),
+                split_log_phrase(split_label),
+                len(read_failures),
                 display_position_list(config, read_failures),
             )
         if forest.empty:
@@ -2162,19 +2183,29 @@ def run(
         # never split 'root'); the details keep the "root" key.
         gate_where = f"Lineage selection, {split_log_phrase(split_label)}"
         report_coupled(
-            logger, gate_where, split_label or "root", sparse.verdict,
-            coupled_excluded, sparse_notes,
+            logger,
+            gate_where,
+            split_label or "root",
+            sparse.verdict,
+            coupled_excluded,
+            sparse_notes,
         )
         if sparse.verdict.dropped:
             logger.warning(
                 "%s: left %d sparse position/channel(s) "
                 "out of every per-level statistic (%s): %s",
-                gate_where, len(sparse.verdict.dropped),
-                sparse.verdict.reason, ", ".join(sparse.verdict.dropped),
+                gate_where,
+                len(sparse.verdict.dropped),
+                sparse.verdict.reason,
+                ", ".join(sparse.verdict.dropped),
             )
             sparse_excluded[split_label or "root"] = list(sparse.verdict.dropped)
         note_sparse(
-            logger, gate_where, split_label or "root", sparse.verdict, sparse_notes,
+            logger,
+            gate_where,
+            split_label or "root",
+            sparse.verdict,
+            sparse_notes,
         )
 
         # The division verdict per (channel, level), by single_cell_analysis's
@@ -2182,17 +2213,26 @@ def run(
         div_status = _division_status(forest, sparse.pairs)
         split_key = split_label or "root"
         _report_division_status(
-            div_status, split_key, axis,
-            division_verdicts, division_refused, division_unvalidated,
+            div_status,
+            split_key,
+            axis,
+            division_verdicts,
+            division_refused,
+            division_unvalidated,
         )
 
         _emit(progress_callback, "Computing per-colony selection statistics")
         summary, landscape = _analyse_groups(
-            forest, channels,
-            n_bins=n_bins, min_tracks=min_tracks_eff, min_positions=min_positions,
+            forest,
+            channels,
+            n_bins=n_bins,
+            min_tracks=min_tracks_eff,
+            min_positions=min_positions,
             intensity_phenotype=intensity_phenotype,
-            sparse_pairs=sparse.pairs, phenotypes=phenotypes,
-            reporter_excluded=reporter_out, axis=axis,
+            sparse_pairs=sparse.pairs,
+            phenotypes=phenotypes,
+            reporter_excluded=reporter_out,
+            axis=axis,
             division_status=div_status,
         )
         if summary.empty:
@@ -2208,11 +2248,17 @@ def run(
         # wipes a prior good run.
         _clear_stale_outputs(out_dir, _OUTPUT_GLOBS)
         summary_name = f"lineage_selection_summary{suffix}.csv"
-        save_csv_atomic(out_dir / summary_name, name_axis_columns(summary, axis), index=False)
+        save_csv_atomic(
+            out_dir / summary_name, name_axis_columns(summary, axis), index=False
+        )
         written = [summary_name]
         if not landscape.empty:
             landscape_name = f"lineage_selection_landscape{suffix}.csv"
-            save_csv_atomic(out_dir / landscape_name, name_axis_columns(landscape, axis), index=False)
+            save_csv_atomic(
+                out_dir / landscape_name,
+                name_axis_columns(landscape, axis),
+                index=False,
+            )
             written.append(landscape_name)
         else:
             # h(s) = ln(p_retro/p_chrono) is accumulated only for an `applicable`
@@ -2220,31 +2266,45 @@ def run(
             # landscape/distribution plots. That is correct — but it must not be
             # SILENT: three output families simply not appearing is exactly what
             # [INV-23] says a walk of the tree should never have to guess at.
-            n_na = int((~summary["applicable"].astype(bool)).sum()) if (
-                "applicable" in summary.columns) else 0
+            n_na = (
+                int((~summary["applicable"].astype(bool)).sum())
+                if ("applicable" in summary.columns)
+                else 0
+            )
             reasons = {
-                str(r) for r in summary.get("na_reason", pd.Series(dtype=str))
-                .dropna().unique() if str(r)
+                str(r)
+                for r in summary.get("na_reason", pd.Series(dtype=str))
+                .dropna()
+                .unique()
+                if str(r)
             }
             if "division_metrics_status" in summary.columns:
-                n_refused = int((summary["applicable"].astype(bool)
-                                 & summary["division_metrics_status"].eq("refused")).sum())
+                n_refused = int(
+                    (
+                        summary["applicable"].astype(bool)
+                        & summary["division_metrics_status"].eq("refused")
+                    ).sum()
+                )
                 if n_refused:
                     reasons.add(f"{n_refused} refused for their division links")
             logger.info(
                 "No fitness landscape for %s — %d of %d group(s) are not applicable "
                 "(%s); skipping the landscape CSV and the landscape/distribution "
                 "plots.",
-                split_token, n_na, len(summary),
+                split_token,
+                n_na,
+                len(summary),
                 ", ".join(sorted(reasons)) or "no usable group",
             )
 
         # Every figure here is per level: each names the declared exclusions, and
         # (each holding an expression panel in reporter mode) the reporter-only
         # ones.
-        with active_exclusions(gate, left_out_items(sparse, gate)), \
-                active_reporter_exclusions(reporter_out, gate.labels), \
-                active_footnote(None, left_out=_division_refused_entries(summary, axis)):
+        with (
+            active_exclusions(gate, left_out_items(sparse, gate)),
+            active_reporter_exclusions(reporter_out, gate.labels),
+            active_footnote(None, left_out=_division_refused_entries(summary, axis)),
+        ):
             # Dose-response plots need a DOSE. With a categorical axis the x has no
             # order and no zero; the per-level CSVs above stand either way.
             if not is_numeric_map(cm_map):
@@ -2253,31 +2313,50 @@ def run(
                 _emit(progress_callback, "Selection strength vs dose")
                 written += _plot_scalar_vs_cm(
                     axis,
-                    summary, "selection_strength_kl", "selection_strength_kl_ci95",
+                    summary,
+                    "selection_strength_kl",
+                    "selection_strength_kl_ci95",
                     ylabel="Selection strength  D_KL(retro ‖ chrono)",
                     title=f"Selection strength{axis_vs_phrase(axis)}",
                     fname=f"lineage_selection_strength_vs_{axis_slug(axis)}.png",
-                    out=out_dir, color_map=color_map, suffix=suffix,
+                    out=out_dir,
+                    color_map=color_map,
+                    suffix=suffix,
                     phenotypes=phenotypes,
                 )
                 _emit(progress_callback, "Selection differential vs dose")
                 written += _plot_scalar_vs_cm(
                     axis,
-                    summary, "selection_differential", "selection_differential_ci95",
+                    summary,
+                    "selection_differential",
+                    "selection_differential_ci95",
                     ylabel="Selection differential  ⟨s⟩_retro − ⟨s⟩_chrono",
                     title=f"Selection differential{axis_vs_phrase(axis)}",
                     fname=f"lineage_selection_differential_vs_{axis_slug(axis)}.png",
-                    out=out_dir, color_map=color_map, zero_line=True, suffix=suffix,
+                    out=out_dir,
+                    color_map=color_map,
+                    zero_line=True,
+                    suffix=suffix,
                     phenotypes=phenotypes,
                 )
             _emit(progress_callback, "Fitness landscape")
             written += _plot_fitness_landscape(
-                landscape, out_dir, suffix, palette=color_map, phenotypes=phenotypes,
-                axis=axis)
+                landscape,
+                out_dir,
+                suffix,
+                palette=color_map,
+                phenotypes=phenotypes,
+                axis=axis,
+            )
             _emit(progress_callback, "Chronological vs retrospective distributions")
             written += _plot_distributions(
-                landscape, out_dir, suffix, palette=color_map, phenotypes=phenotypes,
-                axis=axis)
+                landscape,
+                out_dir,
+                suffix,
+                palette=color_map,
+                phenotypes=phenotypes,
+                axis=axis,
+            )
 
         # The record THIS run wrote, beside what it describes: the
         # verifier could only ask whether the summary exists, which an earlier
@@ -2313,33 +2392,44 @@ def run(
     positions_missing = report_positions_without_data(
         selection.requested(test=test, analysed=analysed),
         positions_with_data | {p for ps in failed_by_split.values() for p in ps},
-        callback=progress_callback, config=config,
+        callback=progress_callback,
+        config=config,
     )
     selection_details = {
-        **selection.record(), "positions_without_data": positions_missing,
+        **selection.record(),
+        "positions_without_data": positions_missing,
         # Always present; empty when every table read.
         "failed_positions_by_split": failed_by_split,
     }
     failed_note = (
-        " Lineage tables that could not be read, so these positions are missing "
-        "from the estimates: " + "; ".join(failed_words) + "."
-    ) if failed_words else ""
+        (
+            " Lineage tables that could not be read, so these positions are missing "
+            "from the estimates: " + "; ".join(failed_words) + "."
+        )
+        if failed_words
+        else ""
+    )
     if not any_forest:
         return StageResult(
-            "lineage_selection", 1,
-            (failed_note.lstrip() if failed_words else
-             "No usable lineage forests found in lineage CSVs "
-             f"(looked under {tracking_root}). Run lineage first.")
-            + selection.note() + stale_note,
+            "lineage_selection",
+            1,
+            (
+                failed_note.lstrip()
+                if failed_words
+                else "No usable lineage forests found in lineage CSVs "
+                f"(looked under {tracking_root}). Run lineage first."
+            )
+            + selection.note()
+            + stale_note,
             {"stale_split_folders": stale_folders, **selection_details},
         )
     if not any_summary:
         return StageResult(
-            "lineage_selection", 1,
+            "lineage_selection",
+            1,
             "No (channel, level, phenotype) group had enough colonies/tracks to "
             f"estimate selection. Need ≥{min_positions} positions per level with "
-            "surviving lineages."
-            + failed_note + selection.note() + stale_note,
+            "surviving lineages." + failed_note + selection.note() + stale_note,
             {"stale_split_folders": stale_folders, **selection_details},
         )
 
@@ -2352,40 +2442,55 @@ def run(
     if positions_missing:
         msg += (
             f" {len(positions_missing)} position(s) produced no data: "
-            + display_position_list(config, positions_missing) + "."
+            + display_position_list(config, positions_missing)
+            + "."
         )
     if declared_excluded:
-        msg += " Left out of the per-level statistics (declared): " + "; ".join(
-            f"{p} ({r})" for p, r in declared_excluded.items()
-        ) + "."
+        msg += (
+            " Left out of the per-level statistics (declared): "
+            + "; ".join(f"{p} ({r})" for p, r in declared_excluded.items())
+            + "."
+        )
     if reporter_excluded:
-        msg += " Reporter readout left out of the expression phenotypes (declared): " + "; ".join(
-            f"{p} ({r})" for p, r in reporter_excluded.items()
-        ) + "."
+        msg += (
+            " Reporter readout left out of the expression phenotypes (declared): "
+            + "; ".join(f"{p} ({r})" for p, r in reporter_excluded.items())
+            + "."
+        )
     if sparse_excluded:
-        msg += " Left out of the per-level statistics (sparse): " + ", ".join(
-            name for names in sparse_excluded.values() for name in names
-        ) + "."
+        msg += (
+            " Left out of the per-level statistics (sparse): "
+            + ", ".join(name for names in sparse_excluded.values() for name in names)
+            + "."
+        )
     if coupled_excluded:
-        msg += " Left out of the per-level statistics (partner below the gate): " + ", ".join(
-            name for names in coupled_excluded.values() for name in names
-        ) + "."
+        msg += (
+            " Left out of the per-level statistics (partner below the gate): "
+            + ", ".join(name for names in coupled_excluded.values() for name in names)
+            + "."
+        )
     if division_refused:
         msg += (
             " Selection refused where division validation rejects far more of the "
             "forest's recorded divisions than at the reference "
-            "(details.division_refused): " + "; ".join(
-                _in_split(split, name) for split, names in division_refused.items()
+            "(details.division_refused): "
+            + "; ".join(
+                _in_split(split, name)
+                for split, names in division_refused.items()
                 for name in names
-            ) + "."
+            )
+            + "."
         )
     if division_unvalidated:
         msg += (
             " Divisions not validated, no mask stack beside the lineage table "
-            "(details.division_unvalidated): " + "; ".join(
-                _in_split(split, name) for split, names in division_unvalidated.items()
+            "(details.division_unvalidated): "
+            + "; ".join(
+                _in_split(split, name)
+                for split, names in division_unvalidated.items()
                 for name in names
-            ) + "."
+            )
+            + "."
         )
     msg += stale_note
     _emit(progress_callback, msg)
@@ -2401,8 +2506,14 @@ def run(
             "boundary_margin_um": boundary_margin_um,
             "pixel_size_um": pixel_size_um,
             # Only under fluorescence_is_expression.
-            **({"reporter_channels": list(reporters),
-                "bleed_through_correction": "none"} if reporters else {}),
+            **(
+                {
+                    "reporter_channels": list(reporters),
+                    "bleed_through_correction": "none",
+                }
+                if reporters
+                else {}
+            ),
             "sparse_excluded": sparse_excluded,
             # What the partner's count left out: always present, so a
             # report from before the coupled gate is recognisable by its absence.
@@ -2474,7 +2585,9 @@ def verify_lineage_selection_outputs(
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
     if test:
         analysis_dir = analysis_dir / VERIFICATIONS_DIR_NAME
-    base_out = analysis_output_dir(analysis_dir, WHOLE_CHAMBER, LINEAGE_SELECTION_DIR_NAME)
+    base_out = analysis_output_dir(
+        analysis_dir, WHOLE_CHAMBER, LINEAGE_SELECTION_DIR_NAME
+    )
 
     tracking_root = _resolve_tracking_root(source_dir)
     # [INV-11] run()'s own splits, through its door. With no Tracking tree (an
@@ -2484,9 +2597,9 @@ def verify_lineage_selection_outputs(
     # split one.
     if tracking_root is None:
         try:
-            split_order = [
-                name for name, _s, _e in _resolve_split_ranges(config)
-            ] or [ROOT_SPLIT_TOKEN]
+            split_order = [name for name, _s, _e in _resolve_split_ranges(config)] or [
+                ROOT_SPLIT_TOKEN
+            ]
         except ValueError as exc:  # two splits sharing a folder: run() refuses it
             return {"ok": False, "error": str(exc), "found": [], "missing": []}
     else:
@@ -2523,12 +2636,11 @@ def verify_lineage_selection_outputs(
         analysis_positions(config, tracking_root).entries[
             : _TEST_MAX_POSITIONS if test else None
         ]
-        if tracking_root is not None else []
+        if tracking_root is not None
+        else []
     )
     for split_token in split_order:
-        split_label = (
-            split_label_or_none(split_token)
-        )
+        split_label = split_label_or_none(split_token)
         out_dir = split_output_dir(base_out, split_token)
         # [INV-11] mirror the FILENAME too, not just the directory: run() writes
         # `<name>_<split>.ext` here, so a verifier that keeps re-deriving the bare
@@ -2556,19 +2668,24 @@ def verify_lineage_selection_outputs(
         # with no Tracking tree there are no tables to compare.
         record = read_job_manifest(out_dir)
         tables_recorded = (
-            tracking_root is not None and record is not None
+            tracking_root is not None
+            and record is not None
             and record.get("provenance") == PROVENANCE_SCOPE
         )
         reason = manifest_contradicts_disk(
-            out_dir, owns_dir=False, params=params,
+            out_dir,
+            owns_dir=False,
+            params=params,
             inputs=(
                 split_input_files(
                     read_entries, growth_channels(config), split_token, masks=True
                 )
-                if tables_recorded else None
+                if tables_recorded
+                else None
             ),
             check_inputs=tables_recorded,
-            require_params=True, require_manifest=True,
+            require_params=True,
+            require_manifest=True,
         )
         if reason:
             stale.append(f"{split_log_phrase(split_label, capital=True)}: {reason}")

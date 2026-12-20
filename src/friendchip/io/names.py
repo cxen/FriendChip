@@ -22,9 +22,8 @@ def name_list(raw: object) -> list[str]:
     runner then read it by — the shape of an earlier colour-validator bug.
 
     Args:
-        raw: The configured value, e.g. ``positions.selected``. A list or tuple is
-            read item by item; any other value (``None``, a string, a dict) gives
-            an empty list.
+        raw: The configured value, e.g. ``positions.selected``. A list or tuple is read
+            item by item; any other value gives an empty list.
     """
     if not isinstance(raw, (list, tuple)):
         return []
@@ -34,26 +33,18 @@ def name_list(raw: object) -> list[str]:
 def parse_position_index(pos_name: object) -> int | None:
     """The number of a position name: ``'Pos03'`` → 3, ``'Pos04-02'`` → 10402.
 
-    THE position-number parser for a position NAME (a sample-sheet cell is
-    ``factors._position_number``'s job, which reads a chamber's name through
-    here). Seven inline copies answered with three meanings — first digit run,
-    trailing run, every digit joined — which agree on ``PosNN`` and disagree on
-    anything else, twice within one file. ``None`` when the name
-    carries no trailing number. Lives in this stdlib-only layer so `io.splits`
-    shares it; re-exported by `_helpers.scope` as
-    `_parse_position_index`. A chamber's name (``PosNN-kk``) is its number,
-    `chamber_number`: read as the trailing run it would be chamber k,
-    as the first run its image, either one a silent merge; a ``-`` tail that no
-    chamber has (``Pos100-02``) is ``None``, never a number.
+    The only parser for a position name. It reads the digits at the end
+    of the name, and ``None`` when there are none.
 
-    A bare decimal number is a position number written out by a float column
-    (a position column with one blank cell reads back float, and ``str(2.0)`` is
-    ``"2.0"``): ``"2.0"`` is position 2, as the column twin
-    (`_helpers.scope.position_numbers`) and the sample-sheet cell reader read
-    the float 2.0. Its trailing digit run, ``0``, named no position.
-    A fraction other than zero (``"1.5"``) is no position number: ``None``.
-    ``Pos02.2`` is not bare and still reads its trailing run, 2 (a chamber's old
-    shown name, refused where a user writes one).
+    A chamber's name (``PosNN-kk``) gives its own number, `chamber_number`,
+    never that of its image or of another position. A ``-`` ending that no chamber has
+    (``Pos100-02``) is ``None``.
+
+    A column of position numbers with one blank cell is read as floats, so ``"2.0"`` is
+    position 2. A fraction such as ``"1.5"`` is ``None``. ``Pos02.2`` is
+    not a bare number, and its last digits give 2.
+
+    `_helpers.scope.position_numbers` reads a whole column in the same way.
 
     Args:
         pos_name: A position name such as ``"Pos03"``; any value is read through
@@ -104,7 +95,9 @@ def chamber_number(image: int, k: int) -> int | None:
         image: The acquired position's number.
         k: The chamber's number on that image.
     """
-    if not (0 < int(image) <= MAX_CHAMBERED_IMAGE and 0 < int(k) <= MAX_CHAMBERS_PER_IMAGE):
+    if not (
+        0 < int(image) <= MAX_CHAMBERED_IMAGE and 0 < int(k) <= MAX_CHAMBERS_PER_IMAGE
+    ):
         return None
     return CHAMBER_NUMBER_OFFSET + int(image) * CHAMBER_NUMBER_BASE + int(k)
 

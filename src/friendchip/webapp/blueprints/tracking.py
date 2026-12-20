@@ -110,6 +110,7 @@ def api_tracking_frame_png() -> ResponseReturnValue:
         _query_flag,
         render_viewer_png,
     )
+
     dataset_id = request.args.get("dataset_id", "")
     ts = srv._get_tracking_state(current_state())
     if ts is None:
@@ -120,7 +121,9 @@ def api_tracking_frame_png() -> ResponseReturnValue:
         raw_tid = request.args.get("track_id", "")
         track_id = int(float(raw_tid)) if raw_tid else None
         png = render_viewer_png(
-            ts, dataset_id, frame,
+            ts,
+            dataset_id,
+            frame,
             track_id=track_id,
             fill_mode=request.args.get("fill_mode", "growth"),
             show_image=_query_flag(request.args.get("show_image", "1")),

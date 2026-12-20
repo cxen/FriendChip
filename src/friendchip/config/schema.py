@@ -43,10 +43,9 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
                 "Experiment type",
                 default=None,
                 help_text=(
-                    "ProtAux, AuxProt, AuxAux or AuxAuxSwapped — which channel carries "
-                    "which cell type, so colours and labels follow the cell type in all "
-                    "growth-rate movies and plots (purple = prototroph, yellow = "
-                    "auxotroph). Auto-detected from Metadata.txt if absent."
+                    "ProtAux, AuxProt, AuxAux or AuxAuxSwapped: which channel carries "
+                    "which cell type. It sets colours and labels (purple = prototroph, "
+                    "yellow = auxotroph). Read from Metadata.txt if absent."
                 ),
             ),
         ),
@@ -121,16 +120,37 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
         "Optical Flow",
         "Side analysis: dense optical flow between consecutive frames. Disabled by default.",
         (
-            FieldDefinition("enabled", "Enable optical flow", kind="boolean", default=False,
-                            help_text="Run optical flow analysis. Off by default — enable only when needed."),
-            FieldDefinition("mask_types", "Mask types", default="binary",
-                            help_text="Comma-separated mask suffixes to process, e.g. binary, cp_masks."),
-            FieldDefinition("pairing_mode", "Pairing mode", default="paired",
-                            help_text="paired: flow on the channel's own images (raw or denoised); the mask sets the low-speed cut and the biomass the figures average over, and the stored field is not clipped to it. unpaired: flow on the masks directly."),
-            FieldDefinition("denoised_method", "Denoised method",
-                            help_text="Denoising method to read the images from in paired mode (e.g. wavelet). Leave blank to use raw TIFFs."),
-            FieldDefinition("save_visualizations", "Save visualizations", kind="boolean", default=True,
-                            help_text="Draw the per-frame diagnostic sheets and their movie. Off: the flow fields, tables and the two run-level figures are still written."),
+            FieldDefinition(
+                "enabled",
+                "Enable optical flow",
+                kind="boolean",
+                default=False,
+                help_text="Run optical flow analysis. Off by default — enable only when needed.",
+            ),
+            FieldDefinition(
+                "mask_types",
+                "Mask types",
+                default="binary",
+                help_text="Comma-separated mask suffixes to process, e.g. binary, cp_masks.",
+            ),
+            FieldDefinition(
+                "pairing_mode",
+                "Pairing mode",
+                default="paired",
+                help_text="paired: flow on the channel's images; the mask sets the low-speed cut and the biomass averaged over. unpaired: flow on the masks.",
+            ),
+            FieldDefinition(
+                "denoised_method",
+                "Denoised method",
+                help_text="Denoising method to read the images from in paired mode (e.g. wavelet). Leave blank to use raw TIFFs.",
+            ),
+            FieldDefinition(
+                "save_visualizations",
+                "Save visualizations",
+                kind="boolean",
+                default=True,
+                help_text="Draw the per-frame diagnostic sheets and their movie. Off: the flow fields, tables and the two run-level figures are still written.",
+            ),
         ),
     ),
     "accessory_masks": SectionDefinition(
@@ -154,22 +174,53 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
         "OF Growth Rates",
         "Side analysis: per-hour growth rates from optical flow data. Disabled by default.",
         (
-            FieldDefinition("enabled", "Enable OF growth rates", kind="boolean", default=False,
-                            help_text="Compute growth rates from optical flow output. Requires optical_flow to have been run."),
-            FieldDefinition("analysis_type", "Analysis type", default="multi",
-                            help_text="multi: the whole chamber plus column and band slices of it. single: the whole chamber alone, or the roi below."),
-            FieldDefinition("roi", "ROI [x, y, w, h]",
-                            help_text="Single-mode ROI as a JSON array, e.g. [50, 30, 400, 300]. Read in single mode only; blank or invalid = the field minus the margin."),
-            FieldDefinition("h_slices", "Horizontal slices", default=1,
-                            help_text="Columns across the chamber width (multi mode). Clamped to 1–10."),
-            FieldDefinition("v_slices", "Vertical slices", default=5,
-                            help_text="Bands along the chamber depth (multi mode). Clamped to 1–10."),
-            FieldDefinition("margin", "Margin (px)", default=30,
-                            help_text="Pixels left out at each edge of the field for the whole-chamber ROI (unless a single-mode roi is set) and the slices. Clamped to 0–200."),
-            FieldDefinition("flux_line_depth_frac", "Flux line depth", default=0.30,
-                            help_text="Where the flux line sits, as a fraction of the analysed ROI's height in from the chamber opening. 0 = the ROI's opening edge. Clamped to 0–0.45."),
-            FieldDefinition("frame_interval_seconds", "Frame interval (s)",
-                            help_text="Seconds between frames, to convert flow to growth rate in 1/h. Blank = growth_analysis.time_between_images_min × 60."),
+            FieldDefinition(
+                "enabled",
+                "Enable OF growth rates",
+                kind="boolean",
+                default=False,
+                help_text="Compute growth rates from optical flow output. Requires optical_flow to have been run.",
+            ),
+            FieldDefinition(
+                "analysis_type",
+                "Analysis type",
+                default="multi",
+                help_text="multi: the whole chamber plus column and band slices of it. single: the whole chamber alone, or the roi below.",
+            ),
+            FieldDefinition(
+                "roi",
+                "ROI [x, y, w, h]",
+                help_text="Single-mode ROI as a JSON array, e.g. [50, 30, 400, 300]. Read in single mode only; blank or invalid = the field minus the margin.",
+            ),
+            FieldDefinition(
+                "h_slices",
+                "Horizontal slices",
+                default=1,
+                help_text="Columns across the chamber width (multi mode). Clamped to 1–10.",
+            ),
+            FieldDefinition(
+                "v_slices",
+                "Vertical slices",
+                default=5,
+                help_text="Bands along the chamber depth (multi mode). Clamped to 1–10.",
+            ),
+            FieldDefinition(
+                "margin",
+                "Margin (px)",
+                default=30,
+                help_text="Pixels left out at each edge of the field for the whole-chamber ROI (unless a single-mode roi is set) and the slices. Clamped to 0–200.",
+            ),
+            FieldDefinition(
+                "flux_line_depth_frac",
+                "Flux line depth",
+                default=0.30,
+                help_text="Where the flux line sits, as a fraction of the analysed ROI's height in from the chamber opening. 0 = the ROI's opening edge. Clamped to 0–0.45.",
+            ),
+            FieldDefinition(
+                "frame_interval_seconds",
+                "Frame interval (s)",
+                help_text="Seconds between frames, to convert flow to growth rate in 1/h. Blank = growth_analysis.time_between_images_min × 60.",
+            ),
         ),
     ),
     "lineage": SectionDefinition(
@@ -296,7 +347,7 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
                 "Boundary margin (µm)",
                 kind="text",
                 default="5.0",
-                help_text="A cell within this distance of a frame edge is 'at the boundary'; the analysis window ends the frame before the colony reaches it. At or below 0 the boundary cannot be tested and every colony is reported not applicable.",
+                help_text="A cell this close to a frame edge is 'at the boundary'; the analysis stops the frame before a colony reaches it. At or below 0, no colony is analysed.",
             ),
         ),
     ),
@@ -310,10 +361,9 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
                 "Notification service",
                 default="none",
                 help_text=(
-                    "Which service sends: 'telegram', 'discord', 'email' or 'none', "
-                    "or a list of them (each sends; 'none' anywhere turns all off). Each "
-                    "backend keeps its own credentials and its own enable switch, so "
-                    "switching between them never loses either."
+                    "Which service sends: 'telegram', 'discord', 'email', 'none', "
+                    "or a list ('none' anywhere turns all off). Each keeps its own "
+                    "credentials and switch."
                 ),
             ),
             FieldDefinition(
@@ -328,9 +378,9 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
                 "Telegram chat ID",
                 default=None,
                 help_text=(
-                    "Your Telegram chat ID (a number). Leave blank to read it from the "
-                    "environment variable named in 'Chat ID env var'. "
-                    "Message your bot, then run 'friendchip notify discover' to find it."
+                    "Your Telegram chat ID (a number); blank reads the variable named "
+                    "in 'Chat ID env var'. To find it, message your bot, then run "
+                    "'friendchip notify discover'."
                 ),
             ),
             FieldDefinition(
@@ -357,10 +407,9 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
                 kind="boolean",
                 default=True,
                 help_text=(
-                    "Group each experiment's messages under its own forum topic. "
-                    "Works in a private chat once topic mode is enabled for the bot "
-                    "(BotFather Mini App), or in a supergroup with Topics enabled "
-                    "where the bot has the 'Manage Topics' admin right."
+                    "One forum topic per experiment. Works in a private chat with "
+                    "topic mode on (BotFather Mini App), or in a supergroup with "
+                    "Topics where the bot may 'Manage Topics'."
                 ),
             ),
             FieldDefinition(
@@ -375,10 +424,9 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
                 "Discord webhook URL",
                 default=None,
                 help_text=(
-                    "A literal webhook URL, STORED IN PLAINTEXT in this experiment's "
-                    "config. A webhook URL is a bearer credential: anyone holding it "
-                    "can post into that channel, and it travels with any copy of the "
-                    "experiment directory. Prefer the env var below and leave this blank."
+                    "The webhook URL itself, STORED IN PLAINTEXT in the config. Anyone "
+                    "holding it can post, and it travels with every copy of the "
+                    "experiment. Use the env var below instead."
                 ),
             ),
             FieldDefinition(
@@ -397,10 +445,9 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
                 kind="boolean",
                 default=True,
                 help_text=(
-                    "Give each experiment its own forum post. Requires the webhook to "
-                    "live on a FORUM or MEDIA channel — webhooks cannot create threads "
-                    "on a plain text channel, where FriendChip posts to the channel "
-                    "root instead."
+                    "One forum post per experiment. The webhook must be on a FORUM or "
+                    "MEDIA channel; on a text channel, messages go to the channel "
+                    "itself."
                 ),
             ),
         ),
@@ -467,9 +514,8 @@ def stage_requirements(stage_name: str) -> tuple[RequiredSetting, ...]:
     """The settings a stage needs before it can run, the global ones first.
 
     Args:
-        stage_name: A registered stage name, as spelled in the stage registry,
-            never a hyphenated spelling; a stage with no requirements
-            of its own gets the global ones only.
+        stage_name: A registered stage name, never a hyphenated spelling. A
+            stage with no requirements of its own gets the global ones.
     """
     return GLOBAL_STAGE_REQUIREMENTS + STAGE_REQUIREMENTS.get(stage_name, ())
 

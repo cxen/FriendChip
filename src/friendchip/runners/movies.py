@@ -156,13 +156,12 @@ def _tiff_source(mv_cfg: Mapping[str, Any]) -> str:
     """
     return config_choice({"movies": mv_cfg}, "movies.tiff_source")
 
+
 # Sentinel: when no explicit frame end is configured, detect from TIFF count.
 _FRAME_UNSET = 0
 
 
-
 # ── Normalisation ────────────────────────────────────────────────────────────
-
 
 
 def _central_third(img: np.ndarray) -> np.ndarray:
@@ -177,6 +176,7 @@ def _central_third(img: np.ndarray) -> np.ndarray:
     a dimension too small to have a middle third keeps its whole extent so the
     sample is never empty.
     """
+
     def _bounds(n: int) -> tuple[int, int]:
         lo, hi = n // 3, (2 * n) // 3
         return (0, n) if hi <= lo else (lo, hi)
@@ -196,7 +196,10 @@ def _smooth_plane(img: np.ndarray, sigma_px: float) -> np.ndarray:
     import cv2
 
     return cv2.GaussianBlur(
-        img, (0, 0), sigmaX=float(sigma_px), sigmaY=float(sigma_px),
+        img,
+        (0, 0),
+        sigmaX=float(sigma_px),
+        sigmaY=float(sigma_px),
         borderType=cv2.BORDER_REFLECT,
     )
 
@@ -250,7 +253,7 @@ def _normalise_frame(
             return img
     if is_phase:
         region = _central_third(img)
-        if region.size == 0:          # a degenerate frame: fall back to the whole one
+        if region.size == 0:  # a degenerate frame: fall back to the whole one
             region = img
         lo = float(np.percentile(region, 0.001))
         hi = float(np.percentile(region, 99.9))
@@ -268,6 +271,7 @@ def _normalise_frame(
 
 
 # ── Colour compositing ───────────────────────────────────────────────────────
+
 
 @dataclass(frozen=True)
 class ChannelPaint:
@@ -443,8 +447,12 @@ def _file_stamp(path: Path) -> int:
 
 @functools.lru_cache(maxsize=8)
 def _stack_readings(
-    csv_path: str, csv_stamp: int, h5_path: str, h5_stamp: int,
-    channel: str, background: str,
+    csv_path: str,
+    csv_stamp: int,
+    h5_path: str,
+    h5_stamp: int,
+    channel: str,
+    background: str,
 ) -> tuple[FrameIndex, dict[int, dict[int, float]]]:
     """One lineage directory's readings, ``{stack index: {label: value}}``.
 
@@ -494,7 +502,9 @@ class CellPaintSource:
             # the same acquisition: the first found is drawn, and that is said.
             logger.warning(
                 "%s: %d frame(s) are in more than one lineage directory; each is "
-                "painted from the first found.", channel, overlap,
+                "painted from the first found.",
+                channel,
+                overlap,
             )
         self.cells = 0
         self.unread_cells = 0
@@ -541,36 +551,51 @@ def _cell_paint_source(
     label stack the size of the movie's frame.
     """
     if not fluorescence_is_expression(config):
-        return ("not expression mode", (
-            "cell paint draws the reporter readout, which exists only with "
-            "acquisition.fluorescence_is_expression on"
-        ))
+        return (
+            "not expression mode",
+            (
+                "cell paint draws the reporter readout, which exists only with "
+                "acquisition.fluorescence_is_expression on"
+            ),
+        )
     if ch not in reporter_channels(config):
         return ("not a reporter", f"{ch} is not a reporter channel of this experiment")
     if paint.display_range is None:
         if paint.range_unit == "percentile":
-            return ("percentile range unresolved", (
-                "the display range is set in percentiles of the experiment's cell "
-                "readings and could not be resolved to counts: "
-                + (paint.range_note or "no percentile pair is set")
-            ))
-        return ("no display range", (
-            "cell paint needs a display range (display_min / display_max, in counts "
-            "above the background); it never stretches per frame"
-        ))
+            return (
+                "percentile range unresolved",
+                (
+                    "the display range is set in percentiles of the experiment's cell "
+                    "readings and could not be resolved to counts: "
+                    + (paint.range_note or "no percentile pair is set")
+                ),
+            )
+        return (
+            "no display range",
+            (
+                "cell paint needs a display range (display_min / display_max, in counts "
+                "above the background); it never stretches per frame"
+            ),
+        )
     if tiff_source not in _CELL_PAINT_SOURCES:
-        return ("source not crop/stab", (
-            f"the lineage masks are in crop/stab geometry and the movie source "
-            f"{tiff_source!r} is not; use crop_stab, crop_stab_denoised or lif"
-        ))
+        return (
+            "source not crop/stab",
+            (
+                f"the lineage masks are in crop/stab geometry and the movie source "
+                f"{tiff_source!r} is not; use crop_stab, crop_stab_denoised or lif"
+            ),
+        )
     import pandas as pd
 
     stacks: list[tuple[H5Frames, FrameIndex, dict[int, dict[int, float]]]] = []
     stamp: list[int] = []
-    why: tuple[str, str] = ("no reporter table", (
-        f"no lineage table at {pos_name} holds {ch}'s reporter columns; run lineage "
-        "with the expression mode on"
-    ))
+    why: tuple[str, str] = (
+        "no reporter table",
+        (
+            f"no lineage table at {pos_name} holds {ch}'s reporter columns; run lineage "
+            "with the expression mode on"
+        ),
+    )
     tracking_root = src_dir / TRACKING_DIR_NAME
     for lineage_ch in growth_channels(config):
         for lin in channel_lineages(tracking_root / pos_name, lineage_ch):
@@ -588,13 +613,21 @@ def _cell_paint_source(
                 continue
             csv_stamp, h5_stamp = _file_stamp(csv), _file_stamp(h5)
             fidx, values = _stack_readings(
-                str(csv), csv_stamp, str(h5), h5_stamp, ch, paint.background,
+                str(csv),
+                csv_stamp,
+                str(h5),
+                h5_stamp,
+                ch,
+                paint.background,
             )
             if fidx.frames is None or fidx.frames.size != len(frames):
-                why = ("frames not absolute", (
-                    f"{lin.lineage_dir} records no absolute frame number for each mask "
-                    "plane; re-run lineage"
-                ))
+                why = (
+                    "frames not absolute",
+                    (
+                        f"{lin.lineage_dir} records no absolute frame number for each mask "
+                        "plane; re-run lineage"
+                    ),
+                )
                 continue
             stacks.append((frames, fidx, values))
             stamp += [csv_stamp, h5_stamp]
@@ -603,11 +636,14 @@ def _cell_paint_source(
     source = CellPaintSource(ch, paint.background, stacks, tuple(stamp))
     want = tuple(frame_shape()[:2])
     if source.shape != want:
-        return ("mask size differs", (
-            f"the lineage masks are {source.shape[0]}x{source.shape[1]} px and the "
-            f"movie frame is {want[0]}x{want[1]}; the crop/stab rectangles changed "
-            "after segmentation, or the source is not the one segmentation read"
-        ))
+        return (
+            "mask size differs",
+            (
+                f"the lineage masks are {source.shape[0]}x{source.shape[1]} px and the "
+                f"movie frame is {want[0]}x{want[1]}; the crop/stab rectangles changed "
+                "after segmentation, or the source is not the one segmentation read"
+            ),
+        )
     return source
 
 
@@ -631,12 +667,15 @@ class _CellPaintPlan:
     def note(self, frame_no: int) -> str | None:
         """What the frame says about its cell-painted channels, or None."""
         parts = [
-            f"{ch}: no lineage table" if frame_no not in source.frame_at
+            f"{ch}: no lineage table"
+            if frame_no not in source.frame_at
             else f"{ch} cells: mean - {source.background} background"
             + _range_caption(self.paints.get(ch))
             for ch, source in self.sources.items()
         ]
-        parts += [f"{ch}: cell paint refused ({why})" for ch, why in self.refused.items()]
+        parts += [
+            f"{ch}: cell paint refused ({why})" for ch, why in self.refused.items()
+        ]
         return "; ".join(parts) or None
 
     def note_kwargs(self, frame_no: int) -> dict[str, str]:
@@ -650,7 +689,10 @@ class _CellPaintPlan:
                 logger.warning(
                     "%s %s cell paint: %d of %d cell-frames had no reading and %d "
                     "frame(s) no lineage table; drawn grey.",
-                    pos_name, ch, source.unread_cells, source.cells,
+                    pos_name,
+                    ch,
+                    source.unread_cells,
+                    source.cells,
                     source.frames_without_table,
                 )
 
@@ -681,8 +723,13 @@ def _plan_cell_paint(
             continue
         got = (
             _cell_paint_source(
-                config, src_dir, pos_name, ch, paint,
-                tiff_source=tiff_source, frame_shape=frame_shape,
+                config,
+                src_dir,
+                pos_name,
+                ch,
+                paint,
+                tiff_source=tiff_source,
+                frame_shape=frame_shape,
             )
             if config is not None
             else ("no config", "cell paint needs the experiment config")
@@ -691,7 +738,9 @@ def _plan_cell_paint(
             sources[ch] = got
             continue
         short, full = got
-        logger.warning("%s %s: cell paint refused, drawing the image: %s.", pos_name, ch, full)
+        logger.warning(
+            "%s %s: cell paint refused, drawing the image: %s.", pos_name, ch, full
+        )
         if notes is not None:
             notes.append(f"{ch}: cell paint refused, drawing the image: {full}.")
         refused[ch] = short
@@ -729,7 +778,9 @@ RANGE_QUANTILE_STEPS = 1000
 #: Readings held between preview requests: one entry per channel's settings and
 #: inputs, so a new percentile re-reads nothing.
 _RANGE_CACHE_MAX = 4
-_RANGE_READINGS: OrderedDict[tuple[Any, ...], tuple[np.ndarray, str, str]] = OrderedDict()
+_RANGE_READINGS: OrderedDict[tuple[Any, ...], tuple[np.ndarray, str, str]] = (
+    OrderedDict()
+)
 
 
 @dataclass(frozen=True)
@@ -786,7 +837,10 @@ def _image_source(tiff_source: str) -> str:
 
 
 def _cell_range_readings(
-    config: Mapping[str, Any], src_dir: Path, ch: str, background: str,
+    config: Mapping[str, Any],
+    src_dir: Path,
+    ch: str,
+    background: str,
     positions: Sequence[str],
 ) -> tuple[np.ndarray, str]:
     """Every cell reading of `ch` (mean minus `background`) in the positions' lineage
@@ -800,16 +854,26 @@ def _cell_range_readings(
                 values = read_stack_expression(lin.updated_or_raw(), ch, background)
                 if values:
                     tables += 1
-                    chunks.append(np.fromiter(
-                        values.values(), dtype=np.float32, count=len(values)))
+                    chunks.append(
+                        np.fromiter(
+                            values.values(), dtype=np.float32, count=len(values)
+                        )
+                    )
     readings = np.concatenate(chunks) if chunks else np.empty(0, np.float32)
     return readings, f"cell readings from {tables} lineage table(s)"
 
 
 def _image_range_readings(
-    config: Mapping[str, Any], src_dir: Path, ch: str, paint: ChannelPaint,
-    positions: Sequence[str], *, tiff_source: str, tiff_dir: str,
-    denoised_root: Path | None, channels: Sequence[tuple[str, Any]],
+    config: Mapping[str, Any],
+    src_dir: Path,
+    ch: str,
+    paint: ChannelPaint,
+    positions: Sequence[str],
+    *,
+    tiff_source: str,
+    tiff_dir: str,
+    denoised_root: Path | None,
+    channels: Sequence[tuple[str, Any]],
 ) -> tuple[np.ndarray, str]:
     """A sample of `ch`'s pixels as the movie draws them: `IMAGE_RANGE_FRAMES` frames
     per position, crop/stab and `smooth_px` applied as the renderer applies them,
@@ -825,7 +889,13 @@ def _image_range_readings(
         if ch not in drawn:
             continue  # the sheet declares the channel absent here: not drawn
         maps = _position_frame_maps(
-            src_dir, pos, [(ch, paint)], source, tiff_dir, denoised_root, config=config,
+            src_dir,
+            pos,
+            [(ch, paint)],
+            source,
+            tiff_dir,
+            denoised_root,
+            config=config,
         )
         if not maps:
             continue
@@ -838,15 +908,24 @@ def _image_range_readings(
             # among them; a denoised set of any of them cut under other
             # geometry than now). Asked on the driver, it
             # must not raise.
-            if _movie_geometry_refusal(
-                config, pos, src_dir=src_dir, tiff_dir=tiff_dir,
-                denoised_root=denoised_root if source in _READS_DENOISED else None,
-                channels=drawn,
-            ) is not None:
+            if (
+                _movie_geometry_refusal(
+                    config,
+                    pos,
+                    src_dir=src_dir,
+                    tiff_dir=tiff_dir,
+                    denoised_root=denoised_root if source in _READS_DENOISED else None,
+                    channels=drawn,
+                )
+                is not None
+            ):
                 continue
             if not _is_denoised_dir(ch_dir):
                 applier, _warning = _build_position_crop_stab_applier(
-                    pos, config, source_dir=src_dir, tiff_dir=tiff_dir,
+                    pos,
+                    config,
+                    source_dir=src_dir,
+                    tiff_dir=tiff_dir,
                 )
         for frame in _sample_frames(sorted(fmap.by_frame), IMAGE_RANGE_FRAMES):
             arr = _load_tiff(fmap.by_frame[frame], fmap.restore_contrast)
@@ -862,9 +941,16 @@ def _image_range_readings(
 
 
 def _range_inputs_stamp(
-    config: Mapping[str, Any], src_dir: Path, ch: str, paint: ChannelPaint,
-    positions: Sequence[str], *, tiff_source: str, tiff_dir: str,
-    denoised_root: Path | None, channels: Sequence[tuple[str, Any]],
+    config: Mapping[str, Any],
+    src_dir: Path,
+    ch: str,
+    paint: ChannelPaint,
+    positions: Sequence[str],
+    *,
+    tiff_source: str,
+    tiff_dir: str,
+    denoised_root: Path | None,
+    channels: Sequence[tuple[str, Any]],
 ) -> tuple[Any, ...]:
     """What would change a channel's readings, for the preview's cache: the files'
     and directories' mtimes, and the crop/stab signature, per position; and what
@@ -883,33 +969,49 @@ def _range_inputs_stamp(
     if source in _APPLIES_CROP_STAB:
         # Any rect, turn or chamber edited moves the refusal (a sibling's crop
         # among them), and a rerun denoising of a sibling channel moves its record.
-        stamp.append(json.dumps(
-            _section(config, "crop_stabilisation"), sort_keys=True, default=str,
-        ))
+        stamp.append(
+            json.dumps(
+                _section(config, "crop_stabilisation"),
+                sort_keys=True,
+                default=str,
+            )
+        )
     names = [name for name, _ in channels] or [ch]
     for pos in positions:
         if source in _READS_DENOISED:
             where = (denoised_root / pos / ch) if denoised_root is not None else None
             siblings = tuple(
                 _file_stamp(denoised_root / pos / name)
-                for name in names if denoised_root is not None and name != ch
+                for name in names
+                if denoised_root is not None and name != ch
             )
         else:
             # chamber-source-exempt: the stamp of the dir `_resolve_channel_dir` reads
             where = Path(src_dir) / tiff_dir / source_position(config, pos) / ch
             siblings = ()
-        stamp.append((
-            str(where), _file_stamp(where) if where is not None else 0,
-            _crop_signature(config, pos, src_dir) if source != "raw" else "",
-            siblings,
-        ))
+        stamp.append(
+            (
+                str(where),
+                _file_stamp(where) if where is not None else 0,
+                _crop_signature(config, pos, src_dir) if source != "raw" else "",
+                siblings,
+            )
+        )
     return tuple(stamp)
 
 
 def _channel_range_readings(
-    config: Mapping[str, Any], src_dir: Path, ch: str, paint: ChannelPaint,
-    positions: Sequence[str], *, tiff_source: str, tiff_dir: str,
-    denoised_root: Path | None, cached: bool, channels: Sequence[tuple[str, Any]],
+    config: Mapping[str, Any],
+    src_dir: Path,
+    ch: str,
+    paint: ChannelPaint,
+    positions: Sequence[str],
+    *,
+    tiff_source: str,
+    tiff_dir: str,
+    denoised_root: Path | None,
+    cached: bool,
+    channels: Sequence[tuple[str, Any]],
 ) -> tuple[np.ndarray, str, str]:
     """``(readings, what they are, why there are none)`` for one channel.
 
@@ -919,12 +1021,26 @@ def _channel_range_readings(
     key: tuple[Any, ...] | None = None
     if cached:
         key = (
-            str(src_dir), ch, paint.mode, paint.background, paint.smooth_px,
-            tiff_source, tiff_dir, str(denoised_root), tuple(positions),
+            str(src_dir),
+            ch,
+            paint.mode,
+            paint.background,
+            paint.smooth_px,
+            tiff_source,
+            tiff_dir,
+            str(denoised_root),
+            tuple(positions),
             tuple(name for name, _ in channels),
             _range_inputs_stamp(
-                config, src_dir, ch, paint, positions, tiff_source=tiff_source,
-                tiff_dir=tiff_dir, denoised_root=denoised_root, channels=channels,
+                config,
+                src_dir,
+                ch,
+                paint,
+                positions,
+                tiff_source=tiff_source,
+                tiff_dir=tiff_dir,
+                denoised_root=denoised_root,
+                channels=channels,
             ),
         )
         hit = _RANGE_READINGS.get(key)
@@ -934,14 +1050,24 @@ def _channel_range_readings(
     why = ""
     if paint.mode == "cell":
         readings, sampled = _cell_range_readings(
-            config, src_dir, ch, paint.background, positions)
+            config, src_dir, ch, paint.background, positions
+        )
         if not readings.size:
-            why = (f"no lineage table of the experiment's positions holds {ch}'s reporter "
-                   "readings")
+            why = (
+                f"no lineage table of the experiment's positions holds {ch}'s reporter "
+                "readings"
+            )
     else:
         readings, sampled = _image_range_readings(
-            config, src_dir, ch, paint, positions, tiff_source=tiff_source,
-            tiff_dir=tiff_dir, denoised_root=denoised_root, channels=channels,
+            config,
+            src_dir,
+            ch,
+            paint,
+            positions,
+            tiff_source=tiff_source,
+            tiff_dir=tiff_dir,
+            denoised_root=denoised_root,
+            channels=channels,
         )
         if not readings.size:
             why = f"no frame of {ch} was found at the experiment's positions"
@@ -1019,19 +1145,39 @@ def resolve_display_ranges(
         background = paint.background if paint.mode == "cell" else None
         if percentile and paint.range_percentiles is None:
             out[ch] = ResolvedRange(
-                ch, paint.range_unit, paint.mode, background, None, None, 0, 0, "",
+                ch,
+                paint.range_unit,
+                paint.mode,
+                background,
+                None,
+                None,
+                0,
+                0,
+                "",
                 reason="no valid percentile pair is set (0 <= min < max <= 100)",
             )
             continue
         if (
-            percentile and paint.mode != "cell" and tiff_source.startswith("lif")
-            and any(_export_rescaled_counts(config, Path(src_dir) / tiff_dir,
-                                            source_position(config, p), [ch])
-                    for p in positions)
+            percentile
+            and paint.mode != "cell"
+            and tiff_source.startswith("lif")
+            and any(
+                _export_rescaled_counts(
+                    config, Path(src_dir) / tiff_dir, source_position(config, p), [ch]
+                )
+                for p in positions
+            )
         ):
             out[ch] = ResolvedRange(
-                ch, paint.range_unit, paint.mode, background, paint.range_percentiles,
-                None, 0, 0, "",
+                ch,
+                paint.range_unit,
+                paint.mode,
+                background,
+                paint.range_percentiles,
+                None,
+                0,
+                0,
+                "",
                 reason=(
                     "the movie reads the raw file, and the TIFF export its pixels "
                     "would be sampled from was rescaled (digitizer bits or contrast), "
@@ -1040,8 +1186,15 @@ def resolve_display_ranges(
             )
             continue
         readings, sampled, why = _channel_range_readings(
-            config, src_dir, ch, paint, positions, tiff_source=tiff_source,
-            tiff_dir=tiff_dir, denoised_root=denoised_root, cached=cached,
+            config,
+            src_dir,
+            ch,
+            paint,
+            positions,
+            tiff_source=tiff_source,
+            tiff_dir=tiff_dir,
+            denoised_root=denoised_root,
+            cached=cached,
             channels=channels,
         )
         counts: tuple[float, float] | None = paint.display_range
@@ -1050,8 +1203,10 @@ def resolve_display_ranges(
             counts = None
             assert paint.range_percentiles is not None
             if readings.size:
-                lo, hi = (float(v) for v in np.nanpercentile(
-                    readings, list(paint.range_percentiles)))
+                lo, hi = (
+                    float(v)
+                    for v in np.nanpercentile(readings, list(paint.range_percentiles))
+                )
                 if hi > lo:
                     counts = (lo, hi)
                 else:
@@ -1065,19 +1220,33 @@ def resolve_display_ranges(
         edges, bins = _range_histogram(readings) if histogram else ((), ())
         quantiles: tuple[float, ...] = ()
         if histogram and readings.size:
-            quantiles = tuple(float(v) for v in np.nanpercentile(
-                readings, np.linspace(0.0, 100.0, RANGE_QUANTILE_STEPS + 1)))
+            quantiles = tuple(
+                float(v)
+                for v in np.nanpercentile(
+                    readings, np.linspace(0.0, 100.0, RANGE_QUANTILE_STEPS + 1)
+                )
+            )
         out[ch] = ResolvedRange(
-            ch, paint.range_unit, paint.mode, background,
-            paint.range_percentiles if percentile else None, counts,
-            int(readings.size), int(np.count_nonzero(readings <= 0)), sampled,
-            reason=reason, edges=edges, bins=bins, quantiles=quantiles,
+            ch,
+            paint.range_unit,
+            paint.mode,
+            background,
+            paint.range_percentiles if percentile else None,
+            counts,
+            int(readings.size),
+            int(np.count_nonzero(readings <= 0)),
+            sampled,
+            reason=reason,
+            edges=edges,
+            bins=bins,
+            quantiles=quantiles,
         )
     return out
 
 
 def _with_resolved_ranges(
-    channels: Sequence[tuple[str, Any]], resolved: Mapping[str, ResolvedRange],
+    channels: Sequence[tuple[str, Any]],
+    resolved: Mapping[str, ResolvedRange],
 ) -> list[tuple[str, Any]]:
     """`channels` with each percentile range replaced by the counts it resolved to,
     or left unset with the reason (`range_note`) when it did not resolve."""
@@ -1104,8 +1273,11 @@ def _ordinal(p: float) -> str:
     """``99`` -> ``99th``, ``1`` -> ``1st``, ``99.9`` -> ``99.9th``."""
     if float(p).is_integer():
         n = int(p)
-        suffix = "th" if n % 100 in (11, 12, 13) else {1: "st", 2: "nd", 3: "rd"}.get(
-            n % 10, "th")
+        suffix = (
+            "th"
+            if n % 100 in (11, 12, 13)
+            else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+        )
         return f"{n}{suffix}"
     return f"{p:g}th"
 
@@ -1126,8 +1298,11 @@ def _range_caption(paint: Any) -> str:
 
 def _range_log_line(resolved: ResolvedRange) -> str:
     """The run's line for one channel's resolved (or unresolved) range."""
-    what = (f"counts above the {resolved.background} background"
-            if resolved.mode == "cell" else "raw counts")
+    what = (
+        f"counts above the {resolved.background} background"
+        if resolved.mode == "cell"
+        else "raw counts"
+    )
     if resolved.counts is None:
         fallback = (
             "cell paint is refused and the channel drawn as its image"
@@ -1163,23 +1338,13 @@ def _range_record(resolved: ResolvedRange) -> dict[str, Any]:
 
 # ── Preview (the webapp Movies tab) ──────────────────────────────────────────
 
-# A preview that does not match the movie is worse than no preview, and this repo
-# has paid for that exact shape twice: once where the Movies tab showed
-# "Default" while the renderer was already drawing that position P+A, and the white
-# phase underlay the UI called a fluorescence-only view. So the preview goes through
-# the renderer's OWN doors — `_resolve_active_channels`,
-# `_build_position_crop_stab_applier`, `_normalise_frame`, `_compose_rgb` — and
-# reimplements none of them. `webapp/server._normalize_for_png` in particular must
-# NOT be reused here: it stretches on the 1-99 percentile and applies a viridis
-# colourmap, where the renderer uses 0.001/99.9, a centre-region percentile for
-# phase, and gamma 0.6. It would be a picture of a different movie.
+# The preview must match the movie. It goes through the renderer's own doors
+# (`_resolve_active_channels`, `_build_position_crop_stab_applier`, `_normalise_frame`,
+# `_compose_rgb`) and reimplements none of them. Do not reuse
+# `webapp/server._normalize_for_png`: its stretch and colourmap are not the renderer's.
 #
-# What makes it cheap enough to drive from a slider is the split: reading a frame
-# over CIFS and normalising it costs ~250 ms for three channels and does NOT depend
-# on colour, alpha or boost — so that half is cached — while only the composite
-# re-runs per edit, at ~4 ms for a 768 px frame. Measured 2026-09-18 on
-# 1024x1024 data from one microscope over the share; the numbers are recorded with the preview
-# work.
+# Reading and normalising a frame is the slow half and does not depend on colour, alpha
+# or boost. That half is cached, and only the composite runs again per edit.
 
 #: A LIF-direct source previews from the exported TIFFs through the equivalent
 #: transform chain — `_resolve_channel_dir` only ever distinguishes "apply the
@@ -1357,7 +1522,8 @@ def _preview_resize(plane: np.ndarray, max_side: int) -> np.ndarray:
 
     scale = max_side / float(longest)
     return cv2.resize(
-        plane, (max(1, round(w * scale)), max(1, round(h * scale))),
+        plane,
+        (max(1, round(w * scale)), max(1, round(h * scale))),
         interpolation=cv2.INTER_AREA,
     )
 
@@ -1391,20 +1557,28 @@ def _preview_channel_maps(
     # The configured denoised set, as a path (no I/O): the cache below keys on it.
     denoised_dir = (
         str(configured_denoised_dir(config, src_dir))
-        if effective_source in _READS_DENOISED else ""
+        if effective_source in _READS_DENOISED
+        else ""
     )
     # The renderer's per-position door, styles included: the preview used to read
     # the global preset alone and showed green where the movie drew the sheet's
     # role colour.
     for ch, colour in _position_render_channels(
-        config, pos_name,
-        active_channels if active_channels is not None
+        config,
+        pos_name,
+        active_channels
+        if active_channels is not None
         else _resolve_active_channels(config),
         _movie_position_styles(config, src_dir),
     ):
         ch_dir = _preview_channel_dir(
-            src_dir, pos_name, ch, tiff_source=effective_source, tiff_dir=tiff_dir,
-            denoised_dir=denoised_dir, raw_pos=source_position(config, pos_name),
+            src_dir,
+            pos_name,
+            ch,
+            tiff_source=effective_source,
+            tiff_dir=tiff_dir,
+            denoised_dir=denoised_dir,
+            raw_pos=source_position(config, pos_name),
         )
         if ch_dir is None:
             notes.append(f"{ch}: no images for this position under {effective_source}.")
@@ -1413,32 +1587,54 @@ def _preview_channel_maps(
         if not files:
             notes.append(f"{ch}: no frames in {ch_dir.name}.")
             continue
-        maps.append((
-            ch, colour, ch_dir,
-            replace(_frame_map(list(files), where=f"{pos_name}/{ch}"),
-                    restore_contrast=_restores_contrast(config, ch_dir)),
-            dir_stamp,
-        ))
+        maps.append(
+            (
+                ch,
+                colour,
+                ch_dir,
+                replace(
+                    _frame_map(list(files), where=f"{pos_name}/{ch}"),
+                    restore_contrast=_restores_contrast(config, ch_dir),
+                ),
+                dir_stamp,
+            )
+        )
     return maps, notes
 
 
 @functools.lru_cache(maxsize=64)
 def _preview_channel_dir_cached(
-    src_dir_str: str, pos_name: str, channel: str, tiff_source: str, tiff_dir: str,
-    denoised_dir: str, _pos_mtime: int, _denoised_mtime: int, raw_pos: str,
+    src_dir_str: str,
+    pos_name: str,
+    channel: str,
+    tiff_source: str,
+    tiff_dir: str,
+    denoised_dir: str,
+    _pos_mtime: int,
+    _denoised_mtime: int,
+    raw_pos: str,
 ) -> Path | None:
     root = Path(denoised_dir) if denoised_dir else None
     return _resolve_channel_dir(
-        Path(src_dir_str), pos_name, channel,
-        tiff_source=tiff_source, tiff_dir=tiff_dir,
+        Path(src_dir_str),
+        pos_name,
+        channel,
+        tiff_source=tiff_source,
+        tiff_dir=tiff_dir,
         denoised_root=root if root is not None and root.is_dir() else None,
         raw_pos=raw_pos,
     )
 
 
 def _preview_channel_dir(
-    src_dir: Path, pos_name: str, channel: str, *, tiff_source: str, tiff_dir: str,
-    denoised_dir: str = "", raw_pos: str | None = None,
+    src_dir: Path,
+    pos_name: str,
+    channel: str,
+    *,
+    tiff_source: str,
+    tiff_dir: str,
+    denoised_dir: str = "",
+    raw_pos: str | None = None,
 ) -> Path | None:
     """`_resolve_channel_dir`'s ANSWER, cached — the same function, not a second one.
 
@@ -1451,6 +1647,7 @@ def _preview_channel_dir(
     directory do not change the answer — they change the LISTING, which
     `_preview_listing` keys on that directory's own mtime.
     """
+
     def _stamp(path: Path) -> int:
         try:
             return path.stat().st_mtime_ns
@@ -1460,7 +1657,12 @@ def _preview_channel_dir(
     # A chamber's frames are its source image's (`raw_pos`).
     raw = raw_pos or pos_name
     return _preview_channel_dir_cached(
-        str(src_dir), pos_name, channel, tiff_source, tiff_dir, denoised_dir,
+        str(src_dir),
+        pos_name,
+        channel,
+        tiff_source,
+        tiff_dir,
+        denoised_dir,
         # chamber-source-exempt: `raw` is the caller's source_position
         _stamp(src_dir / tiff_dir / raw),
         _stamp(src_dir / DENOISED_DIR_NAME),
@@ -1515,27 +1717,22 @@ def preview_frame(
     is not.
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `paths.source_directory`, the TIFF root, `channels.selected` (the channels
-            drawn), the `movies` section (source, per-channel enable and paint, preset)
-            and the crop/stab rectangles are read.
+        config: The experiment config: the source directory, TIFF root,
+            `channels.selected`, the `movies` section and the crop/stab rectangles.
         pos_name: The position to preview (`PosNN`); a chamber previews its whole
             image under a source that applies no crop, as its movie does.
-        frame_number: The absolute frame number to draw; one not held by every enabled
-            channel is replaced by the nearest that is (with a note). `None` takes the
-            middle of the frames all enabled channels share.
+        frame_number: The absolute frame number to draw. One that an enabled channel
+            lacks becomes the nearest shared one, with a note. `None` takes the middle.
         max_side: The longest side of the preview in px; a larger frame is downscaled to
             it (default `PREVIEW_MAX_SIDE`, 768).
     """
-    # `source_directory`, NOT `image_source_directory`: the Tiff tree is an OUTPUT,
-    # and under "Work locally" every output derives from the working directory while
-    # `image_source_directory` stays at the ORIGIN, where the raw acquisition lives.
-    # This read it the other way round, so on a staged experiment the preview looked
-    # for TIFFs on the share and reported "no images for this position" about a tree
-    # that was sitting in the working directory. `run()` makes the same distinction:
-    # it uses `source_directory` for the TIFF modes and the image dir only for the
-    # LIF-direct ones, which the preview does not take (see `_preview_channel_maps`).
-    # The name the movie draws: a chamber's image under an uncropped source.
+    # `source_directory`, not `image_source_directory`. The Tiff tree is an output, and
+    # under "Work locally" outputs lie in the working directory while the raw
+    # acquisition stays at the origin. `run()` uses the image directory only for the
+    # LIF-direct modes, which the preview does not take (see `_preview_channel_maps`).
+    #
+    # `pos_name` becomes the name the movie draws: a chamber's image under an uncropped
+    # source.
     asked_name, pos_name = pos_name, _movie_names(config, [pos_name])[0]
     src_dir_str = source_directory(config)
     if not src_dir_str:
@@ -1565,7 +1762,10 @@ def preview_frame(
     # LIF-direct movie applies the rects too, and is previewed from the export.
     if _image_source(tiff_source) in _APPLIES_CROP_STAB:
         refusal = _movie_geometry_refusal(
-            config, pos_name, src_dir=src_dir, tiff_dir=tiff_dir,
+            config,
+            pos_name,
+            src_dir=src_dir,
+            tiff_dir=tiff_dir,
             denoised_root=range_denoised,
             channels=[ch for ch, _ in _position_channels(config, pos_name, active)],
         )
@@ -1577,20 +1777,34 @@ def preview_frame(
     # the same counts the movie will. Readings are cached; a
     # new percentile re-reads nothing.
     ranges = resolve_display_ranges(
-        config, active, positions=range_positions(config) or [pos_name],
-        src_dir=src_dir, tiff_source=tiff_source, tiff_dir=tiff_dir,
-        denoised_root=range_denoised, histogram=True, cached=True,
+        config,
+        active,
+        positions=range_positions(config) or [pos_name],
+        src_dir=src_dir,
+        tiff_source=tiff_source,
+        tiff_dir=tiff_dir,
+        denoised_root=range_denoised,
+        histogram=True,
+        cached=True,
     )
     active = _with_resolved_ranges(active, ranges)
     unresolved = [
         f"{r.channel}: the range in percentiles could not be resolved ({r.reason}); "
-        + ("cell paint is refused." if r.mode == "cell"
-           else "each frame is stretched on its own.")
-        for r in ranges.values() if r.unit == "percentile" and r.counts is None
+        + (
+            "cell paint is refused."
+            if r.mode == "cell"
+            else "each frame is stretched on its own."
+        )
+        for r in ranges.values()
+        if r.unit == "percentile" and r.counts is None
     ]
 
     maps, notes = _preview_channel_maps(
-        config, pos_name, src_dir=src_dir, tiff_source=tiff_source, tiff_dir=tiff_dir,
+        config,
+        pos_name,
+        src_dir=src_dir,
+        tiff_source=tiff_source,
+        tiff_dir=tiff_dir,
         active_channels=active,
     )
     if not maps:
@@ -1617,22 +1831,26 @@ def preview_frame(
         )
     if frame_number is None or frame_number not in common:
         if frame_number is not None:
-            notes.append(f"Frame {frame_number} is not in every channel — showing the nearest.")
+            notes.append(
+                f"Frame {frame_number} is not in every channel — showing the nearest."
+            )
             frame_number = min(timeline, key=lambda f: abs(f - frame_number))
         else:
             frame_number = timeline[len(timeline) // 2]
 
     ranged = [ch for ch, paint, _, _, _ in maps if paint.display_range is not None]
-    if tiff_source.startswith("lif") and ranged and _export_rescaled_counts(
-        config, Path(tiff_dir), pos_name, ranged
+    if (
+        tiff_source.startswith("lif")
+        and ranged
+        and _export_rescaled_counts(config, Path(tiff_dir), pos_name, ranged)
     ):
         # A display range is in raw counts. The preview reads the exported TIFFs,
         # which equal the raw file's counts only for a 16-bit export with no contrast
         # stretch, so here its counts and look are not the LIF movie's.
         notes.append(
-            "The display range is in raw counts, and this preview reads the TIFF "
-            "export, which was rescaled (digitizer bits or contrast adjustment): the "
-            "counts shown and the look differ from the movie read from the raw file."
+            "The display range is in raw counts, but this preview reads the "
+            "exported TIFFs, which were rescaled: its counts and look differ from "
+            "the movie made from the raw file."
         )
     applier: Callable[[np.ndarray, int], np.ndarray] | None = None
     if tiff_source in {"crop_stab", "crop_stab_denoised", "lif"}:
@@ -1641,10 +1859,14 @@ def preview_frame(
         )
         if warning:
             notes.append(f"{pos_name}: {warning}")
-    crop_sig = _crop_signature(config, pos_name, src_dir) if applier is not None else "none"
+    crop_sig = (
+        _crop_signature(config, pos_name, src_dir) if applier is not None else "none"
+    )
 
     def _applier_for(ch_dir: Path) -> Callable[[np.ndarray, int], np.ndarray] | None:
-        return applier if (applier is not None and not _is_denoised_dir(ch_dir)) else None
+        return (
+            applier if (applier is not None and not _is_denoised_dir(ch_dir)) else None
+        )
 
     def _frame_shape(ch: str) -> tuple[int, ...]:
         _c, _p, ch_dir, fmap, dir_stamp = next(m for m in maps if m[0] == ch)
@@ -1668,7 +1890,10 @@ def preview_frame(
         (ch for ch, p, *_ in maps if ChannelPaint.coerce(p).mode == "cell"), None
     )
     cell_plan = _plan_cell_paint(
-        config, src_dir, pos_name, [(ch, paint) for ch, paint, *_ in maps],
+        config,
+        src_dir,
+        pos_name,
+        [(ch, paint) for ch, paint, *_ in maps],
         tiff_source=tiff_source,
         frame_shape=lambda: _frame_shape(cell_channel) if cell_channel else (0, 0),
         notes=notes,
@@ -1691,18 +1916,36 @@ def preview_frame(
         # does not (it is applied in the composite), so only those are in the key.
         # A cell-painted plane also depends on its lineage tables and stacks.
         source = cell_plan.sources.get(ch)
-        levels_key = None if is_phase else (
-            colour.display_range, colour.smooth_px, colour.mode, colour.background,
-            source.stamp if source is not None else None,
+        levels_key = (
+            None
+            if is_phase
+            else (
+                colour.display_range,
+                colour.smooth_px,
+                colour.mode,
+                colour.background,
+                source.stamp if source is not None else None,
+            )
         )
-        key = (str(path), dir_stamp, is_phase, fmap.restore_contrast,
-               crop_sig if ch_applier else "none", max_side, levels_key)
+        key = (
+            str(path),
+            dir_stamp,
+            is_phase,
+            fmap.restore_contrast,
+            crop_sig if ch_applier else "none",
+            max_side,
+            levels_key,
+        )
 
-        def _load(path: Path = path, ch: str = ch, fmap: _FrameMap = fmap,
-                  ch_applier: Callable[[np.ndarray, int], np.ndarray] | None = ch_applier,
-                  frame_number: int = frame_number, paint: ChannelPaint = colour,
-                  is_phase: bool = is_phase,
-                  ) -> tuple[np.ndarray, ChannelCounts | None]:
+        def _load(
+            path: Path = path,
+            ch: str = ch,
+            fmap: _FrameMap = fmap,
+            ch_applier: Callable[[np.ndarray, int], np.ndarray] | None = ch_applier,
+            frame_number: int = frame_number,
+            paint: ChannelPaint = colour,
+            is_phase: bool = is_phase,
+        ) -> tuple[np.ndarray, ChannelCounts | None]:
             arr = _load_tiff(path, fmap.restore_contrast)
             if ch_applier is not None:
                 arr = ch_applier(arr, fmap.applier_frame(frame_number))
@@ -1757,14 +2000,21 @@ def _sorted_tiff_files(channel_dir: Path) -> list[Path]:
     the stabilisation shifts are keyed to).
     """
     files = [
-        p for p in channel_dir.iterdir()
-        if p.is_file() and not p.name.startswith(".")
-        and p.suffix.lower() in _TIFF_SUFFIXES  # listing-exempt: its own order rule (name order once any file is unnumbered); dot-files skipped
+        p
+        for p in channel_dir.iterdir()
+        if p.is_file()
+        and not p.name.startswith(".")
+        and p.suffix.lower()
+        in _TIFF_SUFFIXES  # listing-exempt: its own order rule (name order once any file is unnumbered); dot-files skipped
     ]
     numbers = [_frame_number_from_path(p) for p in files]
     if files and all(n is not None for n in numbers):
-        return [p for _, p in sorted(zip(numbers, files, strict=True),
-                                     key=lambda t: (t[0], t[1].name))]
+        return [
+            p
+            for _, p in sorted(
+                zip(numbers, files, strict=True), key=lambda t: (t[0], t[1].name)
+            )
+        ]
     return sorted(files, key=lambda p: p.name)
 
 
@@ -1841,7 +2091,10 @@ def _frame_map(files: list[Path], *, where: object = "") -> _FrameMap:
             if n in by_frame:
                 logger.warning(
                     "%s: frame %d has two files (%s, %s) — using the first.",
-                    where, n, by_frame[n].name, f.name,
+                    where,
+                    n,
+                    by_frame[n].name,
+                    f.name,
                 )
                 continue
             by_frame[n] = f
@@ -1849,7 +2102,8 @@ def _frame_map(files: list[Path], *, where: object = "") -> _FrameMap:
     if any(n is not None for n in numbers):
         logger.warning(
             "%s: only some TIFF names carry a frame number — ordering by name "
-            "and numbering by position.", where,
+            "and numbering by position.",
+            where,
         )
     return _FrameMap({i + 1: f for i, f in enumerate(files)}, False)
 
@@ -1885,8 +2139,13 @@ def _position_frame_maps(
     out: list[tuple[str, ChannelPaint, Path, _FrameMap]] = []
     for ch, colour in active_channels:
         ch_dir = _resolve_channel_dir(
-            src_dir, pos_name, ch, tiff_source=tiff_source, tiff_dir=tiff_dir,
-            denoised_root=denoised_root, raw_pos=source_position(config, pos_name),
+            src_dir,
+            pos_name,
+            ch,
+            tiff_source=tiff_source,
+            tiff_dir=tiff_dir,
+            denoised_root=denoised_root,
+            raw_pos=source_position(config, pos_name),
         )
         if ch_dir is None:
             continue
@@ -1937,6 +2196,7 @@ def _available_span(maps: list[tuple[str, ChannelPaint, Path, _FrameMap]]) -> st
 
 
 # ── LIF/ND2 on-the-fly stabiliser ────────────────────────────────────────────
+
 
 class _LIFStabilizer:
     """Per-frame stabilisation shifts read from the Phase channel of a BioImage.
@@ -2036,24 +2296,35 @@ def _lif_shift_source(
         if roi is not None:
             logger.info(
                 "%s: crop rectangle only (no stabilisation rectangle) — "
-                "cropping without stabilisation.", pos_name,
+                "cropping without stabilisation.",
+                pos_name,
             )
         return None
     tiff_root = _tiff_root(config, src_dir) if config is not None else None
-    if tiff_root is not None and _phase_first_frame(
-        tiff_root / source_position(config, pos_name)
-    ) > 0:
+    if (
+        tiff_root is not None
+        and _phase_first_frame(tiff_root / source_position(config, pos_name)) > 0
+    ):
         shifts = _load_stab_shifts(config or {}, pos_name, tiff_root)
         if shifts is not None:
             first_fn = _phase_first_frame(tiff_root / source_position(config, pos_name))
-            logger.info("%s: stabilised with the Tiff export's cached shifts.", pos_name)
+            logger.info(
+                "%s: stabilised with the Tiff export's cached shifts.", pos_name
+            )
             return lambda f0: _shift_for_frame(shifts, f0 + 1, first_fn)
-    phase_ch_idx = next((i for lbl, i in label_lower.items() if is_phase_channel(lbl)), None)
+    phase_ch_idx = next(
+        (i for lbl, i in label_lower.items() if is_phase_channel(lbl)), None
+    )
     if phase_ch_idx is None:
-        logger.warning("%s: no Phase channel in LIF — crop applied, stabilisation skipped.", pos_name)
+        logger.warning(
+            "%s: no Phase channel in LIF — crop applied, stabilisation skipped.",
+            pos_name,
+        )
         return None
     return _LIFStabilizer(
-        img, phase_ch_idx, stab_rect,
+        img,
+        phase_ch_idx,
+        stab_rect,
         rotation_deg=_rotation_from_config(config, pos_name),
     ).shift
 
@@ -2064,7 +2335,11 @@ _APPLIES_CROP_STAB = frozenset({"crop_stab", "crop_stab_denoised"})
 
 
 def _movie_geometry_refusal(
-    config: Mapping[str, Any], pos_name: str, *, src_dir: Path, tiff_dir: str,
+    config: Mapping[str, Any],
+    pos_name: str,
+    *,
+    src_dir: Path,
+    tiff_dir: str,
     raw_shape: Callable[[], tuple[int, int] | None] | None = None,
     denoised_root: Path | None = None,
     channels: Iterable[str] = (),
@@ -2080,6 +2355,7 @@ def _movie_geometry_refusal(
     With ``denoised_root`` (``crop_stab_denoised``), the denoised set of each of
     ``channels`` drawn at the position is asked too (`_denoised_set_refusal`).
     """
+
     def _shape() -> tuple[int, int] | None:
         exported = _position_frame_shape(
             src_dir / tiff_dir, source_position(config, pos_name)
@@ -2098,7 +2374,9 @@ def _movie_geometry_refusal(
 
 
 def _denoised_set_refusal(
-    config: Mapping[str, Any], pos_name: str, channels: Iterable[str],
+    config: Mapping[str, Any],
+    pos_name: str,
+    channels: Iterable[str],
     denoised_root: Path | None,
 ) -> str | None:
     """Why a channel's denoised frames at ``pos_name`` were cut under other
@@ -2159,7 +2437,8 @@ def _build_position_crop_stab_applier(
     # as -1; on every numbered name they agree.
     first_fn = (
         max(0, _phase_first_frame(tiff_root / source_position(config, pos_name)))
-        if shifts is not None else 0
+        if shifts is not None
+        else 0
     )
 
     def _apply(arr: np.ndarray, frame_number: int) -> np.ndarray:
@@ -2169,8 +2448,8 @@ def _build_position_crop_stab_applier(
     return _apply, None
 
 
-
 # ── Channel directory resolution ──────────────────────────────────────────────
+
 
 def _is_denoised_dir(ch_dir: Path) -> bool:
     """True if ch_dir resolves to a Denoised_images output (crop/stab already baked in).
@@ -2245,8 +2524,13 @@ def _detect_position_frame_count(
     """
     for ch, _ in active_channels:
         ch_dir = _resolve_channel_dir(
-            src_dir, pos_name, ch, tiff_source=tiff_source, tiff_dir=tiff_dir,
-            denoised_root=denoised_root, raw_pos=raw_pos,
+            src_dir,
+            pos_name,
+            ch,
+            tiff_source=tiff_source,
+            tiff_dir=tiff_dir,
+            denoised_root=denoised_root,
+            raw_pos=raw_pos,
         )
         if ch_dir is not None:
             files = _sorted_tiff_files(ch_dir)
@@ -2262,8 +2546,8 @@ def _filename_frame_numbers(
     pos_name: str,
     active_channels: list[tuple[str, ChannelPaint]],
     tiff_source: str,
-    file_start: int,   # absolute frame number (list position on unnumbered TIFFs)
-    file_end: int,     # inclusive; <= 0 means open-ended
+    file_start: int,  # absolute frame number (list position on unnumbered TIFFs)
+    file_end: int,  # inclusive; <= 0 means open-ended
     tiff_dir: str = _DEFAULT_TIFF_DIR,
     *,
     test: bool = False,
@@ -2278,7 +2562,12 @@ def _filename_frame_numbers(
     a movie after frames it does not contain.
     """
     maps = _position_frame_maps(
-        src_dir, pos_name, active_channels, tiff_source, tiff_dir, denoised_root,
+        src_dir,
+        pos_name,
+        active_channels,
+        tiff_source,
+        tiff_dir,
+        denoised_root,
         config=config,
     )
     timeline, _ = _position_timeline(maps, file_start, file_end, test=test)
@@ -2312,6 +2601,7 @@ def _multipanel_timeline(
 
 # ── Colour presets and Metadata.txt reader ─────────────────────────────────────
 
+
 def _preset_colours(preset: str) -> dict[str, str]:
     """A preset's movie colours: Phase white, the fluorescence from the ONE table.
 
@@ -2335,7 +2625,10 @@ def _preset_colour(colours: Mapping[str, str], channel: str) -> str:
     spelled "gfp" was drawn white because the lookup was exact-case."""
     by_lower = {str(k).lower(): v for k, v in colours.items()}
     # A raw-movie tint, not a figure colour: an unnamed channel draws white.
-    return by_lower.get(str(channel).lower(), "#FFFFFF")  # colour-fallback-exempt: raw-movie tint
+    return by_lower.get(  # colour-fallback-exempt: raw-movie tint
+        str(channel).lower(), "#FFFFFF"
+    )
+
 
 # Since schema v8 the Movies tab spells presets as this module does; a config
 # `migrate` has not rewritten yet may still hold the tab's old "P+A" / "A+A" /
@@ -2358,7 +2651,9 @@ def _canonical_colour_preset(
 
     renames = LEGACY_SCALAR_VALUES[("movies", "colour_preset")]
     return _resolve_choice(
-        name, CONFIG_CHOICES["movies.colour_preset"], "default",
+        name,
+        CONFIG_CHOICES["movies.colour_preset"],
+        "default",
         setting=setting,
         aliases={old: new.lower() for old, new in renames.items()},
     )
@@ -2378,7 +2673,8 @@ def _opacity_value(opacity: Any, *, where: str = "movies") -> float:
     except (TypeError, ValueError):
         logger.warning(
             "%s: opacity %r is not a number — rendering the channel fully opaque.",
-            where, opacity,
+            where,
+            opacity,
         )
         return 1.0
 
@@ -2474,10 +2770,10 @@ def _warn_retired_position_presets(config: Mapping[str, Any]) -> None:
     held = mv_cfg.get("treatment_by_position") if isinstance(mv_cfg, Mapping) else None
     if held:
         logger.warning(
-            "movies.treatment_by_position is retired and ignored: each position "
-            "takes its colours from the sample sheet (Metadata.txt), else "
-            "movies.colour_preset. Type a channel's colour in the Movies tab to "
-            "override the sheet, and run `friendchip migrate` to drop the key."
+            "movies.treatment_by_position is retired and ignored: colours come "
+            "from the sample sheet, else movies.colour_preset. Type a channel's "
+            "colour in the Movies tab to override it; `friendchip migrate` drops "
+            "the key."
         )
 
 
@@ -2589,7 +2885,11 @@ def _text_mask(text: str, size: int) -> tuple[np.ndarray, int]:
 
 
 def _draw_text(
-    out: np.ndarray, text: str, x: int, baseline: int, size: int,
+    out: np.ndarray,
+    text: str,
+    x: int,
+    baseline: int,
+    size: int,
     color: tuple[int, int, int],
 ) -> None:
     """Blend *text* into *out* (BGR) with its baseline at row *baseline*,
@@ -2601,7 +2901,9 @@ def _draw_text(
     fy1, fx1 = min(out.shape[0], y0 + h), min(out.shape[1], x0 + w)
     if fy1 <= fy0 or fx1 <= fx0:
         return
-    alpha = mask[fy0 - y0:fy1 - y0, fx0 - x0:fx1 - x0, None].astype(np.float32) / 255.0
+    alpha = (
+        mask[fy0 - y0 : fy1 - y0, fx0 - x0 : fx1 - x0, None].astype(np.float32) / 255.0
+    )
     region = out[fy0:fy1, fx0:fx1].astype(np.float32)
     out[fy0:fy1, fx0:fx1] = (
         region * (1.0 - alpha) + np.asarray(color, np.float32) * alpha
@@ -2609,6 +2911,7 @@ def _draw_text(
 
 
 # ── Config resolution helpers ──────────────────────────────────────────────────
+
 
 def range_positions(config: Mapping[str, Any]) -> list[str]:
     """The positions a range in percentiles is resolved over: the experiment's.
@@ -2667,7 +2970,9 @@ def _chamber_named_movies(
     cut = chambered_images(config)
     chambers = [c for name in positions for c in cut.get(name, [])]
     return sorted(
-        p.name for c in chambers for p in output_base.glob(f"{c}_*.mp4")
+        p.name
+        for c in chambers
+        for p in output_base.glob(f"{c}_*.mp4")
         if not p.name.endswith(".tmp.mp4")
     )
 
@@ -2764,20 +3069,24 @@ def _position_channels(
     """
     from friendchip.runners._helpers import _is_fluor_channel
 
-    declared = sheet_channel_declaration(config)  # never raises: metadata never fails a render
+    declared = sheet_channel_declaration(
+        config
+    )  # never raises: metadata never fails a render
     numbers = _strain_numbers(config, pos_name)
     if not declared or not numbers or any(n not in declared for n in numbers):
         return channels
     held = {name.lower() for n in numbers for name in declared[n]}
     kept = [
-        (name, colour) for name, colour in channels
+        (name, colour)
+        for name, colour in channels
         if not _is_fluor_channel(name) or name.strip().lower() in held
     ]
     dropped = [name for name, _c in channels if (name, _c) not in kept]
     if dropped:
         logger.info(
             "%s: %s declared absent by the sample sheet — not rendered",
-            pos_name, ", ".join(dropped),
+            pos_name,
+            ", ".join(dropped),
         )
     return kept
 
@@ -2809,12 +3118,23 @@ def _position_render_channels(
     # carries, where a range set in percentiles was resolved to counts once for the
     # run; re-reading them from the config would drop that.
     carried = {ch: p for ch, p in active_channels if isinstance(p, ChannelPaint)}
-    return _position_channels(config, pos_name, [
-        (ch, replace(p, display_range=carried[ch].display_range,
-                     range_note=carried[ch].range_note))
-        if ch in carried and isinstance(p, ChannelPaint) else (ch, p)
-        for ch, p in _resolve_active_channels(config, colour_preset=preset)
-    ])
+    return _position_channels(
+        config,
+        pos_name,
+        [
+            (
+                ch,
+                replace(
+                    p,
+                    display_range=carried[ch].display_range,
+                    range_note=carried[ch].range_note,
+                ),
+            )
+            if ch in carried and isinstance(p, ChannelPaint)
+            else (ch, p)
+            for ch, p in _resolve_active_channels(config, colour_preset=preset)
+        ],
+    )
 
 
 def _finite_number(value: Any) -> float | None:
@@ -2843,7 +3163,9 @@ def _display_range(entry: Mapping[str, Any], ch: str) -> tuple[float, float] | N
         logger.warning(
             "movies.channels.%s: display range needs both a min and a max, the max "
             "above the min (got %r, %r); using the per-frame stretch.",
-            ch, entry.get("display_min"), entry.get("display_max"),
+            ch,
+            entry.get("display_min"),
+            entry.get("display_max"),
         )
         return None
     return (lo, hi)
@@ -2863,7 +3185,9 @@ def _percentile_pair(entry: Mapping[str, Any], ch: str) -> tuple[float, float] |
         logger.warning(
             "movies.channels.%s: a range in percentiles needs a min and a max with "
             "0 <= min < max <= 100 (got %r, %r); drawn as with no range.",
-            ch, entry.get("display_min"), entry.get("display_max"),
+            ch,
+            entry.get("display_min"),
+            entry.get("display_max"),
         )
         return None
     return (lo, hi)
@@ -2956,16 +3280,24 @@ def _resolve_active_channels(
         default_colour = _preset_colour(preset_colours, ch)
         # A null/absent colour is "the preset's" — the Movies tab saves a colour only
         # for a channel the user coloured.
-        colour = (entry.get("colour") if isinstance(entry, Mapping) else None) or default_colour
+        colour = (
+            entry.get("colour") if isinstance(entry, Mapping) else None
+        ) or default_colour
         opacity = entry.get("opacity") if isinstance(entry, Mapping) else None
         natural = config_switch(
             config, "movies.channels.*.natural", name=ch, default=False
         )
         if enabled:
-            result.append((ch, ChannelPaint(
-                _apply_opacity(colour, opacity, where=f"movies/{ch}"), natural,
-                **_channel_levels(config, ch, entry),
-            )))
+            result.append(
+                (
+                    ch,
+                    ChannelPaint(
+                        _apply_opacity(colour, opacity, where=f"movies/{ch}"),
+                        natural,
+                        **_channel_levels(config, ch, entry),
+                    ),
+                )
+            )
     if not result:
         # Only the phase-off DEFAULT may be walked back — an explicit
         # enabled:false stays off. Without this, a phase-only selection with an
@@ -2979,16 +3311,24 @@ def _resolve_active_channels(
                 config, "movies.channels.*.enabled", name=str(ch), default=True
             )
             default_colour = _preset_colour(preset_colours, ch)
-            colour = (entry.get("colour") if isinstance(entry, Mapping) else None) or default_colour
+            colour = (
+                entry.get("colour") if isinstance(entry, Mapping) else None
+            ) or default_colour
             opacity = entry.get("opacity") if isinstance(entry, Mapping) else None
             natural = config_switch(
                 config, "movies.channels.*.natural", name=str(ch), default=False
             )
             if enabled:
-                result.append((ch, ChannelPaint(
-                    _apply_opacity(colour, opacity, where=f"movies/{ch}"), natural,
-                    **_channel_levels(config, ch, entry),
-                )))
+                result.append(
+                    (
+                        ch,
+                        ChannelPaint(
+                            _apply_opacity(colour, opacity, where=f"movies/{ch}"),
+                            natural,
+                            **_channel_levels(config, ch, entry),
+                        ),
+                    )
+                )
     return result
 
 
@@ -3005,7 +3345,6 @@ _MAX_NVENC_SESSIONS = MAX_NVENC_SESSIONS
 _NVENC_CODEC = NVENC_CODEC
 _resolve_gpu_encode = resolve_gpu_encode
 _open_video_writer = open_video_writer
-
 
 
 def _padded_frame_dims(h: int, w: int) -> tuple[int, int, int]:
@@ -3040,7 +3379,7 @@ def _make_padded_frame(
     ch, cw = content_bgr.shape[:2]
     bg_value = _band_value(dark_background)
     out = np.full((sq, sq, 3), bg_value, dtype=np.uint8)
-    out[pad_y:pad_y + ch, pad_x:pad_x + cw] = content_bgr
+    out[pad_y : pad_y + ch, pad_x : pad_x + cw] = content_bgr
 
     font_scale = max(0.5, min(1.2, sq / 700))
     color = (220, 220, 220) if dark_background else (30, 30, 30)
@@ -3074,6 +3413,7 @@ def _make_padded_frame(
 
 
 # ── Per-position rendering ────────────────────────────────────────────────────
+
 
 def _label_for_frame(
     frame_no: int,
@@ -3138,7 +3478,12 @@ def _render_position(
     # 100s-of-frames loop turned rendering into a per-frame readdir storm (cheap
     # on a local disk, pathological over SMB). See PLAN Known issues / movies perf.
     maps = _position_frame_maps(
-        src_dir, pos_name, active_channels, tiff_source, tiff_dir, denoised_root,
+        src_dir,
+        pos_name,
+        active_channels,
+        tiff_source,
+        tiff_dir,
+        denoised_root,
         config=config,
     )
     if not maps:
@@ -3149,7 +3494,9 @@ def _render_position(
     if not timeline:
         logger.warning(
             "%s: no frame in the requested range %d-%s (available %s), skipping.",
-            pos_name, start_frame, end_frame if end_frame > 0 else "end",
+            pos_name,
+            start_frame,
+            end_frame if end_frame > 0 else "end",
             _available_span(maps),
         )
         return False
@@ -3157,22 +3504,30 @@ def _render_position(
         logger.warning(
             "%s: %d frame(s) in range are missing from at least one channel — "
             "not drawn (a composite never mixes acquisition times).",
-            pos_name, dropped,
+            pos_name,
+            dropped,
         )
 
     crop_stab_applier: Callable[[np.ndarray, int], np.ndarray] | None = None
     if tiff_source in {"crop_stab", "crop_stab_denoised"}:
         crop_stab_applier, warning = _build_position_crop_stab_applier(
-            pos_name, config, source_dir=src_dir, tiff_dir=tiff_dir,
+            pos_name,
+            config,
+            source_dir=src_dir,
+            tiff_dir=tiff_dir,
         )
         if warning:
             _emit(progress_callback, f"[warning] {pos_name}: {warning}")
 
     channel_frames = [
-        (ch, colour, fmap,
-         crop_stab_applier
-         if (crop_stab_applier is not None and not _is_denoised_dir(ch_dir))
-         else None)
+        (
+            ch,
+            colour,
+            fmap,
+            crop_stab_applier
+            if (crop_stab_applier is not None and not _is_denoised_dir(ch_dir))
+            else None,
+        )
         for ch, colour, ch_dir, fmap in maps
     ]
 
@@ -3184,8 +3539,12 @@ def _render_position(
     del ref_arr
 
     cell_plan = _plan_cell_paint(
-        config, src_dir, pos_name, [(ch, colour) for ch, colour, _, _ in channel_frames],
-        tiff_source=tiff_source, frame_shape=lambda: (h, w),
+        config,
+        src_dir,
+        pos_name,
+        [(ch, colour) for ch, colour, _, _ in channel_frames],
+        tiff_source=tiff_source,
+        frame_shape=lambda: (h, w),
     )
     channel_frames = [
         (ch, cell_plan.paints[ch], fmap, applier)
@@ -3194,12 +3553,16 @@ def _render_position(
 
     sq, pad_y, pad_x = _padded_frame_dims(h, w)
     experiment_name = _experiment_name(config, src_dir)
-    effective_pos_label = pos_label if pos_label else (
-        display_position(config, pos_name) if config else pos_name
+    effective_pos_label = (
+        pos_label
+        if pos_label
+        else (display_position(config, pos_name) if config else pos_name)
     )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    writer = _open_video_writer(output_path, fps, sq, sq, quality, gpu_encode=gpu_encode)
+    writer = _open_video_writer(
+        output_path, fps, sq, sq, quality, gpu_encode=gpu_encode
+    )
     try:
         for i, frame_no in enumerate(timeline):
             report_job_progress(i, len(timeline))
@@ -3210,14 +3573,19 @@ def _render_position(
                 if applier is not None:
                     arr = applier(arr, fmap.applier_frame(frame_no))
                 normed = _normalise_frame(
-                    arr, is_phase=is_phase_channel(ch), paint=colour,
+                    arr,
+                    is_phase=is_phase_channel(ch),
+                    paint=colour,
                     cells=cell_plan.cells(ch, frame_no),
                 )
                 composed_channels.append((normed, colour))
 
             bgr = _compose_rgb(composed_channels, boost_factor)
             bgr = _make_padded_frame(
-                bgr, sq, pad_y, pad_x,
+                bgr,
+                sq,
+                pad_y,
+                pad_x,
                 experiment_name=experiment_name,
                 pos_label=effective_pos_label,
                 frame_no=frame_no,
@@ -3236,7 +3604,10 @@ def _render_position(
     cell_plan.log_counts(pos_name)
     if painted is not None:
         painted[:] = sorted(cell_plan.sources)
-    _emit(progress_callback, f"{pos_name}: wrote {output_path.name} ({len(timeline)} frames)")
+    _emit(
+        progress_callback,
+        f"{pos_name}: wrote {output_path.name} ({len(timeline)} frames)",
+    )
     return True
 
 
@@ -3246,6 +3617,7 @@ def _multipanel_layout(
     cols_override: int | None = None,
 ) -> tuple[int, int]:
     import math
+
     if rows_override and cols_override:
         return rows_override, cols_override
     if cols_override:
@@ -3310,12 +3682,14 @@ def _blank_slots(
             why = "which is not among the positions the movie renders: drawn blank"
         else:
             continue
-        out.append({
-            "slot": index,
-            "position": name,
-            "chambers": list(cut),
-            "message": f"multipanel: slot {index} names {name}, {why}",
-        })
+        out.append(
+            {
+                "slot": index,
+                "position": name,
+                "chambers": list(cut),
+                "message": f"multipanel: slot {index} names {name}, {why}",
+            }
+        )
     return out
 
 
@@ -3396,7 +3770,8 @@ def _render_multipanel(
     """
     uncut = _uncut_slot_images(config, slot_assignments, positions)
     drawn_names = [
-        n for n in [*positions, *(n for n in uncut if n not in positions)]
+        n
+        for n in [*positions, *(n for n in uncut if n not in positions)]
         if not (refused and n in refused)
     ]
     # List each panel's channel frames ONCE (same network-share readdir-storm
@@ -3408,11 +3783,20 @@ def _render_multipanel(
         # The frame loop below reads `pos_maps[pos]`, so resolving here is all it takes
         # for each panel to carry its own declaration and its own preset's colours.
         maps = _position_frame_maps(
-            src_dir, pos_name,
+            src_dir,
+            pos_name,
             _position_render_channels(
-                config, pos_name, active_channels, treatment_by_position,
-            ) if config is not None else active_channels,
-            tiff_source, tiff_dir, denoised_root, config=config,
+                config,
+                pos_name,
+                active_channels,
+                treatment_by_position,
+            )
+            if config is not None
+            else active_channels,
+            tiff_source,
+            tiff_dir,
+            denoised_root,
+            config=config,
         )
         if maps:
             pos_maps[pos_name] = maps
@@ -3427,17 +3811,24 @@ def _render_multipanel(
     if tiff_source in {"crop_stab", "crop_stab_denoised"}:
         for pos_name in kept:
             applier, warning = _build_position_crop_stab_applier(
-                pos_name, config, source_dir=src_dir, tiff_dir=tiff_dir,
+                pos_name,
+                config,
+                source_dir=src_dir,
+                tiff_dir=tiff_dir,
             )
             if warning:
                 _emit(progress_callback, f"[warning] {pos_name}: {warning}")
             pos_appliers[pos_name] = applier
 
-    timeline, drawable = _multipanel_timeline(pos_maps, start_frame, end_frame, test=test)
+    timeline, drawable = _multipanel_timeline(
+        pos_maps, start_frame, end_frame, test=test
+    )
     if not timeline:
         logger.warning(
             "multipanel: no frame in the requested range %d-%s drawable at any "
-            "position, skipping.", start_frame, end_frame if end_frame > 0 else "end",
+            "position, skipping.",
+            start_frame,
+            end_frame if end_frame > 0 else "end",
         )
         return False
     # A panel with frames, none of them in range, is drawn blank for the whole
@@ -3447,10 +3838,17 @@ def _render_multipanel(
 
     pos_channel_frames = {
         pos_name: [
-            (ch, colour, fmap,
-             pos_appliers.get(pos_name)
-             if (pos_appliers.get(pos_name) is not None and not _is_denoised_dir(ch_dir))
-             else None)
+            (
+                ch,
+                colour,
+                fmap,
+                pos_appliers.get(pos_name)
+                if (
+                    pos_appliers.get(pos_name) is not None
+                    and not _is_denoised_dir(ch_dir)
+                )
+                else None,
+            )
             for ch, colour, ch_dir, fmap in maps
         ]
         for pos_name, maps in pos_maps.items()
@@ -3469,7 +3867,10 @@ def _render_multipanel(
     cell_plans: dict[str, _CellPaintPlan] = {}
     for pos_name, frames in pos_channel_frames.items():
         plan = _plan_cell_paint(
-            config, src_dir, pos_name, [(ch, colour) for ch, colour, _, _ in frames],
+            config,
+            src_dir,
+            pos_name,
+            [(ch, colour) for ch, colour, _, _ in frames],
             tiff_source=tiff_source,
             frame_shape=lambda pos_name=pos_name: _panel_shape(pos_name),
         )
@@ -3508,14 +3909,18 @@ def _render_multipanel(
     canvas_h = panel_sq * rows
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    writer = _open_video_writer(output_path, fps, canvas_w, canvas_h, quality, gpu_encode=gpu_encode)
+    writer = _open_video_writer(
+        output_path, fps, canvas_w, canvas_h, quality, gpu_encode=gpu_encode
+    )
     try:
         for i, mp_frame_no in enumerate(timeline):
             report_job_progress(i, len(timeline))
             # An empty slot, and a grid cell past the last slot, take the band
             # colour; a panel with no image at this frame stays black.
             canvas = np.full(
-                (canvas_h, canvas_w, 3), _band_value(dark_background), dtype=np.uint8,
+                (canvas_h, canvas_w, 3),
+                _band_value(dark_background),
+                dtype=np.uint8,
             )
 
             for panel_idx, pos_name_or_none in enumerate(grid_slots):
@@ -3538,7 +3943,9 @@ def _render_multipanel(
                         if applier is not None:
                             arr = applier(arr, fmap.applier_frame(mp_frame_no))
                         normed = _normalise_frame(
-                            arr, is_phase=is_phase_channel(ch), paint=colour,
+                            arr,
+                            is_phase=is_phase_channel(ch),
+                            paint=colour,
                             cells=cell_plans[pos_name].cells(ch, mp_frame_no),
                         )
                         composed.append((normed, colour))
@@ -3546,6 +3953,7 @@ def _render_multipanel(
                     ph, pw = panel_bgr.shape[:2]
                     if ph != panel_h or pw != panel_w:
                         import cv2
+
                         panel_bgr = cv2.resize(panel_bgr, (panel_w, panel_h))
                 else:
                     # This position has no image at this frame: draw it blank and
@@ -3557,15 +3965,22 @@ def _render_multipanel(
                 else:
                     padded_kwargs.update(cell_plans[pos_name].note_kwargs(mp_frame_no))
                 panel_bgr = _make_padded_frame(
-                    panel_bgr, panel_sq, panel_pad_y, panel_pad_x,
+                    panel_bgr,
+                    panel_sq,
+                    panel_pad_y,
+                    panel_pad_x,
                     experiment_name=experiment_name,
-                    pos_label=display_position(config, pos_name) if config else pos_name,
+                    pos_label=display_position(config, pos_name)
+                    if config
+                    else pos_name,
                     frame_no=mp_frame_no,
-                    split_label=_label_for_frame(mp_frame_no, split_label_ranges, split_label),
+                    split_label=_label_for_frame(
+                        mp_frame_no, split_label_ranges, split_label
+                    ),
                     dark_background=dark_background,
                     **padded_kwargs,
                 )
-                canvas[y0:y0 + panel_sq, x0:x0 + panel_sq] = panel_bgr
+                canvas[y0 : y0 + panel_sq, x0 : x0 + panel_sq] = panel_bgr
                 del composed, panel_bgr
 
             writer.write(canvas)
@@ -3579,10 +3994,14 @@ def _render_multipanel(
     for pos_name, plan in cell_plans.items():
         plan.log_counts(pos_name)
     if painted is not None:
-        painted[:] = sorted({
-            ch for name in grid_slots if name and name in cell_plans
-            for ch in cell_plans[name].sources
-        })
+        painted[:] = sorted(
+            {
+                ch
+                for name in grid_slots
+                if name and name in cell_plans
+                for ch in cell_plans[name].sources
+            }
+        )
     n_filled = sum(1 for s in grid_slots if s and s in pos_maps)
     msg = f"multipanel: wrote {output_path.name} ({len(timeline)} frames, {n_filled}/{len(grid_slots)} slots filled)"
     _emit(progress_callback, msg)
@@ -3590,7 +4009,12 @@ def _render_multipanel(
     # the CPU runs this function twice. `run()` says them once the retry is over.
     if blank_slots is not None:
         blank_slots[:] = _blank_slots(
-            config, grid_slots, pos_maps, positions, test=test, refused=refused,
+            config,
+            grid_slots,
+            pos_maps,
+            positions,
+            test=test,
+            refused=refused,
             out_of_range=out_of_range,
         )
         if slot_assignments is None:
@@ -3598,18 +4022,22 @@ def _render_multipanel(
             # it, named as a blank slot is, never dropped unsaid.
             blank_slots.extend(
                 {
-                    "slot": None, "position": name, "chambers": [],
+                    "slot": None,
+                    "position": name,
+                    "chambers": [],
                     "message": (
                         f"multipanel: {name} has no frames to draw: left out of "
                         "the grid"
                     ),
                 }
-                for name in drawn_names if name not in pos_maps
+                for name in drawn_names
+                if name not in pos_maps
             )
     return True
 
 
 # ── LIF / ND2 direct-read helpers ─────────────────────────────────────────────
+
 
 def _lif_open(path: Path) -> Any:
     from friendchip.io.tiff_set import open_raw_image
@@ -3727,7 +4155,9 @@ def _find_lif_position(
     if number is None:
         return None
     scene_idx = number - 1  # "Pos01" → 0
-    for fpath, n_scenes in scene_index if scene_index is not None else _lif_scene_index(image_dir):
+    for fpath, n_scenes in (
+        scene_index if scene_index is not None else _lif_scene_index(image_dir)
+    ):
         if scene_idx >= n_scenes:
             continue
         img = None
@@ -3771,8 +4201,8 @@ def _render_lif_position(
     src_dir: Path,
     pos_name: str,
     active_channels: list[tuple[str, ChannelPaint]],
-    start_frame: int,     # 1-based, inclusive
-    end_frame: int,       # 1-based, inclusive; 0 = all frames
+    start_frame: int,  # 1-based, inclusive
+    end_frame: int,  # 1-based, inclusive; 0 = all frames
     output_path: Path,
     *,
     fps: int,
@@ -3798,37 +4228,34 @@ def _render_lif_position(
 ) -> bool:
     """Render one position directly from the source LIF/ND2 file.
 
-    With ``apply_crop_stab`` off (`lif_no_crop_stab`) the frames are drawn as
-    acquired: no crop, no shift and no turn, as the raw TIFF movie and its
-    preview draw them (a turn with no crop would show mirrored corners). On, the caller has asked the [INV-06] door first.
+    Returns False for a skip and raises on a render failure. A missing
+    source file, no matching channel and an empty frame range are skips. Never turn a
+    render error into False: the stage would pass, and the CPU retry would not run.
 
-    Two staging-aware inputs, because under "Work locally" the raw acquisition
-    stays on the share while outputs go local, and the scratch directory names
-    nothing: ``image_dir`` is where the ``.lif``/``.nd2`` lives, and
-    ``experiment_name`` is what goes in the overlay. Both fall back to
-    ``src_dir`` when unstaged, which is the old behaviour exactly.
+    With ``apply_crop_stab`` off (`lif_no_crop_stab`) the frames are drawn as acquired,
+    with no crop, shift or turn. With it on, the caller must already have
+    asked the [INV-06] door.
 
-    **Returns False for a benign SKIP and RAISES on a render failure.** The two
-    used to be the same `return False`: an arbitrary rendering exception — a
-    `writer.release()` that died under NVENC contention included — was caught
-    here and reported as "position skipped", so a genuine encoder failure left
-    the stage at rc=0 as long as one other position happened to succeed, and the
-    CPU retry every other render path gets never ran. A missing
-    source file, no matching channels or an empty frame range stay ordinary
-    skips, because this is a side tool over whatever inputs exist.
+    Under "Work locally" the raw file stays on the share. ``image_dir`` is the directory
+    that holds it, and ``experiment_name`` goes in the overlay. Both fall back to
+    ``src_dir``.
 
-    ``painted``, when given, is set to the channels the published movie painted
-    per cell (replaced, so a CPU retry lists them once). ``not_drawn``, when
-    given, is set to the asked-for channels the file holds no channel for
-    (replaced, as ``painted`` is).
+    Two lists are replaced when given. ``painted`` gets the channels the published movie
+    painted per cell. ``not_drawn`` gets the asked-for channels the file does not hold.
     """
     if lif_src is None:
         lif_src = _find_lif_position(
-            image_dir or src_dir, source_position(config, pos_name), scene_index=scene_index,
-            naming=channel_naming_inputs(config, src_dir) if config is not None else None,
+            image_dir or src_dir,
+            source_position(config, pos_name),
+            scene_index=scene_index,
+            naming=channel_naming_inputs(config, src_dir)
+            if config is not None
+            else None,
         )
     if lif_src is None:
-        logger.warning("%s: no source LIF/ND2 file found for LIF mode, skipping.", pos_name)
+        logger.warning(
+            "%s: no source LIF/ND2 file found for LIF mode, skipping.", pos_name
+        )
         return _declined(skipped, "no source LIF/ND2 file")
 
     fpath, scene_idx, labels, n_frames_total = lif_src
@@ -3844,8 +4271,12 @@ def _render_lif_position(
         if idx is not None:
             channel_indices.append((ch, colour, idx))
         else:
-            logger.warning("%s: channel %r absent in LIF (available: %s), skipping channel.",
-                           pos_name, ch, labels)
+            logger.warning(
+                "%s: channel %r absent in LIF (available: %s), skipping channel.",
+                pos_name,
+                ch,
+                labels,
+            )
     if not_drawn is not None:
         drawn = {ch for ch, _c, _i in channel_indices}
         not_drawn[:] = [ch for ch, _c in active_channels if ch not in drawn]
@@ -3855,7 +4286,9 @@ def _render_lif_position(
 
     fs, fe = _lif_frame_bounds(start_frame, end_frame, n_frames_total, test=test)
     if fs > fe:
-        logger.warning("%s: LIF frame range %d-%d is empty, skipping.", pos_name, fs, fe)
+        logger.warning(
+            "%s: LIF frame range %d-%d is empty, skipping.", pos_name, fs, fe
+        )
         return _declined(skipped, f"frame range {fs}-{fe} is empty")
 
     # staging-exempt: the caller resolved it via _experiment_name; this is the
@@ -3873,15 +4306,28 @@ def _render_lif_position(
         # `_apply_shift_and_crop`). CROP IS RESOLVED ON ITS OWN: a
         # crop-only position is cropped; stabilisation also needs a
         # stab rect.
-        pos_cfg = {"crop_stabilisation": {"positions": {pos_name: dict(pos_crop_stab_config or {})}}}
+        pos_cfg = {
+            "crop_stabilisation": {
+                "positions": {pos_name: dict(pos_crop_stab_config or {})}
+            }
+        }
         roi = _crop_roi_from_config(pos_cfg, pos_name)
         stab_rect = _stab_rect_from_config(pos_cfg, pos_name)
         # The turn is the image's, from the experiment config.
         rotation = _rotation_from_config(config, pos_name) if apply_crop_stab else 0.0
-        shift_of = _lif_shift_source(
-            img, pos_name, label_lower, roi=roi, stab_rect=stab_rect,
-            config=config, src_dir=src_dir,
-        ) if apply_crop_stab else None
+        shift_of = (
+            _lif_shift_source(
+                img,
+                pos_name,
+                label_lower,
+                roi=roi,
+                stab_rect=stab_rect,
+                config=config,
+                src_dir=src_dir,
+            )
+            if apply_crop_stab
+            else None
+        )
 
         def _register(arr: np.ndarray, frame_0based: int) -> np.ndarray:
             if not apply_crop_stab:
@@ -3900,7 +4346,10 @@ def _render_lif_position(
 
         # The lineage tables number frames 1-based, as the exported TIFFs do.
         cell_plan = _plan_cell_paint(
-            config, src_dir, pos_name, [(ch, colour) for ch, colour, _ in channel_indices],
+            config,
+            src_dir,
+            pos_name,
+            [(ch, colour) for ch, colour, _ in channel_indices],
             tiff_source=_tiff_source(_section(config, "movies")) if config else "lif",
             frame_shape=lambda: (h, w),
         )
@@ -3910,16 +4359,22 @@ def _render_lif_position(
 
         sq, pad_y, pad_x = _padded_frame_dims(h, w)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        writer = _open_video_writer(output_path, fps, sq, sq, quality, gpu_encode=gpu_encode)
+        writer = _open_video_writer(
+            output_path, fps, sq, sq, quality, gpu_encode=gpu_encode
+        )
         try:
             for frame_0based in range(fs - 1, fe):
                 composed: list[tuple[np.ndarray, ChannelPaint]] = []
                 for ch, colour, ch_file_idx in channel_indices:
                     # The raw acquisition, crop/stab at most: never
                     # denoised.
-                    arr = _register(_lif_read_frame(img, frame_0based, ch_file_idx), frame_0based)
+                    arr = _register(
+                        _lif_read_frame(img, frame_0based, ch_file_idx), frame_0based
+                    )
                     normed = _normalise_frame(
-                        arr, is_phase=is_phase_channel(ch), paint=colour,
+                        arr,
+                        is_phase=is_phase_channel(ch),
+                        paint=colour,
                         cells=cell_plan.cells(ch, frame_0based + 1),
                     )
                     composed.append((normed, colour))
@@ -3927,11 +4382,16 @@ def _render_lif_position(
                 bgr = _compose_rgb(composed, boost_factor)
                 frame_no = frame_0based + 1  # display as 1-based
                 bgr = _make_padded_frame(
-                    bgr, sq, pad_y, pad_x,
+                    bgr,
+                    sq,
+                    pad_y,
+                    pad_x,
                     experiment_name=experiment_name,
                     pos_label=effective_pos_label,
                     frame_no=frame_no,
-                    split_label=_label_for_frame(frame_no, split_label_ranges, split_label),
+                    split_label=_label_for_frame(
+                        frame_no, split_label_ranges, split_label
+                    ),
                     dark_background=dark_background,
                     **cell_plan.note_kwargs(frame_no),
                 )
@@ -4025,11 +4485,19 @@ def _channels_without_frames(
         missing: list[str] = []
         found = False
         for ch, _paint in _position_render_channels(
-            config, name, active_channels, treatment_by_position,
+            config,
+            name,
+            active_channels,
+            treatment_by_position,
         ):
             ch_dir = _resolve_channel_dir(
-                src_dir, name, ch, tiff_source=tiff_source, tiff_dir=tiff_dir,
-                denoised_root=denoised_root, raw_pos=source_position(config, name),
+                src_dir,
+                name,
+                ch,
+                tiff_source=tiff_source,
+                tiff_dir=tiff_dir,
+                denoised_root=denoised_root,
+                raw_pos=source_position(config, name),
             )
             if ch_dir is None:
                 missing.append(ch)
@@ -4063,7 +4531,8 @@ def _not_drawn_note(
         return ""
     reporters = (
         {c.lower() for c in reporter_channels(config)}
-        if tiff_source in _READS_DENOISED else set()
+        if tiff_source in _READS_DENOISED
+        else set()
     )
     clauses: list[str] = []
     for ch, positions in by_channel.items():
@@ -4127,7 +4596,10 @@ def _render_one_position_job(
     """
     pos_preset = treatment_by_position.get(pos_name) if treatment_by_position else None
     pos_active_channels = _position_render_channels(
-        config, pos_name, active_channels, treatment_by_position,
+        config,
+        pos_name,
+        active_channels,
+        treatment_by_position,
     )
     # [INV-06] at use, once per position (never per frame): the rects are applied
     # to every frame this movie draws. A real failure, so it RAISES and lands in
@@ -4138,15 +4610,24 @@ def _render_one_position_job(
     # denoised set whether it was cut under the rects of now.
     if tiff_source in _APPLIES_CROP_STAB:
         refusal = _movie_geometry_refusal(
-            config, pos_name, src_dir=src_dir, tiff_dir=tiff_dir,
-            denoised_root=denoised_root, channels=[ch for ch, _ in pos_active_channels],
+            config,
+            pos_name,
+            src_dir=src_dir,
+            tiff_dir=tiff_dir,
+            denoised_root=denoised_root,
+            channels=[ch for ch, _ in pos_active_channels],
         )
         if refusal is not None:
             raise RuntimeError(refusal)
     actual_fe = split_fe
     if split_fe == _FRAME_UNSET:
         actual_fe = _detect_position_frame_count(
-            src_dir, pos_name, pos_active_channels, tiff_source, tiff_dir, denoised_root,
+            src_dir,
+            pos_name,
+            pos_active_channels,
+            tiff_source,
+            tiff_dir,
+            denoised_root,
             raw_pos=source_position(config, pos_name),
         )
         if actual_fe == 0:
@@ -4156,13 +4637,23 @@ def _render_one_position_job(
     # The span is the one the render draws (same resolver, same test reduction);
     # a range that selects nothing is a stated skip, not a render.
     span = _filename_frame_numbers(
-        src_dir, pos_name, pos_active_channels, tiff_source, split_fs, actual_fe,
-        tiff_dir, test=test, denoised_root=denoised_root, config=config,
+        src_dir,
+        pos_name,
+        pos_active_channels,
+        tiff_source,
+        split_fs,
+        actual_fe,
+        tiff_dir,
+        test=test,
+        denoised_root=denoised_root,
+        config=config,
     )
     if span is None:
-        return False, (
-            f"{pos_name}: no frame in the requested range {split_fs}-{actual_fe}"
-        ), []
+        return (
+            False,
+            (f"{pos_name}: no frame in the requested range {split_fs}-{actual_fe}"),
+            [],
+        )
     fn_fs, fn_fe = span
     output_path = output_base / f"{pos_name}_{fn_fs}-{fn_fe}.mp4"
     treatment_label = _position_overlay_label(
@@ -4173,13 +4664,22 @@ def _render_one_position_job(
 
     def _do(encoder: str) -> bool:
         return _render_position(
-            src_dir, pos_name, pos_active_channels,
-            split_fs, actual_fe, output_path,
-            fps=fps, quality=quality, boost_factor=boost_factor,
-            tiff_source=tiff_source, tiff_dir=tiff_dir,
+            src_dir,
+            pos_name,
+            pos_active_channels,
+            split_fs,
+            actual_fe,
+            output_path,
+            fps=fps,
+            quality=quality,
+            boost_factor=boost_factor,
+            tiff_source=tiff_source,
+            tiff_dir=tiff_dir,
             config=config,
-            split_label=None, split_label_ranges=split_label_ranges,
-            progress_callback=None, test=test,
+            split_label=None,
+            split_label_ranges=split_label_ranges,
+            progress_callback=None,
+            test=test,
             pos_label=treatment_label,
             dark_background=dark_background,
             gpu_encode=encoder,
@@ -4223,9 +4723,13 @@ def _render_with_cpu_fallback(
     except Exception as exc:  # noqa: BLE001 - boundary: fall back to CPU on any GPU-encode error
         if not gpu_in_play:
             return False, f"{label}: render failed: {exc}"
-        logger.warning("%s: GPU encode failed (%s); retrying on the CPU encoder", label, exc)
+        logger.warning(
+            "%s: GPU encode failed (%s); retrying on the CPU encoder", label, exc
+        )
     else:
-        logger.warning("%s: GPU encode left an empty file; retrying on the CPU encoder", label)
+        logger.warning(
+            "%s: GPU encode left an empty file; retrying on the CPU encoder", label
+        )
     try:
         if render("cpu") and not _movie_is_empty(output_path):
             return True, ""
@@ -4235,6 +4739,7 @@ def _render_with_cpu_fallback(
 
 
 # ── Public entry point ────────────────────────────────────────────────────────
+
 
 def run(
     config: Mapping[str, Any],
@@ -4248,9 +4753,8 @@ def run(
         config: The experiment config (the loaded `friendchip_config.json`);
             `paths.source_directory`, the `movies` section, the position and channel
             selections, the frame ranges and the crop/stab rectangles are read.
-        test: Test mode (`--test`): only the first position and the first 20 frames of
-            its timeline; reads the real TIFFs (or raw file) and writes under
-            `Movies/Verifications/` instead of `Movies/`.
+        test: Test mode (`--test`): the first position and the first 20 frames of its
+            timeline, under `Movies/Verifications/`.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -4259,7 +4763,9 @@ def run(
         return StageResult("movies", 1, "movies: source_directory is not set.")
     src_dir = Path(src_dir_str).expanduser()
     if not src_dir.exists():
-        return StageResult("movies", 1, f"movies: source directory not found: {src_dir}")
+        return StageResult(
+            "movies", 1, f"movies: source directory not found: {src_dir}"
+        )
     # The LIF-direct tiff_source modes read the raw acquisition, which staging
     # leaves at the origin; the TIFF modes read src_dir as before. Equal when
     # unstaged.
@@ -4268,7 +4774,8 @@ def run(
     positions = _resolve_movie_positions(config)
     if not positions:
         return StageResult(
-            "movies", 1,
+            "movies",
+            1,
             "movies: no positions selected (movies.positions and positions.selected are both empty).",
         )
 
@@ -4282,7 +4789,9 @@ def run(
     except ValueError as exc:
         return StageResult("movies", 1, f"movies: {exc}")
     if not active_channels:
-        return StageResult("movies", 1, "movies: no channels enabled in movies.channels.")
+        return StageResult(
+            "movies", 1, "movies: no channels enabled in movies.channels."
+        )
 
     # The resolved root (`_tiff_root`: `paths.tiff_directory`, `~` expanded, absolute
     # kept), as a string every `src_dir / tiff_dir` join below reaches unchanged.
@@ -4313,7 +4822,8 @@ def run(
             return StageResult("movies", 1, f"movies: {exc}")
         if denoised_root is None:
             return StageResult(
-                "movies", 1,
+                "movies",
+                1,
                 f"movies: tiff_source {tiff_source!r} reads the denoised frames, and "
                 f"{src_dir / DENOISED_DIR_NAME} holds none. Run denoising, or choose "
                 "'+ Crop/Stab' for the exported TIFFs.",
@@ -4338,9 +4848,13 @@ def run(
     # same counts. Its counts are said in the log and kept in
     # the report's details; movies writes no manifest.
     display_ranges = resolve_display_ranges(
-        config, active_channels, positions=range_positions(config) or positions,
+        config,
+        active_channels,
+        positions=range_positions(config) or positions,
         src_dir=src_dir,
-        tiff_source=tiff_source, tiff_dir=tiff_dir, denoised_root=denoised_root,
+        tiff_source=tiff_source,
+        tiff_dir=tiff_dir,
+        denoised_root=denoised_root,
     )
     for resolved in display_ranges.values():
         range_line = _range_log_line(resolved)
@@ -4353,7 +4867,8 @@ def run(
     active_channels = _with_resolved_ranges(active_channels, display_ranges)
     range_details: dict[str, Any] = (
         {"display_ranges": {ch: _range_record(r) for ch, r in display_ranges.items()}}
-        if display_ranges else {}
+        if display_ranges
+        else {}
     )
 
     # Multipanel grid overrides (optional; falls back to auto-layout when absent)
@@ -4415,18 +4930,27 @@ def run(
         # — an unmeasured trade with no fixture big enough to measure it on (only two
         # archived configs use this path).
         for pos_name in positions:
-            pos_preset = treatment_by_position.get(pos_name) if treatment_by_position else None
+            pos_preset = (
+                treatment_by_position.get(pos_name) if treatment_by_position else None
+            )
             pos_active_channels = _position_render_channels(
-                config, pos_name, active_channels, treatment_by_position,
+                config,
+                pos_name,
+                active_channels,
+                treatment_by_position,
             )
             # Named from the span the render DRAWS (the same resolver), never from
             # the request: `Pos01_1-end.mp4`, or 1-841 for a 20-frame test movie.
             pos_lif_src = _find_lif_position(
-                image_dir, source_position(config, pos_name),
-                scene_index=lif_scene_index, naming=lif_naming,
+                image_dir,
+                source_position(config, pos_name),
+                scene_index=lif_scene_index,
+                naming=lif_naming,
             )
             if pos_lif_src is not None:
-                name_fs, name_fe = _lif_frame_bounds(lif_fs, lif_fe, pos_lif_src[3], test=test)
+                name_fs, name_fe = _lif_frame_bounds(
+                    lif_fs, lif_fe, pos_lif_src[3], test=test
+                )
             else:  # the render declines it; the name only labels the skip
                 name_fs, name_fe = lif_fs, lif_fe
             output_path = output_base / f"{pos_name}_{name_fs}-{name_fe}.mp4"
@@ -4435,7 +4959,10 @@ def run(
             # A real failure, as in the TIFF render; siblings proceed.
             if tiff_source == "lif":
                 refusal = _movie_geometry_refusal(
-                    config, pos_name, src_dir=src_dir, tiff_dir=tiff_dir,
+                    config,
+                    pos_name,
+                    src_dir=src_dir,
+                    tiff_dir=tiff_dir,
                     raw_shape=lambda _src=pos_lif_src: _lif_frame_shape(_src),
                 )
                 if refusal is not None:
@@ -4456,21 +4983,34 @@ def run(
             def _do_lif(
                 encoder: str,
                 *,
-                _pos=pos_name, _chans=pos_active_channels,
-                _preset=pos_preset, _out=output_path, _skipped=lif_skips,
-                _src=pos_lif_src, _painted=pos_painted, _not_drawn=pos_not_drawn,
+                _pos=pos_name,
+                _chans=pos_active_channels,
+                _preset=pos_preset,
+                _out=output_path,
+                _skipped=lif_skips,
+                _src=pos_lif_src,
+                _painted=pos_painted,
+                _not_drawn=pos_not_drawn,
             ) -> bool:
                 return _render_lif_position(
-                    src_dir, _pos, _chans,
-                    lif_fs, lif_fe, _out,
-                    fps=fps, quality=quality, boost_factor=boost_factor,
+                    src_dir,
+                    _pos,
+                    _chans,
+                    lif_fs,
+                    lif_fe,
+                    _out,
+                    fps=fps,
+                    quality=quality,
+                    boost_factor=boost_factor,
                     pos_crop_stab_config=(
-                        None if tiff_source == "lif_no_crop_stab"
+                        None
+                        if tiff_source == "lif_no_crop_stab"
                         else crop_stab_positions.get(_pos)
                     ),
                     split_label=None,
                     split_label_ranges=lif_split_label_ranges,
-                    progress_callback=progress_callback, test=test,
+                    progress_callback=progress_callback,
+                    test=test,
                     pos_label=_position_overlay_label(
                         _pos, _preset, _chans, src_dir, config
                     ),
@@ -4492,7 +5032,10 @@ def run(
             # empty output file is a failure rather than a silent success. This
             # branch used to call the renderer directly, so it had neither.
             ok, err = _render_with_cpu_fallback(
-                _do_lif, output_path, f"{pos_name} (LIF)", gpu_encode,
+                _do_lif,
+                output_path,
+                f"{pos_name} (LIF)",
+                gpu_encode,
             )
             if ok:
                 written.append(str(output_path))
@@ -4516,10 +5059,17 @@ def run(
             msg = "movies: no LIF videos written."
             if errors:
                 msg += " Errors: " + "; ".join(errors)
-            return StageResult("movies", 1, msg, {
-                "written": written, "errors": errors, "verification": verification,
-                **range_details,
-            })
+            return StageResult(
+                "movies",
+                1,
+                msg,
+                {
+                    "written": written,
+                    "errors": errors,
+                    "verification": verification,
+                    **range_details,
+                },
+            )
         summary = f"movies: wrote {len(written)} LIF video(s) to {output_base}"
         if errors:
             summary += f" ({len(errors)} position(s) skipped)"
@@ -4529,19 +5079,26 @@ def run(
                 f"({', '.join(lif_failed)}; see details.errors)"
             )
         lif_note = _not_drawn_note(
-            config, lif_not_drawn, tiff_source=tiff_source, tiff_dir=tiff_dir,
+            config,
+            lif_not_drawn,
+            tiff_source=tiff_source,
+            tiff_dir=tiff_dir,
             denoised_root=None,
         )
         _say_not_drawn(lif_note, progress_callback)
         if lif_note:
             summary += f"; {lif_note}"
         return StageResult(
-            "movies", 1 if lif_render_failures else 0, summary,
+            "movies",
+            1 if lif_render_failures else 0,
+            summary,
             details={
-                "written": written, "errors": errors,
+                "written": written,
+                "errors": errors,
                 "render_failures": lif_render_failures,
                 "verification": verification,
                 "cell_painted_channels": sorted(lif_painted),
+                "tiff_source": tiff_source,
                 **range_details,
                 **({"channels_not_drawn": lif_not_drawn} if lif_not_drawn else {}),
             },
@@ -4564,7 +5121,9 @@ def run(
         full_fs = min(s_fs for _, s_fs, _ in split_label_ranges)
         full_fe = (
             _FRAME_UNSET
-            if any(s_fe == _FRAME_UNSET or s_fe <= 0 for _, _, s_fe in split_label_ranges)
+            if any(
+                s_fe == _FRAME_UNSET or s_fe <= 0 for _, _, s_fe in split_label_ranges
+            )
             else max(s_fe for _, _, s_fe in split_label_ranges)
         )
     else:
@@ -4604,11 +5163,20 @@ def run(
         if tiff_source in _APPLIES_CROP_STAB:
             for name in [*positions, *(n for n in uncut_images if n not in positions)]:
                 why = _movie_geometry_refusal(
-                    config, name, src_dir=src_dir, tiff_dir=tiff_dir,
+                    config,
+                    name,
+                    src_dir=src_dir,
+                    tiff_dir=tiff_dir,
                     denoised_root=denoised_root,
-                    channels=[ch for ch, _ in _position_render_channels(
-                        config, name, active_channels, treatment_by_position,
-                    )],
+                    channels=[
+                        ch
+                        for ch, _ in _position_render_channels(
+                            config,
+                            name,
+                            active_channels,
+                            treatment_by_position,
+                        )
+                    ],
                 )
                 if why is not None:
                     mp_refused[name] = why
@@ -4620,17 +5188,26 @@ def run(
         # One listing per position: its frame maps name the movie by the span the
         # render draws (the union timeline, see _multipanel_timeline).
         mp_maps = {
-            p: m for p in positions
+            p: m
+            for p in positions
             if p not in mp_refused
-            and (m := _position_frame_maps(
-                src_dir, p, active_channels, tiff_source, tiff_dir, denoised_root,
-                config=config,
-            ))
+            and (
+                m := _position_frame_maps(
+                    src_dir,
+                    p,
+                    active_channels,
+                    tiff_source,
+                    tiff_dir,
+                    denoised_root,
+                    config=config,
+                )
+            )
         }
         mp_timeline, _ = _multipanel_timeline(mp_maps, full_fs, full_fe, test=test)
         if not mp_maps:
             errors.append(
-                "multipanel: no position left to draw" if mp_refused
+                "multipanel: no position left to draw"
+                if mp_refused
                 else "multipanel: no TIFFs found for any position"
             )
         elif not mp_timeline:
@@ -4660,13 +5237,22 @@ def run(
 
             def _mp(encoder: str) -> bool:
                 return _render_multipanel(
-                    src_dir, positions, active_channels,
-                    full_fs, actual_fe, output_path,
-                    fps=fps, quality=quality, boost_factor=boost_factor,
-                    tiff_source=tiff_source, tiff_dir=tiff_dir,
+                    src_dir,
+                    positions,
+                    active_channels,
+                    full_fs,
+                    actual_fe,
+                    output_path,
+                    fps=fps,
+                    quality=quality,
+                    boost_factor=boost_factor,
+                    tiff_source=tiff_source,
+                    tiff_dir=tiff_dir,
                     config=config,
-                    split_label=None, split_label_ranges=split_label_ranges,
-                    progress_callback=progress_callback, test=test,
+                    split_label=None,
+                    split_label_ranges=split_label_ranges,
+                    progress_callback=progress_callback,
+                    test=test,
                     dark_background=dark_background,
                     gpu_encode=encoder,
                     rows_override=multipanel_rows,
@@ -4679,12 +5265,23 @@ def run(
                     painted=mp_painted,
                 )
 
-            ok, err = _render_with_cpu_fallback(_mp, output_path, "multipanel", gpu_encode)
+            ok, err = _render_with_cpu_fallback(
+                _mp, output_path, "multipanel", gpu_encode
+            )
             if ok:
                 written.append(str(output_path))
-                # The panels with frames to draw; a blank one is named by
+                # The panels this grid drew: a selected position no slot holds is
+                # not in the movie, and a blank one is named by
                 # `multipanel_blank_slots` instead.
-                not_drawn_names = list(mp_maps)
+                blank_names = {entry["position"] for entry in blank_slots}
+                in_grid = (
+                    list(mp_maps)
+                    if multipanel_assignments is None
+                    else dict.fromkeys(multipanel_assignments)
+                )
+                not_drawn_names = [
+                    n for n in in_grid if n in mp_maps and n not in blank_names
+                ]
                 cell_painted.update(mp_painted)
                 multipanel_blank = blank_slots
                 for entry in multipanel_blank:
@@ -4762,19 +5359,30 @@ def run(
         # with a written movie is asked which channels it drew without.
         written_names = {Path(w).name for w in written}
         not_drawn_names = [
-            p for p in positions
-            if any(n.startswith(f"{p}_") for n in written_names)
+            p for p in positions if any(n.startswith(f"{p}_") for n in written_names)
         ]
 
     verification = verify_movies_outputs(config, test=test, written=written)
 
-    not_drawn = _channels_without_frames(
-        config, not_drawn_names, active_channels,
-        treatment_by_position, src_dir=src_dir, tiff_source=tiff_source,
-        tiff_dir=tiff_dir, denoised_root=denoised_root,
-    ) if written else {}
+    not_drawn = (
+        _channels_without_frames(
+            config,
+            not_drawn_names,
+            active_channels,
+            treatment_by_position,
+            src_dir=src_dir,
+            tiff_source=tiff_source,
+            tiff_dir=tiff_dir,
+            denoised_root=denoised_root,
+        )
+        if written
+        else {}
+    )
     not_drawn_note = _not_drawn_note(
-        config, not_drawn, tiff_source=tiff_source, tiff_dir=tiff_dir,
+        config,
+        not_drawn,
+        tiff_source=tiff_source,
+        tiff_dir=tiff_dir,
         denoised_root=denoised_root,
     )
     _say_not_drawn(not_drawn_note, progress_callback)
@@ -4783,10 +5391,17 @@ def run(
         msg = "movies: no videos written."
         if errors:
             msg += " Errors: " + "; ".join(errors)
-        return StageResult("movies", 1, msg, {
-            "written": written, "errors": errors, "verification": verification,
-            **range_details,
-        })
+        return StageResult(
+            "movies",
+            1,
+            msg,
+            {
+                "written": written,
+                "errors": errors,
+                "verification": verification,
+                **range_details,
+            },
+        )
 
     rc = 1 if render_failures else 0
     summary = f"movies: wrote {len(written)} video(s) to {output_base}"
@@ -4801,7 +5416,9 @@ def run(
         summary += "; " + "; ".join(b["message"] for b in multipanel_blank)
     if not_drawn_note:
         summary += f"; {not_drawn_note}"
-    chamber_named = [] if test else _chamber_named_movies(config, positions, output_base)
+    chamber_named = (
+        [] if test else _chamber_named_movies(config, positions, output_base)
+    )
     if chamber_named:
         shown = ", ".join(chamber_named[:3])
         if len(chamber_named) > 3:
@@ -4814,15 +5431,20 @@ def run(
         logger.warning("movies: %s", note)
         summary += f"; {note}"
     return StageResult(
-        "movies", rc, summary,
+        "movies",
+        rc,
+        summary,
         details={
             "written": written,
             "errors": errors,
             "render_failures": render_failures,
             "verification": verification,
             "cell_painted_channels": sorted(cell_painted),
+            "tiff_source": tiff_source,
             **range_details,
-            **({"multipanel_blank_slots": multipanel_blank} if multipanel_blank else {}),
+            **(
+                {"multipanel_blank_slots": multipanel_blank} if multipanel_blank else {}
+            ),
             **({"channels_not_drawn": not_drawn} if not_drawn else {}),
             **({"chamber_named_movies": chamber_named} if chamber_named else {}),
         },
@@ -4833,8 +5455,13 @@ def run(
 # Verification
 # ---------------------------------------------------------------------------
 
+
 def _verify_refusals(
-    config: Mapping[str, Any], positions: list[str], *, layout: str, test: bool,
+    config: Mapping[str, Any],
+    positions: list[str],
+    *,
+    layout: str,
+    test: bool,
 ) -> list[str]:
     """The refusals `run()` gives over the scope it renders ([INV-11]): each
     position (and, in a multipanel grid, each uncut image a slot names) that
@@ -4862,11 +5489,20 @@ def _verify_refusals(
     refused: list[str] = []
     for name in names:
         why = _movie_geometry_refusal(
-            config, name, src_dir=src_dir, tiff_dir=tiff_dir,
+            config,
+            name,
+            src_dir=src_dir,
+            tiff_dir=tiff_dir,
             denoised_root=denoised_root,
-            channels=[ch for ch, _ in _position_render_channels(
-                config, name, active, styles,
-            )],
+            channels=[
+                ch
+                for ch, _ in _position_render_channels(
+                    config,
+                    name,
+                    active,
+                    styles,
+                )
+            ],
         )
         if why is not None:
             refused.append(why)
@@ -4874,29 +5510,25 @@ def _verify_refusals(
 
 
 def verify_movies_outputs(
-    config: Mapping[str, Any], *, test: bool = False, written: Sequence[str] | None = None
+    config: Mapping[str, Any],
+    *,
+    test: bool = False,
+    written: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Return a dict with 'ok' bool and 'movies_found' count.
 
-    verify-record-exempt: `movies` is a SIDE TOOL, not a pipeline stage, and this
-    verifier is deliberately lenient — it requires only that one configured
-    position produced a movie, because a per-position skip here is a normal
-    outcome (a position the user did not want, a source file that has moved on).
-    Tightening it to "this run wrote these files" would report a deliberate
-    partial render as a failure, and nothing downstream consumes `Movies/`, so
-    the stale-artifact hazard the rule guards costs nothing here. The strict
-    counterpart already exists where it matters: `growth_movies` clears its stale
-    output and `growth_radius_movies` reads its own `_movies_manifest.json`. What
-    it does hold to: a position the run would refuse (`_movie_geometry_refusal`:
-    [INV-06] at use, or a denoised set cut under other geometry than now) is named in ``refused`` and fails it, whatever movie of it is
-    left on disk.
+    verify-record-exempt: `movies` is a side tool and not a pipeline stage, and no stage
+    reads `Movies/`. One configured position with a movie is enough, because a skipped
+    position is a normal outcome here.
 
-    From `run()` it is handed ``written``, the movies THIS run published, and checks
-    those: each present and not empty. Standalone it looks at ``Movies/`` itself, top
-    level only — movies writes nowhere deeper, and ``rglob`` let a sibling tool's
-    ``Movies/single_track/PosNN_…`` or a ``--test`` movie under ``Verifications/``
-    cover a position — and never at a ``*.tmp.mp4`` a killed render
-    left staged (the writer is atomic).
+    A position that the run would refuse (`_movie_geometry_refusal`: unusable crop/stab
+    geometry [INV-06], refused raw TIFFs, or a denoised set cut under another crop) is named in ``refused`` and fails the check, whatever movie of it is on
+    disk.
+
+    `run()` passes ``written``, the movies it published, and each must be present and
+    not empty. Without it, the check looks at the top level of ``Movies/`` only. Movies
+    of ``single_track_movie``, test movies and the ``*.tmp.mp4`` of a killed render do
+    not count.
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`);
@@ -4904,9 +5536,8 @@ def verify_movies_outputs(
             are read. Not read when `written` is given.
         test: Look in `Movies/Verifications/` (where a `test=True` run writes) instead
             of `Movies/`; ignored when `written` is given.
-        written: The movie paths this run published; when given, only these are checked
-            (each present and non-empty, and at least one). `None` looks at the top
-            level of the output directory instead.
+        written: The movie paths this run published, and all that is then checked; an
+            empty list fails. `None` looks at the output directory's top level.
     """
     if written is not None:
         bad = [w for w in written if _movie_is_empty(Path(w))]
@@ -4936,7 +5567,7 @@ def verify_movies_outputs(
     # there. Movies is a side tool; this stays intentionally lenient (it doesn't
     # enforce every position, to tolerate test mode and per-position skips).
     layout = config_choice(config, "movies.layout")
-    positions = _resolve_movie_positions(config)   # [INV-11]: same scope run() renders
+    positions = _resolve_movie_positions(config)  # [INV-11]: same scope run() renders
     refused = _verify_refusals(config, positions, layout=layout, test=test)
     if refused:
         return {
@@ -4949,7 +5580,8 @@ def verify_movies_outputs(
         names = [p.name for p in mp4s]
         covered = any(
             n == f"{pos}.mp4" or n.startswith(f"{pos}_")
-            for pos in positions for n in names
+            for pos in positions
+            for n in names
         )
         if not covered:
             return {

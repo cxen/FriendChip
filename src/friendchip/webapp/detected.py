@@ -1,20 +1,13 @@
-"""What the experiment's own metadata says, for the UI to SHOW — never to save.
+"""What the experiment's own metadata says, for the page to show and never to save.
 
-The webapp had no reader for this at all, and the consequence was not a missing
-convenience: the runners *do* read the sheet, so the two disagreed and the UI was
-the wrong one. On a Prototroph + Auxotroph experiment the Movies section showed
-"Default (P=white, GFP=green, mCherry=red)" while `movies.py` was already drawing
-that position purple/yellow from a per-position preset that OUTRANKS
-`movies.colour_preset`. A control whose displayed value is not the effective
-value is the status-record defect this codebase keeps banning, wearing a colour
-swatch — and it is correct-looking English, so review never catches it.
+The runners read the sample sheet, and what they read can outrank a config value.
+Movies, for example, takes each position's colours from the strain pairing before
+`movies.colour_preset`. Without this module the page would show a setting that is not
+the one used.
 
-**This never goes into the config.** It is returned beside it, and the client
-treats it as a fallback for display. Writing a derived value into
-`friendchip_config.json` would freeze it: a later correction to `Metadata.txt`
-would then be silently ignored, and the frozen copy would outrank the sheet at
-render time — turning a read-only inference into a stored user choice nobody
-made. Same reason `.friendchip/reports/` may not drive resume ([INV-21]).
+The values are returned beside the config, and the page uses them only where the config
+is empty. Saving one would freeze it: a later correction in `Metadata.txt` would be
+ignored, and a derived value would look like the user's choice.
 """
 
 from __future__ import annotations
@@ -54,15 +47,20 @@ def detected_settings(
             list; None reads the sheet without one.
     """
     empty: dict[str, Any] = {
-        "colour_preset": None, "movies_colour_preset": None,
-        "channel_colours": {}, "is_coculture": None, "source": None,
+        "colour_preset": None,
+        "movies_colour_preset": None,
+        "channel_colours": {},
+        "is_coculture": None,
+        "source": None,
         "movies_expression": _expression(config),
     }
     if source_dir is None:
         return empty
     try:
         roles_by_pos = culture_roles(Path(source_dir), dict(config) if config else None)
-        style = experiment_colour_preset(Path(source_dir), dict(config) if config else None)
+        style = experiment_colour_preset(
+            Path(source_dir), dict(config) if config else None
+        )
     except Exception:  # noqa: BLE001 - besteffort
         # A UI hint may never take the page down. No metadata, an unreadable
         # sheet and a schema this reader does not know all mean the same thing
@@ -88,9 +86,9 @@ def detected_settings(
         # renderer does, so the two keys carry the same value, except under
         # fluorescence_is_expression, where the movie hint is left empty.
         "movies_colour_preset": None if expression else preset,
-        "channel_colours": {} if expression else {
-            str(ch): str(m.get("color") or "") for ch, m in table.items()
-        },
+        "channel_colours": {}
+        if expression
+        else {str(ch): str(m.get("color") or "") for ch, m in table.items()},
         "movies_expression": expression,
         # A monoculture prototroph keeps the ProtAux colours by design, so the
         # preset alone cannot answer "are there two strains here?".

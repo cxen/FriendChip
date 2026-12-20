@@ -137,10 +137,14 @@ def api_pipeline_settings() -> ResponseReturnValue:
     # shows under the section's heading.
     if adjusted:
         message += ". Changed on save: " + "; ".join(adjusted)
-    return jsonify({
-        "message": message, "notes": notes, "adjusted": adjusted,
-        "config": state.config,
-    })
+    return jsonify(
+        {
+            "message": message,
+            "notes": notes,
+            "adjusted": adjusted,
+            "config": state.config,
+        }
+    )
 
 
 @bp.route("/api/optical-flow/settings", methods=["POST"])
@@ -155,7 +159,12 @@ def api_optical_flow_settings() -> ResponseReturnValue:
     saved_path, save_error = srv.save_config_patch(state, patch)
     if save_error:
         return jsonify({"error": save_error}), 400
-    return jsonify({"message": f"Saved optical flow settings to {saved_path}", "config": state.config})
+    return jsonify(
+        {
+            "message": f"Saved optical flow settings to {saved_path}",
+            "config": state.config,
+        }
+    )
 
 
 @bp.route("/api/growth-of/settings", methods=["POST"])
@@ -170,7 +179,12 @@ def api_growth_of_settings() -> ResponseReturnValue:
     saved_path, save_error = srv.save_config_patch(state, patch)
     if save_error:
         return jsonify({"error": save_error}), 400
-    return jsonify({"message": f"Saved OF growth rate settings to {saved_path}", "config": state.config})
+    return jsonify(
+        {
+            "message": f"Saved OF growth rate settings to {saved_path}",
+            "config": state.config,
+        }
+    )
 
 
 @bp.route("/api/experiment", methods=["POST"])
@@ -183,7 +197,9 @@ def api_experiment() -> ResponseReturnValue:
     saved_path, save_error = srv.save_config_patch(state, patch)
     if save_error:
         return jsonify({"error": save_error}), 400
-    return jsonify({"message": f"Saved experiment info to {saved_path}", "config": state.config})
+    return jsonify(
+        {"message": f"Saved experiment info to {saved_path}", "config": state.config}
+    )
 
 
 @bp.route("/api/acquisition", methods=["POST"])
@@ -198,7 +214,12 @@ def api_acquisition() -> ResponseReturnValue:
     saved_path, save_error = srv.save_config_patch(state, patch)
     if save_error:
         return jsonify({"error": save_error}), 400
-    return jsonify({"message": f"Saved acquisition settings to {saved_path}", "config": state.config})
+    return jsonify(
+        {
+            "message": f"Saved acquisition settings to {saved_path}",
+            "config": state.config,
+        }
+    )
 
 
 @bp.route("/api/splits", methods=["POST"])
@@ -233,7 +254,12 @@ def api_notifications_settings() -> ResponseReturnValue:
     saved_path, save_error = srv.save_config_patch(state, patch)
     if save_error:
         return jsonify({"error": save_error}), 400
-    return jsonify({"message": f"Saved notification settings to {saved_path}", "config": state.config})
+    return jsonify(
+        {
+            "message": f"Saved notification settings to {saved_path}",
+            "config": state.config,
+        }
+    )
 
 
 @bp.route("/api/generate-slurm", methods=["POST"])
@@ -250,10 +276,12 @@ def api_generate_slurm() -> ResponseReturnValue:
         slurm_patch = {}
     elif not isinstance(slurm_patch, dict):
         # `dict.update` raised on a list, a 500 with no word.
-        return jsonify({
-            "error": f"slurm is a {type(slurm_patch).__name__}, not a JSON "
-            "object: nothing was done.",
-        }), 400
+        return jsonify(
+            {
+                "error": f"slurm is a {type(slurm_patch).__name__}, not a JSON "
+                "object: nothing was done.",
+            }
+        ), 400
     # What the user sent is what is stored; the derived path below goes only into
     # the scripts and the message. Stored, it would count as typed from then on
     # (an explicit path always wins), and a later change of the share roots or
@@ -270,12 +298,14 @@ def api_generate_slurm() -> ResponseReturnValue:
     if resolved:
         merged_cfg["hpc_experiment_path"] = resolved
     if not merged_cfg.get("hpc_experiment_path"):
-        return jsonify({
-            "error": (
-                "hpc_experiment_path is required — set it, or set both share "
-                f"roots so it can be derived ({how})"
-            )
-        }), 400
+        return jsonify(
+            {
+                "error": (
+                    "hpc_experiment_path is required — set it, or set both share "
+                    f"roots so it can be derived ({how})"
+                )
+            }
+        ), 400
     if not merged_cfg.get("hpc_repo_dir"):
         return jsonify({"error": "hpc_repo_dir is required"}), 400
     src = get_source_dir(state.config)
@@ -290,21 +320,25 @@ def api_generate_slurm() -> ResponseReturnValue:
     if save_error:
         # The scripts are on disk but the settings are not in the config: say
         # both, since the page shows only the error on a failure.
-        return jsonify({
-            "error": (
-                f"Generated {len(written)} SLURM script(s) in {src}, but the "
-                f"settings were not saved: {save_error}"
-            ),
-            "scripts": [{"name": n, "path": str(p)} for n, p in written.items()],
-            "warnings": warnings,
-        }), 400
+        return jsonify(
+            {
+                "error": (
+                    f"Generated {len(written)} SLURM script(s) in {src}, but the "
+                    f"settings were not saved: {save_error}"
+                ),
+                "scripts": [{"name": n, "path": str(p)} for n, p in written.items()],
+                "warnings": warnings,
+            }
+        ), 400
     lines = [
         f"Generated {len(written)} SLURM script(s) in {src}",
         f"HPC experiment path ({how}): {merged_cfg['hpc_experiment_path']}",
         *(f"Warning: {w}" for w in warnings),
     ]
-    return jsonify({
-        "message": "\n".join(lines),
-        "scripts": [{"name": n, "path": str(p)} for n, p in written.items()],
-        "warnings": warnings,
-    })
+    return jsonify(
+        {
+            "message": "\n".join(lines),
+            "scripts": [{"name": n, "path": str(p)} for n, p in written.items()],
+            "warnings": warnings,
+        }
+    )

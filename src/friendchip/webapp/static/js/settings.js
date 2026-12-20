@@ -80,7 +80,7 @@ async function _populateFactorSelects(config) {
 }
 /* settings.js — Pipeline Settings tab */
 
-import { storedOn, api, log, availablePositions, renderPositionBoxes, chamberBoxValues, availableChannels, selectedPositionNames, selectedChannelNames, renderCheckboxGroup, checkboxGroupValues, elsewhereNote, _splitRow, autoSave, debounce, hasUnsavedEdits, optionEl, configSourceKey, _shipped, _shippedList, saveAdjustedNote, showSaveAdjusted, asTyped } from './utils.js';
+import { storedOn, api, log, availablePositions, renderPositionBoxes, chamberBoxValues, availableChannels, selectedPositionNames, selectedChannelNames, renderCheckboxGroup, checkboxGroupValues, elsewhereNote, noneDetected, _splitRow, autoSave, debounce, hasUnsavedEdits, optionEl, configSourceKey, _shipped, _shippedList, saveAdjustedNote, showSaveAdjusted, asTyped } from './utils.js';
 import { state } from './state.js';
 
 // Each method's shipped parameters are the stage's, served by /api/state as
@@ -428,8 +428,8 @@ export function populatePipelineSettings(config) {
   // (and every one added later) says where they are without being told.
   // The door applies elsewhereNote() before either `emptyMessage`, and adds the
   // "Go to Bio2TIFF" button (emptyMessage + goto) when genuinely unscanned.
-  const noPositions = "No positions detected yet — they come from the Bio2TIFF scan.";
-  const noChannels = "No channels detected yet — they come from the Bio2TIFF scan.";
+  const noPositions = noneDetected("positions");
+  const noChannels = noneDetected("channels");
   // Each chamber of an image cut into chambers gets its own box, after its
   // image, and the image's box stands for all of them: a chamber
   // had a box only when the selection already named it.

@@ -25,36 +25,22 @@ def no_raw_files_message(image_dir: object) -> str:
 
 
 def is_real_data_file(path: Path) -> bool:
-    """Is this a real data file rather than a sidecar or a directory?
+    """Whether this is a real data file, not a sidecar, a temp or a directory.
 
-    The one door for image/TIFF discovery. macOS and SMB drop AppleDouble
-    ``._<name>`` resource forks beside real files; they carry the same extension,
-    are not readable images, and **sort first**. Every consequence is silent or
-    misattributed: `bio2tiff --test` took the first entry and so never touched
-    the real acquisition; a full export opened the fork, failed, processed the
-    real file and still returned rc=1; verification collected ``._*.tif`` and
-    reported them corrupt; the webapp's crop preview picked one and showed
-    nothing; and the progress and completion counters counted them as work.
+    Every search for images goes through here. macOS and SMB put ``._<name>`` files
+    beside real ones. They have the same extension, cannot be read as images and sort
+    first, so a stage could open one in place of the recording, or report it as corrupt. Every name that starts with a dot is rejected, since no search here
+    wants a hidden file.
 
-    It exists as a shared predicate because this was fixed TWICE before at one
-    call site each — `_helpers/scope._list_tiff_files` and
-    the maintainers' output-tree audit — and both times the other sites kept the bug.
-    Dot-files generally, not `._` specifically: no discovery path here has any
-    business with a hidden file.
-
-    Also rejects an atomic writer's temp (``frame.tif.<random>.partial``,
-    `tempnames.is_temp_name`). Temps are no longer dot-first, so the
-    dot test alone would let a half-written file through any trailing-star glob
-    such as ``*.tif*`` (a frame count, a preview pick).
+    An atomic writer's temp (``frame.tif.<random>.partial``, `tempnames.is_temp_name`)
+    is rejected too. It has no leading dot, and a glob such as ``*.tif*``
+    would otherwise find a file that is half written.
 
     Args:
-        path: The candidate path. It must exist as a regular file, its name must
-            not start with a dot and must not be an atomic writer's temp.
+        path: The candidate path. It must exist as a regular file.
     """
     return (
-        path.is_file()
-        and not path.name.startswith(".")
-        and not is_temp_name(path.name)
+        path.is_file() and not path.name.startswith(".") and not is_temp_name(path.name)
     )
 
 
@@ -68,10 +54,8 @@ def iter_microscopy_files(image_dir: str | Path) -> Iterator[Path]:
     the argument with `config.adapters.image_source_directory`.
 
     Args:
-        image_dir: The directory holding the raw acquisition (``~`` expanded). Only
-            its top level is searched, for ``.lif`` / ``.nd2`` / ``.tiffset`` all lower or all
-            upper case (``.LIF``; a mixed ``.Lif`` is not found);
-            sidecars and temps are skipped (`is_real_data_file`).
+        image_dir: The directory with the raw recordings (``~`` expanded), top level
+            only. Extensions must be all lower or all upper case: ``.Lif`` is not found.
     """
 
     root = Path(image_dir).expanduser()

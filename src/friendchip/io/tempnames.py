@@ -1,23 +1,18 @@
-"""The one spelling of an atomic writer's temp name.
+"""The one spelling of an atomic writer's temporary name.
 
-Invariant: **a temp name never starts with a dot AND never ends in the
-destination's suffix.**
+A temporary name never starts with a dot and never ends in the destination's suffix.
+``<name>.<random>.partial`` satisfies both.
 
-- No leading dot: on the CIFS share a file CREATED under a dot-prefixed name keeps
-  DOS HIDDEN (``user.cifs.dosattrib`` first byte 0x02) after the rename. The next
-  open-with-truncate then raises EACCES, and ``rclone copy --update`` over the
-  file exits 1 (permission denied). A rename from a non-dot temp measured 0x80
-  (plain archive) even over a hidden target.
-- Not the destination's suffix: every ``*.csv`` / ``*.tif`` glob and every
-  suffix-filtered output count relies on a half-written temp not matching.
+- No leading dot: on a CIFS share, a file created under a dot name stays hidden after
+  the rename. Opening it again for writing then fails with a permission error.
+- Not the destination's suffix: a ``*.csv`` or ``*.tif`` glob, or a count of outputs,
+  must not find a file that is half written.
 
-``<name>.<random>.partial`` satisfies both. A temp is now visible clutter if a
-run is killed (a shell ``ls`` now shows it); readers that list a
-directory without a suffix filter skip it through :func:`is_temp_name`.
+A killed run can leave such a file visible. Readers that list a directory without a
+suffix skip it through :func:`is_temp_name`.
 
-Stdlib-only and import-free of the rest of the package on purpose:
-``config.store`` is pinned stdlib-only (by the maintainers' test suite) and
-``io.frame_times`` sits below ``runners``.
+Imports only the standard library, because ``config.store`` and ``io.frame_times`` use
+it.
 """
 
 from __future__ import annotations

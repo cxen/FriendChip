@@ -1,68 +1,26 @@
+"""Growth significance across biological replicates.
+
+Reads ``unified_growth_data.csv`` (from ``friendchip aggregate``) and writes to
+``<base-dir>/<scope>/growth_significance_multi/<split>/``. It is a command of its own,
+not a pipeline stage. Its wiki page lists the files.
+
+**The replicate is one acquisition**: the ``date``, plus the ``microscope`` where the
+aggregate records one. The same pair imaged on one day on two instruments is two
+replicates.
+
+Chambers within an acquisition share their medium, so they are technical replicates.
+They are reduced to one value per (cell type, replicate, level) before any test
+(``_collapse_to_replicates``). The two-way ANOVA's residual is then the level ×
+replicate interaction, the error between experiments. `growth_significance` compares
+levels within one experiment.
+
+Each table is written for the raw values and, on a dose axis, for values normalised to
+each acquisition's own level 0.
+
+Builds on ideas of the Image Analysis Applet (A. Vaidyanathan), written for FriendChip
+from a behaviour specification; see THIRD_PARTY_NOTICES.
 """
-Multi-replicate growth significance analysis.
 
-Reads unified_growth_data.csv (output of ``friendchip aggregate``).
-Each biological replicate is one ACQUISITION — the ``date``, plus the
-``microscope`` where the aggregate records one.
-
-Writes to <out_dir>/ per scope and split (default:
-<base-dir>/<scope>/growth_significance_multi/<split>/; the CLI's --output-dir
-replaces <base-dir>). A table with no ``scope`` column is one scope: the one its
-directory names (an experiment's ``<analysis>/<scope>/growth_data.csv``), else the
-whole chamber. ``<tok>`` is the metric token (``positive_only`` /
-``all_windows``), ``<metric>`` the raw column name:
-  raw_summary_<tok>.csv                — descriptive stats per cell type × replicate × level
-  raw_one_way_anova_<tok>.csv          — one-way ANOVA per cell type (level factor)
-  raw_tukey_<ch>_<tok>.csv             — Tukey HSD per cell type
-  raw_dunnett_<ch>_<tok>.csv           — Dunnett: each dose against level 0 (raw view,
-                                         numeric dose with a zero only)
-  raw_two_way_anova_<ch>_<tok>.csv     — block ANOVA (level + biological_replicate)
-  raw_effect_sizes_<tok>.csv           — η² and partial η² per factor/cell type
-  raw_effect_sizes_<tok>.png           — partial-η² bar chart
-  raw_vs_<axis>_<ch>_<tok>.png         — box+strip plot with CLD letters
-                                         (`<axis>` = the bound factor's slug,
-                                          `cm` on a Cm axis — see `axis_slug`)
-  <metric>_raw_cell_type_means.csv     — per-level means and std, per cell type
-  <metric>_raw_replicate_means.csv     — per-level means by biological replicate
-  <metric>_raw_growth_rates.png        — replicate overlay + mean line (dose axis only)
-  (``<ch>`` is the cell type's file token; every name ends ``_<scope>[_<split>]``)
-  (the same set with ``norm`` for values normalised to each acquisition's own
-  level 0 — dose axis only)
-
-``metric`` defaults to ``"both"``: both the positive-only (``growth_rate``) and
-signed (``growth_rate_all_windows``) trajectories are run side-by-side into one
-output dir — the files are metric-tokened so they coexist (mirrors
-``growth_significance``). A specific column restricts to that single trajectory.
-
-**Replication granularity (the between-experiment contract).** This is the
-cross-experiment *inferential* runner: the valid biological replicate is one
-**acquisition**, while the chambers (positions) within it are media-coupled
-*technical* replicates (shared Cm aliquot, shared diffusible metabolites).
-Chamber rows are therefore collapsed to **one value per (cell type,
-replicate, level)** (``_collapse_to_replicates``) before any test, so the
-two-way ANOVA's residual is the Cm×replicate interaction (a randomized-block
-design over replicates) — the correct between-experiment error term, not chamber
-pseudoreplicates.
-
-An acquisition is ``date`` alone until the aggregate carries a ``microscope``,
-and ``date_microscope`` once it does. The same pair imaged on the same day on
-two instruments is **two replicates, not one** (user, 2026-09-12): they are no
-different from replicates on separate days. It used to be the bare date, on the
-premise that a date is imaged on one instrument — false since cross-microscope
-studies, and false on this corpus, where three (pair, date) keys were imaged on
-both. The consequence was in the normalisation, which divided both instruments
-by a MIXTURE of their two drug-free baselines, so neither one's own zero came
-out at 1.0. Within-experiment/descriptive significance lives in the
-separate ``growth_significance`` runner.
-
-Not a pipeline stage — called from cli/main.py:run_growth_significance_multi_command()
-with its own result handling rather than through the stage registry.
-
-Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): a two-way ANOVA
-of growth rate across the grouping level and the biological replicate, the level-0
-normalisation, the per-channel level comparison and the level-means overlay. Written
-for FriendChip from a behaviour specification; see THIRD_PARTY_NOTICES.
-"""
 from __future__ import annotations
 
 import contextlib
@@ -150,6 +108,7 @@ from friendchip.runners._helpers import (
     name_with_metric,
     note_coupling_by_split,
     note_sparse_by_split,
+    pooled_table_refusal,
     read_csv_keeping_text,
     resolve_growth_metrics,
     resolve_pooled_axis,
@@ -161,6 +120,7 @@ from friendchip.runners._helpers import (
     unscoped_analysis_root,
 )
 from friendchip.runners.growth_significance import plot_levels_box_strip
+from friendchip.study import record_analysis, study_path, table_fingerprint
 
 logger = logging.getLogger("friendchip.growth_significance_multi")
 
@@ -195,11 +155,18 @@ def _cell_type_colours(frame: pd.DataFrame, expt_config: str | None) -> dict[str
         ):
             unbound.add(str(cell_type))
         given[str(cell_type)] = (
-            [c for c in rows[CELL_TYPE_COLOUR_COLUMN].fillna("").astype(str) if c.strip()]
-            if CELL_TYPE_COLOUR_COLUMN in rows.columns else []
+            [
+                c
+                for c in rows[CELL_TYPE_COLOUR_COLUMN].fillna("").astype(str)
+                if c.strip()
+            ]
+            if CELL_TYPE_COLOUR_COLUMN in rows.columns
+            else []
         )
         channel_of[str(cell_type)] = (
-            str(rows["channel"].iloc[0]) if "channel" in rows.columns else str(cell_type)
+            str(rows["channel"].iloc[0])
+            if "channel" in rows.columns
+            else str(cell_type)
         )
     out = study_type_colours(given)
     for cell_type, channel in channel_of.items():
@@ -306,7 +273,8 @@ def _clear_metric_outputs(
         keep = {sanitize_split_label(t) if t else None for t in drawn}
         slots = [] if None in keep else [root]
         slots += sorted(
-            d for d in root.iterdir()
+            d
+            for d in root.iterdir()
             if d.is_dir() and not d.is_symlink() and d.name not in keep
         )
     before = {p for d in slots for p in d.iterdir() if p.is_file()}
@@ -327,18 +295,23 @@ def _report_cleared(
     """Say which earlier outputs a run removed and why."""
     if not removed:
         return
-    logger.info("Removed %d earlier growth_significance_multi output(s) (%s): %s",
-                len(removed), reason, ", ".join(str(p) for p in removed))
-    _emit(progress_callback,
-          f"  Removed {len(removed)} earlier output(s) ({reason})")
+    logger.info(
+        "Removed %d earlier growth_significance_multi output(s) (%s): %s",
+        len(removed),
+        reason,
+        ", ".join(str(p) for p in removed),
+    )
+    _emit(progress_callback, f"  Removed {len(removed)} earlier output(s) ({reason})")
 
 
 def _removed_note(removed: list[Path]) -> str:
     """The sentence a refusal ends with when it removed earlier results."""
     if not removed:
         return ""
-    return (f" The {len(removed)} earlier result file(s) for these metrics here "
-            "were removed: they no longer describe the data.")
+    return (
+        f" The {len(removed)} earlier result file(s) for these metrics here "
+        "were removed: they no longer describe the data."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -393,22 +366,20 @@ def _prepare_df(
 ) -> pd.DataFrame:
     """The aggregated rows ready for one metric's tests, with the analysis columns.
 
-    Adds (or overwrites in place) ``date`` as text (``"unknown"`` when absent),
-    ``level``, ``level_label`` (``level_group_label``), ``biological_replicate``
-    (``acquisition_identity``) and ``metric_value``; rows whose metric is missing
-    or not a number are left out with one warning. ``axis`` is accepted for the
-    caller's convenience and changes nothing: the level column is ``level_col``,
-    or ``find_level_column(df)`` asked without an axis hint.
+    Adds (or overwrites) ``date`` as text (``"unknown"`` when absent), ``level``,
+    ``level_label`` (``level_group_label``), ``biological_replicate``
+    (``acquisition_identity``), the cell type with its colour and
+    ``metric_value``. Rows whose metric is missing or not a number are left out with one
+    warning. ``axis`` is accepted and changes nothing: the level column is
+    ``level_col``, or ``find_level_column(df)``.
 
-    The level column is parsed with ``pd.to_numeric``: all rows numeric → the
-    parsed numbers; none numeric → a categorical axis, kept as given. A blank
-    level, or a column only partly numeric (a dose axis with stray text), is a
-    metadata error and raises ``ValueError`` — the blank check first. Returns an
-    empty, column-less frame when there is nothing to prepare (no rows, no metric
-    column, no level column). The input is never modified.
+    Levels become numbers when every row parses and are kept as given when none does. A
+    blank level, or a column only partly numeric, raises ``ValueError``, the blank check
+    first. Returns an empty, column-less frame when there are no rows, no metric column
+    or no level column. The input is never modified.
 
-    Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan); rewritten
-    from a behaviour spec.
+    Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan); rewritten from a
+    behaviour spec.
     """
     column = level_col if level_col is not None else find_level_column(df)
     if (
@@ -432,9 +403,8 @@ def _prepare_df(
     if n_unset:
         raise ValueError(
             f"The grouping level column {column!r} is empty on {n_unset} row(s) "
-            "of the aggregated data. Every row has to say which level it belongs "
-            "to: fill in or remove those rows in the aggregated CSV, then run "
-            "again."
+            "of the aggregated data. Fill in or remove those rows in the "
+            "aggregated CSV, then run again."
         )
     unparsed = as_number.isna()
     n_unparsed = int(unparsed.sum())
@@ -443,8 +413,7 @@ def _prepare_df(
         raise ValueError(
             f"Mixed grouping levels in column {column!r}: {n_unparsed} of "
             f"{len(out)} rows do not read as numbers ({', '.join(examples)}). "
-            "A dose axis with stray text in it is contaminated, not categorical; "
-            "correct those entries in the aggregated CSV."
+            "Correct them in the aggregated CSV."
         )
     out[LEVEL_COLUMN] = as_number if n_unparsed == 0 else given
     out["level_label"] = out[LEVEL_COLUMN].map(level_group_label)
@@ -454,7 +423,8 @@ def _prepare_df(
     out[CELL_TYPE_COLUMN] = cell_type_of(out)
     out[CELL_TYPE_COLOUR_COLUMN] = (
         out["identity_colour"].fillna("").astype(str)
-        if "identity_colour" in out.columns else ""
+        if "identity_colour" in out.columns
+        else ""
     )
 
     out["metric_value"] = pd.to_numeric(out[metric], errors="coerce")
@@ -494,16 +464,10 @@ def _collapse_to_replicates(prepared: pd.DataFrame) -> pd.DataFrame:
     # is gone after this, and the type's colour rides along.
     prepared = _with_cell_type(prepared)
     # `biological_replicate` is the ACQUISITION (date + instrument where one is
-    # recorded — see `_prepare_df`), so `date` and `microscope` are both nested
-    # inside it and add no group here. They are kept as columns so the collapsed
-    # table still says which date and which instrument each replicate came from.
-    #
-    # The previous comment claimed the nesting ran the other way — that a date is
-    # imaged on one instrument, so microscope was nested in date. That was the
-    # premise behind the pooled baseline in the level-0 normaliser, and it is
-    # false on this corpus.
-    keys = [CELL_TYPE_COLUMN, "biological_replicate", "date",
-            "level", "level_label"]
+    # recorded; see `_prepare_df`), so `date` and `microscope` are both nested inside it
+    # and add no group here. They are kept as columns so the collapsed table
+    # still says which date and which instrument each replicate came from.
+    keys = [CELL_TYPE_COLUMN, "biological_replicate", "date", "level", "level_label"]
     if "microscope" in prepared.columns:
         prepared = prepared.copy()
         prepared["microscope"] = prepared["microscope"].fillna("").astype(str)
@@ -538,16 +502,17 @@ _REFERENCE_FOOTNOTE = "Level 0 is the reference: tests compare the dosed levels.
 #: Said on the face of a normalised figure whose numbers move at 40 cells per frame:
 #: the figure is drawn at the stage's own threshold, the table's ``*_min_cells_40``
 #: columns say what 40 gives.
-_SENSITIVITY_FOOTNOTE = (
-    "Also counted at 40 cells per frame (*_min_cells_40 columns)."
-)
+_SENSITIVITY_FOOTNOTE = "Also counted at 40 cells per frame (*_min_cells_40 columns)."
 
 #: The columns the 40-cell sensitivity adds to the normalised summary's per-level
 #: ``ALL`` rows: COLUMNS, not rows, because the file holds one row per
 #: level and its readers count every row of a level.
 SENSITIVITY_COLUMNS: tuple[str, ...] = (
-    "mean_min_cells_40", "n_min_cells_40", "ratio_test_n_min_cells_40",
-    "ratio_test_t_min_cells_40", "ratio_test_p_min_cells_40",
+    "mean_min_cells_40",
+    "n_min_cells_40",
+    "ratio_test_n_min_cells_40",
+    "ratio_test_t_min_cells_40",
+    "ratio_test_p_min_cells_40",
     "ratio_test_p_holm_min_cells_40",
 )
 
@@ -611,7 +576,9 @@ def normalise_to_level_zero(
         logger.warning(
             "%s: the level-0 baseline is %.4g, not strictly positive, so there is "
             "no ratio to normalise against; left out of the normalised view "
-            "(the raw analysis is unaffected)", label, float(row[_LEVEL_ZERO_MEAN]),
+            "(the raw analysis is unaffected)",
+            label,
+            float(row[_LEVEL_ZERO_MEAN]),
         )
         if refused is not None:
             refused.append(label)
@@ -620,7 +587,9 @@ def normalise_to_level_zero(
         has_positive_baseline(divisor)
     )
     out = out.dropna(subset=[NORMALISED_COLUMN])
-    return out.drop(columns=[_LEVEL_ZERO_MEAN, *([CELL_TYPE_COLUMN] if derived else [])])
+    return out.drop(
+        columns=[_LEVEL_ZERO_MEAN, *([CELL_TYPE_COLUMN] if derived else [])]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -807,9 +776,8 @@ def write_level_means(
         out_dir: The directory the tables and figure are written to.
         file_stem: The stem every file name starts with (the metric and view, e.g.
             `<metric>_raw`).
-        expt_config: The experiment type whose preset colours a cell type the rows
-            carry no identity colour for (the identity record's colour wins); `None`
-            gives the role-not-declared colours.
+        expt_config: The experiment type whose preset colours a cell type without an
+            identity colour of its own. `None` gives the role-not-declared colours.
         y_axis_text: The figure's y-axis label.
         title: The figure's title.
         axis: The bound grouping factor, for the x label; `None` uses the default dose
@@ -943,31 +911,36 @@ def _reference_mask(rows: pd.DataFrame) -> pd.Series:
 #: Columns :func:`reference_ratio_tests` adds to the normalised summary's rows
 #: (the ``ALL`` row of each dosed level); every other row leaves them blank.
 RATIO_TEST_COLUMNS: tuple[str, ...] = (
-    "ratio_test", "ratio_test_n", "ratio_test_df", "ratio_test_t",
-    "ratio_test_estimate", "ratio_test_p", "ratio_test_p_holm",
+    "ratio_test",
+    "ratio_test_n",
+    "ratio_test_df",
+    "ratio_test_t",
+    "ratio_test_estimate",
+    "ratio_test_p",
+    "ratio_test_p_holm",
 )
 
 
 def reference_ratio_tests(
     rows: pd.DataFrame, value_column: str, *, cell_type: Any
 ) -> list[dict[str, Any]]:
-    """Per dosed level, a one-sample test that the ratio to the acquisition's own
-    level 0 differs from the reference.
+    """Per dosed level, test whether the ratio to level 0 differs from 1.
 
-    ``rows`` is one cell type's collapsed, normalised rows (one ratio per
-    acquisition and level). Level 0 is the reference and is not tested. Per dose
-    the replicate ratios go through a one-sample t test of ``ln(ratio)`` against 0
-    (the geometric mean ratio against 1; ``ratio_test_estimate`` is that mean),
-    ``df = n - 1``. When ANY dosed ratio of the cell type is not positive it
-    cannot be logged, so the whole family is tested on the raw ratio against 1
-    instead (``ratio_test_estimate`` is then the arithmetic mean) - one test per
-    family, so the Holm correction ranks like with like. The p values of a cell
-    type's tested doses are Holm-adjusted together (``ratio_test_p_holm``).
-    A dose with fewer than 2 replicates, or ratios identical to each other,
-    is not tested and says so in ``ratio_test``.
+    Level 0 is each acquisition's own reference and is not tested. Per dose, the
+    replicate ratios go through a one-sample t test of ``ln(ratio)`` against 0, with
+    ``df = n - 1``. ``ratio_test_estimate`` is their geometric mean.
 
-    Returns summary-shaped records (``biological_replicate`` = ``"ALL"``) that
-    :func:`compare_levels_per_channel` appends, one per dosed level.
+    When any dosed ratio of the cell type is not positive, it has no logarithm. All its
+    doses are then tested on the raw ratio against 1, and the estimate is the arithmetic
+    mean.
+
+    The p values of a cell type's doses are Holm-adjusted together
+    (``ratio_test_p_holm``). A dose with fewer than 2 replicates, or with identical
+    ratios, is not tested, and ``ratio_test`` says so.
+
+    Returns one record per dosed level, shaped like the summary's rows
+    (``biological_replicate`` = ``"ALL"``), which :func:`compare_levels_per_channel`
+    appends.
 
     Args:
         rows: One cell type's collapsed, normalised rows (one ratio per acquisition and
@@ -984,8 +957,8 @@ def reference_ratio_tests(
     use_log = bool((dosed[value_column] > 0).all())
     name = (
         "one-sample t test of ln(ratio) against 0"
-        if use_log else
-        "one-sample t test of the ratio against 1 (a non-positive ratio cannot "
+        if use_log
+        else "one-sample t test of the ratio against 1 (a non-positive ratio cannot "
         "be logged)"
     )
     records: list[dict[str, Any]] = []
@@ -1017,7 +990,9 @@ def reference_ratio_tests(
             record["ratio_test_t"] = float(result.statistic)
             record["ratio_test_p"] = float(result.pvalue)
         records.append(record)
-    tested = [i for i, r in enumerate(records) if r["ratio_test_p"] == r["ratio_test_p"]]
+    tested = [
+        i for i, r in enumerate(records) if r["ratio_test_p"] == r["ratio_test_p"]
+    ]
     if tested:
         adjusted = multipletests(
             [records[i]["ratio_test_p"] for i in tested], method="holm"
@@ -1060,7 +1035,10 @@ def _add_sensitivity_columns(
     }
     differs = False
     for record in summary_rows:
-        if record[CELL_TYPE_COLUMN] != cell_type or record["biological_replicate"] != "ALL":
+        if (
+            record[CELL_TYPE_COLUMN] != cell_type
+            or record["biological_replicate"] != "ALL"
+        ):
             continue
         label = record["level_label"]
         at40 = summary.get(label)
@@ -1077,8 +1055,10 @@ def _add_sensitivity_columns(
             )
         mean40 = record["mean_min_cells_40"]
         # NaN (nothing at 40) compares unequal, which is a difference too.
-        differs = differs or record["n_min_cells_40"] != record["n"] or (
-            mean40 != record["mean"]
+        differs = (
+            differs
+            or record["n_min_cells_40"] != record["n"]
+            or (mean40 != record["mean"])
         )
     return differs
 
@@ -1103,10 +1083,10 @@ def _write_dunnett(
     if not axis_is_dose(tested):
         logger.info("    %s: Dunnett skipped (not a numeric dose with a zero)", label)
         return None
-    by_label = {
-        str(lab): group for lab, group in tested.groupby("level_label")
+    by_label = {str(lab): group for lab, group in tested.groupby("level_label")}
+    samples = {
+        lab: g[value_column].to_numpy(dtype=float) for lab, g in by_label.items()
     }
-    samples = {lab: g[value_column].to_numpy(dtype=float) for lab, g in by_label.items()}
     levels = {lab: g[LEVEL_COLUMN].iloc[0] for lab, g in by_label.items()}
     try:
         table = dunnett_against_level_zero(samples, levels, alpha=alpha)
@@ -1138,42 +1118,22 @@ def compare_levels_per_channel(
 ) -> list[str]:
     """Compare the levels of each cell type in ``frame`` (one split, one metric).
 
-    ``reference_excluded`` is the NORMALISED view's setting: level 0
-    is each acquisition's own baseline, so every ratio there is exactly 1.0 and
-    the group has no variance. It stays in the summary, the means and the
-    figures, but it is a REFERENCE, not a sample: the one-way ANOVA, Tukey HSD
-    and the block ANOVA run on the dosed levels only (a single dosed level makes
-    them impossible and they are skipped with the reason logged), and the
-    summary gains a per-dose one-sample test of the ratio against the reference
-    (:func:`reference_ratio_tests`). The raw view never sets it.
+    Per cell type: the replicate × level summary, a one-way ANOVA, Tukey HSD, Dunnett
+    against level 0 (raw view, numeric dose), the two-way block ANOVA with its effect
+    sizes (two or more replicates), and the box figure. Each statistic that cannot be
+    computed is skipped with a log line.
 
-    ``sensitivity_frame`` (normalised view only, user 2026-11-05):
-    the same rows with the replicate gate at ``SENSITIVITY_MIN_CELLS`` (the same
-    door, so the partner coupling comes with it). The summary's per-level ``ALL``
-    rows gain COLUMNS (:data:`SENSITIVITY_COLUMNS`): the normalised mean at that
-    gate, its n and the per-dose ratio test there (t, p, Holm over the cell type's
-    doses tested at 40, computed apart from the 20 column; ``gates`` = the stage's
-    threshold and the sensitivity one, also written on every row). Blank, n 0,
-    where nothing survives the stricter gate; blank on the reference level, which
-    is not tested. No rows are added, and nothing else reads it: no chamber
-    leaves any test, figure or other table because of it. The file has no
-    baseline column (each acquisition's own is 1 by construction), so there is no
-    ``baseline_level0_min_cells_40`` here.
+    ``reference_excluded`` is the normalised view's setting. Level 0 is 1.0
+    in every acquisition there, so it stays in the summary and the figures but not in
+    the tests. The summary gains a test of each dose against it
+    (:func:`reference_ratio_tests`).
 
-    The group is the CELL TYPE (`CELL_TYPE_COLUMN`) and each file
-    names it (`cell_type_token`: ``raw_tukey_Prototroph``). Per cell type, on
-    its non-NaN rows: the replicate × level summary; with two or
-    more levels a one-way ANOVA row, a Tukey HSD table and, on a numeric dose
-    in the raw view, a Dunnett table against level 0; with two or more
-    replicates as well, the two-way block ANOVA and its effect sizes; and always
-    the box + strip figure. Then the summary, one-way and effect-size tables,
-    each one file over every cell type, and the partial-η² figure. The
-    statistics are best-effort, each in its own guard. ``analysis`` (``raw`` /
-    ``norm``) leads every file name.
+    ``sensitivity_frame`` (normalised view only) holds the same rows at the
+    stricter `SENSITIVITY_MIN_CELLS` gate. It adds columns to the summary
+    (:data:`SENSITIVITY_COLUMNS`) and changes no test or figure.
 
-    Returns the written names in this order: per cell type (Tukey, Dunnett,
-    two-way, box figure), then summary, one-way, effect sizes and the effect figure — the
-    last is listed even if its best-effort drawing failed.
+    Returns the written names, the files per cell type first. The effect figure is
+    listed even if its drawing failed.
 
     Args:
         frame: One split's prepared rows for one metric (a cell type is derived when
@@ -1181,9 +1141,8 @@ def compare_levels_per_channel(
         metric: The metric the values are of; it tokens every file name.
         alpha: The significance level for Tukey and Dunnett.
         out_dir: The directory every table and figure is written to (created if needed).
-        expt_config: The experiment type whose preset colours a cell type the rows
-            carry no identity colour for (the identity record's colour wins); `None`
-            gives the role-not-declared colours.
+        expt_config: The experiment type whose preset colours a cell type without an
+            identity colour of its own. `None` gives the role-not-declared colours.
         value_column: The column compared (the raw value, or the ratio in the normalised
             view).
         analysis: `raw` or `norm`, which leads every file name.
@@ -1193,9 +1152,8 @@ def compare_levels_per_channel(
         name_suffix: Appended to every file stem (the scope and split suffixes).
         reference_excluded: `True` in the normalised view: level 0 is a reference, not a
             sample.
-        sensitivity_frame: The same rows at the 40-cell gate (normalised view only).
-            The sensitivity columns are added whenever `reference_excluded` and `gates`
-            are set; `None` or an empty frame then writes them blank, n 0.
+        sensitivity_frame: The same rows at the stricter gate (normalised view only).
+            `None` or an empty frame writes the sensitivity columns blank, n 0.
         gates: `(stage threshold, sensitivity threshold)` in cells per frame; `None`
             adds no sensitivity columns.
     """
@@ -1251,12 +1209,20 @@ def compare_levels_per_channel(
                     and record["level_label"] in by_level
                 ):
                     record.update(
-                        {c: by_level[record["level_label"]][c] for c in RATIO_TEST_COLUMNS}
+                        {
+                            c: by_level[record["level_label"]][c]
+                            for c in RATIO_TEST_COLUMNS
+                        }
                     )
             if sens_on:
                 sens_differs = _add_sensitivity_columns(
-                    summary_rows, channel, by_level,
-                    sens_groups.get(channel), rows.iloc[0:0], value_column, metric,
+                    summary_rows,
+                    channel,
+                    by_level,
+                    sens_groups.get(channel),
+                    rows.iloc[0:0],
+                    value_column,
+                    metric,
                 )
             n_replicates = tested["biological_replicate"].nunique()
             n_levels = tested["level_label"].nunique()
@@ -1265,7 +1231,9 @@ def compare_levels_per_channel(
                     "    %s [%s]: level comparisons skipped (the reference level "
                     "is not a sample, and %d dosed level(s) are left; the "
                     "per-dose ratio tests are in the summary)",
-                    channel, analysis, n_levels,
+                    channel,
+                    analysis,
+                    n_levels,
                 )
 
         samples = [
@@ -1291,7 +1259,8 @@ def compare_levels_per_channel(
                         "n_total": n_all,
                         **(
                             {"reference_level_excluded": True}
-                            if reference_excluded else {}
+                            if reference_excluded
+                            else {}
                         ),
                     }
                 )
@@ -1306,7 +1275,11 @@ def compare_levels_per_channel(
                     alpha=alpha,
                 ).summary()
                 comparisons = pd.DataFrame(data=tukey.data[1:], columns=tukey.data[0])
-                name = name_with_metric(f"{analysis}_tukey_{token}", metric) + name_suffix + ".csv"
+                name = (
+                    name_with_metric(f"{analysis}_tukey_{token}", metric)
+                    + name_suffix
+                    + ".csv"
+                )
                 save_csv_atomic(out_dir / name, comparisons, index=False)
                 written.append(name)
             except Exception as exc:  # noqa: BLE001 - besteffort
@@ -1315,9 +1288,13 @@ def compare_levels_per_channel(
                 )
             if not reference_excluded:
                 name = _write_dunnett(
-                    tested, value_column, alpha, out_dir,
+                    tested,
+                    value_column,
+                    alpha,
+                    out_dir,
                     name_with_metric(f"{analysis}_dunnett_{token}", metric)
-                    + name_suffix + ".csv",
+                    + name_suffix
+                    + ".csv",
                     label=f"{channel} [{analysis}]",
                 )
                 if name:
@@ -1328,7 +1305,8 @@ def compare_levels_per_channel(
                 table = two_way_block_anova(tested, value_column)
                 name = (
                     name_with_metric(f"{analysis}_two_way_anova_{token}", metric)
-                    + name_suffix + ".csv"
+                    + name_suffix
+                    + ".csv"
                 )
                 save_csv_atomic(out_dir / name, table.reset_index(), index=False)
                 written.append(name)
@@ -1342,7 +1320,8 @@ def compare_levels_per_channel(
                             **record,
                             **(
                                 {"reference_level_excluded": True}
-                                if reference_excluded else {}
+                                if reference_excluded
+                                else {}
                             ),
                         }
                         for record in sizes.to_dict("records")
@@ -1362,7 +1341,8 @@ def compare_levels_per_channel(
 
         name = (
             name_with_metric(f"{analysis}_vs_{axis_slug(axis)}_{token}", metric)
-            + name_suffix + ".png"
+            + name_suffix
+            + ".png"
         )
         # The normalised view's level 0 is a point at 1 with no spread: say it is
         # the reference, not a group that was tested. Reachable only
@@ -1395,15 +1375,21 @@ def compare_levels_per_channel(
         save_csv_atomic(out_dir / name, pd.DataFrame(summary_rows), index=False)
         written.append(name)
     if anova_rows:
-        name = name_with_metric(f"{analysis}_one_way_anova", metric) + name_suffix + ".csv"
+        name = (
+            name_with_metric(f"{analysis}_one_way_anova", metric) + name_suffix + ".csv"
+        )
         save_csv_atomic(out_dir / name, pd.DataFrame(anova_rows), index=False)
         written.append(name)
     if term_rows:
         sizes_all = pd.DataFrame(term_rows)
-        name = name_with_metric(f"{analysis}_effect_sizes", metric) + name_suffix + ".csv"
+        name = (
+            name_with_metric(f"{analysis}_effect_sizes", metric) + name_suffix + ".csv"
+        )
         save_csv_atomic(out_dir / name, sizes_all, index=False)
         written.append(name)
-        name = name_with_metric(f"{analysis}_effect_sizes", metric) + name_suffix + ".png"
+        name = (
+            name_with_metric(f"{analysis}_effect_sizes", metric) + name_suffix + ".png"
+        )
         _plot_partial_eta_sq(sizes_all, out_dir / name, analysis)
         written.append(name)
     return written
@@ -1450,16 +1436,28 @@ def _run_one_metric(
     # --- Raw values ---
     _emit(progress_callback, f"  [{metric}] running analysis on raw growth rates")
     written = compare_levels_per_channel(
-        prepared, metric, alpha, out_dir, expt_config,
-        value_column="metric_value", analysis="raw",
-        y_axis_text=y_label_raw, axis=axis, name_suffix=name_suffix,
+        prepared,
+        metric,
+        alpha,
+        out_dir,
+        expt_config,
+        value_column="metric_value",
+        analysis="raw",
+        y_axis_text=y_label_raw,
+        axis=axis,
+        name_suffix=name_suffix,
     )
 
     written += write_level_means(
-        prepared, "metric_value", out_dir, f"{metric}_raw",
-        expt_config, y_label_raw,
+        prepared,
+        "metric_value",
+        out_dir,
+        f"{metric}_raw",
+        expt_config,
+        y_label_raw,
         f"{metric_label(metric, units=False)}{axis_vs_phrase(axis)}",
-        axis=axis, name_suffix=name_suffix,
+        axis=axis,
+        name_suffix=name_suffix,
     )
 
     # --- Normalised values ---
@@ -1474,7 +1472,10 @@ def _run_one_metric(
             "zero). The raw analysis above is unaffected.",
             metric,
         )
-        _emit(progress_callback, f"  [{metric}] categorical axis — normalised analysis skipped")
+        _emit(
+            progress_callback,
+            f"  [{metric}] categorical axis — normalised analysis skipped",
+        )
         return written
 
     try:
@@ -1487,22 +1488,41 @@ def _run_one_metric(
         # baseline there is simply absent from the sensitivity rows.
         norm_sens = (
             normalise_to_level_zero(sensitivity, "metric_value")
-            if sensitivity is not None and not sensitivity.empty
-            and axis_is_dose(sensitivity) else None
+            if sensitivity is not None
+            and not sensitivity.empty
+            and axis_is_dose(sensitivity)
+            else None
         )
         if not norm_df.empty:
-            _emit(progress_callback, f"  [{metric}] running analysis on normalised growth rates")
+            _emit(
+                progress_callback,
+                f"  [{metric}] running analysis on normalised growth rates",
+            )
             written += compare_levels_per_channel(
-                norm_df, metric, alpha, out_dir, expt_config,
-                value_column=NORMALISED_COLUMN, analysis="norm",
-                y_axis_text=y_label_norm, axis=axis, name_suffix=name_suffix,
-                reference_excluded=True, sensitivity_frame=norm_sens, gates=gates,
+                norm_df,
+                metric,
+                alpha,
+                out_dir,
+                expt_config,
+                value_column=NORMALISED_COLUMN,
+                analysis="norm",
+                y_axis_text=y_label_norm,
+                axis=axis,
+                name_suffix=name_suffix,
+                reference_excluded=True,
+                sensitivity_frame=norm_sens,
+                gates=gates,
             )
             written += write_level_means(
-                norm_df, NORMALISED_COLUMN, out_dir, f"{metric}_norm",
-                expt_config, y_label_norm,
+                norm_df,
+                NORMALISED_COLUMN,
+                out_dir,
+                f"{metric}_norm",
+                expt_config,
+                y_label_norm,
                 f"Normalised {metric_label(metric, units=False, lower=True)}{axis_vs_phrase(axis)}",
-                axis=axis, name_suffix=name_suffix,
+                axis=axis,
+                name_suffix=name_suffix,
             )
     except Exception as exc:  # noqa: BLE001 - besteffort
         logger.warning("Normalised analysis failed for %s: %s", metric, exc)
@@ -1546,59 +1566,32 @@ def run_significance_multi(
     name_suffix: str = "",
     scope: str = WHOLE_CHAMBER,
 ) -> dict[str, Any]:
-    """
-    Run multi-replicate significance analysis on a unified growth DataFrame.
+    """Run the multi-replicate significance analysis on a unified growth DataFrame.
 
-    An acquisition whose data_quality verdict is False (the aggregate's
-    ``dq_trustworthy``; True and None - the stage never ran - stay, as in the
-    warehouse's views) is left out FIRST and named in ``dq_untrustworthy_excluded``. In the normalised view level 0 is the reference, not a sample: see :func:`compare_levels_per_channel`. ``scope`` names the
-    analysis scope the rows belong to, which only decides whether an opt-in
-    metric applies (:func:`metric_scope_skip_reason`).
+    ``df`` needs position, channel, date, the metric, and either `level` + `axis_factor`
+    or the older `chloramphenicol_concentration`. It must hold at most one split, and
+    more are refused.
 
-    Rows a member DECLARED excluded (each row's ``declared_excluded`` +
-    reason, stamped by ``friendchip aggregate`` from the member's config) and rows below ``min_cells`` cells per frame
-    (``cells_per_frame_median``) are left out FIRST, through the same door growth_significance and growth_model
-    use: a near-empty chamber is not a replicate, and
-    here it would carry a whole chamber's weight in `_collapse_to_replicates`
-    and, at level 0, set the baseline every normalised value is divided by.
-    An aggregate has no single experiment's config, so the default applies
-    (no corpus config overrides it); ``0`` turns the gate off.
+    Left out first, and named: acquisitions whose data_quality verdict is False
+    (``dq_untrustworthy_excluded``), rows their experiment declared excluded, and rows below ``min_cells`` cells per frame.
 
-    df must contain: position, channel, <metric>, date, and a grouping level —
-    either `level` + `axis_factor` (what `friendchip aggregate` writes since
-    2026-08-18) or the legacy `chloramphenicol_concentration`. The axis may be
-    CATEGORICAL: grouping, ANOVA, Tukey, CLD and the box plots work on named
-    levels, while the two dose-only views (normalisation to level 0, and the
-    replicate-overlay line plot) skip with a stated reason.
+    On a categorical axis the grouping statistics run. The two dose views, normalisation
+    and the replicate overlay, are skipped with a reason.
 
-    ``metric`` defaults to ``"both"`` — both the positive-only (``growth_rate``)
-    and signed (``growth_rate_all_windows``) trajectories are run side-by-side
-    (the data-science review's headline correction; mirrors ``growth_significance``).
-    All output files are ``{metric}_``-tokened so the two coexist in one ``out_dir``.
-    A specific column name restricts to that single trajectory. A requested metric
-    whose column is absent from the unified data is skipped with a warning rather
-    than failing the whole run; the run fails only if *no* metric produces output.
+    A metric whose column is absent is skipped with a warning. The run fails only if no
+    metric gives any output.
 
-    The frame must hold **at most one split**. Splits are sequential media
-    switches and are dispatched by :func:`run_from_paths`; this entry point
-    REFUSES a multi-split frame rather than pooling one (see below).
-
-    Returns: {written, n_replicates, n_levels, metrics, axis}. ``axis`` names
-    the factor the ``n_levels`` groups are levels OF, so a caller can say
-    "4 Medium group(s)" instead of asserting Cm (was ``n_cm_groups``).
-    A frame whose every acquisition is judged untrustworthy, or whose every row
-    is a sparse channel or declared excluded, is not an error: the requested
-    metrics' earlier files in ``out_dir`` are removed and the result carries
-    ``skipped: True`` with ``skipped_reason``.
+    Returns {written, n_replicates, n_levels, metrics, axis}; ``axis`` names the factor
+    the levels belong to. When no row is left, the metrics' earlier files are removed
+    and the result carries ``skipped: True`` with ``skipped_reason``.
 
     Args:
         df: One scope's study growth table holding at most one split, with the columns
             listed above.
         out_dir: The output directory; this run's earlier files for its metrics are
             cleared first.
-        expt_config: The experiment type whose preset colours a cell type the rows
-            carry no identity colour for (the identity record's colour wins); `None`
-            gives the role-not-declared colours.
+        expt_config: The experiment type whose preset colours a cell type without an
+            identity colour of its own. `None` gives the role-not-declared colours.
         metric: `both`, or one metric column to run alone.
         alpha: The significance level for the post-hoc tests.
         progress_callback: Called with each progress message (one string) on the driver;
@@ -1632,16 +1625,27 @@ def run_significance_multi(
         _report_cleared(removed, reason, progress_callback)
         logger.warning(
             "growth_significance_multi [%s%s]: not analysed, %s",
-            scope, name_suffix, reason,
+            scope,
+            name_suffix,
+            reason,
         )
         _emit(progress_callback, f"growth_significance_multi skipped: {reason}")
         return {
-            "written": [], "n_replicates": 0, "n_levels": 0, "axis": "",
-            "metrics": [], "metrics_skipped": {},
-            "sparse_excluded": [], "coupled_excluded": [], "declared_excluded": {},
-            "sparse_gate_notes": {}, "normalisation_refused_channels": [],
-            "dq_untrustworthy_excluded": list(dq.dropped), **left_out,
-            "skipped": True, "skipped_reason": reason,
+            "written": [],
+            "n_replicates": 0,
+            "n_levels": 0,
+            "axis": "",
+            "metrics": [],
+            "metrics_skipped": {},
+            "sparse_excluded": [],
+            "coupled_excluded": [],
+            "declared_excluded": {},
+            "sparse_gate_notes": {},
+            "normalisation_refused_channels": [],
+            "dq_untrustworthy_excluded": list(dq.dropped),
+            **left_out,
+            "skipped": True,
+            "skipped_reason": reason,
             "removed_outputs": [str(p) for p in removed],
         }
 
@@ -1649,7 +1653,8 @@ def run_significance_multi(
     if dq.dropped:
         logger.warning(
             "growth_significance_multi: left out by data_quality (verdict "
-            "'not trustworthy'): %s", ", ".join(dq.dropped),
+            "'not trustworthy'): %s",
+            ", ".join(dq.dropped),
         )
         _emit(
             progress_callback,
@@ -1679,7 +1684,8 @@ def run_significance_multi(
     if sparse.dropped:
         logger.warning(
             "growth_significance_multi: excluded %s (%s)",
-            ", ".join(sparse.dropped), sparse.reason,
+            ", ".join(sparse.dropped),
+            sparse.reason,
         )
         _emit(
             progress_callback,
@@ -1702,7 +1708,9 @@ def run_significance_multi(
     # the unsplit table), so each is said once per split.
     sparse_notes: dict[str, str] = {}
     note_sparse_by_split(logger, "growth_significance_multi", df, sparse, sparse_notes)
-    note_coupling_by_split(logger, "growth_significance_multi", df, sparse, sparse_notes)
+    note_coupling_by_split(
+        logger, "growth_significance_multi", df, sparse, sparse_notes
+    )
     # The SENSITIVITY columns (user 2026-11-05): the same rows at the
     # stricter gate, through the same door so the partner coupling comes with it.
     # They only feed COLUMNS of `norm_summary_*.csv`; no chamber leaves any test,
@@ -1710,7 +1718,8 @@ def run_significance_multi(
     # stage's own gate is off or already at least as strict.
     sens_df = (
         drop_sparse_channels(pre_gate_df, sensitivity_gate(gate)).kept
-        if sparse.applied and 0 < float(min_cells) < SENSITIVITY_MIN_CELLS else None
+        if sparse.applied and 0 < float(min_cells) < SENSITIVITY_MIN_CELLS
+        else None
     )
     gates = (float(min_cells), SENSITIVITY_MIN_CELLS) if sens_df is not None else None
     df = sparse.kept
@@ -1721,7 +1730,8 @@ def run_significance_multi(
             f"({sparse.reason or 'growth_analysis.excluded_positions'})",
             sparse_excluded=list(sparse.dropped),
             coupled_excluded=list(sparse.coupled),
-            declared_excluded=declared, sparse_gate_notes=sparse_notes,
+            declared_excluded=declared,
+            sparse_gate_notes=sparse_notes,
         )
 
     if not has_cell_identity(df):
@@ -1740,14 +1750,14 @@ def run_significance_multi(
     axis, level_col = resolve_axis(df)
     if level_col is None:
         raise ValueError(
-            "The aggregated data carries no grouping level column, so there is "
-            "nothing to compare across dates. Re-run `friendchip aggregate` "
-            "(it records the bound factor), or check that each experiment binds "
-            "`analysis.factors.group_by`."
+            "The aggregated data has no grouping level column, so there is "
+            "nothing to compare across dates. Re-run `friendchip aggregate`, or "
+            "check that each experiment binds `analysis.factors.group_by`."
         )
     logger.info(
         "Grouping axis: %s (column %r)",
-        axis.name or "Cm", level_col,  # lab-term-exempt: an unnamed axis is the legacy Cm one
+        axis.name or "Cm",  # lab-term-exempt: an unnamed axis is the legacy Cm one
+        level_col,
     )
 
     # VALIDATE EVERYTHING FIRST, then clear, then write. The clear
@@ -1783,13 +1793,20 @@ def run_significance_multi(
         removed = _clear_metric_outputs(out_dir, metrics_skipped)
         _report_cleared(removed, "the metric does not apply here", progress_callback)
         return {
-            "written": [], "n_replicates": 0, "n_levels": 0, "axis": "",
-            "metrics": [], "metrics_skipped": metrics_skipped,
-            "sparse_excluded": [], "coupled_excluded": [], "declared_excluded": {},
+            "written": [],
+            "n_replicates": 0,
+            "n_levels": 0,
+            "axis": "",
+            "metrics": [],
+            "metrics_skipped": metrics_skipped,
+            "sparse_excluded": [],
+            "coupled_excluded": [],
+            "declared_excluded": {},
             "sparse_gate_notes": sparse_notes,
             "normalisation_refused_channels": [],
             "dq_untrustworthy_excluded": list(dq.dropped),
-            "skipped": True, "skipped_reason": "; ".join(metrics_skipped.values()),
+            "skipped": True,
+            "skipped_reason": "; ".join(metrics_skipped.values()),
         }
     if not ready:
         raise ValueError(
@@ -1824,7 +1841,8 @@ def run_significance_multi(
             try:
                 sens_prepared = _prepare_df(sens_df, m, axis=axis, level_col=level_col)
                 sens_prepared = (
-                    _collapse_to_replicates(sens_prepared) if not sens_prepared.empty
+                    _collapse_to_replicates(sens_prepared)
+                    if not sens_prepared.empty
                     else None
                 )
             except ValueError as exc:
@@ -1842,11 +1860,17 @@ def run_significance_multi(
         # Every figure here is per level: each names what it leaves out.
         with active_exclusions(declared, left_out_items(sparse, gate)):
             written += _run_one_metric(
-                prepared, out_dir,
-                metric=m, alpha=alpha, expt_config=expt_config,
-                progress_callback=progress_callback, axis=axis,
-                name_suffix=name_suffix, refused=norm_refused,
-                sensitivity=sens_prepared, gates=gates,
+                prepared,
+                out_dir,
+                metric=m,
+                alpha=alpha,
+                expt_config=expt_config,
+                progress_callback=progress_callback,
+                axis=axis,
+                name_suffix=name_suffix,
+                refused=norm_refused,
+                sensitivity=sens_prepared,
+                gates=gates,
             )
         produced.append(m)
 
@@ -1900,13 +1924,11 @@ def unscoped_table_refusal(
     return (
         f"{data_path.name} carries no scope (no '{SCOPE_COLUMN}' column, and "
         f"{data_path.parent.name}/ is not a scope directory), and the output "
-        f"would go into {root}, an experiment's analysis directory, where "
-        f"{WHOLE_CHAMBER}/{OUTPUT_DIR_NAME}/ "
-        "holds the results of the whole chamber's own table: a scope-less table "
-        "is analysed as the whole chamber, under the same names, and would "
-        "replace them. Nothing was written or removed. Give a scope's own table "
-        f"(--growth-data {growth_data_csv(root, WHOLE_CHAMBER)}), or give "
-        "--output-dir a directory outside the experiment's analysis directory."
+        f"would go into {root}, an experiment's analysis directory. It would "
+        f"replace the whole chamber's results in {WHOLE_CHAMBER}/{OUTPUT_DIR_NAME}/. "
+        "Nothing was written or removed. Give a scope's own table "
+        f"(--growth-data {growth_data_csv(root, WHOLE_CHAMBER)}), or an "
+        "--output-dir outside the experiment's analysis directory."
     )
 
 
@@ -1931,21 +1953,22 @@ def scoped_table_refusal(
             that does not is never refused here.
     """
     data_path = Path(data_path)
-    root = scoped_analysis_root(
-        data_path, out_root, has_scope_column=has_scope_column
-    )
+    root = scoped_analysis_root(data_path, out_root, has_scope_column=has_scope_column)
     if root is None:
         return None
     return (
         f"{data_path.name} carries a '{SCOPE_COLUMN}' column, so each scope is "
         f"analysed into <dir>/<scope>/{OUTPUT_DIR_NAME}/, and the output would "
-        f"go into {root}, an experiment's analysis directory, where "
-        f"<scope>/{OUTPUT_DIR_NAME}/ holds "
-        "the results of that scope's own table: this would replace them under "
-        "the same names, and remove them for a scope the table does not carry. "
-        "Nothing was written or removed. Give --output-dir a directory outside "
+        f"go into {root}, an experiment's analysis directory. That would replace "
+        "or remove the results of each scope's own table. "
+        "Nothing was written or removed. Give an --output-dir outside "
         "the experiment's analysis directory."
     )
+
+
+class TableOlderThanItsLineage(ValueError):
+    """An experiment's scope table was given by path, and a lineage table it was
+    pooled from has been rebuilt since; nothing was written or removed."""
 
 
 def run_from_paths(
@@ -1968,26 +1991,24 @@ def run_from_paths(
     ``skipped: True``, a ``skipped_reason`` naming each scope and split, every
     removed file in ``removed_outputs`` and the per-scope ``scopes``.
 
+    A table without a `scope` column takes the scope its directory names, else the whole
+    chamber. Refused, with nothing written or removed:
+
+    * `UnscopedTableInAnalysisRoot`: such a table outside a scope directory, whose
+      results would land in an experiment's analysis directory;
+    * `ScopedTableInAnalysisRoot`: a table with a `scope` column whose scope directories
+      would be an experiment's;
+    * `TableOlderThanItsLineage`: an experiment's own table older than a lineage table it
+      was pooled from.
+
     Args:
         data_path: The study's `unified_growth_data.csv`; a missing file raises
             `FileNotFoundError`, one with no rows `ValueError`.
-        out_dir: The output directory; each scope gains its own level above its last
-            part (`<parent>/<scope>/<name>/`). `None` writes to
-            `<scope>/growth_significance_multi/` in the table's home: beside the
-            table, or above it for a table inside a scope directory. A table with no
-            `scope` column takes the scope its directory names
-            (`<analysis>/<scope>/growth_data.csv`), so one experiment's interface
-            table is filed and named as that scope; a table outside a scope
-            directory is the whole chamber. Such a table written under an
-            experiment's analysis directory (by default, one sitting in it)
-            raises `UnscopedTableInAnalysisRoot`, nothing written or removed
-            (`unscoped_table_refusal`); a table with a `scope` column whose
-            scope directories would be an experiment's (by default, one sitting
-            in its analysis directory) raises `ScopedTableInAnalysisRoot`
-            (`scoped_table_refusal`).
-        expt_config: The experiment type whose preset colours a cell type the rows
-            carry no identity colour for (the identity record's colour wins); `None`
-            gives the role-not-declared colours.
+        out_dir: The output directory; each scope's level goes above its last part
+            (`<parent>/<scope>/<name>/`). `None` writes
+            `<scope>/growth_significance_multi/` in the table's home.
+        expt_config: The experiment type whose preset colours a cell type without an
+            identity colour of its own. `None` gives the role-not-declared colours.
         metric: `both`, or one metric column to run alone.
         alpha: The significance level for the post-hoc tests.
         progress_callback: Called with each progress message (one string) on the driver;
@@ -1997,6 +2018,7 @@ def run_from_paths(
     if not data_path.exists():
         raise FileNotFoundError(f"Data file not found: {data_path}")
 
+    table_sha256 = table_fingerprint(data_path)
     # The level columns are read as the text written: a level spelt NA or None
     # is not a blank, and one spelt TRUE is not a bool.
     df = read_csv_keeping_text(
@@ -2034,6 +2056,14 @@ def run_from_paths(
     )
     if refusal:
         raise ScopedTableInAnalysisRoot(refusal)
+    # The experiment's own table in place, so its stages' own refusal: its rows
+    # are another tracking's. Only the table the scope record
+    # describes, not another file beside it.
+    home = table_home(data_path)
+    if dir_scope is not None and data_path == growth_data_csv(home, dir_scope):
+        refusal = pooled_table_refusal(home, home.parent)
+        if refusal:
+            raise TableOlderThanItsLineage(refusal)
     frames = [(dir_scope, df)] if dir_scope is not None else frames_by_scope(df)
     if SCOPE_COLUMN in df.columns and scope_root.is_dir():
         # A scope the table no longer carries gets no analysis below, so its
@@ -2047,7 +2077,8 @@ def run_from_paths(
                 gone / analysis_name, resolve_growth_metrics(metric), drawn=()
             )
             _report_cleared(
-                removed, f"scope '{gone.name}' is not in the table any more",
+                removed,
+                f"scope '{gone.name}' is not in the table any more",
                 progress_callback,
             )
     for scope, sub in frames:
@@ -2056,11 +2087,30 @@ def run_from_paths(
         _emit(progress_callback, f"══ multi-experiment scope '{scope}' ══")
         target = scope_root / scope / analysis_name
         results[scope] = _run_frame(
-            sub, target, expt_config=expt_config, metric=metric, alpha=alpha,
-            progress_callback=progress_callback, scope=scope,
+            sub,
+            target,
+            expt_config=expt_config,
+            metric=metric,
+            alpha=alpha,
+            progress_callback=progress_callback,
+            scope=scope,
         )
     if not results:
         raise ValueError(f"{data_path} holds no rows")
+    if (
+        scope_root.expanduser().resolve() == data_path.parent
+        and analysis_name == OUTPUT_DIR_NAME
+        and study_path(data_path.parent).is_file()
+    ):
+        # A study's own analysis of its own table: the manifest says which one it
+        # was made from, for `friendchip study status`.
+        record_analysis(
+            data_path.parent,
+            OUTPUT_DIR_NAME,
+            resolve_growth_metrics(metric),
+            data_path,
+            table_sha256,
+        )
     # A scope or split whose every row a data verdict left out is a stated skip
     # beside the ones that ran. When none ran, there is nothing to
     # compare at all: still a stated skip, not an error, as growth_model's is,
@@ -2070,8 +2120,11 @@ def run_from_paths(
         for s, r in results.items()
         for lab, why in (
             (r.get("splits_skipped") or {}).items()
-            or ([("", r.get("skipped_reason") or "")]
-                if r.get("skipped") and not r.get("metrics_skipped") else [])
+            or (
+                [("", r.get("skipped_reason") or "")]
+                if r.get("skipped") and not r.get("metrics_skipped")
+                else []
+            )
         )
     }
     nothing_ran = bool(verdicts) and not any(r.get("written") for r in results.values())
@@ -2089,7 +2142,8 @@ def run_from_paths(
             "skipped": bool(r.get("skipped")),
             **(
                 {"skipped_reason": str(r["skipped_reason"])}
-                if r.get("skipped") and r.get("skipped_reason") else {}
+                if r.get("skipped") and r.get("skipped_reason")
+                else {}
             ),
             "splits_skipped": dict(r.get("splits_skipped") or {}),
             "sparse_excluded": list(r.get("sparse_excluded") or []),
@@ -2140,7 +2194,9 @@ def _run_frame(
     if dq.dropped:
         logger.warning(
             "growth_significance_multi [%s]: left out by data_quality (verdict "
-            "'not trustworthy'): %s", scope, ", ".join(dq.dropped),
+            "'not trustworthy'): %s",
+            scope,
+            ", ".join(dq.dropped),
         )
         _emit(
             progress_callback,
@@ -2163,16 +2219,25 @@ def _run_frame(
             logger.warning(
                 "growth_significance_multi [%s]: not analysed, %s", scope, reason
             )
-            _emit(progress_callback,
-                  f"growth_significance_multi [{scope}] skipped: {reason}")
+            _emit(
+                progress_callback,
+                f"growth_significance_multi [{scope}] skipped: {reason}",
+            )
             return {
-                "written": [], "n_replicates": 0, "n_levels": 0, "axis": "",
-                "metrics": [], "metrics_skipped": {},
-                "sparse_excluded": [], "coupled_excluded": [],
-                "declared_excluded": {}, "sparse_gate_notes": {},
+                "written": [],
+                "n_replicates": 0,
+                "n_levels": 0,
+                "axis": "",
+                "metrics": [],
+                "metrics_skipped": {},
+                "sparse_excluded": [],
+                "coupled_excluded": [],
+                "declared_excluded": {},
+                "sparse_gate_notes": {},
                 "normalisation_refused_channels": [],
                 "dq_untrustworthy_excluded": list(dq.dropped),
-                "skipped": True, "skipped_reason": reason,
+                "skipped": True,
+                "skipped_reason": reason,
                 "removed_outputs": [str(p) for p in removed],
             }
     # Splits are sequential MEDIA SWITCHES, so a cross-date comparison is only
@@ -2182,10 +2247,13 @@ def _run_frame(
     # An unsplit dataset has no `split_label` and stays flat.
     labels: list[str] = []
     if "split_label" in df.columns:
-        labels = sorted({
-            str(v).strip() for v in df["split_label"].dropna().unique()
-            if str(v).strip()
-        })
+        labels = sorted(
+            {
+                str(v).strip()
+                for v in df["split_label"].dropna().unique()
+                if str(v).strip()
+            }
+        )
 
     # Validated below for a split table; the clear waits for that.
     def _clear_absent_splits() -> None:
@@ -2195,15 +2263,18 @@ def _run_frame(
         removed = _clear_metric_outputs(
             resolved_out, resolve_growth_metrics(metric), drawn=labels or [None]
         )
-        _report_cleared(removed, "a split the table no longer holds",
-                        progress_callback)
+        _report_cleared(removed, "a split the table no longer holds", progress_callback)
 
     if not labels:
         _clear_absent_splits()
         stats = run_significance_multi(
-            df, resolved_out,
-            expt_config=expt_config, metric=metric, alpha=alpha,
-            progress_callback=progress_callback, name_suffix=scope_sfx,
+            df,
+            resolved_out,
+            expt_config=expt_config,
+            metric=metric,
+            alpha=alpha,
+            progress_callback=progress_callback,
+            name_suffix=scope_sfx,
             scope=scope,
         )
         stats["dq_untrustworthy_excluded"] = list(dq.dropped)
@@ -2235,11 +2306,9 @@ def _run_frame(
             )
             if not frozenset.intersection(*by_acq.values()):
                 raise ValueError(
-                    "Acquisitions share no split of their split scheme, so they "
-                    f"cannot be compared across experiments — {detail}. Splits "
-                    "are media switches; comparing mismatched ones would compare "
-                    "different media. (An acquisition is one date on one "
-                    "microscope.)"
+                    "Acquisitions (one date on one microscope) share no split, so "
+                    f"they cannot be compared: {detail}. Splits are media switches, "
+                    "and different ones are different media."
                 )
             for label in labels:
                 lacking = sorted(a for a, s in by_acq.items() if label not in s)
@@ -2252,11 +2321,15 @@ def _run_frame(
             )
             logger.warning(
                 "growth_significance_multi: split schemes differ (%s); each split "
-                "is analysed with the acquisitions that have it: %s", detail, text,
+                "is analysed with the acquisitions that have it: %s",
+                detail,
+                text,
             )
-            _emit(progress_callback,
-                  "Split schemes differ; each split analysed with the acquisitions "
-                  f"that have it: {text}")
+            _emit(
+                progress_callback,
+                "Split schemes differ; each split analysed with the acquisitions "
+                f"that have it: {text}",
+            )
         split_acquisitions = {
             label: sorted(a for a, s in by_acq.items() if label in s)
             for label in labels
@@ -2271,17 +2344,27 @@ def _run_frame(
     # file it wrote was correctly named `_vs_antibiotic_`. Invisible to a test
     # that calls `run_significance_multi` directly; found by running the CLI.
     merged: dict[str, Any] = {
-        "written": [], "n_replicates": 0, "n_levels": 0,
-        "metrics": [], "splits": labels, "axis": "Cm", "sparse_excluded": [], "coupled_excluded": [],
+        "written": [],
+        "n_replicates": 0,
+        "n_levels": 0,
+        "metrics": [],
+        "splits": labels,
+        "axis": "Cm",
+        "sparse_excluded": [],
+        "coupled_excluded": [],
         "sparse_gate_notes": {},
-        "declared_excluded": {}, "normalisation_refused_channels": [],
-        "metrics_skipped": {}, "dq_untrustworthy_excluded": list(dq.dropped),
+        "declared_excluded": {},
+        "normalisation_refused_channels": [],
+        "metrics_skipped": {},
+        "dq_untrustworthy_excluded": list(dq.dropped),
         "norm_reference_excluded": True,
         # A split left unanalysed by a verdict on its data, with the reason;
         # the other splits are analysed.
-        "splits_skipped": {}, "removed_outputs": [],
+        "splits_skipped": {},
+        "removed_outputs": [],
         # Which acquisitions each split rests on, and the splits some lack.
-        "split_acquisitions": split_acquisitions, "splits_partial": splits_partial,
+        "split_acquisitions": split_acquisitions,
+        "splits_partial": splits_partial,
     }
     for label in labels:
         sub = df[df["split_label"].astype(str).str.strip() == label]
@@ -2292,8 +2375,11 @@ def _run_frame(
         # `_<split>` suffix on every name, both from io.splits.
         split_dir = split_output_dir(resolved_out, label)
         stats = run_significance_multi(
-            sub, split_dir,
-            expt_config=expt_config, metric=metric, alpha=alpha,
+            sub,
+            split_dir,
+            expt_config=expt_config,
+            metric=metric,
+            alpha=alpha,
             progress_callback=progress_callback,
             name_suffix=scope_sfx + split_file_suffix(label),
             scope=scope,
@@ -2303,7 +2389,9 @@ def _run_frame(
             merged["splits_skipped"][label] = str(stats.get("skipped_reason") or "")
             logger.warning(
                 "growth_significance_multi: scope '%s', split '%s' skipped: %s",
-                scope, label, merged["splits_skipped"][label],
+                scope,
+                label,
+                merged["splits_skipped"][label],
             )
         merged["removed_outputs"].extend(stats.get("removed_outputs") or [])
         merged["written"].extend(
@@ -2314,9 +2402,7 @@ def _run_frame(
         )
         if stats.get("axis"):
             merged["axis"] = stats["axis"]
-        merged["n_levels"] = max(
-            merged["n_levels"], int(stats.get("n_levels", 0) or 0)
-        )
+        merged["n_levels"] = max(merged["n_levels"], int(stats.get("n_levels", 0) or 0))
         for m in stats.get("metrics", []) or []:
             if m not in merged["metrics"]:
                 merged["metrics"].append(m)
@@ -2333,8 +2419,12 @@ def _run_frame(
         and not merged["metrics"]
     ):
         merged["skipped"] = True
-        merged["skipped_reason"] = "; ".join(sorted({
-            *merged["metrics_skipped"].values(),
-            *(f"{lab}: {why}" for lab, why in merged["splits_skipped"].items()),
-        }))
+        merged["skipped_reason"] = "; ".join(
+            sorted(
+                {
+                    *merged["metrics_skipped"].values(),
+                    *(f"{lab}: {why}" for lab, why in merged["splits_skipped"].items()),
+                }
+            )
+        )
     return merged

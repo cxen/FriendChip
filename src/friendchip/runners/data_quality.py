@@ -1,74 +1,23 @@
-"""Ground-truth data-quality QC runner.
+"""Check the per-cell tables against the masks and images they came from.
 
-Validates the basic per-cell columns every downstream analysis rests on
-(``area``, ``centroid`` x/y, ``minor``/``major_axis_length``, ``intensity_*``,
-the lineage links, and the derived ``growth_rate*``) against the underlying
-masks + images and for self-consistency, and makes that validation a permanent,
-re-runnable pipeline stage.
+Reads each ``lineage/`` folder's tables and ``tracking_strack.h5``, and the source TIFFs
+and masks where they can be reached. Four layers:
 
-Reads (position × channel parallel) from each lineage dir:
-  <source_dir>/Tracking/PosNN/<ch>/[split/]lineage/track_output_strack.csv
-      — raw STRACK lineage table (trackID matches the h5 labels; carries the
-        regionprops columns; still holds the pre-lineage artifact rows). Used for
-        L1 geometry + lineage-structure and L2a parity vs the h5.
-  <source_dir>/Tracking/PosNN/<ch>/[split/]lineage/track_output_strack_updated.csv
-      — the cleaned file the downstream stages consume (adds growth_rate columns;
-        raw-STRACK artifact rows dropped). On disk the jump gate's split policy
-        gives each kept segment of a jumping track a fresh trackID. The L1c
-        growth-recompute parity reads it as written, one series per segment, as
-        growth_analysis fitted it; the L4 montage draws from every segment too,
-        keyed by the lineage id (`source_trackID`, the h5 label) and the
-        `segment_index`. L3 tracking QC reads it through `_read_csv_safe`,
-        which re-keys onto the lineage id and keeps the pre-jump segment only, a
-        subset of the raw table with trackIDs + frames preserved. All
-        three QC the analysed data, not discarded artifacts.
-  <source_dir>/Tracking/PosNN/<ch>/[split/]lineage/tracking_strack.h5
-      — images (float32 crop/stab-applied raw) + labels (int32 trackID stack).
-        Used for L2a recompute-from-image parity.
-  <source_dir>/Tiff/PosNN/<ch>/ + <source_dir>/Segmentation_masks/PosNN/<ch>/
-      — original raw + mask TIFFs. Re-cropped/re-stabilised and compared to the
-        h5 stacks for L2b registration faithfulness (best-effort: skipped when
-        the source TIFFs aren't reachable, e.g. SMB offline).
+* **L1**: value ranges, lineage links, and each growth rate recomputed from the areas.
+  The segmented-cell counts are advisory.
+* **L2a**: the table against the same properties recomputed from the HDF5 stack.
+  **L2b**: the stack against the source TIFFs, when they can be reached.
+* **L3**: tracking measures, such as track length and mass conservation. Advisory.
+* **L4**: a montage of tracks to look at.
 
-Writes to <source_dir>/Growth_rates_analysis/whole_chamber/data_quality/[<split>/]
-(each table and figure below also carries ``_whole_chamber``
-before the split token, while the verdict JSON keeps its name). A run that
-``--positions`` narrows away from what the config file selects writes the same
-tree to whole_chamber/data_quality_selected_positions/ instead and leaves the
-experiment-wide one, whose verdict the study readers trust, untouched:
-  data_quality_flags.csv                 — one row per L1 violation, the first _FLAG_ROWS_PER_RULE per rule per
-                                           (pos, channel); the true counts are in the invariants summary
-  data_quality_invariants_summary.csv    — per (pos, channel): n_cells, n_tracks, n_growth_checked
-                                           (+ _post_jump), n_<rule>
-  data_quality_parity_summary.csv        — per (pos, channel): L2a <col>_max_abs / _max_rel / _n per column,
-                                           plus the COVERAGE the verdict gates on (evaluated / matched / unmatched)
-  data_quality_parity_l2b_summary.csv    — per (pos, channel): L2b source-vs-h5 footprint IoU + raw-frame correlation
-  data_quality_parity_<channel>.png      — CSV-vs-recomputed scatter (area + intensity)
-  data_quality_tracking_summary.csv      — per (pos, channel) L3 metrics
-  data_quality_tracking_qc.png           — track length · short-track fraction · mass conservation · cells per frame
-  data_quality_suspect_tracks.csv        — L3 suspects (centroid_jump / area_ratio / division_mass)
-  data_quality_montage/<channel>/Pos<NN>_track_<id>[_seg<k>].png + data_quality_montage_index.csv
-  data_quality_population_summary.csv    — per (position, channel): L1c segmented-cell counts from
-                                           identity_frames.json (ADVISORY)
-  data_quality_biomass_weighted_summary.csv — per (pos, channel, metric): reported vs biomass-weighted
-                                           growth rate from growth_data.csv and their gap (ADVISORY)
-  data_quality_verdict.json              — one-glance per-layer pass/fail verdict
-  data_quality_report.csv                — per (pos, channel) roll-up
+The ``trustworthy`` verdict rests on L1, L2a and L2b, and on every job having given a
+result. One that did not makes it REVIEW NEEDED.
 
-Validation is per (position, channel) and dose-independent (no Cm grouping → no
-partial-Cm fail-fast). Every layer beyond the L1 invariants is best-effort; the
-montage + flags + L2b are not in ``verify_*`` and the parity layer is
-sampled/skipped in test mode (heavy I/O). L2b feeds the verdict only when it
-actually runs (source TIFFs present) — a skipped L2b never fails the verdict.
-
-The ``trustworthy`` verdict rests ONLY on the exact ground-truth layers — L1
-invariants, L2a CSV↔h5 parity, and L2b source-TIFF re-registration — and on
-those layers having seen every job: a job that raised or found no rows, or a
-split whose every job did, makes it REVIEW NEEDED. A sampled or
-narrowed run is not a failure. The L3 tracking metrics (mass-conservation,
-suspect counts) are heuristic, tracker-dependent proxies reported as ADVISORY
-diagnostics; they never gate the headline verdict.
+Writes ``Growth_rates_analysis/whole_chamber/data_quality/[<split>/]``. A run narrowed
+by ``--positions`` writes ``data_quality_selected_positions/`` instead and leaves the
+experiment's verdict as it is. The wiki page lists the files.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -257,7 +206,7 @@ _OUTPUT_GLOBS: tuple[str, ...] = (
 _DATA_QUALITY_RAM_PER_JOB_BYTES = 2 * 2**30
 
 _DEFAULTS: dict[str, Any] = {
-    "qc_positions": 0,   # 0 = every position (the strong claim); >0 samples
+    "qc_positions": 0,  # 0 = every position (the strong claim); >0 samples
     "qc_position_seed": 0,
     "parity_sample_frames": 12,
     "parity_rel_tol": 1e-3,
@@ -281,8 +230,12 @@ _ELLIPSE_REL_TOL = 0.5
 # runner-internal QC bars (like _ELLIPSE_REL_TOL), not config keys: L2b is
 # best-effort and not in verify_*, and the verdict already exposes
 # parity_rel_tol for the L2a hard check.
-_L2B_RAW_CORR_TOL = 0.95   # min Pearson r between a re-cropped raw frame and h5 image (scale-invariant)
-_L2B_MASK_IOU_TOL = 0.95   # min footprint IoU between a source mask and the h5 label frame
+_L2B_RAW_CORR_TOL = (
+    0.95  # min Pearson r between a re-cropped raw frame and h5 image (scale-invariant)
+)
+_L2B_MASK_IOU_TOL = (
+    0.95  # min footprint IoU between a source mask and the h5 label frame
+)
 _L2B_MAX_SAMPLE_FRAMES = 6  # a smaller sample than L2a (heavy per-frame TIFF reads)
 
 #: L1 passes while the hard-rule violations, summed over every rule and job, stay
@@ -343,9 +296,16 @@ _PARITY_EQUAL_ATOL = 1e-9
 #: cannot drift ([INV-21]: the record is validated against the artifact, and here
 #: the verdict IS a record about the comparison).
 _PARITY_COVERAGE_COLS: tuple[str, ...] = (
-    "n_frames_sampled", "n_frames_recomputed", "n_frames_compared",
-    "n_csv_rows_sampled", "n_csv_rows_comparable", "n_recomputed_rows",
-    "n_matched", "n_csv_unmatched", "n_recomputed_unmatched", "n_pairs_nonfinite",
+    "n_frames_sampled",
+    "n_frames_recomputed",
+    "n_frames_compared",
+    "n_csv_rows_sampled",
+    "n_csv_rows_comparable",
+    "n_recomputed_rows",
+    "n_matched",
+    "n_csv_unmatched",
+    "n_recomputed_unmatched",
+    "n_pairs_nonfinite",
 )
 
 #: Which table L2a's authoritative side came from. The cleaned table is a
@@ -386,23 +346,20 @@ _PREVIEW_REASON_SAMPLE = 3
 def _sample_qc_positions(
     pos_entries: list[tuple[int, Path]], config: Mapping[str, Any]
 ) -> list[tuple[int, Path]]:
-    """Reduce discovery to a deterministic sample of positions for QC.
+    """Reduce the positions to a seeded, repeatable sample for QC.
 
-    data_quality asks a TECHNICAL question — do the stored columns agree with the
-    images they were derived from — not a biological one. That answer does not vary
-    per position the way a growth rate does: a stab mis-index or a regionprops
-    mismatch is a pipeline-wide defect, so a handful of positions detects it as well
-    as twenty. The cost is not symmetric: L2b re-reads source TIFFs per position over
-    SMB, which is what makes the stage hours long.
+    Returns ``pos_entries`` unchanged when ``data_quality.qc_positions`` is 0 (the
+    default: every position) or at least their number. Otherwise returns that many, in
+    position order.
 
-    The sample is SEEDED, not fresh-random per call, for two reasons: ``run()`` and
-    ``verify_*`` must resolve the same scope ([INV-11]), and a rerun must be able to
-    reproduce a verdict. Bump ``qc_position_seed`` to rotate onto a different subset.
-    ``qc_positions: 0`` restores the old every-position behaviour.
+    A sample can answer this stage's question because the defects it looks for, such as
+    a wrong stabilisation index, affect the whole pipeline. It also saves hours, because
+    L2b reads each position's source TIFFs again. Sampling is uniform and not stratified
+    by level: these defects have no reason to follow a factor level.
 
-    Sampling is uniform over positions rather than stratified by dose: the defects
-    this stage looks for are registration/derivation faults, which have no reason to
-    correlate with a factor level.
+    The sample must be the same on every call. ``run()`` and ``verify_*`` have to
+    resolve the same scope ([INV-11]), and a rerun has to reproduce the verdict. Change
+    ``qc_position_seed`` to draw another subset.
     """
     sec = _section(config, "data_quality")
     raw_n = sec.get("qc_positions")
@@ -441,7 +398,9 @@ def _qc_coverage(
     if src_str:
         tracking_root = _resolve_tracking_root(Path(src_str))
         if tracking_root is not None:
-            n_total = len(list(_discover_tracking_positions(tracking_root, None, config=config)))
+            n_total = len(
+                list(_discover_tracking_positions(tracking_root, None, config=config))
+            )
     return {
         "positions_checked": checked,
         "n_positions_checked": len(checked),
@@ -490,8 +449,11 @@ def _aggregate_coverage(
     checked = sorted({int(p) for b in blocks for p in b.get("positions_checked") or []})
     # One run, one selection: every split's block carries the same one.
     selected = next(
-        (b.get("positions_selected") for b in blocks
-         if b.get("positions_selected") is not None),
+        (
+            b.get("positions_selected")
+            for b in blocks
+            if b.get("positions_selected") is not None
+        ),
         None,
     )
     return {
@@ -504,21 +466,25 @@ def _aggregate_coverage(
         "sampled": any(bool(b.get("sampled")) for b in blocks),
         "test_mode": bool(test),
         "n_jobs": sum(int(b.get("n_jobs") or 0) for b in blocks),
-        "n_jobs_with_result": sum(int(b.get("n_jobs_with_result") or 0) for b in blocks),
+        "n_jobs_with_result": sum(
+            int(b.get("n_jobs_with_result") or 0) for b in blocks
+        ),
         "complete": bool(blocks) and all(bool(b.get("complete", True)) for b in blocks),
         "per_split": {k: dict(v) for k, v in by_split.items()},
     }
 
 
 def _name_by_split(
-    by_split: Mapping[str, Mapping[str, str]], limit: int = 6,
+    by_split: Mapping[str, Mapping[str, str]],
+    limit: int = 6,
     labels: Mapping[int, str] | None = None,
 ) -> str:
     """``Pos03/GFP (poor), Pos04/GFP (poor) and 2 more`` for a stage message;
     ``labels`` (`chamber_labels`) shows a chamber's job ``PosNN-kk/GFP``."""
     names = [
         f"{display_position_names(job, labels)}{'' if sp == 'root' else f' ({sp})'}"
-        for sp, jobs in by_split.items() for job in jobs
+        for sp, jobs in by_split.items()
+        for job in jobs
     ]
     head = ", ".join(names[:limit])
     return head + (f" and {len(names) - limit} more" if len(names) > limit else "")
@@ -539,9 +505,7 @@ def _split_order(
     return movie_split_order(config, tracking_root)
 
 
-def preview_resume(
-    config: Mapping[str, Any], *, test: bool = False
-) -> ResumePreview:
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
     """How many QC jobs a re-run would SKIP, and how many it would redo.
 
     Read by ``friendchip plan``. Jobs come from the shared ``_jobs_by_split``
@@ -567,9 +531,7 @@ def preview_resume(
     source_dir = Path(src_str)
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
-        return ResumePreview(
-            "data_quality", note="no tracking output to QC yet"
-        )
+        return ResumePreview("data_quality", note="no tracking output to QC yet")
 
     base_out = _dq_base_out(config, source_dir, test=False)
     try:
@@ -589,16 +551,21 @@ def preview_resume(
         for job in jobs:
             pos_num, channel, _lineage_dir = job
             resume = _dq_resume_context(
-                job, params=params, config=config,
-                source_dir=str(source_dir), cache_dir=cache_dir,
+                job,
+                params=params,
+                config=config,
+                source_dir=str(source_dir),
+                cache_dir=cache_dir,
             )
             cached = _dq_cache_load(resume.path)
             decision = item_is_complete(
-                resume.path.parent, resume.path.name,
+                resume.path.parent,
+                resume.path.name,
                 {resume.path.name: cached["fingerprint"]}
                 if cached and isinstance(cached.get("fingerprint"), Mapping)
                 else None,
-                inputs=resume.inputs, params=resume.params,
+                inputs=resume.inputs,
+                params=resume.params,
                 force=force_recompute(config),
             )
             if decision.complete and cached is not None:
@@ -611,9 +578,7 @@ def preview_resume(
                     f"{channel}: {decision.reason}"
                 )
 
-    return ResumePreview(
-        "data_quality", skip=skip, redo=redo, reasons=tuple(reasons)
-    )
+    return ResumePreview("data_quality", skip=skip, redo=redo, reasons=tuple(reasons))
 
 
 def _selected_positions(config: Mapping[str, Any]) -> list[int] | None:
@@ -674,17 +639,21 @@ def _qc_position_entries(
     if tracking_root is None:
         return []
     selected = _selected_positions(config)
-    pos_entries = list(_discover_tracking_positions(tracking_root, selected, config=config))
+    pos_entries = list(
+        _discover_tracking_positions(tracking_root, selected, config=config)
+    )
     n_discovered = len(pos_entries)
     pos_entries = (
-        pos_entries[:_TEST_MAX_POSITIONS] if test
+        pos_entries[:_TEST_MAX_POSITIONS]
+        if test
         else _sample_qc_positions(pos_entries, config)
     )
     if len(pos_entries) < n_discovered and not test:
         logger.info(
             "data_quality: QC sampling %d of %d %s position(s) — %s "
             "(set data_quality.qc_positions=0 for all, or change qc_position_seed)",
-            len(pos_entries), n_discovered,
+            len(pos_entries),
+            n_discovered,
             "selected" if selected else "tracked",
             ", ".join(str(p) for p, _d in pos_entries),
         )
@@ -692,7 +661,9 @@ def _qc_position_entries(
 
 
 def _resolve_jobs(
-    config: Mapping[str, Any], *, test: bool = False,
+    config: Mapping[str, Any],
+    *,
+    test: bool = False,
     split_token: str = ROOT_SPLIT_TOKEN,
     pos_entries: Sequence[tuple[int, Path]] | None = None,
 ) -> list[tuple[int, str, Path]]:
@@ -720,8 +691,10 @@ def _resolve_jobs(
             lin = split_lineage(pos_dir, ch, split_token, log=logger, unfinished=True)
             if lin is None:
                 continue
-            if lin.raw_csv.exists() or lin.updated_csv.exists() or (
-                lin.is_cut and stale_cut_refusal(config, [lin]) is not None
+            if (
+                lin.raw_csv.exists()
+                or lin.updated_csv.exists()
+                or (lin.is_cut and stale_cut_refusal(config, [lin]) is not None)
             ):
                 jobs.append((pos_num, ch, lin.lineage_dir))
     return jobs
@@ -732,18 +705,29 @@ def _resolve_jobs(
 # ---------------------------------------------------------------------------
 
 
-def _flag(rows: list[dict[str, Any]], rule: str, sub: pd.DataFrame, *,
-          observed: Any = "", expected: Any = "", **ctx: Any) -> None:
+def _flag(
+    rows: list[dict[str, Any]],
+    rule: str,
+    sub: pd.DataFrame,
+    *,
+    observed: Any = "",
+    expected: Any = "",
+    **ctx: Any,
+) -> None:
     """Append one violation row per offending cell (capped to avoid huge CSVs)."""
     for _, r in sub.head(_FLAG_ROWS_PER_RULE).iterrows():
-        rows.append({
-            "rule": rule,
-            _COL_TRACK: int(r[_COL_TRACK]) if _COL_TRACK in r else -1,
-            _COL_FRAME: int(r[_COL_FRAME]) if _COL_FRAME in r and pd.notna(r[_COL_FRAME]) else -1,
-            "observed": observed if observed != "" else "",
-            "expected": expected,
-            **ctx,
-        })
+        rows.append(
+            {
+                "rule": rule,
+                _COL_TRACK: int(r[_COL_TRACK]) if _COL_TRACK in r else -1,
+                _COL_FRAME: int(r[_COL_FRAME])
+                if _COL_FRAME in r and pd.notna(r[_COL_FRAME])
+                else -1,
+                "observed": observed if observed != "" else "",
+                "expected": expected,
+                **ctx,
+            }
+        )
 
 
 def _geometry_invariants(
@@ -778,21 +762,32 @@ def _geometry_invariants(
         counts["major_ge_minor"] = len(bad)
         _flag(flags, "major_ge_minor", bad)
     # centroid ∈ bbox
-    if {_COL_X, _COL_Y, _COL_BB_MINR, _COL_BB_MINC, _COL_BB_MAXR, _COL_BB_MAXC} <= set(df.columns):
+    if {_COL_X, _COL_Y, _COL_BB_MINR, _COL_BB_MINC, _COL_BB_MAXR, _COL_BB_MAXC} <= set(
+        df.columns
+    ):
         x, y = _num(_COL_X), _num(_COL_Y)
         in_bbox = (
-            (x >= _num(_COL_BB_MINC)) & (x <= _num(_COL_BB_MAXC))
-            & (y >= _num(_COL_BB_MINR)) & (y <= _num(_COL_BB_MAXR))
+            (x >= _num(_COL_BB_MINC))
+            & (x <= _num(_COL_BB_MAXC))
+            & (y >= _num(_COL_BB_MINR))
+            & (y <= _num(_COL_BB_MAXR))
         )
         bad = df[~in_bbox]
         counts["centroid_in_bbox"] = len(bad)
         _flag(flags, "centroid_in_bbox", bad)
     # bbox ∈ frame
-    if frame_shape is not None and {_COL_BB_MINR, _COL_BB_MINC, _COL_BB_MAXR, _COL_BB_MAXC} <= set(df.columns):
+    if frame_shape is not None and {
+        _COL_BB_MINR,
+        _COL_BB_MINC,
+        _COL_BB_MAXR,
+        _COL_BB_MAXC,
+    } <= set(df.columns):
         h, w = frame_shape
         in_frame = (
-            (_num(_COL_BB_MINR) >= 0) & (_num(_COL_BB_MINC) >= 0)
-            & (_num(_COL_BB_MAXR) <= h) & (_num(_COL_BB_MAXC) <= w)
+            (_num(_COL_BB_MINR) >= 0)
+            & (_num(_COL_BB_MINC) >= 0)
+            & (_num(_COL_BB_MAXR) <= h)
+            & (_num(_COL_BB_MAXC) <= w)
         )
         bad = df[~in_frame]
         counts["bbox_in_frame"] = len(bad)
@@ -811,7 +806,9 @@ def _geometry_invariants(
     return flags, counts
 
 
-def _lineage_invariants(df: pd.DataFrame) -> tuple[list[dict[str, Any]], dict[str, int]]:
+def _lineage_invariants(
+    df: pd.DataFrame,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Lineage-structure self-consistency over the authoritative lineage table."""
     flags: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
@@ -819,7 +816,9 @@ def _lineage_invariants(df: pd.DataFrame) -> tuple[list[dict[str, Any]], dict[st
         return flags, counts
 
     # Per-track constants.
-    track_ids = set(int(t) for t in pd.to_numeric(df[_COL_TRACK], errors="coerce").dropna().unique())
+    track_ids = set(
+        int(t) for t in pd.to_numeric(df[_COL_TRACK], errors="coerce").dropna().unique()
+    )
     counts["_n_tracks"] = len(track_ids)
 
     # mother resolution: per track, the single mother value (NaN = founder).
@@ -884,10 +883,16 @@ def _lineage_invariants(df: pd.DataFrame) -> tuple[list[dict[str, Any]], dict[st
 
     def _track_flags(rule: str, tids: list[int], **ctx: Any) -> None:
         for t in tids[:_FLAG_ROWS_PER_RULE]:
-            flags.append({
-                "rule": rule, _COL_TRACK: int(t), _COL_FRAME: -1,
-                "observed": "", "expected": "", **ctx,
-            })
+            flags.append(
+                {
+                    "rule": rule,
+                    _COL_TRACK: int(t),
+                    _COL_FRAME: -1,
+                    "observed": "",
+                    "expected": "",
+                    **ctx,
+                }
+            )
 
     counts["mother_known"] = len(bad_mother)
     _track_flags("mother_known", bad_mother)
@@ -903,7 +908,11 @@ def _lineage_invariants(df: pd.DataFrame) -> tuple[list[dict[str, Any]], dict[st
 
 
 def _recompute_growth_rate(
-    track: pd.DataFrame, *, min_image_number: int, pixel_size: float, dt_min: float,
+    track: pd.DataFrame,
+    *,
+    min_image_number: int,
+    pixel_size: float,
+    dt_min: float,
     to_x: Any = None,
 ) -> dict[int, float]:
     """Recompute the sliding-window ln(area·px²) slope, mirroring growth_analysis.
@@ -925,9 +934,10 @@ def _recompute_growth_rate(
     frames = sub[_COL_FRAME].to_numpy(dtype=float)
     times = (
         np.asarray(to_x(frames.astype(np.int64)), dtype=float)
-        if to_x is not None else frames
+        if to_x is not None
+        else frames
     )
-    areas = sub[_COL_AREA].to_numpy(dtype=float) * (pixel_size ** 2)
+    areas = sub[_COL_AREA].to_numpy(dtype=float) * (pixel_size**2)
     out: dict[int, float] = {}
     w = min_image_number
     if len(times) < w:
@@ -954,7 +964,11 @@ def _recompute_growth_rate(
 
 
 def _growth_recompute_parity(
-    df_updated: pd.DataFrame, *, min_image_number: int, pixel_size: float, dt_min: float,
+    df_updated: pd.DataFrame,
+    *,
+    min_image_number: int,
+    pixel_size: float,
+    dt_min: float,
     frame_minutes: Mapping[int, float] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Compare the stored growth_rate_sliding_window to an independent recompute.
@@ -970,13 +984,20 @@ def _growth_recompute_parity(
     """
     flags: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
-    if df_updated.empty or _COL_GROWTH not in df_updated.columns or _COL_AREA not in df_updated.columns:
+    if (
+        df_updated.empty
+        or _COL_GROWTH not in df_updated.columns
+        or _COL_AREA not in df_updated.columns
+    ):
         return flags, counts
     df_updated = _segment_view(df_updated)
     to_x, _time_source = frame_time_axis(
-        pd.to_numeric(df_updated[_COL_FRAME], errors="coerce").dropna().astype(int)
+        pd.to_numeric(df_updated[_COL_FRAME], errors="coerce")
+        .dropna()
+        .astype(int)
         .to_numpy(),
-        frame_minutes, dt_min,
+        frame_minutes,
+        dt_min,
     )
     if _time_source.get("source") != "acquisition":
         to_x = None
@@ -990,8 +1011,11 @@ def _growth_recompute_parity(
             continue
         seg_i = int(track[_COL_SEGMENT].iloc[0])
         recomputed = _recompute_growth_rate(
-            track, min_image_number=min_image_number, pixel_size=pixel_size,
-            dt_min=dt_min, to_x=to_x,
+            track,
+            min_image_number=min_image_number,
+            pixel_size=pixel_size,
+            dt_min=dt_min,
+            to_x=to_x,
         )
         if not recomputed:
             continue
@@ -1008,12 +1032,16 @@ def _growth_recompute_parity(
             if abs(float(stored_v) - recomputed[f]) > _GROWTH_RECOMPUTE_TOL_PER_H:
                 n_bad += 1
                 if n_bad <= _FLAG_ROWS_PER_RULE:
-                    flags.append({
-                        "rule": "growth_rate_recompute",
-                        _COL_TRACK: tid_i, _COL_SEGMENT: seg_i, _COL_FRAME: f,
-                        "observed": round(float(stored_v), 3),
-                        "expected": recomputed[f],
-                    })
+                    flags.append(
+                        {
+                            "rule": "growth_rate_recompute",
+                            _COL_TRACK: tid_i,
+                            _COL_SEGMENT: seg_i,
+                            _COL_FRAME: f,
+                            "observed": round(float(stored_v), 3),
+                            "expected": recomputed[f],
+                        }
+                    )
     counts["growth_rate_recompute"] = n_bad
     counts["_n_growth_checked"] = n_checked
     counts["_n_growth_checked_post_jump"] = n_checked_post_jump
@@ -1053,7 +1081,9 @@ def _planes_at(stack: Any, indices: list[int]) -> Any:
     read_many = getattr(stack, "read_many", None)
     if callable(read_many):
         return read_many(indices)
-    return stack[indices] if indices else np.empty((0, *stack.shape[1:]), dtype=np.float32)
+    return (
+        stack[indices] if indices else np.empty((0, *stack.shape[1:]), dtype=np.float32)
+    )
 
 
 def _parity_from_h5(
@@ -1078,8 +1108,14 @@ def _parity_from_h5(
     """
     from skimage.measure import regionprops_table
 
-    props_list = ["label", "area", "centroid", "intensity_mean",
-                  "minor_axis_length", "major_axis_length"]
+    props_list = [
+        "label",
+        "area",
+        "centroid",
+        "intensity_mean",
+        "minor_axis_length",
+        "major_axis_length",
+    ]
     rename = {"label": _COL_TRACK, "centroid-0": _COL_Y, "centroid-1": _COL_X}
     # BOTH sides of the merge below must be keyed by frame NUMBER. `sample_frames`
     # are indices into the h5 stack, and under absolute numbering an index is not
@@ -1138,7 +1174,9 @@ def _parity_from_h5(
         recomputed, on=[_COL_FRAME, _COL_TRACK], how="inner", suffixes=("", "_rc")
     )
     coverage["n_matched"] = int(len(merged))
-    coverage["n_frames_compared"] = int(merged[_COL_FRAME].nunique()) if not merged.empty else 0
+    coverage["n_frames_compared"] = (
+        int(merged[_COL_FRAME].nunique()) if not merged.empty else 0
+    )
     coverage["n_csv_unmatched"] = max(0, len(comparable) - len(merged))
     coverage["n_recomputed_unmatched"] = max(0, len(recomputed) - len(merged))
 
@@ -1177,8 +1215,11 @@ def _parity_from_h5(
     coverage["n_pairs_nonfinite"] = int(nonfinite.sum())
     coverage["evaluated"] = bool(diffs) and bool(len(merged))
     # Scatter sample: csv-vs-recomputed area + intensity.
-    keep = [c for c in (_COL_AREA, f"{_COL_AREA}_rc", _COL_IMEAN, f"{_COL_IMEAN}_rc")
-            if c in merged.columns]
+    keep = [
+        c
+        for c in (_COL_AREA, f"{_COL_AREA}_rc", _COL_IMEAN, f"{_COL_IMEAN}_rc")
+        if c in merged.columns
+    ]
     return diffs, merged[keep].copy() if keep else pd.DataFrame(), coverage
 
 
@@ -1191,7 +1232,8 @@ def _position_geometry_refusal(
     apply the turn, crop and shifts ([INV-06] at use, `crop_stab_geometry_refusal`): the frame measured is the raw one the rects were drawn on.
     """
     return crop_stab_geometry_refusal(
-        config, pos_name,
+        config,
+        pos_name,
         frame_shape=lambda: _position_frame_shape(
             tiff_root, source_position(config, pos_name)
         ),
@@ -1212,7 +1254,9 @@ def _resolve_l2b_source_dirs(
     if lineage_dir.name != LINEAGE_DIR_NAME:
         return None
     parent = lineage_dir.parent
-    pos_name = parent.parent.name if parent.name == channel else parent.parent.parent.name
+    pos_name = (
+        parent.parent.name if parent.name == channel else parent.parent.parent.name
+    )
     if not pos_name:
         return None
     tiff_channel_dir = (
@@ -1222,7 +1266,6 @@ def _resolve_l2b_source_dirs(
     if not tiff_channel_dir.is_dir() or not seg_channel_dir.is_dir():
         return None
     return tiff_channel_dir, seg_channel_dir, pos_name
-
 
 
 def _safe_corr(a: np.ndarray, b: np.ndarray) -> float:
@@ -1245,31 +1288,22 @@ def _parity_from_source(
     n_sample: int,
     planes: Sequence[int] | None = None,
 ) -> dict[str, Any]:
-    """L2b: re-derive the h5 stacks from source TIFFs and check registration.
+    """L2b: compare the h5 stacks with the source TIFFs they were built from.
 
-    ``planes`` limits the sample to those stack planes (a split cut out of a
-    whole-movie stack); ``None`` samples every plane.
+    Reads the TIFFs behind up to ``n_sample`` h5 frames and re-applies crop and
+    stabilisation through ``_shift_for_frame`` and ``_apply_shift_and_crop``. ``planes``
+    limits the sample to those stack planes (a split cut out of a whole-movie stack); ``None`` draws from every plane. Two numbers are compared:
 
-    Loads the original mask TIFFs (``Segmentation_masks/``) and raw TIFFs
-    (``Tiff/``) lineage built each h5 frame from, re-applies crop/stab from
-    config via the canonical ``_shift_for_frame`` / ``_apply_shift_and_crop``
-    (the documented-correct positional-shift path — so a stab mis-index in the
-    pipeline shows up here as a registration mismatch), and compares to the h5
-    ``images``/``labels`` at sampled frames:
+    * Mask footprint IoU, ``source_mask > 0`` against ``h5_labels > 0``. ≈ 1 when the
+      frames match (the source masks are already cropped).
+    * Pearson r between the re-cropped raw frame and the h5 image: ≈ 1 when registered,
+      whatever the h5's normalisation.
 
-    * **mask footprint IoU** ``(source_mask>0)`` vs ``(h5_labels>0)`` — masks
-      carry no crop/stab in the h5 (they're already cropped + relabelled), so a
-      faithful frame correspondence is IoU ≈ 1.
-    * **raw correlation** Pearson r between the re-cropped/re-stabilised raw
-      frame and the h5 image — scale-invariant, so robust to the h5's
-      global-max normalisation; ≈ 1 when registered.
-
-    Best-effort: returns ``{"skipped": True, "reason": …}`` when the source
-    isn't reachable or nothing comparable is found. To stay read-only, the raw
-    check is skipped (mask IoU still runs) whenever stabilisation is configured
-    and its shifts cannot be read from cache — for ANY reason, reported as
-    ``stab_unavailable_reason``. L2b never triggers a fresh ECC recompute and
-    never writes to the experiment tree.
+    Returns ``{"skipped": True, "reason": …}`` when the sources cannot be reached, the
+    position's geometry is refused or no frame can be compared. When configured shifts
+    cannot be read from the cache, only the raw comparison is skipped
+    (``stab_unavailable_reason``). L2b must never recompute ECC or write to the
+    experiment.
     """
     # Lineage's own file discovery, so L2b tracks (never drifts from) the exact
     # frames lineage assembled into the h5.
@@ -1285,17 +1319,16 @@ def _parity_from_source(
     tiff_channel_dir, seg_channel_dir, pos_name = dirs
 
     # split_label: the dir between the channel and lineage, if any.
-    split_label = lineage_dir.parent.name if lineage_dir.parent.name != channel else None
-    # Restrict to the split's actual frames via the tracking manifest, exactly as
-    # lineage does when it assembles the h5 (segmentation masks are a flat, non-split
-    # listing). Without this, a non-first split (poor starting at frame 35, not 1)
-    # selects source frames 1..N and compares them against the h5's 35..N frames — a
-    # constant frame offset that reads as a registration failure. The helper reads
-    # ``<tracking_dir>.parent / tracking_manifest.json``, so pass lineage_dir (its
-    # parent is the split dir that holds the manifest). [INV: L2b mirrors run]
-    # The ROOT group reads its own manifest too — `tracking.frame_range` narrows an
-    # unsplit run, and lineage now honours that; a legacy run with no
-    # manifest falls back to the full listing on both sides.
+    split_label = (
+        lineage_dir.parent.name if lineage_dir.parent.name != channel else None
+    )
+    # Restrict to the frames this group's tracking processed, from its manifest, as
+    # lineage does when it assembles the h5. The masks are one flat listing, so without
+    # this a split that starts after the first mask is compared at a constant frame
+    # offset, which reads as a registration failure. The helper looks in the parent of
+    # the folder it is given, so pass lineage_dir. [INV: L2b mirrors run] The root group
+    # reads its own manifest too. Without a manifest both sides use the
+    # full listing.
     allowed_names = _split_mask_names_from_manifest(lineage_dir)
     mask_files = _collect_seg_masks(
         seg_channel_dir, split_label, allowed_names=allowed_names
@@ -1464,11 +1497,15 @@ def _tracking_qc(
         }
     if has_area:
         ar = df_auth.loc[ok, _COL_AREA].to_numpy(dtype=float)[order]
-        area_by = {(int(a), int(b)): float(v) for a, b, v in zip(tid_s, f_s, ar, strict=True)}
+        area_by = {
+            (int(a), int(b)): float(v) for a, b, v in zip(tid_s, f_s, ar, strict=True)
+        }
     for a, b in zip(tid_s, f_s, strict=True):
         frames_by_track.setdefault(int(a), []).append(int(b))
     if has_major:
-        radii = (pd.to_numeric(df_auth.loc[ok, _COL_MAJOR], errors="coerce").dropna() / 2.0).tolist()
+        radii = (
+            pd.to_numeric(df_auth.loc[ok, _COL_MAJOR], errors="coerce").dropna() / 2.0
+        ).tolist()
 
     median_radius = float(np.median(radii)) if radii else 0.0
 
@@ -1484,24 +1521,35 @@ def _tracking_qc(
             if b_f != a_f + 1:
                 continue  # non-consecutive (e.g. division gap)
             if has_xy and median_radius > 0:
-                (x0, y0), (x1, y1) = centroid_by[(tid_i, a_f)], centroid_by[(tid_i, b_f)]
+                (x0, y0), (x1, y1) = (
+                    centroid_by[(tid_i, a_f)],
+                    centroid_by[(tid_i, b_f)],
+                )
                 jump = float(np.hypot(x1 - x0, y1 - y0))
                 if jump > id_switch_jump_factor * median_radius:
                     n_jump_switches += 1
-                    suspects.append({
-                        _COL_TRACK: tid_i, _COL_FRAME: b_f,
-                        "reason": "centroid_jump", "value": round(jump, 2),
-                    })
+                    suspects.append(
+                        {
+                            _COL_TRACK: tid_i,
+                            _COL_FRAME: b_f,
+                            "reason": "centroid_jump",
+                            "value": round(jump, 2),
+                        }
+                    )
             if has_area:
                 a0, a1 = area_by[(tid_i, a_f)], area_by[(tid_i, b_f)]
                 if a0 > 0 and a1 > 0:
                     ratio = max(a1 / a0, a0 / a1)
                     if ratio > area_ratio_max:
                         n_area_switches += 1
-                        suspects.append({
-                            _COL_TRACK: tid_i, _COL_FRAME: b_f,
-                            "reason": "area_ratio", "value": round(ratio, 2),
-                        })
+                        suspects.append(
+                            {
+                                _COL_TRACK: tid_i,
+                                _COL_FRAME: b_f,
+                                "reason": "area_ratio",
+                                "value": round(ratio, 2),
+                            }
+                        )
 
     # Mass conservation at division: Σ(daughter area@first) / (mother area@last).
     # A mother the jump gate cut is not checked, only counted: her rows here end
@@ -1519,27 +1567,46 @@ def _tracking_qc(
         # First/last area = the area at the FIRST file occurrence of the min/max
         # frame (what idxmin/idxmax returned); mother = the first non-NaN in file
         # order. Stable sorts reproduce both without a per-track pandas call.
-        sub = pd.DataFrame({
-            "tid": tid_arr,
-            "frame": pd.to_numeric(df_auth.loc[ok, _COL_FRAME], errors="coerce").to_numpy(dtype=float),
-            "area": pd.to_numeric(df_auth.loc[ok, _COL_AREA], errors="coerce").to_numpy(dtype=float),
-            "mother": pd.to_numeric(df_auth.loc[ok, _COL_MOTHER], errors="coerce").to_numpy(dtype=float),
-            "last": pd.to_numeric(df_auth.loc[ok, _COL_LAST], errors="coerce").to_numpy(dtype=float),
-        })
+        sub = pd.DataFrame(
+            {
+                "tid": tid_arr,
+                "frame": pd.to_numeric(
+                    df_auth.loc[ok, _COL_FRAME], errors="coerce"
+                ).to_numpy(dtype=float),
+                "area": pd.to_numeric(
+                    df_auth.loc[ok, _COL_AREA], errors="coerce"
+                ).to_numpy(dtype=float),
+                "mother": pd.to_numeric(
+                    df_auth.loc[ok, _COL_MOTHER], errors="coerce"
+                ).to_numpy(dtype=float),
+                "last": pd.to_numeric(
+                    df_auth.loc[ok, _COL_LAST], errors="coerce"
+                ).to_numpy(dtype=float),
+            }
+        )
         withf = sub[sub["frame"].notna()]
-        asc = withf.sort_values(["tid", "frame"], kind="stable").drop_duplicates("tid", keep="first")
+        asc = withf.sort_values(["tid", "frame"], kind="stable").drop_duplicates(
+            "tid", keep="first"
+        )
         desc = withf.sort_values(
             ["tid", "frame"], ascending=[True, False], kind="stable"
         ).drop_duplicates("tid", keep="first")
-        first_area = {int(a): float(v) for a, v in zip(asc["tid"], asc["area"], strict=True)}
-        last_area = {int(a): float(v) for a, v in zip(desc["tid"], desc["area"], strict=True)}
+        first_area = {
+            int(a): float(v) for a, v in zip(asc["tid"], asc["area"], strict=True)
+        }
+        last_area = {
+            int(a): float(v) for a, v in zip(desc["tid"], desc["area"], strict=True)
+        }
         # Cut = the last frame read lies before the track's recorded last frame.
         cut_tracks = {
-            int(a) for a, f, rec in zip(desc["tid"], desc["frame"], desc["last"], strict=True)
+            int(a)
+            for a, f, rec in zip(desc["tid"], desc["frame"], desc["last"], strict=True)
             if np.isfinite(rec) and f < rec
         }
         withm = sub[sub["mother"].notna()].drop_duplicates("tid", keep="first")
-        mother_of = {int(a): int(m) for a, m in zip(withm["tid"], withm["mother"], strict=True)}
+        mother_of = {
+            int(a): int(m) for a, m in zip(withm["tid"], withm["mother"], strict=True)
+        }
         daughters_of: dict[int, list[int]] = {}
         for d, m in mother_of.items():
             daughters_of.setdefault(m, []).append(d)
@@ -1555,11 +1622,18 @@ def _tracking_qc(
                 tot = sum(first_area.get(d, 0.0) for d in ds)
                 ratio = tot / last_area[m]
                 mass_ratios.append(ratio)
-                if ratio < _DIVISION_MASS_SUSPECT_BAND[0] or ratio > _DIVISION_MASS_SUSPECT_BAND[1]:
-                    suspects.append({
-                        _COL_TRACK: m, _COL_FRAME: -1,
-                        "reason": "division_mass", "value": round(ratio, 2),
-                    })
+                if (
+                    ratio < _DIVISION_MASS_SUSPECT_BAND[0]
+                    or ratio > _DIVISION_MASS_SUSPECT_BAND[1]
+                ):
+                    suspects.append(
+                        {
+                            _COL_TRACK: m,
+                            _COL_FRAME: -1,
+                            "reason": "division_mass",
+                            "value": round(ratio, 2),
+                        }
+                    )
 
     # Cells-per-frame trajectory, as explicit [frame, count] pairs: a bare count
     # list loses the frame identity and plots every position from 0.
@@ -1582,7 +1656,9 @@ def _tracking_qc(
         "n_divisions": len(mass_ratios),
         "n_divisions_mother_cut": n_mother_cut,
         "n_divisions_unread": n_unread,
-        "mass_conservation_median": float(np.median(mass_ratios)) if mass_ratios else float("nan"),
+        "mass_conservation_median": float(np.median(mass_ratios))
+        if mass_ratios
+        else float("nan"),
         "n_suspect_tracks": len({s[_COL_TRACK] for s in suspects}),
     }
     return summary, suspects, mass_ratios, cells_per_frame
@@ -1607,12 +1683,18 @@ def _unread_divisions(links: pd.DataFrame, read: set[int]) -> set[int]:
     if _COL_MOTHER in links.columns:
         mom = pd.to_numeric(links[_COL_MOTHER], errors="coerce")
         ok = tid.notna() & mom.notna()
-        pairs.append(pd.DataFrame({"m": mom[ok].astype(np.int64), "d": tid[ok].astype(np.int64)}))
+        pairs.append(
+            pd.DataFrame({"m": mom[ok].astype(np.int64), "d": tid[ok].astype(np.int64)})
+        )
     for col in (_COL_D1, _COL_D2):
         if col in links.columns:
             dau = pd.to_numeric(links[col], errors="coerce")
             ok = tid.notna() & dau.notna()
-            pairs.append(pd.DataFrame({"m": tid[ok].astype(np.int64), "d": dau[ok].astype(np.int64)}))
+            pairs.append(
+                pd.DataFrame(
+                    {"m": tid[ok].astype(np.int64), "d": dau[ok].astype(np.int64)}
+                )
+            )
     if not pairs:
         return set()
     recorded = pd.concat(pairs, ignore_index=True).drop_duplicates()
@@ -1720,9 +1802,16 @@ def _narrowed_by_run(config: Mapping[str, Any], source_dir: Path) -> bool:
         return False
 
     def _tracked(selected: list[int]) -> set[int]:
-        return {p for p, _d in _discover_tracking_positions(tracking_root, selected or None, config=config)}
+        return {
+            p
+            for p, _d in _discover_tracking_positions(
+                tracking_root, selected or None, config=config
+            )
+        }
 
-    return _tracked(_resolve_positions_int(config)) != _tracked(_file_positions_int(config))
+    return _tracked(_resolve_positions_int(config)) != _tracked(
+        _file_positions_int(config)
+    )
 
 
 def _dq_base_out(config: Mapping[str, Any], source_dir: Path, *, test: bool) -> Path:
@@ -1735,33 +1824,20 @@ def _dq_base_out(config: Mapping[str, Any], source_dir: Path, *, test: bool) -> 
     if test:
         base = base / VERIFICATIONS_DIR_NAME
     name = (
-        SELECTED_POSITIONS_DIR_NAME if _narrowed_by_run(config, source_dir)
+        SELECTED_POSITIONS_DIR_NAME
+        if _narrowed_by_run(config, source_dir)
         else DATA_QUALITY_DIR_NAME
     )
     return analysis_output_dir(base, WHOLE_CHAMBER, name)
-# 2: `cells_per_frame` became [frame, count] pairs. A schema-1
-# record holds bare counts, which must not be read as coordinates — the bump makes
-# it a cache miss, so the job recomputes.
-# 3: the job records `parity_coverage` + `parity_source`. A schema-2
-# record carries neither, and a record that cannot answer "was L2a complete?" must
-# not be allowed to vouch for a complete one ([INV-21]) — so it is a cache miss.
-# 4: the job records `mass_ratios`, the per-division areas the panel
-# plots. A schema-3 record has an EMPTY one, which is indistinguishable
-# from "this position observed no division" — the exact claim the panel then
-# prints — so it must be a cache miss rather than a silent no-divisions verdict.
-# 5: the growth recompute covers every jump-gate segment and the montage candidates
-# are segments (`segment_index`). A schema-4 record holds the pre-jump
-# answer only: resumed, it would report post-jump segments as never recomputed and
-# never drawable, so it is a cache miss.
-# 6: L3 no longer checks the mass of a division whose mother the jump gate cut and
-# counts it as `n_divisions_mother_cut`. A schema-5 record holds the
-# false `division_mass` suspect, measured against her pre-jump area, so it is a
-# cache miss.
-# 7: L3 counts a recorded division it could not read as `n_divisions_unread`, and
-# a schema-6 record has no such count, so it is a cache miss.
-# 8: a job whose lineage table cannot be read has no result. A schema-7
-# record may hold the answer the other table gave in its place, so it is a cache
-# miss.
+
+
+# Bump this when a record's content or meaning changes. An older record is then a cache
+# miss, so it can never vouch for what it did not measure ([INV-21]). 2:
+# `cells_per_frame` as [frame, count] pairs. 3: `parity_coverage`,
+# `parity_source`. 4: `mass_ratios`. 5: growth recompute and
+# montage candidates per jump-gate segment. 6:
+# `n_divisions_mother_cut`. 7: `n_divisions_unread`. 8: a job
+# whose lineage table cannot be read has no result.
 _DQ_CACHE_SCHEMA = 8
 
 
@@ -1839,8 +1915,11 @@ def _position_frame_minutes(
 
 
 def _dq_resume_params(
-    params: Mapping[str, Any], config: Mapping[str, Any], lineage_dir: Path,
-    channel: str, source_dir: Path,
+    params: Mapping[str, Any],
+    config: Mapping[str, Any],
+    lineage_dir: Path,
+    channel: str,
+    source_dir: Path,
 ) -> dict[str, Any]:
     """Everything that changes a job's RESULT without changing any input file.
 
@@ -1872,8 +1951,12 @@ class _DqResume(NamedTuple):
 
 
 def _dq_resume_context(
-    job: tuple[int, str, Path], *, params: Mapping[str, Any],
-    config: Mapping[str, Any], source_dir: str, cache_dir: Path,
+    job: tuple[int, str, Path],
+    *,
+    params: Mapping[str, Any],
+    config: Mapping[str, Any],
+    source_dir: str,
+    cache_dir: Path,
 ) -> _DqResume:
     """Resolve one job's cache path, input identity and content-affecting params."""
     pos_num, channel, lineage_dir = job
@@ -1886,25 +1969,19 @@ def _dq_resume_context(
 
 
 def _dq_cache_load(path: Path) -> dict[str, Any] | None:
-    """The previous run's record for one job, or None.
+    """Return the previous run's record for one job, or None to recompute the job.
 
-    Unreadable and absent both mean "resume nothing", which is the safe
-    direction: it recomputes. The opposite default would let a truncated file
-    authorise skipping a job.
+    None covers an absent record, an unreadable one and one written under another
+    `_DQ_CACHE_SCHEMA`. A damaged record must never let a job be skipped.
 
-    The truncated case is the one the two obvious exception types miss: a gzip
-    stream that ends before its end-of-stream marker raises **EOFError**, which
-    is neither `OSError` nor `ValueError` (measured at every cut point, header
-    included). So the recovery this docstring promises did not happen — the
-    error escaped the loader and failed the job, and `preview_resume`, before
-    either reached its real work. The atomic writer rules out an interrupted
-    WRITE, but a record that was copied, synced over SMB or restored from a
-    backup can still arrive short, which is exactly when a QC stage must
-    recompute rather than stop.
+    Keep ``EOFError`` in the handler. A gzip stream cut short raises it, and it is
+    neither an `OSError` nor a `ValueError`. Without it, a record shortened by a copy, a
+    network share or a restored backup would fail the job and `preview_resume` instead
+    of being recomputed.
 
-    Absent is the ordinary first run and stays silent; anything else is damage
-    and says so, because a cache that is quietly never readable presents as a
-    stage that simply never resumes.
+    An absent record is the ordinary first run and logs nothing. An unreadable one logs
+    a warning, because a cache that can never be read looks like a stage that never
+    resumes.
     """
     try:
         with gzip.open(path, "rt", encoding="utf-8") as fh:
@@ -1914,7 +1991,9 @@ def _dq_cache_load(path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError, EOFError) as exc:
         logger.warning(
             "data_quality: unreadable resume record %s (%s: %s) — recomputing",
-            path.name, type(exc).__name__, exc,
+            path.name,
+            type(exc).__name__,
+            exc,
         )
         return None
     if not isinstance(data, dict) or data.get("schema_version") != _DQ_CACHE_SCHEMA:
@@ -1939,7 +2018,9 @@ def _dq_result_from_cache(payload: Mapping[str, Any]) -> dict[str, Any]:
     out = dict(payload)
     scatter = out.get("parity_scatter")
     out["parity_scatter"] = (
-        pd.DataFrame(scatter) if isinstance(scatter, dict) and scatter else pd.DataFrame()
+        pd.DataFrame(scatter)
+        if isinstance(scatter, dict) and scatter
+        else pd.DataFrame()
     )
     return out
 
@@ -2019,19 +2100,26 @@ def _data_quality_job(
     """
     pos_num, channel, lineage_dir = job
     resume: _DqResume | None = (
-        _dq_resume_context(job, params=params, config=config, source_dir=source_dir,
-                           cache_dir=cache_dir)
+        _dq_resume_context(
+            job,
+            params=params,
+            config=config,
+            source_dir=source_dir,
+            cache_dir=cache_dir,
+        )
         if cache_dir is not None and config is not None and source_dir is not None
         else None
     )
     if resume is not None:
         cached = _dq_cache_load(resume.path)
         decision = item_is_complete(
-            resume.path.parent, resume.path.name,
+            resume.path.parent,
+            resume.path.name,
             {resume.path.name: cached["fingerprint"]}
             if cached and isinstance(cached.get("fingerprint"), Mapping)
             else None,
-            inputs=resume.inputs, params=resume.params,
+            inputs=resume.inputs,
+            params=resume.params,
             force=force_recompute(config or {}),
         )
         log_resume_decision(
@@ -2072,11 +2160,19 @@ def _data_quality_job(
     df_qc = df_updated if not df_updated.empty else df_auth
 
     result: dict[str, Any] = {
-        "pos": pos_num, "channel": channel, "ok": False,
-        "flags": [], "invariants": {}, "parity": {},
-        "parity_coverage": {}, "parity_source": parity_source,
-        "parity_scatter": pd.DataFrame(), "parity_l2b": {}, "tracking": {},
-        "suspects": [], "montage": [],
+        "pos": pos_num,
+        "channel": channel,
+        "ok": False,
+        "flags": [],
+        "invariants": {},
+        "parity": {},
+        "parity_coverage": {},
+        "parity_source": parity_source,
+        "parity_scatter": pd.DataFrame(),
+        "parity_l2b": {},
+        "tracking": {},
+        "suspects": [],
+        "montage": [],
     }
     if df_auth.empty:
         return result
@@ -2138,11 +2234,16 @@ def _data_quality_job(
             try:
                 planes = _window_plane_indices(lin, labels.shape[0])
                 sample = [
-                    planes[i] for i in
-                    _sample_frame_indices(len(planes), params["parity_sample_frames"])
+                    planes[i]
+                    for i in _sample_frame_indices(
+                        len(planes), params["parity_sample_frames"]
+                    )
                 ]
                 diffs, scatter, coverage = _parity_from_h5(
-                    df_auth, images, labels, sample,
+                    df_auth,
+                    images,
+                    labels,
+                    sample,
                     load_frame_index(lin.tracks_h5),
                 )
                 result["parity"] = diffs
@@ -2151,7 +2252,9 @@ def _data_quality_job(
             except Exception as exc:  # noqa: BLE001 - besteffort
                 logger.warning(
                     "Parity (L2a) failed for %s/%s: %s",
-                    display_position_number(config, pos_num), channel, exc,
+                    display_position_number(config, pos_num),
+                    channel,
+                    exc,
                 )
                 result["parity_coverage"] = {
                     **{k: 0 for k in _PARITY_COVERAGE_COLS},
@@ -2172,18 +2275,23 @@ def _data_quality_job(
     ):
         try:
             result["parity_l2b"] = _parity_from_source(
-                images, labels,
+                images,
+                labels,
                 # A cut's masks are the whole movie's, listed by the root's
                 # tracking record; it samples its own planes.
-                lineage_dir=lin.stacks_dir or lin.lineage_dir, channel=channel,
+                lineage_dir=lin.stacks_dir or lin.lineage_dir,
+                channel=channel,
                 planes=_window_plane_indices(lin, labels.shape[0]),
-                source_dir=Path(source_dir), config=config,
+                source_dir=Path(source_dir),
+                config=config,
                 n_sample=min(params["parity_sample_frames"], _L2B_MAX_SAMPLE_FRAMES),
             )
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning(
                 "Parity (L2b) failed for %s/%s: %s",
-                display_position_number(config, pos_num), channel, exc,
+                display_position_number(config, pos_num),
+                channel,
+                exc,
             )
 
     report_job_progress(4, _QC_STEPS)
@@ -2192,8 +2300,11 @@ def _data_quality_job(
     # Divisions are counted against the table with every segment: the
     # pre-jump view holds no row, and often no link, of a cell the gate dropped.
     # Its ids and links only, so the copy stays small.
-    link_cols = [c for c in (_COL_TRACK, "source_trackID", _COL_MOTHER, _COL_D1, _COL_D2)
-                 if c in df_updated_all.columns]
+    link_cols = [
+        c
+        for c in (_COL_TRACK, "source_trackID", _COL_MOTHER, _COL_D1, _COL_D2)
+        if c in df_updated_all.columns
+    ]
     tqc, suspects, mass, _cpf = _tracking_qc(
         df_qc,
         min_track_frames=params["min_track_frames"],
@@ -2201,7 +2312,8 @@ def _data_quality_job(
         area_ratio_max=params["area_ratio_max"],
         links=(
             restore_track_identity(df_updated_all[link_cols], pre_jump_only=False)
-            if not df_updated_all.empty else None
+            if not df_updated_all.empty
+            else None
         ),
     )
     result["tracking"] = tqc
@@ -2223,11 +2335,13 @@ def _data_quality_job(
     # flags name a whole lineage track, so they flag every segment of it; a recompute
     # flag names one segment and flags only that one.
     track_flagged = {
-        f[_COL_TRACK] for f in flags
+        f[_COL_TRACK]
+        for f in flags
         if f.get(_COL_TRACK, -1) >= 0 and f.get("rule") != "growth_rate_recompute"
     }
     segment_flagged = {
-        (f[_COL_TRACK], f.get(_COL_SEGMENT, 0)) for f in flags
+        (f[_COL_TRACK], f.get(_COL_SEGMENT, 0))
+        for f in flags
         if f.get("rule") == "growth_rate_recompute"
     }
     montage: list[dict[str, Any]] = []
@@ -2243,7 +2357,8 @@ def _data_quality_job(
         if _COL_GROWTH in seg_qc.columns:
             seg_means: pd.Series | None = (
                 pd.to_numeric(seg_qc[_COL_GROWTH], errors="coerce")
-                .groupby(seg_qc[_COL_SEGMENT_ID]).mean()
+                .groupby(seg_qc[_COL_SEGMENT_ID])
+                .mean()
             )
             growth_source = MONTAGE_GROWTH_SLIDING_WINDOW
         else:
@@ -2264,15 +2379,29 @@ def _data_quality_job(
             g = float("nan")
             if seg_means is not None:
                 g = float(seg_means.get(track[_COL_SEGMENT_ID].iloc[0], float("nan")))
-            divided = bool((pd.to_numeric(track.get(_COL_SPLIT, 0), errors="coerce") == 1).any()) \
-                if _COL_SPLIT in track.columns else False
-            montage.append({
-                "pos": pos_num, "channel": channel, "trackID": tid_i,
-                _COL_SEGMENT: seg_i,
-                "growth": g, "growth_source": growth_source, "divided": divided,
-                "flagged": tid_i in track_flagged or (tid_i, seg_i) in segment_flagged,
-                "n_frames": len(track),
-            })
+            divided = (
+                bool(
+                    (
+                        pd.to_numeric(track.get(_COL_SPLIT, 0), errors="coerce") == 1
+                    ).any()
+                )
+                if _COL_SPLIT in track.columns
+                else False
+            )
+            montage.append(
+                {
+                    "pos": pos_num,
+                    "channel": channel,
+                    "trackID": tid_i,
+                    _COL_SEGMENT: seg_i,
+                    "growth": g,
+                    "growth_source": growth_source,
+                    "divided": divided,
+                    "flagged": tid_i in track_flagged
+                    or (tid_i, seg_i) in segment_flagged,
+                    "n_frames": len(track),
+                }
+            )
     result["montage"] = montage
 
     result["ok"] = True
@@ -2298,8 +2427,10 @@ def _channel_color(channel: str, color_map: dict[str, str]) -> str:
 
 
 def _plot_parity_scatter(
-    scatter_by_channel: dict[str, pd.DataFrame], out: Path,
-    color_map: dict[str, str], suffix: str = "",
+    scatter_by_channel: dict[str, pd.DataFrame],
+    out: Path,
+    color_map: dict[str, str],
+    suffix: str = "",
 ) -> list[str]:
     """CSV-vs-recomputed scatter (area + intensity) per channel."""
     written: list[str] = []
@@ -2310,8 +2441,20 @@ def _plot_parity_scatter(
         axes = fig.subplots(1, 2)
         colour = _channel_color(ch, color_map)
         panels = [
-            (_COL_AREA, f"{_COL_AREA}_rc", "CSV area (px)", "Recomputed area (px)", "Area"),
-            (_COL_IMEAN, f"{_COL_IMEAN}_rc", "CSV intensity", "Recomputed intensity", "Intensity"),
+            (
+                _COL_AREA,
+                f"{_COL_AREA}_rc",
+                "CSV area (px)",
+                "Recomputed area (px)",
+                "Area",
+            ),
+            (
+                _COL_IMEAN,
+                f"{_COL_IMEAN}_rc",
+                "CSV intensity",
+                "Recomputed intensity",
+                "Intensity",
+            ),
         ]
         drew = False
         for ax, (xc, yc, xl, yl, title) in zip(axes, panels, strict=True):
@@ -2330,7 +2473,12 @@ def _plot_parity_scatter(
             ax.plot([lo, hi], [lo, hi], "k--", linewidth=0.8, alpha=0.6)
             ax.set_xlabel(xl)
             ax.set_ylabel(yl)
-            ax.set_title(_fit_title(ax, f"{channel_legend(color_map, ch)} {title} parity (n = {int(m.sum())})"))
+            ax.set_title(
+                _fit_title(
+                    ax,
+                    f"{channel_legend(color_map, ch)} {title} parity (n = {int(m.sum())})",
+                )
+            )
             drew = True
         if not drew:
             continue
@@ -2372,20 +2520,32 @@ def _plot_tracking_qc(
 
     # 1) track-length distribution
     ax = axes[0]
-    lengths = pd.to_numeric(tracking_rows.get("median_track_length"), errors="coerce").dropna()
+    lengths = pd.to_numeric(
+        tracking_rows.get("median_track_length"), errors="coerce"
+    ).dropna()
     if not lengths.empty:
-        ax.hist(lengths.to_numpy(dtype=float), bins=min(20, max(3, len(lengths))),
-                color="#4C72B0", alpha=0.8)
+        ax.hist(
+            lengths.to_numpy(dtype=float),
+            bins=min(20, max(3, len(lengths))),
+            color="#4C72B0",
+            alpha=0.8,
+        )
     ax.set_xlabel("Median track length (frames)")
     ax.set_ylabel("Pos×channel")
     ax.set_title(_fit_title(ax, "Track length"))
 
     # 2) fragmentation / id-switch rate
     ax = axes[1]
-    frag = pd.to_numeric(tracking_rows.get("fragmentation_rate"), errors="coerce").dropna()
+    frag = pd.to_numeric(
+        tracking_rows.get("fragmentation_rate"), errors="coerce"
+    ).dropna()
     if not frag.empty:
-        ax.hist(frag.to_numpy(dtype=float), bins=min(20, max(3, len(frag))),
-                color="#C44E52", alpha=0.8)
+        ax.hist(
+            frag.to_numpy(dtype=float),
+            bins=min(20, max(3, len(frag))),
+            color="#C44E52",
+            alpha=0.8,
+        )
     ax.set_xlabel("Fragmentation rate")
     ax.set_ylabel("Pos×channel")
     ax.set_title(_fit_title(ax, "Short-track fraction"))
@@ -2393,51 +2553,67 @@ def _plot_tracking_qc(
     # 3) mass conservation at division
     ax = axes[2]
     if mass_ratios:
-        ax.hist(np.asarray(mass_ratios, dtype=float), bins=30, color="#55A868", alpha=0.8)
+        ax.hist(
+            np.asarray(mass_ratios, dtype=float), bins=30, color="#55A868", alpha=0.8
+        )
         ax.axvline(1.0, color="k", linewidth=0.8, linestyle="--")
     else:
-        # Say so. An empty panel with matplotlib's default 0–1 axes reads as
-        # "ratios all fell outside the range", not "no division was observed" —
-        # which is what it means, and is itself the finding when tracks are only
-        # a few frames long (seen on 20260722: median track length 3–4 frames).
-        #
-        # But it only MEANS that when the measurement is genuinely empty. The
-        # per-division list used to be dropped between the worker and here, so
-        # this branch fired on every experiment and asserted "no divisions"
-        # beside a CSV reporting thousands. The summary the CSV is
-        # built from is right here, so the two can be made to agree: when it
-        # counts divisions this panel could not plot, the panel says THAT, and
-        # does not substitute a histogram of per-position medians under the
-        # "Divisions" label — a different quantity on the same axis.
-        counted = pd.to_numeric(
-            tracking_rows.get("n_divisions"), errors="coerce"
-        ).fillna(0).sum() if "n_divisions" in tracking_rows.columns else 0
+        # Say why the panel is empty: matplotlib's default 0-1 axes would read as "every
+        # ratio fell outside the range". When the summary counts divisions that this
+        # panel could not plot, the panel must say that, and not "no
+        # divisions". Do not draw a histogram of per-position medians here
+        # instead: it is a different quantity under the same label.
+        counted = (
+            pd.to_numeric(tracking_rows.get("n_divisions"), errors="coerce")
+            .fillna(0)
+            .sum()
+            if "n_divisions" in tracking_rows.columns
+            else 0
+        )
         # Divisions left unchecked because the jump gate cut the mother.
-        cut = pd.to_numeric(
-            tracking_rows.get("n_divisions_mother_cut"), errors="coerce"
-        ).fillna(0).sum() if "n_divisions_mother_cut" in tracking_rows.columns else 0
+        cut = (
+            pd.to_numeric(tracking_rows.get("n_divisions_mother_cut"), errors="coerce")
+            .fillna(0)
+            .sum()
+            if "n_divisions_mother_cut" in tracking_rows.columns
+            else 0
+        )
         # And those it could not read: a cell's pre-jump piece was dropped.
-        unread = pd.to_numeric(
-            tracking_rows.get("n_divisions_unread"), errors="coerce"
-        ).fillna(0).sum() if "n_divisions_unread" in tracking_rows.columns else 0
+        unread = (
+            pd.to_numeric(tracking_rows.get("n_divisions_unread"), errors="coerce")
+            .fillna(0)
+            .sum()
+            if "n_divisions_unread" in tracking_rows.columns
+            else 0
+        )
         unchecked = [
-            text for n, text in (
-                (cut, f"{int(cut)} division(s) not checked\n(mother cut by the jump gate)"),
+            text
+            for n, text in (
+                (
+                    cut,
+                    f"{int(cut)} division(s) not checked\n(mother cut by the jump gate)",
+                ),
                 (unread, f"{int(unread)} division(s) not read"),
-            ) if n > 0
+            )
+            if n > 0
         ]
         note = (
             "\n".join(unchecked)
-            if counted <= 0 and unchecked else
-            "No divisions detected\n(tracks too short to pair)"
-            if counted <= 0 else
-            f"{int(counted)} division(s) counted\nbut no per-division ratios\n"
+            if counted <= 0 and unchecked
+            else "No divisions detected\n(tracks too short to pair)"
+            if counted <= 0
+            else f"{int(counted)} division(s) counted\nbut no per-division ratios\n"
             "recorded for this run"
         )
         ax.text(
-            0.5, 0.5, note,
-            transform=ax.transAxes, ha="center", va="center",
-            fontsize=9, color="#777777",
+            0.5,
+            0.5,
+            note,
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=9,
+            color="#777777",
         )
         ax.set_xticks([])
         ax.set_yticks([])
@@ -2507,55 +2683,55 @@ def _ln_area_slope_per_track(df: pd.DataFrame) -> pd.Series | None:
         return None
     x = frame[ok].astype(float)
     y = np.log(area[ok].astype(float))
-    t = pd.DataFrame({
-        "tid": df.loc[ok, _COL_TRACK], "x": x, "y": y, "xy": x * y, "xx": x * x,
-    })
+    t = pd.DataFrame(
+        {
+            "tid": df.loc[ok, _COL_TRACK],
+            "x": x,
+            "y": y,
+            "xy": x * y,
+            "xx": x * x,
+        }
+    )
     g = t.groupby("tid").agg(
-        n=("x", "size"), x=("x", "mean"), y=("y", "mean"),
-        xy=("xy", "mean"), xx=("xx", "mean"),
+        n=("x", "size"),
+        x=("x", "mean"),
+        y=("y", "mean"),
+        xy=("xy", "mean"),
+        xx=("xx", "mean"),
     )
     var = g["xx"] - g["x"] ** 2
     slope = (g["xy"] - g["x"] * g["y"]) / var.where(var > 0)
     return slope[(g["n"] >= 2) & slope.notna()]
 
 
-def _select_montage_tracks(
-    cdf: pd.DataFrame, n_tracks: int
-) -> list[dict[str, Any]]:
-    """Pick the tracks to render, stratified by CHANNEL as well as by category.
+def _select_montage_tracks(cdf: pd.DataFrame, n_tracks: int) -> list[dict[str, Any]]:
+    """Pick the montage's tracks, sharing the budget over channels, then categories.
 
-    The category draw (2 highest growth, 2 lowest, 2 that divided, 2 flagged)
-    is proportional to the candidate pool, so on a lopsided split it renders
-    only the loud channel. Measured 2026-08-23 on the 2026-08-13 experiment: its drug split held
-    145113 GFP candidates against 2167 mCherry (98.5% GFP), putting ~0.12 of an
-    8-track draw on mCherry — and no `mCherry/` montage directory was written at
-    all. That is the split whose two channels diverge MOST (mean track length
-    ratio ~13x, against ~1.0 in `rich`/`poor`), so the check that exists to see
-    what the numbers cannot had zero coverage of the quieter half exactly where
-    the halves stop agreeing — and the quiet channel is quiet BECAUSE it is
-    near-arrested, the regime where a segmentation artefact is hardest to tell
-    from a real non-growing cell.
+    ``n_tracks`` is divided evenly over the channels present, because a draw from one
+    pool would give a channel with few cells no strip. Each channel gets at least 1, so
+    the total can exceed ``n_tracks``.
 
-    So the budget is split across the channels present and the category rule is
-    applied WITHIN each one. A channel's budget floors at 1, which is why the
-    total may exceed `n_tracks` when there are more channels than tracks asked
-    for: covering every channel is the point of the draw. One channel reproduces
-    the previous selection exactly.
+    Within a channel, each of the four categories (highest growth, lowest growth,
+    divided, flagged) takes an equal share, at least one. Any other candidates then fill
+    the budget.
 
     A candidate is one jump-gate segment (`segment_index`), and post-jump segments
-    compete in every category. A channel whose draw holds fewer than its per-
-    category share of post-jump segments while it has some gets that many more,
-    the fastest first, BEYOND its budget as the channel floor is: a
-    post-jump segment reports its own rate downstream, and a merge read as fast
-    growth sits there. A pool with no post-jump segment draws exactly as before.
+    compete in every category. A channel that draws fewer of them than one category's
+    share gets the missing ones, fastest first, beyond its budget, as far as it has them. A post-jump segment reports its own rate downstream, and a merge read as
+    fast growth sits there.
     """
     if n_tracks <= 0:
         return []
     channels = sorted({str(c) for c in cdf["channel"]})
-    cdf = cdf.assign(**{_COL_SEGMENT: (
-        pd.to_numeric(cdf[_COL_SEGMENT], errors="coerce").fillna(0).astype(int)
-        if _COL_SEGMENT in cdf.columns else 0
-    )})
+    cdf = cdf.assign(
+        **{
+            _COL_SEGMENT: (
+                pd.to_numeric(cdf[_COL_SEGMENT], errors="coerce").fillna(0).astype(int)
+                if _COL_SEGMENT in cdf.columns
+                else 0
+            )
+        }
+    )
 
     def _draw(pool: pd.DataFrame, budget: int) -> list[dict[str, Any]]:
         picked: list[dict[str, Any]] = []
@@ -2566,7 +2742,9 @@ def _select_montage_tracks(
                 if len(picked) >= cap:
                     return
                 key = (
-                    int(r["pos"]), str(r["channel"]), int(r["trackID"]),
+                    int(r["pos"]),
+                    str(r["channel"]),
+                    int(r["trackID"]),
                     int(r[_COL_SEGMENT]),
                 )
                 if key not in seen:
@@ -2577,13 +2755,13 @@ def _select_montage_tracks(
         with_growth = pool[pool["growth"].notna()]
         if not with_growth.empty:
             _take(with_growth.sort_values("growth", ascending=False), per)  # highest
-            _take(with_growth.sort_values("growth", ascending=True), per)   # lowest
-        _take(pool[pool["divided"]], per)                                   # divisions
-        _take(pool[pool["flagged"]], per)                                   # flagged
-        _take(pool, budget)                                                 # fill
+            _take(with_growth.sort_values("growth", ascending=True), per)  # lowest
+        _take(pool[pool["divided"]], per)  # divisions
+        _take(pool[pool["flagged"]], per)  # flagged
+        _take(pool, budget)  # fill
         post_jump = pool[pool[_COL_SEGMENT] > 0]
         short = per - sum(1 for r in picked if int(r[_COL_SEGMENT]) > 0)
-        if short > 0 and not post_jump.empty:                               # post-jump
+        if short > 0 and not post_jump.empty:  # post-jump
             ranked = post_jump.sort_values(
                 "growth", ascending=False, na_position="last", kind="stable"
             )
@@ -2652,9 +2830,15 @@ def _render_montage(
         # per-channel loss below does, rather than writing no index at all.
         return [], [
             {
-                "pos": "", "channel": ch, "trackID": "", _COL_SEGMENT: "",
-                "growth": "", "growth_source": "",
-                "divided": "", "flagged": "", "file": "",
+                "pos": "",
+                "channel": ch,
+                "trackID": "",
+                _COL_SEGMENT: "",
+                "growth": "",
+                "growth_source": "",
+                "divided": "",
+                "flagged": "",
+                "file": "",
                 "note": "no candidate tracks (all shorter than min_track_frames)",
                 REVIEW_RULE_COLUMN: MONTAGE_REVIEW_RULE,
             }
@@ -2679,26 +2863,45 @@ def _render_montage(
             phase = phase_by_pos[pos]
         try:
             ok = _render_one_track(
-                lineage_dir, pos, ch, tid, montage_root, _channel_color(ch, color_map),
-                phase=phase, segment=seg, label=display_position_number(config, pos),
+                lineage_dir,
+                pos,
+                ch,
+                tid,
+                montage_root,
+                _channel_color(ch, color_map),
+                phase=phase,
+                segment=seg,
+                label=display_position_number(config, pos),
             )
         except Exception as exc:  # noqa: BLE001 - besteffort
             logger.warning(
                 "Montage render failed for %s/%s track %d segment %d: %s",
-                display_position_number(config, pos), ch, tid, seg, exc,
+                display_position_number(config, pos),
+                ch,
+                tid,
+                seg,
+                exc,
             )
             ok = False
         if ok:
             rel = _montage_rel_path(pos, ch, tid, seg)
             written.append(rel)
-            index_rows.append({
-                "pos": pos, "channel": ch, "trackID": tid, _COL_SEGMENT: seg,
-                "growth": c.get("growth"), "growth_source": c.get("growth_source", ""),
-                "divided": c.get("divided"),
-                "flagged": c.get("flagged"), "file": rel, "note": "",
-                # [INV-26]: this draw needs a recorded look (io/montage_review.py).
-                REVIEW_RULE_COLUMN: MONTAGE_REVIEW_RULE,
-            })
+            index_rows.append(
+                {
+                    "pos": pos,
+                    "channel": ch,
+                    "trackID": tid,
+                    _COL_SEGMENT: seg,
+                    "growth": c.get("growth"),
+                    "growth_source": c.get("growth_source", ""),
+                    "divided": c.get("divided"),
+                    "flagged": c.get("flagged"),
+                    "file": rel,
+                    "note": "",
+                    # [INV-26]: this draw needs a recorded look (io/montage_review.py).
+                    REVIEW_RULE_COLUMN: MONTAGE_REVIEW_RULE,
+                }
+            )
 
     # Report the losses, not just the survivors: an absent channel directory is
     # the only evidence a channel went unrendered, and an absence looks like
@@ -2710,15 +2913,25 @@ def _render_montage(
     for ch in sorted({c for (_p, c) in job_dirs} - covered):
         reason = (
             "no candidate tracks (all shorter than min_track_frames)"
-            if ch not in pooled else "every sampled track failed to render"
+            if ch not in pooled
+            else "every sampled track failed to render"
         )
         logger.warning("No QC montage for channel %s: %s", ch, reason)
-        index_rows.append({
-            "pos": "", "channel": ch, "trackID": "", _COL_SEGMENT: "",
-            "growth": "", "growth_source": "",
-            "divided": "", "flagged": "", "file": "", "note": reason,
-            REVIEW_RULE_COLUMN: MONTAGE_REVIEW_RULE,
-        })
+        index_rows.append(
+            {
+                "pos": "",
+                "channel": ch,
+                "trackID": "",
+                _COL_SEGMENT: "",
+                "growth": "",
+                "growth_source": "",
+                "divided": "",
+                "flagged": "",
+                "file": "",
+                "note": reason,
+                REVIEW_RULE_COLUMN: MONTAGE_REVIEW_RULE,
+            }
+        )
     return written, index_rows
 
 
@@ -2769,10 +2982,18 @@ def _montage_phase_source(
     pos_dir = tiff_root / source_position(config, pos_name)
     # Not `_find_phase_channel_dir`: its fallback to the first channel serves
     # stabilisation; a montage row labelled Phase must BE Phase.
-    phase_dir = next(
-        (d for d in sorted(pos_dir.iterdir()) if d.is_dir() and is_phase_channel(d.name)),
-        None,
-    ) if pos_dir.is_dir() else None
+    phase_dir = (
+        next(
+            (
+                d
+                for d in sorted(pos_dir.iterdir())
+                if d.is_dir() and is_phase_channel(d.name)
+            ),
+            None,
+        )
+        if pos_dir.is_dir()
+        else None
+    )
     if phase_dir is None:
         return none._replace(reason="no Phase TIFFs")
     # Asked on the driver: geometry the stages applying the rects refuse (a
@@ -2807,7 +3028,9 @@ def _montage_phase_source(
     )
 
 
-def _registered_phase(phase: _MontagePhase, frame: int, shape: tuple[int, ...]) -> np.ndarray | None:
+def _registered_phase(
+    phase: _MontagePhase, frame: int, shape: tuple[int, ...]
+) -> np.ndarray | None:
     """Phase frame ``frame`` (absolute number) under the crop/stab the masks were
     made on, or None when it is absent or does not land on the mask grid."""
     path = phase.by_frame.get(frame)
@@ -2815,7 +3038,8 @@ def _registered_phase(phase: _MontagePhase, frame: int, shape: tuple[int, ...]) 
         _as_exported(
             _load_image(path), path.parent.name, restore_contrast=phase.restore_contrast
         )
-        if path is not None else None
+        if path is not None
+        else None
     )
     if raw is None:
         return None
@@ -2826,9 +3050,7 @@ def _registered_phase(phase: _MontagePhase, frame: int, shape: tuple[int, ...]) 
     return reg if reg.shape == tuple(shape) else None
 
 
-def _montage_window(
-    img: np.ndarray, centre: tuple[int, int], half: int
-) -> np.ndarray:
+def _montage_window(img: np.ndarray, centre: tuple[int, int], half: int) -> np.ndarray:
     """A ``2*half`` square of ``img`` centred on ``centre``; outside the frame is NaN."""
     side = 2 * half
     out = np.full((side, side), np.nan, dtype=np.float32)
@@ -2836,7 +3058,7 @@ def _montage_window(
     sy0, sx0 = max(0, y0), max(0, x0)
     sy1, sx1 = min(img.shape[0], y0 + side), min(img.shape[1], x0 + side)
     if sy1 > sy0 and sx1 > sx0:
-        out[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = img[sy0:sy1, sx0:sx1]
+        out[sy0 - y0 : sy1 - y0, sx0 - x0 : sx1 - x0] = img[sy0:sy1, sx0:sx1]
     return out
 
 
@@ -2861,29 +3083,22 @@ def _render_one_track(
     segment: int = 0,
     label: str | None = None,
 ) -> bool:
-    """Render one track segment's frame strip from the h5, with the registered Phase row.
+    """Draw one track segment's frame strip from the h5, with a registered Phase row.
 
     ``label`` is the position as the title shows it (``PosNN-kk`` for a chamber,
     `display_position_number`); `None` shows ``PosNN``.
 
-    Every panel is the SAME fixed-size window, centred on the mask in its frame,
-    and each row is drawn at ONE contrast. Per-panel zoom and
-    contrast, as before, made length and brightness incomparable across a strip's
-    frames, so a cell dark in its own channel could not be told from a gap. The
-    Phase row is what the masks were segmented on; on one microscope the fluorescence row
-    carries the constant optical offset (1-3 px), the Phase row does not.
-    ``phase=None`` (a Phase channel's own strip, or no config) draws one row.
+    Every panel is the same fixed-size window centred on the mask, and each row has one
+    contrast, so that length and brightness compare across frames. The
+    Phase row is what the masks were segmented on. On one microscope the fluorescence
+    row is offset from it by 1-3 px. ``phase=None`` draws one row.
 
-    Reads the cleaned table (`SplitLineage.updated_csv`, falling back to the raw
-    `SplitLineage.raw_csv`) so artifact frames lineage dropped — e.g. a frame
-    where the trackID was briefly reassigned to a merged/other mask — are not
-    rendered.
+    Rows come from `SplitLineage.updated_csv`, which leaves out the frames lineage
+    dropped, or else from `SplitLineage.raw_csv`.
 
-    `tid` is the SOURCE trackID, the h5 label, and `segment` the jump-gate segment
-    (`_segment_view`, the view the candidates were ranked on): `labels == tid`
-    outlines the cell, and the strip covers that segment's frames only, segment 0
-    the frames before the first jump. A trackID renumbered by
-    growth_analysis's split policy matches no row and returns False with no message.
+    `tid` must be the source trackID, which is the h5 label: an id renumbered by
+    growth_analysis matches no row. `segment` is the jump-gate segment
+    (`_segment_view`), and 0 holds the frames before the first jump. Returns False, with no message, when there is nothing to draw.
     """
     lin = lineage_files(lineage_dir)
     df = _segment_view(_read_csv_table(lin.updated_csv))
@@ -2906,7 +3121,9 @@ def _render_one_track(
     if not frames:
         return False
     n_pick = min(_MONTAGE_FRAMES, len(frames))
-    pick = sorted({frames[int(round(i))] for i in np.linspace(0, len(frames) - 1, n_pick)})
+    pick = sorted(
+        {frames[int(round(i))] for i in np.linspace(0, len(frames) - 1, n_pick)}
+    )
     # `pick` holds CSV frame NUMBERS; the h5 stacks are indexed positionally.
     fidx = load_frame_index(lin.tracks_h5)
 
@@ -2928,22 +3145,33 @@ def _render_one_track(
         row = track[track_frames == f]
         area = (
             float(pd.to_numeric(row[_COL_AREA], errors="coerce").iloc[0])
-            if _COL_AREA in row.columns and not row.empty else float("nan")
+            if _COL_AREA in row.columns and not row.empty
+            else float("nan")
         )
-        panels.append({
-            "f": f, "missing": False, "img": np.asarray(images[fi], dtype=np.float32),
-            "mask": mask, "centre": centre, "area": area, "shape": lab.shape,
-        })
+        panels.append(
+            {
+                "f": f,
+                "missing": False,
+                "img": np.asarray(images[fi], dtype=np.float32),
+                "mask": mask,
+                "centre": centre,
+                "area": area,
+                "shape": lab.shape,
+            }
+        )
     present = [p for p in panels if not p["missing"]]
     if not present:
         return False
     # A frame where the label is absent keeps the window of the nearest frame
     # where it is present, so the strip still shows the same place.
-    known = [(i, p["centre"]) for i, p in enumerate(panels) if p.get("centre") is not None]
+    known = [
+        (i, p["centre"]) for i, p in enumerate(panels) if p.get("centre") is not None
+    ]
     for i, p in enumerate(panels):
         if not p["missing"] and p["centre"] is None:
             p["centre"] = (
-                min(known, key=lambda k: abs(k[0] - i))[1] if known
+                min(known, key=lambda k: abs(k[0] - i))[1]
+                if known
                 else (p["shape"][0] // 2, p["shape"][1] // 2)
             )
     half = int(extent / 2 + _MONTAGE_WINDOW_PAD_PX)
@@ -2953,7 +3181,9 @@ def _render_one_track(
         p["mwin"] = _montage_window(p["mask"].astype(np.float32), p["centre"], half)
         if phase is not None and phase.reason is None:
             reg = _registered_phase(phase, p["f"], p["shape"])
-            p["pwin"] = _montage_window(reg, p["centre"], half) if reg is not None else None
+            p["pwin"] = (
+                _montage_window(reg, p["centre"], half) if reg is not None else None
+            )
     phase_row = phase is not None and phase.reason is None
     lim_ch = _row_limits([p["win"] for p in present])
     lim_ph = _row_limits([p.get("pwin") for p in present]) if phase_row else None
@@ -2961,7 +3191,9 @@ def _render_one_track(
     n_rows = 2 if phase_row else 1
     fig = Figure(figsize=(2.0 * len(panels) + 0.4, 2.6 * n_rows + 0.5))
     axes = np.atleast_2d(fig.subplots(n_rows, len(panels), squeeze=False))
-    rows = [(channel, "win", lim_ch)] + ([("Phase", "pwin", lim_ph)] if phase_row else [])
+    rows = [(channel, "win", lim_ch)] + (
+        [("Phase", "pwin", lim_ph)] if phase_row else []
+    )
     for k, p in enumerate(panels):
         for r, (name, key, lim) in enumerate(rows):
             ax = axes[r][k]
@@ -2975,14 +3207,17 @@ def _render_one_track(
                 ax.set_title(_fit_title(ax, f"f{p['f']} (no {name} frame)"), fontsize=7)
                 continue
             ax.imshow(
-                p[key], cmap=_MONTAGE_CMAP,
-                vmin=lim[0] if lim else None, vmax=lim[1] if lim else None,
+                p[key],
+                cmap=_MONTAGE_CMAP,
+                vmin=lim[0] if lim else None,
+                vmax=lim[1] if lim else None,
             )
             if p["mwin"].any():
                 ax.contour(p["mwin"], levels=[0.5], colors=[colour], linewidths=1.0)
             if r == 0:
                 title = (
-                    f"f{p['f']}\narea={p['area']:.0f}" if p["mwin"].any()
+                    f"f{p['f']}\narea={p['area']:.0f}"
+                    if p["mwin"].any()
                     else f"f{p['f']} (absent)"
                 )
                 ax.set_title(_fit_title(ax, title), fontsize=7)
@@ -2991,7 +3226,9 @@ def _render_one_track(
     note = f"{2 * half} px window"
     if phase is not None and phase.reason:
         note += f"; no Phase row: {phase.reason}"
-    what = f"track {tid}" + (f" segment {segment} (after a jump)" if segment > 0 else "")
+    what = f"track {tid}" + (
+        f" segment {segment} (after a jump)" if segment > 0 else ""
+    )
     shown = label or display_position_number(None, pos)
     fig.suptitle(f"{shown} {channel} {what}  ({note})", fontsize=8)
     fig.tight_layout()
@@ -3009,9 +3246,18 @@ def _render_one_track(
 
 
 _INVARIANT_RULES = (
-    "area_positive", "intensity_ordering", "major_ge_minor", "centroid_in_bbox",
-    "bbox_in_frame", "ellipse_area_identity", "mother_known", "frames_contiguous",
-    "daughter_birth_frame", "max_two_daughters", "acyclic", "growth_rate_recompute",
+    "area_positive",
+    "intensity_ordering",
+    "major_ge_minor",
+    "centroid_in_bbox",
+    "bbox_in_frame",
+    "ellipse_area_identity",
+    "mother_known",
+    "frames_contiguous",
+    "daughter_birth_frame",
+    "max_two_daughters",
+    "acyclic",
+    "growth_rate_recompute",
 )
 # Soft / diagnostic rules excluded from the hard verdict.
 _SOFT_RULES = frozenset({"ellipse_area_identity"})
@@ -3025,8 +3271,10 @@ def _invariants_summary(results: list[dict[str, Any]]) -> pd.DataFrame:
         c = r["invariants"]
         n_cells = c.get("_n_cells", 0)
         row: dict[str, Any] = {
-            "pos": r["pos"], "channel": r["channel"],
-            "n_cells": n_cells, "n_tracks": c.get("_n_tracks", 0),
+            "pos": r["pos"],
+            "channel": r["channel"],
+            "n_cells": n_cells,
+            "n_tracks": c.get("_n_tracks", 0),
             "n_growth_checked": c.get("_n_growth_checked", 0),
             # Of those, the windows on a segment after a jump.
             "n_growth_checked_post_jump": c.get("_n_growth_checked_post_jump", 0),
@@ -3056,7 +3304,8 @@ def _parity_summary(results: list[dict[str, Any]]) -> pd.DataFrame:
         if not diffs and not cov:
             continue
         row: dict[str, Any] = {
-            "pos": r["pos"], "channel": r["channel"],
+            "pos": r["pos"],
+            "channel": r["channel"],
             "source": str(r.get("parity_source") or _PARITY_SOURCE_AUTH),
             "evaluated": bool(cov.get("evaluated", bool(diffs))),
             "reason": str(cov.get("reason", "")),
@@ -3103,20 +3352,23 @@ def _l2b_summary(results: list[dict[str, Any]]) -> pd.DataFrame:
         l2b = r.get("parity_l2b") or {}
         if not l2b or l2b.get("skipped"):
             continue
-        rows.append({
-            "pos": r["pos"], "channel": r["channel"],
-            "n_frames": l2b.get("n_frames", 0),
-            "n_mask_compared": l2b.get("n_mask_compared", 0),
-            "n_raw_compared": l2b.get("n_raw_compared", 0),
-            "mask_iou_min": l2b.get("mask_iou_min"),
-            "mask_iou_median": l2b.get("mask_iou_median"),
-            "raw_corr_min": l2b.get("raw_corr_min"),
-            "raw_corr_median": l2b.get("raw_corr_median"),
-            "stab_uncached": bool(l2b.get("stab_uncached", False)),
-            "stab_unavailable_reason": l2b.get("stab_unavailable_reason"),
-            "n_raw_missing": l2b.get("n_raw_missing", 0),
-            "pass": bool(l2b.get("pass", True)),
-        })
+        rows.append(
+            {
+                "pos": r["pos"],
+                "channel": r["channel"],
+                "n_frames": l2b.get("n_frames", 0),
+                "n_mask_compared": l2b.get("n_mask_compared", 0),
+                "n_raw_compared": l2b.get("n_raw_compared", 0),
+                "mask_iou_min": l2b.get("mask_iou_min"),
+                "mask_iou_median": l2b.get("mask_iou_median"),
+                "raw_corr_min": l2b.get("raw_corr_min"),
+                "raw_corr_median": l2b.get("raw_corr_median"),
+                "stab_uncached": bool(l2b.get("stab_uncached", False)),
+                "stab_unavailable_reason": l2b.get("stab_unavailable_reason"),
+                "n_raw_missing": l2b.get("n_raw_missing", 0),
+                "pass": bool(l2b.get("pass", True)),
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -3139,11 +3391,17 @@ def _l2b_raw_unevaluated(l2b_summary: pd.DataFrame) -> dict[str, str]:
         n_frames = pd.to_numeric(r.get("n_frames"), errors="coerce")
         n_missing = pd.to_numeric(r.get("n_raw_missing"), errors="coerce")
         if bool(r.get("stab_uncached", False)):
-            why = "stabilisation is configured and its shifts are not readable from cache"
+            why = (
+                "stabilisation is configured and its shifts are not readable from cache"
+            )
             detail = r.get("stab_unavailable_reason")
             if isinstance(detail, str) and detail:
                 why += f" ({detail})"
-        elif pd.notna(n_frames) and pd.notna(n_missing) and int(n_missing) >= int(n_frames) > 0:
+        elif (
+            pd.notna(n_frames)
+            and pd.notna(n_missing)
+            and int(n_missing) >= int(n_frames) > 0
+        ):
             why = "every sampled source frame is missing or unreadable"
         else:
             why = (
@@ -3155,18 +3413,11 @@ def _l2b_raw_unevaluated(l2b_summary: pd.DataFrame) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# L1c — population: did the segmentation keep finding the cells? (advisory)
+# L1c, population: did the segmentation keep finding the cells? (advisory)
 #
-# Every other layer cross-checks artifacts against each other, so a chamber whose
-# cells stop being RESOLVABLE passes them all: the tables agree, the h5 agrees, the
-# re-registration agrees, and nothing measured is a cell. Measured 2026-09-07 on
-# an experiment of 2025-05-22, its Cm 12 block: the Phase count fell from a peak of
-# 1700-1850 to under 100 between frames 275 and 438 while Omnipose kept returning
-# blobs on the diffuse mCherry image, and the orphan rule admitted 300 of them a
-# frame. This layer reads the derivation's own per-frame record
-# (identity_frames.json, every rule since 2026-09-06) and NAMES the positions.
-# Advisory like L3: a collapsed chamber is a data fact, not a pipeline fault, and
-# the other positions of the experiment are still trustworthy.
+# The other layers pass a chamber whose cells stop being resolvable. This one
+# reads identity_frames.json and names the positions. A collapse is a fact about the
+# chamber, not a pipeline fault.
 # ---------------------------------------------------------------------------
 
 #: A smoothed count below this fraction of the split's peak is a collapse.
@@ -3202,7 +3453,9 @@ class PopulationChannels(NamedTuple):
     source: str | None
 
 
-def _population_channels(config: Mapping[str, Any], source_dir: Path) -> tuple[PopulationChannels, str | None]:
+def _population_channels(
+    config: Mapping[str, Any], source_dir: Path
+) -> tuple[PopulationChannels, str | None]:
     """The derivation's channels, through segmentation's door: the
     green-family target and red-family source of `derivation_channels`, over
     ``channels.selected`` or, with nothing selected, the exported channel
@@ -3212,13 +3465,22 @@ def _population_channels(config: Mapping[str, Any], source_dir: Path) -> tuple[P
     candidates = _resolve_channels(config)
     if not candidates:
         tiff_root = _tiff_root(config, source_dir)
-        candidates = sorted({
-            d.name for d in tiff_root.glob("*/*") if d.is_dir() and d.name != "meta"
-        }) if tiff_root.is_dir() else []
+        candidates = (
+            sorted(
+                {
+                    d.name
+                    for d in tiff_root.glob("*/*")
+                    if d.is_dir() and d.name != "meta"
+                }
+            )
+            if tiff_root.is_dir()
+            else []
+        )
     pair = derivation_channels(config, candidates)
     phase = next((c for c in candidates if is_phase_channel(c)), "Phase")
     reason = (
-        None if pair.target is not None
+        None
+        if pair.target is not None
         else "no derivation target channel, so no identity record to read: "
         + "; ".join(pair.problems)
     )
@@ -3251,7 +3513,7 @@ def _rolling_median(values: list[float], window: int) -> list[float]:
     half = max(0, window // 2)
     out: list[float] = []
     for i in range(len(values)):
-        w = sorted(values[max(0, i - half):i + half + 1])
+        w = sorted(values[max(0, i - half) : i + half + 1])
         n = len(w)
         out.append(w[n // 2] if n % 2 else 0.5 * (w[n // 2 - 1] + w[n // 2]))
     return out
@@ -3326,10 +3588,19 @@ def _population_summary(
     # Each record key labelled by the channel that holds it: the
     # record's keys are roles, the rows name the user's channels.
     labelled = [
-        (ch, key) for ch, key in (
-            (channels.phase, "phase"), (channels.target, "gfp"),  # acquisition-level: identity_frames.json role keys
-            (channels.source, "mcherry"),  # acquisition-level: identity_frames.json role key
-        ) if ch is not None
+        (ch, key)
+        for ch, key in (
+            (channels.phase, "phase"),
+            (
+                channels.target,
+                "gfp",
+            ),  # acquisition-level: identity_frames.json role keys
+            (
+                channels.source,
+                "mcherry",
+            ),  # acquisition-level: identity_frames.json role key
+        )
+        if ch is not None
     ]
     for pos_num in positions:
         frames = _identity_frames_for(seg_masks_dir, pos_num, channels.target)
@@ -3358,9 +3629,11 @@ def _population_summary(
                 # `_POP_COLLAPSE_MIN_FRAMES` — separated short dips
                 # are transients however many of them a split holds, and pooling
                 # them named the first transient as the onset of a collapse.
-                low = [f > (peak_at or 0) and v < _POP_COLLAPSE_FRAC * peak
-                       for f, v in zip(fnums, smooth, strict=True)]
-                n_collapsed = sum(low)          # kept as a separate diagnostic
+                low = [
+                    f > (peak_at or 0) and v < _POP_COLLAPSE_FRAC * peak
+                    for f, v in zip(fnums, smooth, strict=True)
+                ]
+                n_collapsed = sum(low)  # kept as a separate diagnostic
                 episodes = _collapse_episodes(fnums, low, _record_cadence(fnums))
                 qualifying = [e for e in episodes if e[1] >= _POP_COLLAPSE_MIN_FRAMES]
                 if qualifying:
@@ -3369,7 +3642,7 @@ def _population_summary(
             phase_frac = float("nan")
             if collapse_frame is not None:
                 start = fnums.index(collapse_frame)
-                episode = phase_smooth[start:start + episode_frames]
+                episode = phase_smooth[start : start + episode_frames]
                 if phase_peak > 0 and episode:
                     phase_frac = float(np.median(episode)) / phase_peak
                 # Judged over THIS episode's frames, so a Phase dip elsewhere
@@ -3381,10 +3654,25 @@ def _population_summary(
                 )
                 collapse_kind = "strain_washout" if intact else "phase_collapse"
             row: dict[str, Any] = {
-                "position": pos_num, "channel": ch, "n_frames": len(frames),
-                "peak": int(round(peak)), "peak_frame": peak_at,
-                "min_after_peak": int(round(min([v for f, v in zip(fnums, smooth, strict=True) if f >= (peak_at or 0)] or [peak]))),
-                "collapse_frame": collapse_frame, "n_collapsed_frames": n_collapsed,
+                "position": pos_num,
+                "channel": ch,
+                "n_frames": len(frames),
+                "peak": int(round(peak)),
+                "peak_frame": peak_at,
+                "min_after_peak": int(
+                    round(
+                        min(
+                            [
+                                v
+                                for f, v in zip(fnums, smooth, strict=True)
+                                if f >= (peak_at or 0)
+                            ]
+                            or [peak]
+                        )
+                    )
+                ),
+                "collapse_frame": collapse_frame,
+                "n_collapsed_frames": n_collapsed,
                 "n_collapse_episode_frames": episode_frames,
                 "collapsed": collapse_frame is not None,
                 "collapse_kind": collapse_kind,
@@ -3392,14 +3680,21 @@ def _population_summary(
                     round(phase_frac, 3) if np.isfinite(phase_frac) else None
                 ),
             }
-            if key == "mcherry":  # acquisition-level: orphans are the derivation source's (role key)
+            if key == "mcherry":  # acquisition-level: the derivation source's role key
                 if has_orphans:
-                    excess = [f for f, r in zip(fnums, frames, strict=True)
-                              if float(r.get("orphans", 0) or 0) > _POP_ORPHAN_EXCESS_RATIO * max(float(r.get("mcherry", 0) or 0), 0.0)
-                              and float(r.get("orphans", 0) or 0) > 0]
+                    excess = [
+                        f
+                        for f, r in zip(fnums, frames, strict=True)
+                        if float(r.get("orphans", 0) or 0)
+                        > _POP_ORPHAN_EXCESS_RATIO
+                        * max(float(r.get("mcherry", 0) or 0), 0.0)
+                        and float(r.get("orphans", 0) or 0) > 0
+                    ]
                     row["n_frames_orphans_exceed_called"] = len(excess)
                     row["orphan_excess_first_frame"] = excess[0] if excess else None
-                    row["orphan_max"] = int(max(float(r.get("orphans", 0) or 0) for r in frames))
+                    row["orphan_max"] = int(
+                        max(float(r.get("orphans", 0) or 0) for r in frames)
+                    )
                 else:
                     row["n_frames_orphans_exceed_called"] = None
                     row["orphan_excess_first_frame"] = None
@@ -3408,15 +3703,23 @@ def _population_summary(
     return pd.DataFrame(rows)
 
 
-def _population_verdict(summary: pd.DataFrame, reason: str | None = None) -> dict[str, Any]:
+def _population_verdict(
+    summary: pd.DataFrame, reason: str | None = None
+) -> dict[str, Any]:
     """The advisory ``population`` block of the verdict: named positions, never a gate.
     ``reason`` says why nothing was read when the derivation's channels did not
     resolve (`_population_channels`)."""
     if summary.empty:
-        return {"evaluated": False, "positions_collapsed": [], "positions_strain_washout": [],
-                "positions_orphan_excess": [],
-                "advisory": True, "gates_verdict": False,
-                "reason": reason or "no identity_frames.json under Segmentation_masks (derived before 2026-09-06?)"}
+        return {
+            "evaluated": False,
+            "positions_collapsed": [],
+            "positions_strain_washout": [],
+            "positions_orphan_excess": [],
+            "advisory": True,
+            "gates_verdict": False,
+            "reason": reason
+            or "no identity_frames.json under Segmentation_masks (derived before 2026-09-06?)",
+        }
     # `positions_collapsed` names only chambers that stopped being resolvable; a
     # strain that washed out of an intact chamber is named apart, because calling
     # biology a resolution failure invites dropping good chambers.
@@ -3425,36 +3728,43 @@ def _population_verdict(summary: pd.DataFrame, reason: str | None = None) -> dic
         kind = pd.Series(["phase_collapse"] * len(summary), index=summary.index)
     is_collapse = summary["collapsed"].astype(bool) & (kind == "phase_collapse")
     is_washout = summary["collapsed"].astype(bool) & (kind == "strain_washout")
-    collapsed = sorted({position_name(int(p)) for p in summary.loc[is_collapse, "position"]})
-    washout = sorted({
-        f"{position_name(int(p))} {c}"
-        for p, c in summary.loc[is_washout, ["position", "channel"]].itertuples(index=False)
-    })
+    collapsed = sorted(
+        {position_name(int(p)) for p in summary.loc[is_collapse, "position"]}
+    )
+    washout = sorted(
+        {
+            f"{position_name(int(p))} {c}"
+            for p, c in summary.loc[is_washout, ["position", "channel"]].itertuples(
+                index=False
+            )
+        }
+    )
     exc_col = summary.get("n_frames_orphans_exceed_called")
     excess: list[str] = []
     if exc_col is not None:
         n_exc = pd.to_numeric(exc_col, errors="coerce").fillna(0)
-        excess = sorted({
-            position_name(int(p)) for p in summary.loc[n_exc > 0, "position"]
-        })
-    return {"evaluated": True, "positions_collapsed": collapsed,
-            "positions_strain_washout": washout, "positions_orphan_excess": excess,
-            "collapse_frac_of_peak": _POP_COLLAPSE_FRAC, "collapse_min_frames": _POP_COLLAPSE_MIN_FRAMES,
-            "chamber_intact_frac": _POP_CHAMBER_INTACT_FRAC,
-            "advisory": True, "gates_verdict": False}
+        excess = sorted(
+            {position_name(int(p)) for p in summary.loc[n_exc > 0, "position"]}
+        )
+    return {
+        "evaluated": True,
+        "positions_collapsed": collapsed,
+        "positions_strain_washout": washout,
+        "positions_orphan_excess": excess,
+        "collapse_frac_of_peak": _POP_COLLAPSE_FRAC,
+        "collapse_min_frames": _POP_COLLAPSE_MIN_FRAMES,
+        "chamber_intact_frac": _POP_CHAMBER_INTACT_FRAC,
+        "advisory": True,
+        "gates_verdict": False,
+    }
 
 
 # ---------------------------------------------------------------------------
-# Biomass-weighted gap — is cell size steering the reported rate? (advisory)
+# Biomass-weighted gap: is cell size steering the reported rate? (advisory)
 #
-# growth_analysis writes, beside every reported per-window rate, its BIOMASS-
-# WEIGHTED twin: the same windows, each weighted by the cell's area.
-# The reported mean counts a filament holding three cells' biomass once. Where the
-# two agree the reported rate is not being steered by cell size; where they part
-# by more than `BIOMASS_WEIGHTED_GAP_PER_HOUR` it is, and the position is NAMED.
-# Advisory like L3/L1c: a gap is a fact about the cells (filamentation under drug,
-# size-dependent growth), not a pipeline fault. It reads the cleaned growth table
-# this stage already runs behind (`reanalyse` order), never recomputes.
+# Names a position whose rate and its area-weighted twin part by more than
+# `BIOMASS_WEIGHTED_GAP_PER_HOUR`: a fact about its cells, not a pipeline fault. Reads
+# growth_analysis's table.
 # ---------------------------------------------------------------------------
 
 
@@ -3491,7 +3801,9 @@ def _biomass_weighted_summary(
         return gaps
     label = split_label_or_none(split_token)
     split_col = gaps["split_label"].astype("string").str.strip()
-    in_split = split_col.isna() | (split_col == "") if label is None else split_col == label
+    in_split = (
+        split_col.isna() | (split_col == "") if label is None else split_col == label
+    )
     scope = {(int(p), str(c)) for p, c, _d in jobs}
     in_scope = [
         (int(p), str(c)) in scope
@@ -3503,25 +3815,41 @@ def _biomass_weighted_summary(
 
 def _biomass_weighted_verdict(summary: pd.DataFrame) -> dict[str, Any]:
     """The advisory ``biomass_weighted`` block of the verdict: named, never a gate."""
-    base = {"advisory": True, "gates_verdict": False,
-            "gap_threshold_per_hour": BIOMASS_WEIGHTED_GAP_PER_HOUR}
+    base = {
+        "advisory": True,
+        "gates_verdict": False,
+        "gap_threshold_per_hour": BIOMASS_WEIGHTED_GAP_PER_HOUR,
+    }
     if summary.empty:
-        return {**base, "evaluated": False, "positions_over_gap": [],
-                "reason": "growth_data.csv has no biomass-weighted columns for this "
-                          "split (growth_analysis not run, or run by a version that did not "
-                          "write them)"}
-    over = summary[summary["over_threshold"].astype(bool)
-                   & ~summary["sparse"].astype(bool)]
-    named = sorted({
-        f"{position_name(int(r.pos))} {r.channel} "
-        f"{'all_windows' if r.metric == 'growth_rate_all_windows' else 'positive_only'}"
-        f" {r.gap:+.3f}"
-        for r in over.itertuples(index=False)
-    })
-    return {**base, "evaluated": True, "positions_over_gap": named,
-            "max_abs_gap": float(summary.loc[~summary["sparse"].astype(bool), "gap"]
-                                 .abs().max()) if (~summary["sparse"].astype(bool)).any()
-            else None}
+        return {
+            **base,
+            "evaluated": False,
+            "positions_over_gap": [],
+            "reason": "growth_data.csv has no biomass-weighted columns for this "
+            "split (growth_analysis not run, or run by a version that did not "
+            "write them)",
+        }
+    over = summary[
+        summary["over_threshold"].astype(bool) & ~summary["sparse"].astype(bool)
+    ]
+    named = sorted(
+        {
+            f"{position_name(int(r.pos))} {r.channel} "
+            f"{'all_windows' if r.metric == 'growth_rate_all_windows' else 'positive_only'}"
+            f" {r.gap:+.3f}"
+            for r in over.itertuples(index=False)
+        }
+    )
+    return {
+        **base,
+        "evaluated": True,
+        "positions_over_gap": named,
+        "max_abs_gap": float(
+            summary.loc[~summary["sparse"].astype(bool), "gap"].abs().max()
+        )
+        if (~summary["sparse"].astype(bool)).any()
+        else None,
+    }
 
 
 def _build_verdict(
@@ -3578,16 +3906,10 @@ def _build_verdict(
             vals = pd.to_numeric(parity_summary[c], errors="coerce").dropna()
             if not vals.empty:
                 max_rel = max(max_rel, float(vals.max()))
-    # An UNEVALUATED check is not a passing one. L2a is one of the three gates on
-    # `trustworthy`, so an empty summary reading `pass: true` let a silent no-op
-    # stand in for the ground-truth comparison — which is exactly what happened
-    # when the recompute was keyed by stack index and matched no CSV rows at all.
-    # Test mode skips L2a deliberately; there the absence is expected, not a fault.
-    #
-    # PARTLY evaluated is the same failure one level down: with two
-    # healthy jobs and one readable h5, "some comparison survived" used to satisfy
-    # the gate for both. So the verdict reads the per-job coverage the summary now
-    # carries and requires the check to be COMPLETE as well as clean.
+    # A check that did not run is not a pass. L2a is one of the layers `trustworthy`
+    # rests on, so an empty summary fails it, except in test mode, which skips L2a on
+    # purpose (`parity_expected`). A partly evaluated check is not a pass either: the
+    # verdict requires L2a to be complete over every job as well as clean.
     n_jobs = int(len(parity_summary))
     if parity_summary.empty:
         ev = pd.Series(dtype=bool)
@@ -3600,9 +3922,12 @@ def _build_verdict(
         ev = pd.Series(False, index=parity_summary.index)
     n_evaluated = int(ev.sum()) if n_jobs else 0
     unevaluated = (
-        [f"{position_name(int(r['pos']))}/{r['channel']}"
-         for _i, r in parity_summary.loc[~ev].iterrows()]
-        if n_jobs else []
+        [
+            f"{position_name(int(r['pos']))}/{r['channel']}"
+            for _i, r in parity_summary.loc[~ev].iterrows()
+        ]
+        if n_jobs
+        else []
     )
 
     def _total(col: str) -> int | None:
@@ -3635,11 +3960,13 @@ def _build_verdict(
         "n_pairs_nonfinite": _total("n_pairs_nonfinite"),
         "n_cells_compared": _total("n_matched"),
         "pass": bool(parity_complete and max_rel <= parity_rel_tol)
-        if parity_evaluated else (not parity_expected),
+        if parity_evaluated
+        else (not parity_expected),
     }
     if not parity_evaluated:
         parity["reason"] = (
-            "skipped (test mode)" if not parity_expected
+            "skipped (test mode)"
+            if not parity_expected
             else "no (frame, trackID) rows matched between the CSV and the h5 stacks"
         )
     elif not parity_complete:
@@ -3704,8 +4031,13 @@ def _build_verdict(
     # and do NOT gate `trustworthy`. The headline verdict rests only on the exact
     # ground-truth layers: L1 invariants, L2a CSV↔h5 parity, L2b re-registration.
     mass_med = float("nan")
-    if not tracking_summary.empty and "mass_conservation_median" in tracking_summary.columns:
-        vals = pd.to_numeric(tracking_summary["mass_conservation_median"], errors="coerce").dropna()
+    if (
+        not tracking_summary.empty
+        and "mass_conservation_median" in tracking_summary.columns
+    ):
+        vals = pd.to_numeric(
+            tracking_summary["mass_conservation_median"], errors="coerce"
+        ).dropna()
         if not vals.empty:
             mass_med = float(vals.median())
     verdict["tracking"] = {
@@ -3816,8 +4148,10 @@ def _base_verdict(
     # coverage, the jobs whose L2b compared masks only, and the splits and jobs
     # with no result, either of which makes it false.
     return {
-        "trustworthy": trustworthy, "per_split": dict(per_split),
-        "population": dict(population), "biomass_weighted": dict(biomass_weighted),
+        "trustworthy": trustworthy,
+        "per_split": dict(per_split),
+        "population": dict(population),
+        "biomass_weighted": dict(biomass_weighted),
         "coverage": dict(coverage),
         "splits_without_result": list(splits_without_result),
         "jobs_without_result": dict(jobs_without_result),
@@ -3874,8 +4208,13 @@ def _run_data_quality_split(
     cache_dir = None if test else out / _DQ_CACHE_DIR_NAME
     results, failures = run_jobs_parallel(
         jobs,
-        partial(_data_quality_job, params=params, config=config,
-                source_dir=str(source_dir), cache_dir=cache_dir),
+        partial(
+            _data_quality_job,
+            params=params,
+            config=config,
+            source_dir=str(source_dir),
+            cache_dir=cache_dir,
+        ),
         config=config,
         ram_per_job_bytes=_DATA_QUALITY_RAM_PER_JOB_BYTES,
         on_result=lambda job, _res: _emit(
@@ -3888,7 +4227,9 @@ def _run_data_quality_split(
     for job, exc in failures:
         logger.warning(
             "Data-quality job %s/%s failed: %s",
-            display_position_number(config, job[0]), job[1], exc,
+            display_position_number(config, job[0]),
+            job[1],
+            exc,
         )
 
     ok_results = [r for r in results if isinstance(r, dict) and r.get("ok")]
@@ -3899,7 +4240,9 @@ def _run_data_quality_split(
         logger.warning(
             "data_quality%s: %d of %d job(s) produced no result and are in no layer "
             "of the verdict: %s",
-            suffix, len(without_result), len(jobs),
+            suffix,
+            len(without_result),
+            len(jobs),
             "; ".join(f"{j}: {why}" for j, why in without_result.items()),
         )
     coverage = _qc_coverage(config, jobs, test=test, without_result=without_result)
@@ -3911,8 +4254,11 @@ def _run_data_quality_split(
         if verdict_suffix:
             save_json_atomic(
                 out / f"data_quality_verdict{verdict_suffix}.json",
-                {"trustworthy": False, "reason": NO_RESULT_REASON,
-                 "coverage": coverage},
+                {
+                    "trustworthy": False,
+                    "reason": NO_RESULT_REASON,
+                    "coverage": coverage,
+                },
             )
         return _SplitOutcome([], None, len(jobs), coverage)
     # Order the results: `run_jobs_parallel` returns them in completion order, and the
@@ -3933,11 +4279,11 @@ def _run_data_quality_split(
         )
 
     out.mkdir(parents=True, exist_ok=True)
-    # After the `ok_results` guard above, so a scope that produced nothing never
-    # wipes a previous good run. No `keep` predicate: no file name here carries a
-    # position, so narrowing by `positions.selected` or the `qc_positions` sample
-    # changes these files' CONTENT and never leaves an out-of-scope file
-    # behind (unlike growth_time_analysis, which once deleted them).
+    # After the `ok_results` guard above, so a scope that produced nothing never wipes a
+    # previous good run. No `keep` predicate: no file name here carries a position, so
+    # narrowing by `positions.selected` or the `qc_positions` sample changes
+    # these files' CONTENT and never leaves an out-of-scope file behind (unlike
+    # growth_time_analysis, which once deleted them).
     _clear_stale_outputs(out, _OUTPUT_GLOBS)
     written: list[str] = []
 
@@ -3946,23 +4292,39 @@ def _run_data_quality_split(
     if all_flags:
         # `segment_index` is the recompute's: blank on a lineage-track flag.
         flag_cols = [
-            "pos", "channel", _COL_TRACK, _COL_SEGMENT, _COL_FRAME, "rule",
-            "observed", "expected",
+            "pos",
+            "channel",
+            _COL_TRACK,
+            _COL_SEGMENT,
+            _COL_FRAME,
+            "rule",
+            "observed",
+            "expected",
         ]
         fdf = pd.DataFrame(all_flags)
         fdf = fdf[[c for c in flag_cols if c in fdf.columns]]
-        save_csv_atomic(out / f"data_quality_flags{suffix}.csv", sort_for_output(fdf), index=False)
+        save_csv_atomic(
+            out / f"data_quality_flags{suffix}.csv", sort_for_output(fdf), index=False
+        )
         written.append(f"data_quality_flags{suffix}.csv")
 
     # ---- Invariants summary ----
     inv_summary = _invariants_summary(ok_results)
-    save_csv_atomic(out / f"data_quality_invariants_summary{suffix}.csv", sort_for_output(inv_summary), index=False)
+    save_csv_atomic(
+        out / f"data_quality_invariants_summary{suffix}.csv",
+        sort_for_output(inv_summary),
+        index=False,
+    )
     written.append(f"data_quality_invariants_summary{suffix}.csv")
 
     # ---- Parity summary + scatter ----
     parity_summary = _parity_summary(ok_results)
     if not parity_summary.empty:
-        save_csv_atomic(out / f"data_quality_parity_summary{suffix}.csv", sort_for_output(parity_summary), index=False)
+        save_csv_atomic(
+            out / f"data_quality_parity_summary{suffix}.csv",
+            sort_for_output(parity_summary),
+            index=False,
+        )
         written.append(f"data_quality_parity_summary{suffix}.csv")
         scatter_by_channel: dict[str, list[pd.DataFrame]] = {}
         for r in ok_results:
@@ -3982,13 +4344,20 @@ def _run_data_quality_split(
         logger.warning(
             "data_quality%s: L2b (source-TIFF re-registration) did not run for %d of "
             "%d job(s): %s%s",
-            suffix, sum(l2b_skipped.values()), len(ok_results),
+            suffix,
+            sum(l2b_skipped.values()),
+            len(ok_results),
             "; ".join(f"{n} x {why}" for why, n in sorted(l2b_skipped.items())),
-            "" if not l2b_summary.empty
+            ""
+            if not l2b_summary.empty
             else " - no data_quality_parity_l2b_summary file is written",
         )
     if not l2b_summary.empty:
-        save_csv_atomic(out / f"data_quality_parity_l2b_summary{suffix}.csv", sort_for_output(l2b_summary), index=False)
+        save_csv_atomic(
+            out / f"data_quality_parity_l2b_summary{suffix}.csv",
+            sort_for_output(l2b_summary),
+            index=False,
+        )
         written.append(f"data_quality_parity_l2b_summary{suffix}.csv")
         raw_unevaluated = _l2b_raw_unevaluated(l2b_summary)
         if raw_unevaluated:
@@ -3996,21 +4365,34 @@ def _run_data_quality_split(
                 "data_quality%s: L2b compared masks only, with no raw-image "
                 "correlation, for %d of %d job(s); its pass there rests on mask IoU "
                 "alone: %s",
-                suffix, len(raw_unevaluated), len(l2b_summary),
+                suffix,
+                len(raw_unevaluated),
+                len(l2b_summary),
                 "; ".join(f"{j}: {why}" for j, why in raw_unevaluated.items()),
             )
 
     # ---- Tracking summary + QC panel + suspects ----
-    tracking_rows = pd.DataFrame([
-        {"pos": r["pos"], "channel": r["channel"], **r["tracking"]}
-        for r in ok_results if r.get("tracking")
-    ])
+    tracking_rows = pd.DataFrame(
+        [
+            {"pos": r["pos"], "channel": r["channel"], **r["tracking"]}
+            for r in ok_results
+            if r.get("tracking")
+        ]
+    )
     if not tracking_rows.empty:
-        save_csv_atomic(out / f"data_quality_tracking_summary{suffix}.csv", sort_for_output(tracking_rows), index=False)
+        save_csv_atomic(
+            out / f"data_quality_tracking_summary{suffix}.csv",
+            sort_for_output(tracking_rows),
+            index=False,
+        )
         written.append(f"data_quality_tracking_summary{suffix}.csv")
     all_suspects = [s for r in ok_results for s in r.get("suspects", [])]
     if all_suspects:
-        save_csv_atomic(out / f"data_quality_suspect_tracks{suffix}.csv", sort_for_output(pd.DataFrame(all_suspects)), index=False)
+        save_csv_atomic(
+            out / f"data_quality_suspect_tracks{suffix}.csv",
+            sort_for_output(pd.DataFrame(all_suspects)),
+            index=False,
+        )
         written.append(f"data_quality_suspect_tracks{suffix}.csv")
     mass_ratios: list[float] = []
     cells_per_frame: dict[str, list[list[int]]] = {}
@@ -4023,13 +4405,17 @@ def _run_data_quality_split(
         # position median substituted here would be a different quantity under
         # the same axis label.
         mass_ratios.extend(
-            float(v) for v in (r.get("mass_ratios") or [])
+            float(v)
+            for v in (r.get("mass_ratios") or [])
             if isinstance(v, (int, float)) and math.isfinite(float(v))
         )
     _emit(progress_callback, "Tracking-QC panel")
     written += _plot_tracking_qc(
-        tracking_rows, mass_ratios, cells_per_frame,
-        out, suffix,
+        tracking_rows,
+        mass_ratios,
+        cells_per_frame,
+        out,
+        suffix,
     )
 
     # ---- Montage (best-effort) ----
@@ -4038,12 +4424,21 @@ def _run_data_quality_split(
         candidates = [m for r in ok_results for m in r.get("montage", [])]
         job_dirs = {(p, c): d for (p, c, d) in jobs}
         montage_files, montage_index = _render_montage(
-            candidates, job_dirs, out, params["montage_n_tracks"], color_map,
-            config=config, source_dir=source_dir,
+            candidates,
+            job_dirs,
+            out,
+            params["montage_n_tracks"],
+            color_map,
+            config=config,
+            source_dir=source_dir,
         )
         written += montage_files
         if montage_index:
-            save_csv_atomic(out / f"data_quality_montage_index{suffix}.csv", pd.DataFrame(montage_index), index=False)
+            save_csv_atomic(
+                out / f"data_quality_montage_index{suffix}.csv",
+                pd.DataFrame(montage_index),
+                index=False,
+            )
             written.append(f"data_quality_montage_index{suffix}.csv")
 
     # ---- L1c population (advisory) ----
@@ -4053,11 +4448,17 @@ def _run_data_quality_split(
             split_range = (lo, hi)
     pop_channels, pop_reason = _population_channels(config, source_dir)
     pop_summary = _population_summary(
-        source_dir / SEGMENTATION_DIR_NAME, sorted({p for p, _c, _d in jobs}), split_range,
+        source_dir / SEGMENTATION_DIR_NAME,
+        sorted({p for p, _c, _d in jobs}),
+        split_range,
         channels=pop_channels,
     )
     if not pop_summary.empty:
-        save_csv_atomic(out / f"data_quality_population_summary{suffix}.csv", sort_for_output(pop_summary), index=False)
+        save_csv_atomic(
+            out / f"data_quality_population_summary{suffix}.csv",
+            sort_for_output(pop_summary),
+            index=False,
+        )
         written.append(f"data_quality_population_summary{suffix}.csv")
     population = _population_verdict(pop_summary, pop_reason)
     if population["positions_collapsed"] or population["positions_orphan_excess"]:
@@ -4065,22 +4466,36 @@ def _run_data_quality_split(
             "data_quality%s: population collapse in %s; orphans exceed called cells in %s — "
             "these positions' cells stopped being resolvable; every other layer passes them",
             suffix,
-            display_position_names(", ".join(population["positions_collapsed"]), chamber_labels(config)) or "none",
-            display_position_names(", ".join(population["positions_orphan_excess"]), chamber_labels(config)) or "none",
+            display_position_names(
+                ", ".join(population["positions_collapsed"]), chamber_labels(config)
+            )
+            or "none",
+            display_position_names(
+                ", ".join(population["positions_orphan_excess"]), chamber_labels(config)
+            )
+            or "none",
         )
     if population["positions_strain_washout"]:
         logger.info(
             "data_quality%s: strain washed out of an intact chamber (Phase held) in %s — "
             "not a resolution failure",
             suffix,
-            display_position_names(", ".join(population["positions_strain_washout"]), chamber_labels(config)),
+            display_position_names(
+                ", ".join(population["positions_strain_washout"]),
+                chamber_labels(config),
+            ),
         )
 
     # ---- Biomass-weighted gap (advisory) ----
-    bw_summary = _biomass_weighted_summary(source_dir, config, split_token, jobs, test=test)
+    bw_summary = _biomass_weighted_summary(
+        source_dir, config, split_token, jobs, test=test
+    )
     if not bw_summary.empty:
-        save_csv_atomic(out / f"data_quality_biomass_weighted_summary{suffix}.csv",
-                        sort_for_output(bw_summary), index=False)
+        save_csv_atomic(
+            out / f"data_quality_biomass_weighted_summary{suffix}.csv",
+            sort_for_output(bw_summary),
+            index=False,
+        )
         written.append(f"data_quality_biomass_weighted_summary{suffix}.csv")
     biomass_weighted = _biomass_weighted_verdict(bw_summary)
     if biomass_weighted["positions_over_gap"]:
@@ -4088,15 +4503,23 @@ def _run_data_quality_split(
             "data_quality%s: the biomass-weighted rate differs from the reported one "
             "by more than %g h^-1 in %s — cell size or filamentation is steering "
             "the reported rate there (advisory)",
-            suffix, BIOMASS_WEIGHTED_GAP_PER_HOUR,
-            display_position_names("; ".join(biomass_weighted["positions_over_gap"]), chamber_labels(config)),
+            suffix,
+            BIOMASS_WEIGHTED_GAP_PER_HOUR,
+            display_position_names(
+                "; ".join(biomass_weighted["positions_over_gap"]),
+                chamber_labels(config),
+            ),
         )
 
     # ---- Verdict + per-position report ----
     n_suspects = len({(s["pos"], s["channel"], s[_COL_TRACK]) for s in all_suspects})
     verdict = _build_verdict(
-        inv_summary, parity_summary, tracking_rows, n_suspects,
-        params["parity_rel_tol"], l2b_summary,
+        inv_summary,
+        parity_summary,
+        tracking_rows,
+        n_suspects,
+        params["parity_rel_tol"],
+        l2b_summary,
         coverage=coverage,
         parity_expected=not test,
         population=population,
@@ -4143,19 +4566,12 @@ def run(
     `data_quality/` tree and its verdict as they were.
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`); reads the
-            source directory, the selected positions (`positions.selected`, which
-            `--positions` sets; empty means every tracked position), the
-            `data_quality` section, the selected channels, the pixel size and, from
-            `growth_analysis`, the frame interval, `min_image_number` and the
-            declared position exclusions.
-        test: Test mode (`--test`): only the first `_TEST_MAX_POSITIONS` tracked
-            positions of the selection (instead of the `data_quality.qc_positions` sample drawn from
-            it), with the L2 parity layers that read
-            `tracking_strack.h5` and the source TIFFs skipped and no resume record kept;
-            writes under
-            `Growth_rates_analysis/Verifications/whole_chamber/data_quality/` instead of
-            the real tree.
+        config: The experiment config: the source directory, position and channel
+            selections, the `data_quality` section, pixel size, and `growth_analysis`'s
+            frame interval, `min_image_number` and declared exclusions.
+        test: Test mode (`--test`): the first `_TEST_MAX_POSITIONS` selected positions,
+            without the L2 layers or a resume record, under
+            `Growth_rates_analysis/Verifications/whole_chamber/data_quality/`.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -4167,7 +4583,8 @@ def run(
     tracking_root = _resolve_tracking_root(source_dir)
     if tracking_root is None:
         return StageResult(
-            "data_quality", 1,
+            "data_quality",
+            1,
             "No tracking output found. Run tracking + lineage first.",
         )
 
@@ -4177,21 +4594,22 @@ def run(
     # It is named, so a reader of the verdict knows which chamber the level
     # statistics leave out.
     try:
-        declared_excluded = log_declared_exclusions(replicate_gate(config), "data_quality")
+        declared_excluded = log_declared_exclusions(
+            replicate_gate(config), "data_quality"
+        )
         # The reporter-only exclusion reaches only the steady-state
         # panels of the reporter values (`measure_timeline`); refused here, like
         # the declaration, before anything is written.
         reporter_out = reporter_exclusions(config)
         reporter_excluded = (
             log_reporter_exclusions(reporter_out, "data_quality")
-            if reporter_channels(config) else {}
+            if reporter_channels(config)
+            else {}
         )
         params = _params(config, test=test)
     except ConfigRefusedError as exc:
         return StageResult("data_quality", 1, str(exc))
-    expt_config: str | None = resolve_expt_config(
-        config, source_dir, "data_quality"
-    )
+    expt_config: str | None = resolve_expt_config(config, source_dir, "data_quality")
     # The one door (it was an inline copy of it), so the legend labels ride along.
     color_map = channel_color_map(expt_config)
 
@@ -4248,15 +4666,20 @@ def run(
     total_jobs = 0
     any_jobs = False
     for split_token in split_order:
-        split_label = (
-            split_label_or_none(split_token)
-        )
+        split_label = split_label_or_none(split_token)
         out = split_output_dir(base_out, split_token)
         if split_label:
             _emit(progress_callback, f"── data-quality split '{split_label}' ──")
         outcome = _run_data_quality_split(
-            config, source_dir, split_token, jobs_by_split[split_token], out,
-            params, color_map, test, progress_callback,
+            config,
+            source_dir,
+            split_token,
+            jobs_by_split[split_token],
+            out,
+            params,
+            color_map,
+            test,
+            progress_callback,
         )
         written, verdict, n_jobs = outcome.written, outcome.verdict, outcome.n_jobs
         split_name = split_label or "root"
@@ -4294,48 +4717,49 @@ def run(
         selected = _selected_positions(config)
         if selected:
             return StageResult(
-                "data_quality", 1,
+                "data_quality",
+                1,
                 f"No lineage tables found under {tracking_root} for the selected "
                 f"position(s) {display_position_list(config, selected)} "
                 "(positions.selected, or --positions for this run)." + stale_note,
                 {"stale_split_folders": stale_folders},
             )
         return StageResult(
-            "data_quality", 1,
+            "data_quality",
+            1,
             f"No lineage tables found under {tracking_root}. Run lineage first."
             + stale_note,
             {"stale_split_folders": stale_folders},
         )
     # A split whose every job was lost has no entry in `verdicts`, so it is gated
     # here: the verdict cannot vouch for a split it never saw.
-    all_trust = (
-        bool(verdicts) and all(verdicts.values()) and not splits_without_result
-    )
+    all_trust = bool(verdicts) and all(verdicts.values()) and not splits_without_result
     # The base verdict, the one file growth_database, the study readers, verify and
-    # `friendchip status` read. On an unsplit tree it is the root's own full
-    # verdict. Once ANY named split ran (had jobs) it is the aggregate over every
-    # split, the root included when its tree was QC'd beside them (no split
-    # declared), with the root's own verdict kept under `root_verdict`, since the
-    # root's verdict alone at the base read TRUSTWORTHY over a named split that
-    # failed. The condition is "did a named split run", not "was there
-    # more than one": a single named split's copy is one level down and suffixed,
-    # so the base would otherwise hold no verdict, and a stray folder with no
-    # lineage table is no split that ran.
+    # `friendchip status` read. On an unsplit tree it is the root's own verdict. Once
+    # any named split ran, it is the aggregate over every split, with the root's own
+    # verdict kept under `root_verdict`: the root's alone would read TRUSTWORTHY over a
+    # split that failed. Ask whether a named split ran, not whether there is
+    # more than one. A single named split's verdict lies one level down, and a stray
+    # folder with no lineage table did not run.
     named_split_ran = any(sp != "root" for sp in coverage_by_split)
     collapsed_by_split = {
-        sp: blk.get("positions_collapsed") or [] for sp, blk in population.items()
+        sp: blk.get("positions_collapsed") or []
+        for sp, blk in population.items()
         if blk.get("positions_collapsed")
     }
     excess_by_split = {
-        sp: blk.get("positions_orphan_excess") or [] for sp, blk in population.items()
+        sp: blk.get("positions_orphan_excess") or []
+        for sp, blk in population.items()
         if blk.get("positions_orphan_excess")
     }
     washout_by_split = {
-        sp: blk.get("positions_strain_washout") or [] for sp, blk in population.items()
+        sp: blk.get("positions_strain_washout") or []
+        for sp, blk in population.items()
         if blk.get("positions_strain_washout")
     }
     bw_over_by_split = {
-        sp: blk.get("positions_over_gap") or [] for sp, blk in biomass_weighted.items()
+        sp: blk.get("positions_over_gap") or []
+        for sp, blk in biomass_weighted.items()
         if blk.get("positions_over_gap")
     }
     coverage = _aggregate_coverage(coverage_by_split, test=test)
@@ -4345,8 +4769,11 @@ def run(
         save_json_atomic(
             base_out / "data_quality_verdict.json",
             _base_verdict(
-                trustworthy=all_trust, per_split=verdicts, population=population,
-                biomass_weighted=biomass_weighted, coverage=coverage,
+                trustworthy=all_trust,
+                per_split=verdicts,
+                population=population,
+                biomass_weighted=biomass_weighted,
+                coverage=coverage,
                 splits_without_result=splits_without_result,
                 jobs_without_result=jobs_without_result,
                 l2b_raw_unevaluated=l2b_raw_unevaluated,
@@ -4360,28 +4787,45 @@ def run(
         # verdict. A run --positions narrowed flips only its own side
         # verdict; the experiment's is not this run's to judge.
         return StageResult(
-            "data_quality", 1,
+            "data_quality",
+            1,
             "All data-quality jobs failed or produced no data; the verdict now "
             f"reads REVIEW NEEDED ({base_out / 'data_quality_verdict.json'}): "
-            f"{_name_by_split(jobs_without_result, labels=chamber_labels(config))}." + stale_note + narrowed_note,
-            {"out_dir": str(base_out),
-             "stale_split_folders": stale_folders,
-             "verdict": {"trustworthy": False, "per_split": verdicts,
-                         "splits_without_result": splits_without_result,
-                         "jobs_without_result": jobs_without_result},
-             "coverage": coverage,
-             "jobs_without_result": jobs_without_result},
+            f"{_name_by_split(jobs_without_result, labels=chamber_labels(config))}."
+            + stale_note
+            + narrowed_note,
+            {
+                "out_dir": str(base_out),
+                "stale_split_folders": stale_folders,
+                "verdict": {
+                    "trustworthy": False,
+                    "per_split": verdicts,
+                    "splits_without_result": splits_without_result,
+                    "jobs_without_result": jobs_without_result,
+                },
+                "coverage": coverage,
+                "jobs_without_result": jobs_without_result,
+            },
         )
     # Where the medium switched and where each stretch is steady, over the whole
     # movie and every selected position (not the QC sample): advisory blocks
     # beside the verdict, never a gate.
     timeline_lines, timeline_details = _timeline_pass(
-        config, source_dir, tracking_root, split_order, base_out, test=test,
+        config,
+        source_dir,
+        tracking_root,
+        split_order,
+        base_out,
+        test=test,
         written=all_written,
     )
     # A crop that holds two chambers, named; advisory like the above.
     wall_lines, wall_details = _crop_wall_pass(
-        config, tracking_root, split_order, base_out, test=test,
+        config,
+        tracking_root,
+        split_order,
+        base_out,
+        test=test,
     )
     timeline_lines = [*timeline_lines, *wall_lines]
     timeline_details = {**timeline_details, **wall_details}
@@ -4408,15 +4852,26 @@ def run(
             f"{'/'.join(shown(v))}{'' if sp == 'root' else f' ({sp})'}"
             for sp, v in collapsed_by_split.items()
         ]
-        msg += " Population collapse (cells stopped being resolvable) in: " + "; ".join(parts) + "." if parts else ""
+        msg += (
+            " Population collapse (cells stopped being resolvable) in: "
+            + "; ".join(parts)
+            + "."
+            if parts
+            else ""
+        )
         parts = [
             f"{'/'.join(shown(v))}{'' if sp == 'root' else f' ({sp})'}"
             for sp, v in excess_by_split.items()
         ]
-        msg += " Orphans outnumber called mCherry cells in: " + "; ".join(parts) + "." if parts else ""
+        msg += (
+            " Orphans outnumber called mCherry cells in: " + "; ".join(parts) + "."
+            if parts
+            else ""
+        )
     if splits_without_result:
         msg += (
-            " No result in split(s) " + ", ".join(splits_without_result)
+            " No result in split(s) "
+            + ", ".join(splits_without_result)
             + ", so the verdict reads REVIEW NEEDED."
         )
     if jobs_without_result:
@@ -4450,16 +4905,23 @@ def run(
             "the reported rate) in: " + " | ".join(parts) + "."
         )
     if timeline_lines:
-        msg += " " + " ".join(line[0].upper() + line[1:] + "." for line in timeline_lines)
+        msg += " " + " ".join(
+            line[0].upper() + line[1:] + "." for line in timeline_lines
+        )
     msg += stale_note + narrowed_note
     _emit(progress_callback, msg)
     return StageResult(
-        "data_quality", 0, msg,
+        "data_quality",
+        0,
+        msg,
         {
             "out_dir": str(base_out),
-            "verdict": {"trustworthy": all_trust, "per_split": verdicts,
-                        "splits_without_result": splits_without_result,
-                        "jobs_without_result": jobs_without_result},
+            "verdict": {
+                "trustworthy": all_trust,
+                "per_split": verdicts,
+                "splits_without_result": splits_without_result,
+                "jobs_without_result": jobs_without_result,
+            },
             "coverage": coverage,
             "jobs_without_result": jobs_without_result,
             "l2b_raw_unevaluated": l2b_raw_unevaluated,
@@ -4507,13 +4969,19 @@ def _timeline_pass(
     shared disturbance, add the three blocks to the base verdict and draw the
     switch figure; ``(message lines, details)``. Appends the figure's
     name to *written*. Advisory: a failure here is logged, never fatal."""
-    positions = list(_discover_tracking_positions(tracking_root, _selected_positions(config), config=config))
+    positions = list(
+        _discover_tracking_positions(
+            tracking_root, _selected_positions(config), config=config
+        )
+    )
     if test:
         positions = positions[:_TEST_MAX_POSITIONS]
     try:
         timeline = measure_timeline(config, source_dir, positions, split_order)
     except (OSError, ValueError, KeyError) as exc:
-        logger.warning("data_quality: switch / steady-state measurement failed: %s", exc)
+        logger.warning(
+            "data_quality: switch / steady-state measurement failed: %s", exc
+        )
         return [f"medium switch and steady state not measured ({exc})"], {}
     verdict_path = base_out / "data_quality_verdict.json"
     try:
@@ -4526,23 +4994,39 @@ def _timeline_pass(
     save_json_atomic(verdict_path, verdict)
     _clear_stale_outputs(base_out, ("data_quality_medium_switch*.png",))
     name = f"data_quality_medium_switch{_SCOPE_SUFFIX}.png"
-    if draw_switch_figure(timeline["signals"], timeline["hours"],
-                          timeline["medium_switch"], base_out / name,
-                          step_h=timeline["step_h"]):
+    if draw_switch_figure(
+        timeline["signals"],
+        timeline["hours"],
+        timeline["medium_switch"],
+        base_out / name,
+        step_h=timeline["step_h"],
+    ):
         written.append(name)
-    lines = [switch_summary(timeline["medium_switch"]),
-             *switch_cohort_summaries(timeline["medium_switch"]),
-             *window_summaries(timeline["steady_state"]),
-             *disturbed_window_summaries(timeline["shared_disturbance_windows"]),
-             *_tables_not_read_lines(config, timeline["medium_switch"])]
+    lines = [
+        switch_summary(timeline["medium_switch"]),
+        *switch_cohort_summaries(timeline["medium_switch"]),
+        *window_summaries(timeline["steady_state"]),
+        *disturbed_window_summaries(timeline["shared_disturbance_windows"]),
+        *_tables_not_read_lines(config, timeline["medium_switch"]),
+    ]
     for line in lines:
         logger.info("data_quality: %s", line)
     details = {
-        "medium_switch": {k: timeline["medium_switch"].get(k) for k in (
-            "evaluated", "declared_switches", "declared_source", "candidates",
-            "agrees_with_declared")},
+        "medium_switch": {
+            k: timeline["medium_switch"].get(k)
+            for k in (
+                "evaluated",
+                "declared_switches",
+                "declared_source",
+                "candidates",
+                "agrees_with_declared",
+            )
+        },
         "steady_state_windows": [
-            {k: w[k] for k in ("split", "window", "frames_not_steady_max", "plateaus_max")}
+            {
+                k: w[k]
+                for k in ("split", "window", "frames_not_steady_max", "plateaus_max")
+            }
             for w in timeline["steady_state"].get("windows") or []
         ],
         "shared_disturbance_windows": timeline["shared_disturbance_windows"],
@@ -4560,15 +5044,23 @@ def _tables_not_read_lines(
         return []
     labels = chamber_labels(config)
     named = ", ".join(
-        " ".join(x for x in (
-            display_position_names(t["position"], labels), t.get("channel"),
-            "(the whole movie)" if t.get("split") is None
-            else f"({split_log_phrase(t['split'])})",
-        ) if x)
+        " ".join(
+            x
+            for x in (
+                display_position_names(t["position"], labels),
+                t.get("channel"),
+                "(the whole movie)"
+                if t.get("split") is None
+                else f"({split_log_phrase(t['split'])})",
+            )
+            if x
+        )
         for t in not_read
     )
-    return ["medium switch and steady state judged without the lineage tables "
-            f"that could not be read: {named}"]
+    return [
+        "medium switch and steady state judged without the lineage tables "
+        f"that could not be read: {named}"
+    ]
 
 
 def crop_wall_gaps(
@@ -4618,8 +5110,13 @@ def crop_wall_gaps(
             and (a1 - a0) * px >= CROP_CHAMBER_MIN_UM
             and (b1 - b0) * px >= CROP_CHAMBER_MIN_UM
         ):
-            out.append({"from_um": round(a1 * px, 1), "to_um": round(b0 * px, 1),
-                        "width_um": round((b0 - a1) * px, 1)})
+            out.append(
+                {
+                    "from_um": round(a1 * px, 1),
+                    "to_um": round(b0 * px, 1),
+                    "width_um": round((b0 - a1) * px, 1),
+                }
+            )
     return out
 
 
@@ -4640,7 +5137,11 @@ def _crop_wall_pass(
     A position with a lineage table that could not be read is named in
     ``positions_not_read`` and not checked: the cells of the missing table could
     fill a band the others leave empty."""
-    positions = list(_discover_tracking_positions(tracking_root, _selected_positions(config), config=config))
+    positions = list(
+        _discover_tracking_positions(
+            tracking_root, _selected_positions(config), config=config
+        )
+    )
     if test:
         positions = positions[:_TEST_MAX_POSITIONS]
     px = _resolve_pixel_size_um(config)
@@ -4656,8 +5157,11 @@ def _crop_wall_pass(
                     continue
                 try:
                     table = read_lineage_csv(
-                        files.updated_or_raw(), wanted=(_COL_BB_MINC, _COL_BB_MAXC),
-                        required=(_COL_BB_MINC, _COL_BB_MAXC), raise_unreadable=True)
+                        files.updated_or_raw(),
+                        wanted=(_COL_BB_MINC, _COL_BB_MAXC),
+                        required=(_COL_BB_MINC, _COL_BB_MAXC),
+                        raise_unreadable=True,
+                    )
                 except (OSError, ValueError):  # logged by the reader, named below
                     unreadable = True
                     continue
@@ -4673,9 +5177,12 @@ def _crop_wall_pass(
         if gaps:
             walls[position_name(int(pos))] = gaps
     block = {
-        "advisory": True, "gates_verdict": False,
-        "min_wall_um": CROP_WALL_MIN_UM, "min_chamber_um": CROP_CHAMBER_MIN_UM,
-        "positions_checked": len(positions) - len(not_read), "positions": walls,
+        "advisory": True,
+        "gates_verdict": False,
+        "min_wall_um": CROP_WALL_MIN_UM,
+        "min_chamber_um": CROP_CHAMBER_MIN_UM,
+        "positions_checked": len(positions) - len(not_read),
+        "positions": walls,
         "positions_not_read": not_read,
     }
     verdict_path = base_out / "data_quality_verdict.json"
@@ -4686,14 +5193,19 @@ def _crop_wall_pass(
     verdict["crop_walls"] = block
     save_json_atomic(verdict_path, verdict)
     labels = chamber_labels(config)
-    unread_lines = [
-        "crop not checked for a second chamber, a lineage table could not be read: "
-        + ", ".join(display_position_names(pos, labels) for pos in not_read)
-    ] if not_read else []
+    unread_lines = (
+        [
+            "crop not checked for a second chamber, a lineage table could not be read: "
+            + ", ".join(display_position_names(pos, labels) for pos in not_read)
+        ]
+        if not_read
+        else []
+    )
     for line in unread_lines:
         logger.warning("data_quality: %s", line)
     if not walls:
         return unread_lines, {"crop_walls": {}}
+
     def bands(gaps: list[dict[str, float]]) -> str:
         return ", ".join(f"{g['from_um']:g}-{g['to_um']:g} um" for g in gaps)
 
@@ -4701,9 +5213,11 @@ def _crop_wall_pass(
         f"{display_position_names(pos, labels)} (empty band {bands(gaps)})"
         for pos, gaps in walls.items()
     )
-    line = (f"crop holds more than one chamber (a band no cell crossed in the "
-            f"whole movie) in: {named}; cut each into chambers with Add chamber on "
-            "the Crop / Stab page")
+    line = (
+        f"crop holds more than one chamber (a band no cell crossed in the "
+        f"whole movie) in: {named}; cut each into chambers with Add chamber on "
+        "the Crop / Stab page"
+    )
     logger.warning("data_quality: %s", line)
     return [line, *unread_lines], {"crop_walls": walls}
 
@@ -4721,8 +5235,13 @@ def _per_position_report(
     cols = ["pos", "channel", "n_cells", "n_tracks", "n_hard_violations"]
     rep = rep[[c for c in cols if c in rep.columns]]
     if not tracking_rows.empty:
-        keep = ["pos", "channel", "fragmentation_rate", "n_suspect_tracks",
-                "mass_conservation_median"]
+        keep = [
+            "pos",
+            "channel",
+            "fragmentation_rate",
+            "n_suspect_tracks",
+            "mass_conservation_median",
+        ]
         keep = [c for c in keep if c in tracking_rows.columns]
         rep = rep.merge(tracking_rows[keep], on=["pos", "channel"], how="left")
     return rep.sort_values(["pos", "channel"])
@@ -4753,12 +5272,11 @@ def verify_data_quality_outputs(
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
-        test: Check what a `test=True` run writes (the first `_TEST_MAX_POSITIONS`
-            tracked positions of the selection, under `Growth_rates_analysis/Verifications/whole_chamber/data_quality/`)
-            instead of the full run's outputs; the scope is `run()`'s own
-            ([INV-11]).
-        jobs_by_split: The jobs `run()` resolved for each split, which it passes
-            when it checks its own outputs so they are not resolved again; `None` resolves them here, through the same door.
+        test: Check what a `test=True` run writes (under
+            `Growth_rates_analysis/Verifications/`) instead of the full run's outputs.
+            The scope is `run()`'s own ([INV-11]).
+        jobs_by_split: The jobs `run()` resolved per split, passed when it checks its
+            own outputs. `None` resolves them here, in the same way.
     """
     src_str = source_directory(config)
     if not src_str:
@@ -4782,7 +5300,12 @@ def verify_data_quality_outputs(
             return {"ok": False, "error": str(exc), "found": [], "missing": []}
         if not split_order:
             # run() checked nothing: a verdict on disk is an earlier run's.
-            return {"ok": False, "error": "no declared split has tracking output to check (every folder is stale)", "found": [], "missing": []}
+            return {
+                "ok": False,
+                "error": "no declared split has tracking output to check (every folder is stale)",
+                "found": [],
+                "missing": [],
+            }
     # What run() would refuse is not verified on an earlier run's verdict.
     if jobs_by_split is None:
         jobs_by_split = _jobs_by_split(config, split_order, test=test)
@@ -4804,9 +5327,7 @@ def verify_data_quality_outputs(
         missing.append(str(verdict_path.relative_to(source_dir)))
 
     for split_token in split_order:
-        split_label = (
-            split_label_or_none(split_token)
-        )
+        split_label = split_label_or_none(split_token)
         out_dir = split_output_dir(base_out, split_token)
         # [INV-11] mirror the FILENAME too: run() writes `<name>_<split>.ext`.
         v_suffix = _SCOPE_SUFFIX + split_file_suffix(split_token)
@@ -4820,7 +5341,8 @@ def verify_data_quality_outputs(
         # it. The root split's verdict is the base one.
         split_name = split_label or "root"
         split_verdict = (
-            verdict_path if split_token == ROOT_SPLIT_TOKEN
+            verdict_path
+            if split_token == ROOT_SPLIT_TOKEN
             else out_dir / f"data_quality_verdict{split_file_suffix(split_token)}.json"
         )
         no_result = _split_had_no_result(split_verdict, split_name)

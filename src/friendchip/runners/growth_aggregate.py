@@ -1,66 +1,24 @@
+"""Stack the growth tables of many experiments into one.
+
+The experiments come from ``base_dir`` (one pair folder), ``roots`` (globs or paths) or
+``study_dir`` (a study's registry), resolved by `expand_roots`. Each experiment
+directory is one biological replicate.
+
+Writes ``unified_growth_data.csv``, one row per position, channel, split and scope, and
+``unified_growth_time.parquet``, the whole chamber's rate per frame. Never
+pool the scopes. A study also gets ``_study_manifest.json``.
+
+Each row has its grouping level in a column named after the factor, and as `level` +
+`axis_factor`. `dose` + `dose_factor` carry the factor bound to the dose role, which can
+be another one; `growth-model` fits it.
+
+Left out and named: rows of a split the experiment no longer declares, and
+an experiment whose growth tables are older than its lineage tables.
+
+Builds on ideas of the Image Analysis Applet (A. Vaidyanathan), written for FriendChip
+from a behaviour specification; see THIRD_PARTY_NOTICES.
 """
-Cross-experiment growth-data aggregation.
 
-Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): one table
-stacking every replicate's growth rates, tagged with the replicate it came from.
-Written for FriendChip from a behaviour specification; see THIRD_PARTY_NOTICES.
-
-Reads, per experiment root (`A` = `<root>/Growth_rates_analysis`):
-  A/whole_chamber/growth_data.csv     (required per replicate)
-  A/growth_scopes.json                (which scopes the member wrote)
-  A/<scope>/growth_data.csv           (each interface scope the record names)
-  A/factors.json + A/factors.csv      (the bound grouping axis)
-  A/cm_concentrations.csv             (legacy fallback, pre-F2 roots only)
-  A/whole_chamber/data_quality/data_quality_verdict.json  (→ dq_trustworthy)
-  <root>/friendchip_config.json, <root>/Metadata.txt      (identity, type, group)
-
-Roots come from ONE of three places, resolved through the shared `expand_roots`
-door (`_helpers/scope.py`):
-  base_dir   — the legacy single tree, `<base_dir>/*/` (one microscope's pair folder)
-  roots      — explicit globs / paths, any number of trees
-  study_dir  — a study registry (`friendchip_study.json`, see `friendchip.study`):
-               its include globs + exclusions, spanning every microscope the pair
-               was imaged on. The output lands beside the registry and
-               `_study_manifest.json` records what it was built from, so
-               `friendchip study status` can say whether it is still current.
-
-Writes:
-  <base_dir | study_dir | --output>/unified_growth_data.csv — one row per position,
-  channel and split for EVERY scope a member wrote, tagged ``scope``
-  (``whole_chamber``, ``interface_<R>um``); never pool scopes downstream.
-  A member's rows of a split its config no longer declares are left out and
-  named (`undeclared_split_rows`)
-  unified_growth_time.parquet beside it — the whole chamber's mean growth rate per
-  (position, frame) from each member's `growth_time_analysis`, with ``hours`` on
-  the acquisition's own clock (`Tiff/_frame_times.json`), for a reader drawing
-  growth over time
-
-Every row carries the experiment's bound grouping factor twice over: under the
-factor's own column name (`chloramphenicol_concentration` for a Cm axis, the
-factor name lowercased otherwise — the long-standing spelling), and under the
-readable pair `level` (the value) + `axis_factor` (the factor's NAME). The pair
-is what lets a consumer answer "which column is the level, and what factor is
-it?" without inverting a naming rule that is not invertible, and it is what
-`growth_significance_multi` turns back into a GroupAxis so its figures name the
-factor the inputs actually varied. Aggregates written before 2026-08-18 have
-neither column and are Cm by construction.
-
-Beside that pair, `dose` + `dose_factor` carry the factor each member binds to
-the `dose` role (`analysis.factors.dose`, as its `factors.json` records it),
-which need not be the grouping factor: a member grouped by medium can fit a
-dose-response over an antibiotic. A study's `growth-model` fits these, never
-`level`. Both are blank on a member that binds no dose; a pre-F2
-member's legacy Cm table is its dose too.
-
-Each experiment directory becomes one biological replicate: its name is `date`,
-its parent's name is `strain_condition` (a study's registry name overrides that,
-since the same pair sits under two parents on two microscopes), and `microscope`
-is the instrument (`friendchip.study.microscope_of`) — a blocking factor the
-layout used to encode only in the path.
-
-Not a pipeline stage — called from cli/main.py:run_aggregate_command() with its own
-result handling rather than through the stage registry.
-"""
 from __future__ import annotations
 
 import logging
@@ -88,6 +46,7 @@ from friendchip.runners._helpers import (
     DeclaredExclusionError,
     ProgressCallback,
     _emit,
+    current_time_files,
     declared_exclusions,
     declared_row_mask,
     dose_splits,
@@ -98,6 +57,7 @@ from friendchip.runners._helpers import (
     growth_time_tags,
     member_cell_identity,
     member_config,
+    pooled_table_refusal,
     position_number_of,
     read_csv_keeping_text,
     save_csv_atomic,
@@ -146,7 +106,8 @@ def _axis_frame(factors_csv: Path, date: str) -> Any:
     # (growth_significance_multi, the DuckDB views) is unchanged.
     name = (
         "chloramphenicol_concentration"
-        if str(bound).strip().lower() in {"cm", "chloramphenicol"}  # lab-term-exempt: the default Cm axis alias
+        if str(bound).strip().lower()
+        in {"cm", "chloramphenicol"}  # lab-term-exempt: the default Cm axis alias
         else str(bound).strip().lower().replace(" ", "_")
     )
     out = out.rename(columns={bound: name})
@@ -166,9 +127,22 @@ TIME_OUTPUT_FILENAME = "unified_growth_time.parquet"
 #: gate verdict on (date, microscope, position, channel, split_label), the
 #: member's identity and axis, and the measurement.
 _TIME_COLUMNS = (
-    "strain_condition", "experiment_group", "date", "microscope", "dq_trustworthy",
-    "position", "channel", "cell_group", "split_label", "metric", "frame",
-    "hours", "time_source", "mean_growth_rate", "count", LEVEL_COLUMN,
+    "strain_condition",
+    "experiment_group",
+    "date",
+    "microscope",
+    "dq_trustworthy",
+    "position",
+    "channel",
+    "cell_group",
+    "split_label",
+    "metric",
+    "frame",
+    "hours",
+    "time_source",
+    "mean_growth_rate",
+    "count",
+    LEVEL_COLUMN,
     AXIS_FACTOR_COLUMN,
 )
 #: The interface-restricted aggregate that used to sit beside the main one
@@ -178,8 +152,6 @@ INTERFACE_OUTPUT_FILENAME = "unified_interface_growth_data.csv"
 #: Which analysis scope a row describes (`whole_chamber`, `interface_<R>um`);
 #: owned by io.scopes, where `frames_by_scope` splits a table back apart.
 SCOPE_COLUMN = _SCOPE_COLUMN
-
-
 
 
 def _member_config(exp_dir: Path) -> dict[str, Any]:
@@ -296,11 +268,13 @@ def _member_time_course(
 
     whole = (
         frame[frame[SCOPE_COLUMN] == WHOLE_CHAMBER]
-        if SCOPE_COLUMN in frame.columns else frame
+        if SCOPE_COLUMN in frame.columns
+        else frame
     )
     channels = (
         {str(c) for c in whole["channel"].dropna().unique()}
-        if "channel" in whole.columns else set()
+        if "channel" in whole.columns
+        else set()
     )
     pieces = []
     for split, path in files:
@@ -320,10 +294,18 @@ def _member_time_course(
         pd.concat(pieces, ignore_index=True), exp_dir, _member_config(exp_dir)
     )
     per_position = [
-        c for c in (
-            "position", LEVEL_COLUMN, AXIS_FACTOR_COLUMN, "strain_condition",
-            "experiment_group", "date", "microscope", "dq_trustworthy",
-        ) if c in whole.columns
+        c
+        for c in (
+            "position",
+            LEVEL_COLUMN,
+            AXIS_FACTOR_COLUMN,
+            "strain_condition",
+            "experiment_group",
+            "date",
+            "microscope",
+            "dq_trustworthy",
+        )
+        if c in whole.columns
     ]
     # One position NUMBER on both sides: a growth table may spell it `Pos01`.
     course["position"] = [position_number_of(v) for v in course["position"]]
@@ -332,7 +314,8 @@ def _member_time_course(
         stamp["position"] = [position_number_of(v) for v in stamp["position"]]
         course = course.merge(
             stamp.dropna(subset=["position"]).drop_duplicates("position"),
-            on="position", how="left",
+            on="position",
+            how="left",
         )
     return course[[c for c in _TIME_COLUMNS if c in course.columns]]
 
@@ -403,11 +386,14 @@ def _attach_dose(frame: Any, analysis_root: Path, label: str) -> Any:
     profile = analysis_root / "factors.json"
     if not profile.is_file():
         legacy = (
-            out[LEVEL_COLUMN] if {LEVEL_COLUMN, AXIS_FACTOR_COLUMN} <= set(out.columns)
+            out[LEVEL_COLUMN]
+            if {LEVEL_COLUMN, AXIS_FACTOR_COLUMN} <= set(out.columns)
             else None
         )
         out[DOSE_LEVEL_COLUMN] = legacy
-        out[DOSE_FACTOR_COLUMN] = out[AXIS_FACTOR_COLUMN] if legacy is not None else None
+        out[DOSE_FACTOR_COLUMN] = (
+            out[AXIS_FACTOR_COLUMN] if legacy is not None else None
+        )
         return out
     try:
         bound = (json.loads(profile.read_text()).get("roles") or {}).get("dose")
@@ -425,8 +411,9 @@ def _attach_dose(frame: Any, analysis_root: Path, label: str) -> Any:
         # Every factor column is a level: kept as the text written.
         fac = read_csv_keeping_text(factors_csv, exclude=("Pos", "position"))
     except (OSError, ValueError) as exc:
-        logger.warning("%s: factors.csv unreadable, dose %r has no levels: %s",
-                       label, name, exc)
+        logger.warning(
+            "%s: factors.csv unreadable, dose %r has no levels: %s", label, name, exc
+        )
     else:
         fac = fac.rename(columns={"Pos": "position"})
         if "position" in fac.columns and name in fac.columns:
@@ -457,14 +444,14 @@ def aggregate(
     quality verdict. A member's rows of a split its config no longer declares
     are left out and named (`undeclared_split_rows`); every other split is
     kept for the members that have it, and a split some members lack is named
-    with its member count. Returns the counts and lists the CLI reports.
+    with its member count. A member whose growth tables its own stages refuse (a
+    lineage table they were pooled from was rebuilt since) is left out of both
+    outputs and named in ``replicates_stale`` with the reason.
+    Returns the counts and lists the CLI reports.
 
     Args:
-        base_dir: A pair folder whose child directories are the experiments
-            (`<base_dir>/*/`); the output defaults into it, and, when neither `roots`
-            nor `study_dir` is given, its name becomes every row's pair (with
-            `study_dir` the study's name is used, otherwise each member's own
-            pair). `None` when the members come only from `roots`
+        base_dir: A pair folder whose child directories are the experiments; the
+            output's default home. Alone, it names every row's pair. `None` with `roots`
             or `study_dir`.
         output_path: Where to write the CSV. `None` puts `unified_growth_data.csv` in
             `base_dir`, else beside the study registry; with neither (only `roots`), it
@@ -475,11 +462,9 @@ def aggregate(
             whatever `base_dir` and `study_dir` contribute; `None` adds none.
         registry: A file listing more roots (a JSON array of paths, or one path per line
             with `#` comments); `None` for none.
-        study_dir: A study directory holding `friendchip_study.json`: its include globs
-            join the roots, its exclusions are dropped, the output defaults beside it,
-            its name becomes every row's pair, and `_study_manifest.json` is written
-            there.
-            `None` for no study.
+        study_dir: A study directory with `friendchip_study.json`, whose globs,
+            exclusions and name are used. The output goes there unless `output_path` or
+            `base_dir` is given.
     """
     import pandas as pd
 
@@ -520,10 +505,9 @@ def aggregate(
     #: {directory: reason} a study build left out of an include glob's matches.
     study_skipped: dict[str, str] = {}
     if study is not None:
-        # A study build reads what `study status` can call a member
-        #: an `_old` copy or a growth table with no config,
-        # sample sheet or raw file under an include glob is skipped, one the
-        # caller named is not.
+        # A study build reads what `study status` can call a member:
+        # an `_old` copy or a growth table with no config, sample sheet or raw file
+        # under an include glob is skipped, one the caller named is not.
         from friendchip.study import study_build_dirs, study_skip_notes
 
         experiment_dirs, study_skipped = study_build_dirs(
@@ -577,7 +561,9 @@ def aggregate(
     no_axis: list[str] = []
     #: Members analysed before the identity record existed.
     no_identity: list[str] = []
-    unreadable: list[str] = []
+    #: {experiment directory: "<date>/<microscope>"}: members whose growth table could
+    #: not be read. By directory: two members can share a date.
+    unreadable: dict[str, str] = {}
     #: {"<date>/<microscope>/PosNN": reason}: every member's declared exclusion,
     #: as its CURRENT config states it.
     declared_excluded: dict[str, str] = {}
@@ -589,11 +575,16 @@ def aggregate(
     #: {"<date>/<microscope>": [folder, ...]}: time-course folders of splits the
     #: member's config no longer declares, not read.
     time_stale_folders: dict[str, list[str]] = {}
+    #: {acquisition: {folder: reason}}: curves of another tracking.
+    time_refused: dict[str, dict[str, str]] = {}
     #: {"<date>/<microscope>": [split label, ...]}: growth rows of splits the
     #: member's config no longer declares, not read.
     growth_stale_splits: dict[str, list[str]] = {}
     #: Acquisitions whose every growth row was of such a split: not loaded.
     without_declared_rows: list[str] = []
+    #: {experiment directory: "<date>/<microscope>: reason"}: members whose growth
+    #: tables are another tracking's, not loaded.
+    stale_tables: dict[str, str] = {}
 
     for exp_dir in candidates:
         member = describe_member(exp_dir)
@@ -605,6 +596,14 @@ def aggregate(
         _emit(progress_callback, loading)
 
         analysis_root = exp_dir / ANALYSIS_DIR_NAME
+        acquisition = "/".join(x for x in (member.date, member.microscope) if x)
+        # What the member's own stages refuse to read: a lineage table its growth
+        # tables were pooled from was rebuilt since, so their rows are another
+        # tracking's. Asked here, at the build: once the member is re-analysed, a
+        # reader of the aggregate could no longer tell.
+        if refusal := pooled_table_refusal(analysis_root, exp_dir):
+            stale_tables[str(exp_dir)] = f"{acquisition}: {refusal}"
+            continue
         # sparse-gate-exempt: copies member rows as written (less an undeclared
         # split's), with `cells_per_frame_median`, so every reader of the
         # aggregate gates.
@@ -626,10 +625,9 @@ def aggregate(
             frame = pd.concat(pieces, ignore_index=True)
         except Exception as exc:  # noqa: BLE001 - besteffort: one bad member must not sink the aggregate
             logger.warning("Could not read %s: %s", whole_table, exc)
-            unreadable.append(member.date)
+            unreadable[str(exp_dir)] = acquisition
             continue
 
-        acquisition = "/".join(x for x in (member.date, member.microscope) if x)
         # Before the split scheme is read: an earlier run's split must not enter
         # the split guard or the member counts.
         frame, left_out = undeclared_split_rows(
@@ -672,8 +670,9 @@ def aggregate(
         # Dropped and re-stamped, so the two columns always sit with the other
         # member annotations, whether or not the member's table carried them.
         frame = stamp_declared_exclusions(
-            frame.drop(columns=[DECLARED_FLAG_COLUMN, DECLARED_REASON_COLUMN],
-                       errors="ignore"),
+            frame.drop(
+                columns=[DECLARED_FLAG_COLUMN, DECLARED_REASON_COLUMN], errors="ignore"
+            ),
             excluded,
         )
         # What the cells on each (position, channel) ARE, from the member's own
@@ -702,18 +701,22 @@ def aggregate(
         )
         if time_stale:
             time_stale_folders[acquisition] = time_stale
+        time_files, refused_folders = current_time_files(exp_dir, time_files)
+        if refused_folders:
+            time_refused[acquisition] = refused_folders
         course = _member_time_course(exp_dir, frame, member.date, time_files)
         if course is not None:
             time_frames.append(course)
-        else:
+        elif not refused_folders:
             no_time_course.append(member.date)
 
     if not member_frames:
         emptied = (
             f"; {', '.join(sorted(without_declared_rows))} hold rows only of "
             "splits splits.split_ranges does not declare"
-            if without_declared_rows else ""
-        )
+            if without_declared_rows
+            else ""
+        ) + "".join(f"; {why}" for why in stale_tables.values())
         raise ValueError(
             f"No valid growth_data.csv files could be loaded from "
             f"{len(candidates)} candidate(s){emptied}."
@@ -737,10 +740,9 @@ def aggregate(
             # Still refused: an unsplit member pools media the others separate,
             # and members with disjoint splits have no window in common at all.
             raise ValueError(
-                "Experiments share no split at all, so they have no common window "
-                f"to compare — {detail}. Splits are media switches. Re-run the "
-                "mismatched experiment(s) with matching splits, or aggregate only "
-                "the dates that agree."
+                "Experiments share no split, so they have no common medium "
+                f"to compare: {detail}. Re-run the mismatched experiment(s) with "
+                "matching splits, or aggregate only the dates that agree."
             )
         union = frozenset.union(*schemes.values())
         for split in sorted(union):
@@ -773,8 +775,7 @@ def aggregate(
         ]
         # The time course keeps the same rows, so the two outputs agree.
         time_frames = [
-            f[f["split_label"].astype(str).str.strip().isin(union)]
-            for f in time_frames
+            f[f["split_label"].astype(str).str.strip().isin(union)] for f in time_frames
         ]
     else:
         only = next(iter(schemes.values()))
@@ -792,19 +793,21 @@ def aggregate(
             listing = "; ".join(f"{d}: {f}" for d, f in pairs)
             raise ValueError(
                 "Experiments do not share a grouping factor, so they cannot be "
-                f"compared across dates — {listing}. Aggregating them would put two "
-                "different treatments on one axis. Bind the same "
-                "`analysis.factors.group_by` in each experiment's config, or "
-                "aggregate only the dates that agree."
+                f"compared across dates: {listing}. Bind the same "
+                "`analysis.factors.group_by` in each config, or aggregate only the "
+                "dates that agree."
             )
 
     for where, reason in sorted(declared_excluded.items()):
-        _emit(progress_callback, f"Declared excluded (kept in the table, flagged): "
-              f"{where} — {reason}")
+        _emit(
+            progress_callback,
+            f"Declared excluded (kept in the table, flagged): {where} — {reason}",
+        )
     if declaration_stale:
         _emit(
             progress_callback,
-            "Note: the growth tables of " + ", ".join(sorted(declaration_stale))
+            "Note: the growth tables of "
+            + ", ".join(sorted(declaration_stale))
             + " were analysed under another excluded_positions declaration; the "
             "aggregate carries the current one. Re-run their analysis stages so "
             "each member's own outputs agree.",
@@ -870,8 +873,15 @@ def aggregate(
         course = pd.concat(time_frames, ignore_index=True)
         # One type per column across members: a level is TEXT (the categorical
         # axis rule), and parquet refuses a column mixing str and float.
-        for col in (LEVEL_COLUMN, AXIS_FACTOR_COLUMN, "split_label", "date",
-                    "microscope", "cell_group", "time_source"):
+        for col in (
+            LEVEL_COLUMN,
+            AXIS_FACTOR_COLUMN,
+            "split_label",
+            "date",
+            "microscope",
+            "cell_group",
+            "time_source",
+        ):
             if col in course.columns:
                 course[col] = course[col].astype("string")
         time_rows = len(course)
@@ -886,12 +896,15 @@ def aggregate(
             + ", ".join(sorted(no_time_course))
             + "; they are absent from the time course.",
         )
+    for why in stale_tables.values():
+        _emit(progress_callback, f"Note: left out: {why} there.")
     for where, labels in sorted(growth_stale_splits.items()):
         _emit(
             progress_callback,
             f"Note: {where}: not in {out_path.name}: growth_data rows of splits "
             "splits.split_ranges does not declare (an earlier run's): "
-            + ", ".join(labels) + "; they go when growth_analysis runs there again.",
+            + ", ".join(labels)
+            + "; they go when growth_analysis runs there again.",
         )
     if without_declared_rows:
         _emit(
@@ -906,6 +919,12 @@ def aggregate(
             "output of splits splits.split_ranges does not declare (an earlier "
             "run's): " + ", ".join(folders) + ".",
         )
+    for where, refused in sorted(time_refused.items()):
+        for folder, why in sorted(refused.items()):
+            _emit(
+                progress_callback,
+                f"Note: {where}: {folder} left out of the time course: {why} there.",
+            )
 
     interface_removed: str | None = None
     retired = out_path.parent / INTERFACE_OUTPUT_FILENAME
@@ -940,7 +959,12 @@ def aggregate(
         record_output(
             study_root,
             out_path.name,
-            [m for m in descriptors if m.date not in unreadable],
+            [
+                m
+                for m in descriptors
+                if m.experiment_dir not in unreadable
+                and m.experiment_dir not in stale_tables
+            ],
             output_path=out_path,
         )
 
@@ -950,7 +974,9 @@ def aggregate(
         "split_members": split_members,
         "splits_partial": splits_partial,
         "replicates_missing_cm": no_axis,
-        "replicates_skipped": unreadable,
+        # Every member whose table was there and not used; a stale one says why.
+        "replicates_skipped": [*unreadable.values(), *stale_tables.values()],
+        "replicates_stale": stale_tables,
         "replicates_unanalysed": unanalysed,
         "study_skipped": study_skipped,
         "rows": len(table),
@@ -963,6 +989,7 @@ def aggregate(
         "time_output_path": str(time_path) if time_rows else None,
         "replicates_without_time_course": sorted(no_time_course),
         "time_course_stale_splits": time_stale_folders,
+        "time_course_refused": time_refused,
         "growth_stale_splits": growth_stale_splits,
         "replicates_without_declared_rows": sorted(without_declared_rows),
     }

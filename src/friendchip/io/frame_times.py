@@ -1,34 +1,21 @@
-"""Per-frame acquisition times, recorded beside the TIFF export.
+"""The time of every frame, recorded beside the TIFF export.
 
-`growth_analysis.time_between_images_min` is ONE number for the whole timelapse,
-and real acquisitions deviate from it: after a LAS X break the microscope runs
-catch-up cycles (one experiment: three at 2.6 min inside one split), and a single
-delayed cycle is caught up a few frames later (another: frames 308-311 at 10, 3,
-3, 4.3 min).
-A growth window over those frames reads up to 2x slow or fast. The raw file
-records when each frame was taken, so this module keeps that record:
+`growth_analysis.time_between_images_min` is one number for the whole movie. A
+microscope can deviate from it, for example after a break, and a growth window over
+those frames would then read up to twice too slow or too fast. The raw file records when
+each frame was taken.
 
-- :func:`build_frame_times` reads every source file's timestamps
-  (:func:`friendchip.inspect.read_frame_timestamps`) and keys them the way the
-  export names its TIFFs: ``PosNN`` -> absolute frame number -> minutes since
-  that position's first recorded frame.
-- :func:`write_frame_times` puts the result at ``Tiff/_frame_times.json``,
-  beside ``_bio2tiff_export.json``. ``bio2tiff`` writes it on every run (a fully
-  resumed export included), and ``growth_analysis`` backfills it for a tree
-  exported before the record existed, so a re-analysis carries it without a
-  re-export.
-- :func:`frame_minutes_by_position` is the reader; a position it cannot vouch
-  for is simply absent, and the caller falls back to the constant interval.
-  :func:`load_frame_minutes` is the read-only door for the stages downstream of
-  ``growth_analysis``, and :func:`frame_hours` turns a frame list into hours,
-  recorded or constant, all or nothing.
-- :func:`irregular_interval_warnings` is the guard: every interval inside a
-  configured analysis window that is off the nominal interval by more than
+- :func:`build_frame_times` reads the timestamps: position, frame number, minutes since
+  the position's first frame. Positions are visited in turn, so each has its own times.
+- :func:`write_frame_times` writes ``Tiff/_frame_times.json``. ``bio2tiff`` does so on
+  every run, and ``growth_analysis`` adds it to an older tree.
+- :func:`frame_minutes_by_position`, :func:`load_frame_minutes` and :func:`frame_hours`
+  read it. Without a usable record the caller uses the constant interval, for all frames
+  or none.
+- :func:`irregular_interval_warnings` names each interval that deviates by more than
   :data:`IRREGULAR_INTERVAL_FRACTION`.
-
-Times are per POSITION: positions are visited in sequence, so a break lands at
-frame N for some positions and N+1 for others.
 """
+
 # The two examples: 20250612 (three 2.6 min cycles inside starvedDrug) and
 # an experiment of 2026-07-29, f308-311.
 from __future__ import annotations
@@ -111,9 +98,11 @@ def build_frame_times(
             times = list(pos.get("times") or [])
             if len(times) < 2:
                 continue
-            name = position_name(int(pos.get('index', 0)))
+            name = position_name(int(pos.get("index", 0)))
             seen_in.setdefault(name, []).append(path.name)
-            frames = [int(f) for f in (pos.get("frame_numbers") or range(1, len(times) + 1))]
+            frames = [
+                int(f) for f in (pos.get("frame_numbers") or range(1, len(times) + 1))
+            ]
             minutes = _minutes(times)
             if any(b <= a for a, b in zip(minutes, minutes[1:], strict=False)):
                 rejected[name] = f"{path.name}: timestamps not strictly increasing"
@@ -167,12 +156,16 @@ def write_frame_times(
     for note in record["undated"]:
         logger.warning(
             "Frame times: %s — each position's times are kept relative to the "
-            "acquisition start, with no start date", note,
+            "acquisition start, with no start date",
+            note,
         )
     for name, files in record["ambiguous"].items():
         logger.warning(
             "Frame times: %s is timed by %d source files (%s) — left out; growth "
-            "uses the constant interval there", name, len(files), ", ".join(files),
+            "uses the constant interval there",
+            name,
+            len(files),
+            ", ".join(files),
         )
     for name, why in record["rejected"].items():
         logger.warning("Frame times: %s left out — %s", name, why)
@@ -230,7 +223,9 @@ def read_frame_times(tiff_root: Path) -> dict[str, Any] | None:
     return data
 
 
-def _with_aliases(out: dict[int, Any], aliases: Mapping[int, int] | None) -> dict[int, Any]:
+def _with_aliases(
+    out: dict[int, Any], aliases: Mapping[int, int] | None
+) -> dict[int, Any]:
     """Each aliased number given its source's entry, where it has none."""
     for number, source in (aliases or {}).items():
         if number not in out and source in out:
@@ -244,9 +239,8 @@ def frame_minutes_by_position(
     """``{position number: {absolute frame: minutes}}`` from a record.
 
     Args:
-        record: A frame-times record as `read_frame_times` returns it; ``None``
-            or empty gives ``{}``. A malformed position entry, or one whose
-            frame and minute lists differ in length, is left out.
+        record: A record from `read_frame_times`; ``None`` or empty gives ``{}``. A
+            malformed position entry is left out.
         aliases: ``{position number: acquired number}``: a chamber cut from an
             acquired position's image keeps that position's clock.
     """
@@ -378,7 +372,9 @@ def ensure_frame_times(
         return None
     logger.info(
         "Frame times: no %s under %s — backfilling from %d source file(s)",
-        FRAME_TIMES_NAME, tiff_root, len(files),
+        FRAME_TIMES_NAME,
+        tiff_root,
+        len(files),
     )
     if write_frame_times(tiff_root, files, timestamps=timestamps) is None:
         return None

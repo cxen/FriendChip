@@ -7,6 +7,7 @@ mirror, masking shifts that put the entrance below the frame. Known
 limit: a band/entrance amplitude inversion snaps to the wrong feature (
 won't-fix). A seeder, not an autopilot: peak prominence does not predict error.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -52,9 +53,8 @@ def row_profile(frame: np.ndarray) -> np.ndarray:
     """z-scored row-mean intensity — the chip's cross-section, illumination removed.
 
     Args:
-        frame: One raw frame, rows × columns. Extra dimensions are reduced first:
-            a trailing axis of length 4 or less (colour channels) keeps its first
-            plane, otherwise a leading axis is squeezed.
+        frame: One raw frame, rows × columns. Of colour channels (a last axis of 4 or
+            less) the first is used; other extra axes are squeezed.
     """
     import numpy as np
 
@@ -73,9 +73,7 @@ def _resample(profile: np.ndarray, rows: int) -> np.ndarray:
     )
 
 
-def _canonicalise(
-    profile: np.ndarray, centre: float, rows: int
-) -> np.ndarray:
+def _canonicalise(profile: np.ndarray, centre: float, rows: int) -> np.ndarray:
     """Put the band at the middle, flipping frames whose band sits low.
 
     Without the flip the average is of two mirror-image populations and cancels
@@ -100,9 +98,8 @@ def build_template(
 
     Args:
         samples: One ``(profile, band_centre_px, frame_height)`` per hand-labelled
-            position: its ``row_profile``, the centre row of its stabilisation
-            rect in frame pixels, and its frame height in px. A sample with a
-            non-positive height or a profile shorter than two rows is dropped.
+            position. A sample with a non-positive height or a profile under two rows is
+            dropped.
         rows: The canonical length every profile is resampled to.
     """
     import numpy as np
@@ -187,9 +184,7 @@ def locate_band(
     return centre * height / rows, flipped
 
 
-def _canonical_crop_offset(
-    stab: list[int], crop: list[int], height: int
-) -> float:
+def _canonical_crop_offset(stab: list[int], crop: list[int], height: int) -> float:
     """Band-centre → crop-centre offset, in the band-high (unflipped) convention."""
     band_centre = (stab[1] + stab[3]) / 2
     offset = float((crop[1] + crop[3]) / 2 - band_centre)
@@ -200,41 +195,24 @@ def _canonical_crop_offset(
 def band_to_crop_offsets(
     labelled: list[tuple[list[int], list[int], int]],
 ) -> tuple[float, float, float, float, float] | None:
-    """Learn where the CROP box sits relative to the band, on this chip.
+    """Learn where the crop box sits relative to the label band, on this chip.
 
-    ``labelled`` is ``(stab_rect, crop_rect, frame_height)`` triples, rects as
-    ``[x0, y0, x1, y1]``. Returns the medians of
-    ``(band_height, crop_offset_from_band, crop_height, crop_x0, crop_x1)``, with
-    the offset in the **canonical** orientation `propose_rects` expects: positive
-    means "crop below the band", as it is on a chip whose band sits in the upper
-    half of the frame.
+    Returns the medians of
+    ``(band_height, crop_offset_from_band, crop_height, crop_x0, crop_x1)``, or ``None``
+    when there is nothing to learn from. A positive offset means that the crop is below
+    the band, as on a chip whose band is in the upper half of the frame.
 
-    The chip is rigid: the label band, the entrance and the chambers keep fixed
-    offsets, and only the whole assembly moves in the frame. So once the band is
-    located the crop box follows from an offset — which is what makes seeding worth
-    doing at all, rather than seeding the stab rect and leaving the user the other
-    twenty draws. Medians, not means, because one mis-drawn rect among twenty
-    should not move the answer (and the measurement that killed single-label
-    calibration is the same lesson).
+    On a chip, the band and the chambers keep their distances, so the crop follows from
+    the band. With medians, one badly drawn rectangle does not change the result.
 
-    **The sign must be canonicalised before the median, and the frame height is
-    what says which way to flip** — the same `centre > rows / 2` rule that
-    `_canonicalise` applies when building the template, so the two halves of the
-    seed agree on what "unflipped" means. A raw offset is signed in FRAME
-    coordinates, so a band-high position contributes +300 and a band-low one −300
-    for the very same chip. Median them together and the answer is not a
-    compromise, it is whichever orientation happened to hold the majority — and
-    since `propose_rects` then mirrors it for the *proposed* position, a
-    band-low-majority set puts EVERY crop box on the wrong side of its band, in
-    both orientations at once. Measured on one chip (9 band-high, 11 band-low):
-    the raw median was −79.75, a value no position on that chip has.
-
-    ``None`` when there is nothing to learn from.
+    Each offset is turned to the band-high orientation before the median, by the rule
+    `_canonicalise` uses (``centre > rows / 2``). On one chip the two orientations have
+    offsets of opposite sign. A median over both would be wrong for both, and
+    `propose_rects` would put every crop on the wrong side of its band.
 
     Args:
         labelled: One ``(stab_rect, crop_rect, frame_height)`` per hand-labelled
-            position, rects ``[x0, y0, x1, y1]`` in px; a triple whose rects are
-            not four numbers or whose height is non-positive is skipped.
+            position, rects ``[x0, y0, x1, y1]`` in px. An unusable triple is skipped.
     """
     import numpy as np
 
@@ -266,20 +244,17 @@ def propose_rects(
 ) -> tuple[list[int], list[int]]:
     """Build ``(stab_rect, crop_rect)`` around a located band.
 
-    The stabilisation strip spans the full width — ECC is translation-only, so a
-    full-width strip over the landmark row registers better than a tight box on one
-    label (the same reasoning as ``_detect_bright_rect``). The crop offset is
-    MIRRORED for a flipped position, or every upside-down chip gets its crop box on
-    the wrong side of the band. That mirror is only correct because ``offsets``
-    arrives in the canonical band-high convention — see `band_to_crop_offsets`,
-    where mixing the two orientations under one median put the crop on the wrong
-    side for *both*.
+    The stabilisation strip spans the whole width. ECC only shifts the image, and a wide
+    strip over the band registers better than a small box on one label.
 
-    Rects are clamped into the frame, which means a proposal built on the wrong
-    side of the band comes back as a sliver against an edge rather than an error.
-    The caller must reject a crop shorter than the ``crop_height`` it asked for
-    (`webapp.blueprints.crop` does, as a named skip) — a clamped rect that is
-    handed over as a proposal is a status record that lies about its subject.
+    For a flipped position the crop offset is mirrored, or its crop would be on the
+    wrong side of the band. This needs ``offsets`` in the band-high orientation that
+    `band_to_crop_offsets` gives.
+
+    Both rectangles are clamped to the frame. A proposal on the wrong side of the band
+    therefore comes back as a thin strip at an edge and not as an error. The caller must
+    reject a crop shorter than the ``crop_height`` it asked for, as
+    `webapp.blueprints.crop` does.
 
     Args:
         centre: The band's centre row in px, from ``locate_band``.

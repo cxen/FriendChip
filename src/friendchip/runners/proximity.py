@@ -1,35 +1,21 @@
-"""Partner proximity per cell-frame, measured from masks and tracks alone.
+"""Partner and own-channel density around every cell, from masks and tracks alone.
 
-The upstream half of the interface-scope design (decision 2): every
-cell-frame's partner fraction and own-channel fraction at each
-``growth_radius_analysis.distances_microns`` distance, computed BEFORE any growth
-rate exists. Consumers select or bin cells
-by it; nothing here filters anything. The measurement is the one density
-implementation (`_helpers/density.py`): rint centroid, in-frame disk, own
-fraction with the focal cell left out, partner fraction on the other channel.
+For each distance in ``growth_radius_analysis.distances_microns``, it measures the
+partner fraction and the own fraction of every cell-frame (`_helpers/density.py` gives
+the definition). It runs before any growth rate exists and filters nothing; later stages
+select or bin cells by it.
 
-Reads, per position × split, both channels' ``lineage/track_output_strack.csv``
-(pre-gate ids — the label stack's own) and ``tracking_strack.h5`` (absolute
-frame numbers through ``load_frame_index``). Writes, beside each channel's
-lineage outputs::
+Reads both channels' ``track_output_strack.csv`` and ``tracking_strack.h5``. Writes
+beside them, in ``lineage/``:
 
-    Tracking/PosNN/<Channel>/[<split>/]lineage/proximity_strack.csv
-    Tracking/PosNN/<Channel>/[<split>/]lineage/_proximity_job.json
-
-``proximity_strack.csv`` holds one row per row of ``track_output_strack.csv``
-(``trackID``, ``frame``) and, per distance token ``<R>um``,
-``partner_fraction_<R>um`` and ``own_fraction_<R>um``. NaN = not measurable (a
-centroid outside the frame, or a frame either channel's stack does not hold) —
-never 0.0, which is a real density. Joined from a post-gate table through
-``label_stack_ids`` (``source_trackID`` where the jump gate renumbered).
-
-The manifest records the distances, pixel size, radii and
-``DENSITY_DEFINITION``, and fingerprints both channels' inputs: the geometry
-travels with the values (the lesson of ``density_provenance.json``). It is a
-verification record; the stage always recomputes (it is cheap beside the label
-stacks it must read anyway). ``lineage/`` is shared with ``lineage`` and
-``growth_analysis``, hence ``owns_dir=False`` and its own manifest name.
+* ``proximity_strack.csv``: one row per row of ``track_output_strack.csv`` (``trackID``,
+  ``frame``), with ``partner_fraction_<R>um`` and ``own_fraction_<R>um``. NaN means not
+  measurable: a centroid outside the frame, or a frame one channel lacks. A table from
+  after the jump gate joins it through ``source_trackID``.
+* ``_proximity_job.json``: the distances, pixel size, ``DENSITY_DEFINITION`` and inputs,
+  for verification. The stage always recomputes.
 """
+
 from __future__ import annotations
 
 import logging
@@ -138,7 +124,9 @@ class _ProximityScope:
 
     @property
     def radii_px(self) -> tuple[float, ...]:
-        return tuple(distance_radius_px(d, self.pixel_size_um) for d in self.distances_um)
+        return tuple(
+            distance_radius_px(d, self.pixel_size_um) for d in self.distances_um
+        )
 
     def params(self, job: _ProximityJob) -> dict[str, Any]:
         """Everything that moves a value in *job*'s tables. The chamber's window
@@ -210,19 +198,26 @@ def _resolve_jobs(
     source_dir = Path(source_directory(config) or ".")
     tracking_root = _resolve_tracking_root(source_dir)
     pair = channel_pair(config)
-    distances = tuple(_resolve_distances_microns(_section(config, "growth_radius_analysis")))
+    distances = tuple(
+        _resolve_distances_microns(_section(config, "growth_radius_analysis"))
+    )
     pixel_size_um = _resolve_pixel_size_um(config)
     if tracking_root is None:
         return _ProximityScope(None, pair, [], [], [], distances, pixel_size_um)
 
     requested = _resolve_positions_int(config)
-    discovered = _discover_tracking_positions(tracking_root, requested or None, config=config)
+    discovered = _discover_tracking_positions(
+        tracking_root, requested or None, config=config
+    )
     discovered = test_scope_positions(discovered, test=test)
     positions = [number for number, _ in discovered]
-    selected = normalize_selected_splits(
-        _section(config, "growth_analysis").get("selected_splits"),
-        key="growth_analysis.selected_splits",
-    ) or None
+    selected = (
+        normalize_selected_splits(
+            _section(config, "growth_analysis").get("selected_splits"),
+            key="growth_analysis.selected_splits",
+        )
+        or None
+    )
     # No root fallback here: with splits declared, an empty order means every
     # folder on disk is stale, and the root is one of them.
     split_order, stale = analysis_split_run_order(
@@ -257,12 +252,19 @@ def _resolve_jobs(
             out_a, out_b = (
                 (d / VERIFICATIONS_DIR_NAME if test else d) for d in (dir_a, dir_b)
             )
-            jobs.append(_ProximityJob(
-                number, token, (dir_a, dir_b), (out_a, out_b), window
-            ))
+            jobs.append(
+                _ProximityJob(number, token, (dir_a, dir_b), (out_a, out_b), window)
+            )
     return _ProximityScope(
-        tracking_root, pair, positions, split_order, jobs, distances, pixel_size_um,
-        tuple(stale), tuple(mixed),
+        tracking_root,
+        pair,
+        positions,
+        split_order,
+        jobs,
+        distances,
+        pixel_size_um,
+        tuple(stale),
+        tuple(mixed),
     )
 
 
@@ -296,10 +298,8 @@ def measure_pair(
     is NaN. Pure: no I/O, so the stage worker and the tests share it.
 
     Args:
-        cells: The two channels' lineage rows (`trackID`, `frame`, `x`, `y`, centroids
-            in px), one table per channel in the pair's order. Each output has one
-            row per input row, keyed by `trackID` and `frame`, but sorted by frame
-            then trackID rather than kept in input order.
+        cells: The two channels' lineage rows (`trackID`, `frame`, `x`, `y` in px), in
+            the pair's order. The output rows are sorted by frame, then trackID.
         labels: The two channels' label stacks (frames x height x width), in the same
             order.
         frame_indices: Each stack's `FrameIndex`, mapping an absolute frame number to
@@ -331,10 +331,12 @@ def measure_pair(
             continue
         order = np.argsort(frame_values, kind="stable")
         uniq, starts = np.unique(frame_values[order], return_index=True)
-        positions_by_frame.append({
-            int(f): rows
-            for f, rows in zip(uniq, np.split(order, starts[1:]), strict=True)
-        })
+        positions_by_frame.append(
+            {
+                int(f): rows
+                for f, rows in zip(uniq, np.split(order, starts[1:]), strict=True)
+            }
+        )
     frames = sorted(set(positions_by_frame[0]) | set(positions_by_frame[1]))
     for frame in frames:
         planes = [frame_indices[s].to_index(frame) for s in (0, 1)]
@@ -348,9 +350,12 @@ def measure_pair(
                 continue
             sub = cells[side].iloc[rows]
             counts = neighbourhood_counts(
-                masks[side], handles[side], handles[1 - side],
+                masks[side],
+                handles[side],
+                handles[1 - side],
                 sub["trackID"].to_numpy(dtype=np.int64),
-                sub["x"].to_numpy(dtype=float), sub["y"].to_numpy(dtype=float),
+                sub["x"].to_numpy(dtype=float),
+                sub["y"].to_numpy(dtype=float),
                 radii,
             )
             for d, r in zip(distances_um, radii, strict=True):
@@ -400,7 +405,8 @@ def _measure_job(
         save_csv_atomic(out, table, index=False)
         n_nan = (
             int(table[partner_fraction_column(distances_um[0])].isna().sum())
-            if distances_um else 0
+            if distances_um
+            else 0
         )
         write_job_manifest(
             out_dir,
@@ -468,10 +474,8 @@ def run(
             `growth_analysis.selected_splits`,
             `growth_radius_analysis.distances_microns`, the pixel size and the channel
             pair are read.
-        test: Test mode (`--test`): only the highest-numbered position (every split
-            there); writes each table under `lineage/Verifications/` instead of beside
-            the real lineage outputs, and a position without data is not reported as a
-            loss.
+        test: Test mode (`--test`): the highest-numbered position, under
+            `lineage/Verifications/`. A position without data is not reported as a loss.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -495,7 +499,9 @@ def run(
     except ValueError as exc:
         return StageResult(STAGE, 1, str(exc))
     if scope.tracking_root is None:
-        return StageResult(STAGE, 1, "No tracking output found. Run tracking + lineage first.")
+        return StageResult(
+            STAGE, 1, "No tracking output found. Run tracking + lineage first."
+        )
     stale_folders = list(scope.stale_split_folders)
     stale_note = stale_split_note(stale_folders, verb="Not measured")
     mixed = list(scope.mixed_layout_positions)
@@ -524,7 +530,8 @@ def run(
         return StageResult(STAGE, 1, refusal)
     if not scope.jobs:
         return StageResult(
-            STAGE, 1,
+            STAGE,
+            1,
             f"No position × split has lineage outputs for both {scope.pair[0]} and "
             f"{scope.pair[1]} under {scope.tracking_root}. Run lineage first."
             + stale_note,
@@ -569,7 +576,9 @@ def run(
         where = split_label_or_none(job.split_token) or "root"
         logger.error(
             "Proximity job %s/%s failed: %s",
-            display_position_number(config, job.position), where, exc,
+            display_position_number(config, job.position),
+            where,
+            exc,
         )
         failed.append(f"{position_name(job.position)}/{where}")
 
@@ -579,9 +588,7 @@ def run(
     )
     if test:
         missing = []  # test mode reduces positions on purpose
-    unmeasured = sum(
-        sum(res["unmeasured"].values()) for res in done.values()
-    )
+    unmeasured = sum(sum(res["unmeasured"].values()) for res in done.values())
     rows = sum(sum(res["rows"].values()) for res in done.values())
     verification = verify_proximity_outputs(config, test=test)
     msg = (
@@ -591,7 +598,9 @@ def run(
     if failed:
         msg += f" FAILED: {', '.join(failed)}."
     if missing:
-        msg += " No data under any split: " + display_position_list(config, missing) + "."
+        msg += (
+            " No data under any split: " + display_position_list(config, missing) + "."
+        )
     msg += stale_note
     _emit(progress_callback, msg)
     return StageResult(
@@ -611,7 +620,10 @@ def run(
             "stale_split_folders": stale_folders,
             "mixed_layout_positions": mixed,
             "verification": verification,
-            "notify_params": [["distances", tokens], ["jobs", f"{len(done)}/{len(scope.jobs)}"]],
+            "notify_params": [
+                ["distances", tokens],
+                ["jobs", f"{len(done)}/{len(scope.jobs)}"],
+            ],
         },
     )
 

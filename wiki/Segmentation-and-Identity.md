@@ -7,39 +7,34 @@ every growth rate that follows:
 - A cell missing from one frame breaks every track through it.
 - A cell given the wrong strain carries its growth rate into the other strain's statistics.
 
-This page walks through each decision in order: what it does, why it is needed, and the setting
-that controls it. The settings, output files and resume rules are listed under
-[[Pipeline Stage Commands]] → `segmentation`.
+This page gives each decision in order, with the setting that controls it. The command, the
+Omnipose settings, the mask files and the resume rules are on [[Pipeline Stage Commands]] →
+`segmentation`.
 
-The two fluorescence channels are named here by their role: **GFP** is the one green-family
-channel and **mCherry** the one red-family channel, whatever your channels are called. Which
-strain each colour labels comes from your sample sheet, never from the colour.
+The two fluorescence channels are named here by their role. **GFP** is the one green-family channel
+and **mCherry** the one red-family channel, whatever your channels are called. Your sample sheet
+says which strain each colour labels.
 
 ## Why "compare the two colours inside each cell" is not enough
 
-The obvious rule is to outline cells on Phase contrast, average the green and the red light inside
-each outline, and call the cell by the brighter colour. It works in the middle of a single-strain
-patch. It fails in four predictable ways, and each step below exists because of one of them.
+The obvious rule is to average the green and the red light inside each cell outline and call the
+cell by the brighter colour. That rule works in the middle of a single-strain patch. It fails in four
+ways, and each step below deals with one of them.
 
-1. **The two colours are on different scales.** Camera exposure, filter sets and fluorophore
-   brightness differ between channels and between microscopes, so raw counts cannot be compared
-   directly. Measured on one co-culture frame: the red glow between packed cells read about
-   3,600 counts, more than the brightest green cells (about 1,700). Compared on raw counts, 314
-   of 664 cells changed strain.
-2. **Rescaling each colour makes an empty colour look full.** The usual fix is to scale each
-   channel to its own range in the frame. When one strain has died out or washed out, that range
-   is camera noise, and the noise is stretched until it outshines dim cells of the other strain.
-   Measured on one frame whose red channel held three real cells: the rescaled rule called 810
-   of 1,088 cells red.
-3. **Light spills onto neighbours.** At the boundary between the two strains, part of each
-   strain's light lies on the other strain's cells. That light is in the raw pixels, so no rule
-   that reads only the mean colour of a cell can remove it.
-4. **The colour images must be read in the masks' geometry.** The masks are made on a
-   drift-corrected Phase image. A colour image read without the same correction is read one cell
-   over (see Step 1).
+1. **The two colours are on different scales.** Exposure, filters and fluorophore brightness differ
+   between channels and microscopes. On one co-culture frame the red glow between packed cells read
+   about 3,600 counts, and the brightest green cells about 1,700.
+2. **Rescaling each colour makes an empty colour look full.** When one strain has died out, its
+   channel holds only camera noise. Scaled to its own range, the noise outshines dim cells of the
+   other strain. On one frame with three real red cells, a rescaled rule called 810 of 1,088 cells
+   red.
+3. **Light spills onto neighbours.** Where the two strains meet, part of each strain's light lies on
+   the other strain's cells. No rule that reads only a cell's mean colour can remove that light.
+4. **The colour images must be read in the masks' geometry.** The masks come from a drift-corrected
+   Phase image. A colour image read without the same correction is read one cell over.
 
-No single scaling survives all of these, so the identity rule is *calibrated per frame* and asks
-for *evidence* before it moves a cell.
+The identity rule is therefore *calibrated on each frame*, and asks for *evidence* before it moves a
+cell to the other strain.
 
 The steps on one frame of the demo dataset (`examples/`), as the `segmentation` stage writes them:
 
@@ -47,55 +42,41 @@ The steps on one frame of the demo dataset (`examples/`), as the `segmentation` 
 
 ## Step 1: Outline every cell, on Phase contrast
 
-**What.** Omnipose (`bact_phase_omni`, unless you set another model) segments the Phase image. Every cell shows in Phase whatever
-its colour, so each cell is outlined exactly once, and both strains share one set of outlines.
+Omnipose segments the Phase image. Every cell shows in Phase whatever its colour, and is therefore
+outlined exactly once. Both strains share one set of outlines.
 
-**Drift correction comes first.** The chamber drifts over a long timelapse. On every frame,
-FriendChip measures the drift on a fixed region you choose (the stabilisation rectangle, set on the
-webapp's Crop / Stab page). It stores the shift per frame number in
-`Tiff/PosNN/meta/stabilisation_shifts.json`, and shifts and crops the Phase frame before segmenting
-it. Everything after this reads images through the same shift and crop.
+**Drift is corrected first.** The chamber drifts over a long timelapse. FriendChip measures the drift
+of each frame on a fixed region you draw (the stabilisation rectangle, on the webapp's Crop / Stab
+page). The shift of each frame is stored in `Tiff/PosNN/meta/stabilisation_shifts.json`. Each Phase
+frame is shifted and cropped before it is segmented, and every later stage reads images through the
+same shift and crop.
 
-**Settings, set per experiment.** `segmentation.omnipose.mask_threshold`, `.tile` and
-`.presmooth_sigma` tune Omnipose. Change them only when the masks show one of these two failures:
+**When to change the Omnipose settings.** Change `segmentation.omnipose.mask_threshold`, `.tile` or
+`.presmooth_sigma` only when the masks show one of these failures:
 
-- **Patch dropouts:** a whole patch of cells has no mask for a single frame and is back in the
-  next.
+- **Patch dropouts:** a whole patch of cells has no mask in a single frame and is back in the next.
 - **Frame collapses:** a whole frame drops to a fraction of its cells every few frames.
 
-The measurements and the values that fixed them are on the stage page. A constant change in mask
-area cancels in the ln(area) growth slope, so experiments segmented with different settings
-compare.
+The values to try are on [[Pipeline Stage Commands]] → `segmentation`. A constant change in mask area
+cancels in the ln(area) growth slope. Experiments segmented with different settings can therefore be
+compared.
 
-**The model, the smallest object and the flow check** are settings too. Leave them as they are
-unless you have a reason of your own: no value but the default has been shown to give better masks.
+**Filters applied to every Omnipose result:**
 
-| Setting | What it does | When to change it |
+| Filter | What it does | What it costs or prevents |
 |---|---|---|
-| `segmentation.omnipose.model_phase` | The network that outlines cells in Phase. Blank is `bact_phase_omni`; give another built-in's name or the path of a model file. | You trained an Omnipose model on your own images. |
-| `segmentation.omnipose.model_fluorescence` | The same for the fluorescence images of Step 2. Blank is `bact_fluor_omni`. | As above, for fluorescence. |
-| `segmentation.omnipose.min_size` | The smallest object kept, an area in pixels. 0 keeps every object. | Your images are at another scale, so the default drops real cells or keeps specks. |
-| `segmentation.omnipose.flow_threshold` | Above 0, Omnipose drops a mask whose shape disagrees with the flow field it was drawn from by more than this. 0 is off. | Omnipose draws badly formed masks on your images. On 12 crowded frames 0.4 gave no better masks for tracking and took 80% longer. |
+| Small objects | Drops objects whose area is under `OMNIPOSE_MIN_SIZE_PX` px, or under `segmentation.omnipose.min_size` on the channels that setting covers. | Removes specks and slivers between cells. |
+| Field-sized labels | Drops a label covering more than a quarter of the frame, in every channel, before the masks are saved. The red evidence is checked again when it is read. | Such a label appears when a model masks an empty frame. Left in, it would call every cell red. |
+| Edge cells | Removes a tracked mask with any pixel within `BOUNDARY_THICKNESS_PX` px of the crop edge. This is Omnipose's own edge cleaning. | Loses the first few µm at the chamber opening and very long cells that reach the edge. |
+| Near-empty frames | Omnipose's clustering needs at least five candidate points. A frame with fewer is retried alone with clustering off. | The other frames keep your settings. |
 
-All the Omnipose settings apply to the channels `segmentation.omnipose.channels` lists, Phase alone
-by default, so **a fluorescence model changes nothing until you add its channel there**; the run
-says so when one is set and unused. Adding the channel hands it the other Omnipose settings as
-well. Changing any of them segments the channels it applies to again, and everything built on
-those masks after it. The names the two model settings accept, and what is refused, are on the
-stage page: [[Pipeline Stage Commands]] → `segmentation`.
+Keeping the cells at the opening was tested, and changed no growth, dose-response or significance
+result. An object inside the crop but centred past a chamber wall is kept here. The growth fit leaves
+it out later ([[Analysis Growth Analysis]] → *Rows outside the chamber*).
 
-**Filters applied to every Omnipose result.**
-
-| Filter | What it does | Why |
-|---|---|---|
-| Small objects | Objects under `OMNIPOSE_MIN_SIZE_PX` px (an area) are dropped, or under `segmentation.omnipose.min_size` on the channels it covers. | Specks and junction slivers are not cells. |
-| Field-sized labels | A label covering more than a quarter of the frame is dropped, in every channel, when masks are saved and again when they are read back. | A confluent chamber holds about 1,000 cells. One label at a quarter of the field is hundreds of merged cells, which only appears when a model masks an empty frame or an empty chamber. On an empty red frame such a label once called every cell red. |
-| Edge cells | A tracked mask with any pixel within `BOUNDARY_THICKNESS_PX` px of the crop edge is removed. | This is Omnipose's own edge cleaning (its `clean_boundary` step), which removes masks touching the image edge because cells touching walls segment badly. The cost is the first few µm at the chamber opening and very long cells that reach the edge. Keeping cells at the opening was measured and changed no growth, dose-response or significance result. An object inside the crop but centred past a measured wall is kept here and left out later, by the growth fit ([[Analysis Growth Analysis]] → *Rows outside the chamber*). |
-| Near-empty frames | Omnipose's clustering needs at least five candidate points. A frame with fewer is retried on its own with clustering off; its model, smallest object and flow check stay as set. | One near-empty frame must not move the whole position onto other settings. The frames that ran off your configured settings are listed in the channel's `_job.json` (`off_settings_frames`). |
-
-The two sizes are module constants, checked against the code; the first is the default of
-`segmentation.omnipose.min_size`, the second is fixed. Both are pixel values that no
-stage scales by the pixel size: [[Configuration and the Webapp]] → *Settings that are in pixels*.
+The first size below is the default of `segmentation.omnipose.min_size`; the second is fixed. No
+stage scales either by the pixel size ([[Configuration and the Webapp]] → *Settings that are in
+pixels*).
 
 | Constant | Value |
 |---|---|
@@ -104,175 +85,226 @@ stage scales by the pixel size: [[Configuration and the Webapp]] → *Settings t
 
 ## Step 2: Collect evidence from the colour images
 
-**What.** Omnipose's fluorescence model (`bact_fluor_omni`) also segments the mCherry image. Under
-the default rule it segments the GFP image too. These masks are **evidence**, not the tracked
-cells. They are written to `<mCherry>_omnipose/` and `<GFP>_omnipose/`, and the tracked masks are
-built later from the Phase outlines.
+Omnipose's fluorescence model also segments the mCherry image, and under the default rule the GFP
+image too. These masks are **evidence**, not the tracked cells. They are written to
+`<mCherry>_omnipose/` and `<GFP>_omnipose/`. An outline found in the red image says that a red object
+is there, however bright the green channel is.
 
-**Why evidence and not just colour.** An outline found in the red image says "there is a red
-object here" independently of how bright the other channel is. That does not depend on the
-scaling problems above.
-
-**How the evidence is protected.**
-
-- **No edge cleaning on evidence.** A red cell's fluorescence reaches the frame edge before its
-  Phase outline does. Cleaning the evidence at the edge would delete the evidence for real red
-  cells there, and they would be called green.
-- **Blobs are not evidence.** A red mask covering four or more Phase cells is one object over
-  many cells. It is ignored as evidence, and the cells under it are called by their own colour.
-- **Read in the same geometry.** Every fluorescence value is read through the frame's
-  drift-correction shift and crop. The drift is typically 6–8 px and up to 13 px, against rods
-  about 6 px wide. Read without the shift, every cell's colour would come from its neighbour.
-- **A small optical offset is left in.** On one microscope the colour images sit a constant 1–2.5
-  px from Phase, the same on every frame. Correcting it changed 1 of 98 labelled calls, so it is
-  not applied.
+- **Evidence is not cleaned at the edge.** A red cell's fluorescence reaches the frame edge before
+  its Phase outline does. Cleaning would delete the evidence for real red cells there, and they would
+  be called green.
+- **Blobs are not evidence.** A red mask covering four or more Phase cells is one object over many
+  cells. The rule ignores it and calls the cells under it by their own colour.
+- **Colours are read through the drift correction.** Every fluorescence value is read through the
+  same shift and crop as the Phase masks. The drift is typically 6–8 px, against rods about 6 px wide.
+- **A small optical offset is left in.** On one microscope the colour images sit a constant 1–2.5 px
+  from Phase. Correcting the offset changed 1 of 98 labelled calls, and it is not applied.
 
 ## Step 3: Decide each cell (the default `validated` rule)
 
-Each Phase cell is checked in this order.
+"Covers" below means the share of a Phase cell's pixels that lie under an evidence mask.
 
-1. **Red evidence covers at least half of the cell → mCherry.** The red outline alone decides it.
-2. **Under both red and green evidence → GFP only if green evidence covers at least 95% of it**,
-   otherwise mCherry. A cell lands under both masks when a red mask spreads over a green cell,
-   or when one Phase outline covers two cells. Between 80% and 95% green cover the hand labels
-   split, so those cells stay red.
-3. **Red evidence covers less than half of the cell → the calibrated colour ratio.** Each colour
-   is expressed as a fraction of what a confirmed cell of that colour reads in the **same
-   frame**, above the crop's dark floor. The cell turns mCherry only when its calibrated red
-   share exceeds `gfp_derivation.calibrated_ratio_threshold` (default 0.75). This puts both colours on one
-   scale, frame by frame and microscope by microscope, which no fixed scaling can do. The flip
-   is refused when:
-   - the frame has **fewer than five confirmed mCherry cells**, so there is no red reference to
-     calibrate against;
-   - **green evidence covers at least half the cell**, a green cell picking up red spill;
-   - the cell is **dark in both colours** (calibrated red + green below 0.04) in a frame where
-     under 10% of cells carry a majority red mask. Once the red strain has washed out, the dark
-     floor lands inside the dimmest green cells and a trace of red would otherwise call them
-     red.
-4. **Unassigned rather than forced.** A cell that no evidence covers is put in **neither**
-   channel when:
-   - it is smaller than 1.1 µm², which is debris rather than a cell; or
-   - its calibrated red share lies between 0.5 and 0.9, where neither colour is decisive.
+**The calibrated red share** puts both colours on one scale in every frame. First, each colour is
+read above the crop's dark floor. It is then divided by what a typical cell of that colour reads in
+the **same frame**. The share is red ÷ (red + green) of those two numbers.
 
-   On hand-labelled sets, the objects in that colour band were mostly debris, dead cells and
-   space between cells, with very few real cells.
-5. **Cells under an ignored blob** are called by their own colour ratio. When the red strain is
-   the prototroph (a swapped pairing), a cell whose own colour leans red (calibrated ratio above
-   0.5) goes to the prototroph channel.
-6. **Red objects that touch no Phase cell** are added to the mCherry channel, unless that frame
-   has too few called red cells to trust them (`gfp_derivation.min_corroborated_cells`).
+- The red reference comes from the confirmed red cells: those the red mask covers by more than 80%.
+  A frame with **fewer than five** of them has no red reference and no calibrated share.
+- The green reference is the median of the cells under no red mask that look green. A frame with
+  fewer than five of those uses the position's last green reference.
 
-With `segmentation.derive_mcherry_from_phase` on (the default), both channels' tracked masks are
-then cut from the Phase outlines. Every Phase cell is in exactly one channel or unassigned, and an
-auxotroph that the fluorescence segmentation missed or broke into pieces is still tracked as one
-whole cell.
+Each cell is checked in this order:
 
-The green reference in the calibration is the median of the unmasked low-ratio cells. A frame
-with fewer than five such cells carries the position's last reference forward, because in a
-swapped pairing, once the green auxotroph washes out, "every cell" reads as green spill.
+| Step | The cell | Call |
+|---|---|---|
+| 1 | Red evidence covers half of it or more. | mCherry |
+| 2 | Red covers under half, and the calibrated red share is above `gfp_derivation.calibrated_ratio_threshold`. | mCherry, unless a guard below refuses |
+| 3 | Any other cell. | GFP |
+| 4 | Called mCherry in step 1, and green evidence covers at least 95% of it. | GFP |
+| 5 | Called GFP, at least half under a dropped blob, calibrated share above 0.5 (or no share in this frame), and at least 1.1 µm². Only where the sheet's prototroph is the red strain. | mCherry |
+| 6 | No evidence: red and green each cover under half, and the cell is not under a dropped blob. Its area is under 1.1 µm² (debris), or its calibrated share is above 0.5 and up to 0.9. | Unassigned |
 
-**Where the thresholds come from.** Each threshold above was chosen on cells labelled by eye, and
-the later rules (the green-evidence readings and the unassigned band) were scored on sets labelled
-after the rule was fixed. Most labelled cells sit at the strain boundary, where every rule
-struggles, so the scores are not error rates for a whole chamber. On 231 such cells from two
-microscopes, a rule that used the red evidence alone (a cell counts as red only if Omnipose
-outlined it in red) called 47 wrong: dim red cells with no red outline, called green.
+Two guards refuse the call in step 2, and the cell stays GFP:
+
+- **Green evidence covers at least half of the cell.** The cell is a green cell that picks up red
+  spill.
+- **The red strain has washed out.** The cell is dark in both colours (calibrated red + green below
+  0.04), in a frame where under 10% of the cells have red evidence over half of them. Step 6 does not
+  apply its colour band to such a cell.
+
+**What steps 2 and 6 do together.** A cell that no evidence covers is called mCherry only when its
+calibrated share is above 0.9. Between the threshold and 0.9 the cell ends up unassigned. The
+threshold decides alone in two cases: a cell under a dropped blob that step 5 does not move, and any
+cell in a frame whose green evidence is missing.
+
+**Frames with something missing:**
+
+| In this frame | What the rule does |
+|---|---|
+| The green evidence is missing or unreadable | Steps 4 and 6 and the first guard do not run. A cell that step 2 would call mCherry is unassigned instead when its area is under 1.1 µm². |
+| A fluorescence image is missing or unreadable | Red evidence over more than 80% of the cell is mCherry; any other cell is GFP. |
+| Fewer than five confirmed red cells | Step 2 and the colour band of step 6 do not run. |
+
+An **unassigned** cell is in neither channel and is not tracked. In hand-labelled sets, the
+unassigned objects were mostly debris, dead cells and gaps between cells, with very few real cells.
+
+**Red objects that touch no Phase cell** (less than 20% of the object lies on one) are added to the
+mCherry channel. They are left out of a frame with too few called red cells
+(`gfp_derivation.min_corroborated_cells`).
+
+**The tracked masks.** With `segmentation.derive_mcherry_from_phase` on (the default), both channels'
+tracked masks are cut from the Phase outlines. Every Phase cell is then in exactly one channel or
+unassigned. A red cell that the fluorescence segmentation missed or broke into pieces is still
+tracked as one whole cell.
+
+### Settings of the identity rule
+
+All four keys are under `segmentation.gfp_derivation`. The cell area is computed with
+`growth_analysis.pixel_size_um`.
+
+| Key | Default | What it does |
+|---|---|---|
+| `identity_rule` | `"validated"` | The rule: `validated`, `mask_only` or `plane` (*The other identity rules* below). An unknown name warns and runs `validated`. |
+| `calibrated_ratio_threshold` | `0.75` | The calibrated red share above which step 2 calls a cell mCherry. |
+| `min_corroborated_cells` | `3` | The fewest cells of a colour for that colour to count as present in a frame. Below it, no red object without a Phase cell is admitted. Under `plane`, the few cells called that colour also become unassigned. |
+| `plane_floor` | `0.35` | Only under `plane`: the signal a cell needs to carry a colour, as a fraction of the position's bright cells. |
+
+**How far to trust the thresholds.** Each threshold was chosen or scored on cells labelled by eye.
+Most labelled cells sit at the strain boundary, where every rule struggles. The scores are therefore
+not error rates for a whole chamber.
 
 ## Step 4: Records you can check
 
 | File (beside the masks) | What it tells you |
 |---|---|
-| `identity_frames.json` | Per frame: which rule ran, each strain's presence window, where the green reference came from, and how many cells each guard moved or kept (wash-out guard, green-evidence veto, both-mask cells, unassigned debris and band cells, ignored blobs). |
-| `identity_confidence.json` | Per cell: the raw and the calibrated share of the called colour. `lineage` carries it into the growth tables as `assignment_confidence`. |
-| `_job.json`, `_derived_job.json` | What was segmented and derived, from what, with which settings, and which frames ran off your configured Omnipose settings. |
+| `identity_frames.json` | Beside the GFP masks. For each frame: which rule ran, how many cells each guard moved or kept, and where the green reference came from. |
+| `identity_confidence.json` | Beside each derived channel. For each cell: the share of the colour it was called. |
+| `_job.json`, `_derived_job.json` | What was segmented and derived, from which files and with which settings. `_job.json` also lists the frames that ran off your Omnipose settings. |
 
-A channel with no frame to segment gets no masks, and the run goes on to the next channel. Its
-exported folder is empty, no frame in it is in the frame range, or the folder is missing at a
-position where the sample sheet declares the strain. That alone is not a failure, so read the
-stage's message: it names the channel, as in "No frames to segment in Pos01/GFP: no masks were made
-there." The log warns once per channel, and `details.channels_without_frames` in the stage report
-gives the folder and which of the three it was. When frames are there and none is in the range,
-it also names the range and the frame number read from the first and last file's name (the last
-number in the name: `t001_Phase_ch00.tif` reads as frame 0), or says that a name holds no number,
-as a stack's may. When that channel is the derived one (GFP), nothing
-is derived at that position, so by default the red strain has no tracked masks there either. A
-channel the sample sheet declares absent at the position is not listed. To get the masks, export the
-channel again with `bio2tiff` or correct the frame range, then segment again.
+[[Analysis Data Quality]] draws a montage of the fastest- and slowest-growing tracks in every channel.
+Look at the montage to find a kind of failure the records do not count.
 
-It is a failure when the missing channel is one the derivation needs. Every derived mask is a Phase
-cell, so a position whose selected Phase channel gave no frame fails, and the message names the
-folder and the channels that were lost, as in "Pos01: Phase: no TIFF files in …/Tiff/Pos01/Phase, so
-GFP and mCherry cannot be derived". A position whose red channel gave no frame fails where the
-sample sheet declares the red strain is there. `friendchip verify` gives the same line for the same
-position.
+### What each frame of `identity_frames.json` holds
 
-[[Analysis Data Quality]] draws a montage of the fastest- and slowest-growing tracks in every
-channel. Looking at it is how a new failure mode is found.
+| Field | Meaning |
+|---|---|
+| `frame`, `phase` | The frame number, and the number of Phase cells. |
+| `gfp`, `mcherry`, `unassigned` | Cells called each way. |
+| `gfp_present`, `mcherry_present` | Whether at least `min_corroborated_cells` cells were called that colour. |
+| `orphans` | Red objects that touch no Phase cell and were added to the mCherry channel. Where colour was skipped on some loops, they are counted and not added. |
+| `rule_applied`, `missing_signal` | Whether the configured rule had both colour images, and which was missing. |
+| `gfp_reference` | Where the green reference came from: `frame`, `carried` (the position's last one) or `every_cell` (nothing yet to carry). |
+| `evidence_blobs_dropped` | Red masks ignored as blobs. |
+| `gfp_evidence` | Whether green evidence was read. This field and the green-evidence counts below are written only by `validated`. |
+| `gfp_evidence_veto` | Step 2 calls refused by green evidence. |
+| `a3_dark_kept` | Step 2 calls refused by the wash-out guard. |
+| `both_masks_to_gfp` | Cells step 4 made GFP. |
+| `blob_role_to_prototroph` | Cells step 5 made mCherry. |
+| `no_evidence_small_unassigned`, `no_evidence_band_unassigned` | Cells step 6 left unassigned, by size and by colour. |
+| `a3_debris_unassigned` | Small cells left unassigned in a frame without green evidence. |
+
+The top of the file gives `identity_rule`, `min_corroborated_cells` and the settings of each guard
+that ran (`gfp_evidence_guard`, with `no_evidence_band` and `frames_without_evidence`). It also gives
+`rule_unavailable_frames`, the number of frames without both colour images. `presence` gives each
+strain's window: the `first` and `last` frame in which it is present, and `n_frames`. A frame
+or two with a few late cells does not extend the window. Where colour was
+skipped on some loops, `carry` holds the link thresholds and the totals of the carried frames.
+
+### What `identity_confidence.json` holds
+
+For each frame and cell label, `share` is the raw share of the called colour. `calibrated` is the same
+share in the calibrated signal. The file also keeps each frame's references. A frame without
+fluorescence is listed as `unmeasured`, and a frame with too few confirmed red cells as
+`uncalibrated`, each with the reason. Under `mask_only` the file says `measured: false` and why,
+because that rule reads no fluorescence.
+
+`lineage` copies `calibrated` into its tables as `assignment_confidence`
+([[Pipeline Stage Commands]] → `lineage`).
 
 ## How often these failures happen, and how much they matter
 
-Each failure below was measured on real data. Some are rare and small; others are rare across the
-data but large wherever they happen.
-
-| Failure | Measured | Effect |
+| Failure | Seen on real data | Effect |
 |---|---|---|
 | Patch dropout | One position lost 16% of its mask area on one frame, and 6% on two others. | Every track through the patch broke at the same frames. |
-| Frame collapse | 7 of 17 frames on one position dropped to a fraction of their cells. | Cell counts and tracks break every few frames. |
-| Dim red cells with no red outline | On one frame, about 120 of 1,015 cells. | Called green by a red-outline-only rule. Here they are dim red cells deep in the red patch, not at the boundary. |
-| Wash-out flips | 22–27 green cells a frame called red on one position. | That position's red-strain growth rate read about four times too high. The guard changed 44,034 cell-frames across 95 positions in 30 experiments. |
-| Masks over gaps between cells | Found in a montage review. | At most 0.0006 per hour on any group mean, so no filter was added. |
+| Frame collapse | On one position, 7 of 17 frames dropped to a fraction of their cells. | Cell counts and tracks break every few frames. |
+| Dim red cells with no red outline | On one frame, about 120 of 1,015 cells, deep in the red patch. | A rule using red outlines alone calls them green. |
+| Wash-out flips | Without the guard, 22–27 green cells a frame were called red on one position. | That position's red-strain growth rate read about four times too high. |
+| Masks over gaps between cells | Found in a montage review. | At most 0.0006 per hour on any group mean. No filter was added. |
 
 ## What the pipeline does not correct
 
-- **Spill at the strain boundary.** Part of each strain's light lies on its neighbours. The
-  evidence masks and the calibration remove most of the damage, but cells right at the boundary
-  are where the remaining errors sit. Voting along a track does not help: a cell that reads the
-  wrong colour usually reads it in every frame.
+- **Spill at the strain boundary.** The evidence masks and the calibration remove most of the damage,
+  but the remaining errors sit in the cells at the boundary. Voting along a track does not help: a
+  cell that reads the wrong colour usually reads it in every frame.
 - **One Phase outline over two cells of different strains** gets a single call.
 - **Very long cells touching the crop edge** are removed with the edge cells (Step 1).
 
 ## Fluorescence on fewer loops than Phase (carried identity)
 
-To image more often without more light on the cells, a timelapse can take Phase on every loop and
-the colours only on every Nth. `bio2tiff` records the loops a colour was skipped on
-([[Pipeline Stage Commands]] → `bio2tiff`). On those Phase frames there is nothing to call a cell
-from, so each cell's strain is **carried** there along Phase:
+A timelapse can take Phase on every loop and the colours only on every Nth, to put less light on the
+cells. `bio2tiff` records the loops on which a colour was skipped ([[Pipeline Stage Commands]] →
+`bio2tiff`). On those Phase frames each cell's strain is **carried** along the Phase outlines:
 
-1. A frame with colour is called exactly as above. Its calls are never changed.
-2. On a frame without colour, each cell is linked to its cell on the frame before: one-to-one when
-   their outlines overlap enough (IoU at least 0.2); otherwise to the cell that covered at least 30%
-   of it. Both daughters of a division link to their mother, so they take its strain.
-3. A cell carries the latest call along its links. A cell with no earlier call (it appeared, or its
-   link was lost) takes the next call after it.
-4. If the call before and the call after disagree, a link swapped strains somewhere between them,
-   and nothing says where. The cells between are **unassigned**, in neither channel. No majority
-   vote is taken. A cell that no call reaches is unassigned too.
-5. A red object that Omnipose outlined but Phase did not is not admitted on any frame. Only a
-   colour frame can find one, so it would appear on every Nth frame and disappear between. It is
-   still counted in `identity_frames.json`.
+1. A frame with colour is called exactly as above. Carrying never changes its calls.
+2. On a frame without colour, each cell is linked to a cell on the frame before. Two cells are linked
+   one to one when their outlines overlap enough (IoU, the shared area over the joint area, at least
+   0.2). Otherwise a cell is linked to the cell that covered at least 30% of it.
+3. Both daughters of a division link to their mother and take its strain.
+4. A cell carries the latest call along its links. A cell with no earlier call takes the next call
+   after it.
+5. If the call before and the call after disagree, the cells between are **unassigned**. A cell that
+   no call reaches is unassigned too.
+6. A red object that touches no Phase cell is not admitted on any frame, because only the colour
+   frames could show it. It is still counted in `identity_frames.json`.
 
-Both strain channels then have a mask on every Phase frame, so tracking and growth run on the Phase
-clock. Measured with the calls of fully-imaged experiments hidden on 2 of every 3 frames, in
-windows of 61 frames. The link thresholds were chosen on six windows of two experiments (one per
-microscope) and then checked on five windows of five other experiments: away from the other
-strain, 99.1–99.7% of carried calls matched the real call and at most 0.09% were the other
-strain. At the strain boundary 0.03–1.3% were the other strain, about as often as the real calls
-themselves flip between consecutive frames there, and 0.5–5% were unassigned, so boundary data
-are a little thinner than with colour on every frame. One window with only 262 boundary cells,
-where the real calls flipped 9% of the time, had 6.9% of the other strain and 10% unassigned. Growth fitted from a
-1:3 position matched the fully-imaged run within 0.001 per hour over the whole chamber, and within
-0.012 per hour on the partner-rich subsets.
+Both strain channels then have a mask on every Phase frame, and tracking and growth run at the Phase
+interval. A Phase frame with no colour that `bio2tiff` did **not** record as skipped gets no strain
+masks, and `segmentation` warns about it.
 
-What to check: `identity_frames.json` marks each frame `called` or `carried`. A carried frame
-counts how its cells got their strain (`carried`, `back_filled`, `carry_conflict`,
-`carry_unresolved`) and how many frames have passed since the last call. `identity_confidence.json`
-has no number for a carried frame, so `assignment_confidence` is empty there. A Phase frame with no
-colour that `bio2tiff` did **not** record as skipped gets no strain masks, and `segmentation` warns
-about it.
+**How well carrying works.** In experiments imaged on every loop, the calls of 2 in every 3 frames
+were hidden and then carried. The link thresholds were chosen on six windows of 61 frames and checked
+on five windows of other experiments.
+
+| Cells | Carried as the other strain | Unassigned |
+|---|---|---|
+| Away from the other strain | At most 0.09%; 99.1–99.7% matched the real call. | The rest |
+| At the strain boundary | 0.03–1.3%, about as often as the real calls flip there between consecutive frames. | 0.5–5% |
+| At the boundary, in one window with only 262 such cells | 6.9%, where the real calls flipped 9% of the time. | 10% |
+
+Boundary data are therefore a little thinner than with colour on every frame. Growth from a position
+with colour on one loop in three matched the full run within 0.001 per hour over the whole chamber,
+and within 0.012 per hour in the interface scopes.
+
+**What to check.** `identity_frames.json` marks each frame's `identity` as `called` or `carried`, with
+`orphans_admitted: false`. A carried frame also has these fields:
+
+| Field | Meaning |
+|---|---|
+| `carried` | Cells that took the latest earlier call. |
+| `back_filled` | Cells that took the next later call. |
+| `carry_conflict` | Cells unassigned because the two calls disagree. |
+| `carry_unresolved` | Cells unassigned because no call reaches them. |
+| `frames_since_called` | Frames since the last frame with colour. |
+
+`identity_confidence.json` has no number for a carried frame, and `assignment_confidence` is empty
+there.
 
 ## The other identity rules
 
-`gfp_derivation.identity_rule` also takes `mask_only`, which uses evidence-mask coverage alone and
-is kept for comparison. It also takes `plane`, which classifies both colours against absolute
-per-channel floors (`plane_floor`) with an unassigned class; it scored behind `validated` on the
-dim-cell control set. Both are described on [[Pipeline Stage Commands]].
+Set `segmentation.gfp_derivation.identity_rule` to use one of them. Neither reads green evidence, and
+neither scored better than `validated`.
+
+**`mask_only`** calls a cell mCherry when the red mask covers more than 80% of it, and GFP otherwise.
+It is kept for comparison.
+
+**`plane`** reads both colours against a floor for each channel. The floor is `plane_floor` times the
+signal of the position's bright cells.
+
+| The cell clears | Call under `plane` |
+|---|---|
+| One floor | That colour |
+| Neither floor | Unassigned |
+| Both floors | mCherry when the calibrated red share is above `calibrated_ratio_threshold`, and GFP when it is below 1 − that threshold. In between, mCherry when the red mask covers at least half of the cell, else GFP. |
+
+Under `plane`, a frame with a missing or unreadable fluorescence image is not classified: all its
+cells are unassigned. `plane` scored behind `validated` on a set of dim cells.

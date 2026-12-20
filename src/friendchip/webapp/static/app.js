@@ -9,6 +9,7 @@ import {
   setInitialBrowserPath, updateBio2TiffRunControls, syncChannelChecks,
   refreshCropProgress, forgetBio2TiffSelections,
 } from './js/setup.js';
+import { initTiffImport, forgetTiffImport } from './js/tiff-import.js';
 import { refreshCropPositions, initCrop, forgetCropState } from './js/crop.js';
 import { populatePipelineSettings, initSettings, markPipelineSettingsStale, refreshStalePipelineSettings } from './js/settings.js';
 import { populateMoviesTab, updateMoviesRunControls, refreshMoviesRunStatus, initMovies, markMoviesStale, refreshStaleMovies, refreshMoviesOnShow } from './js/movies.js';
@@ -66,8 +67,8 @@ function updateTabLocks() {
   const crp = state.cropProgress || {};
   const exportSub = exp.expected
     ? `Locked: ${exp.completed || 0} of ${exp.expected} TIFFs`
-    : "Locked: TIFF export incomplete";
-  const lockExport = "Locked until the TIFF export is complete"
+    : "Locked: TIFFs not ready";
+  const lockExport = "Locked until every expected TIFF is present"
     + (exp.message ? " \u2014 " + exp.message : ".");
   const lockCrop = "Locked until every position has both rectangles"
     + (crp.message ? " \u2014 " + crp.message : ".");
@@ -400,6 +401,7 @@ function setConfig(config) {
   if (_lastSourceKey !== null && _lastSourceKey !== sourceKey) {
     forgetCropState();
     forgetBio2TiffSelections();
+    forgetTiffImport();
     forgetUnsavedEdits();
     forgetHpcFields();
   }
@@ -658,6 +660,9 @@ if (_strip) {
   });
 }
 initSetup();
+// The scan this page cached is preferred over the config on the next save, so an
+// import drops it before the page is drawn from the config it wrote.
+initTiffImport(() => { forgetBio2TiffSelections(); return refresh(); });
 initStaging();
 refreshStagingStatus();
 initCrop();

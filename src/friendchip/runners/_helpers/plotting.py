@@ -1,5 +1,6 @@
 """Matplotlib plotting helpers: headless backend selection, the canonical
 FriendChip plot style + DPI, atomic figure save, and the cross-position 95% CI."""
+
 from __future__ import annotations
 
 import contextlib
@@ -61,6 +62,7 @@ def _ensure_mpl_agg() -> None:
 
     matplotlib.use("Agg")
 
+
 #: PNG text chunk a runner stamps on a figure it KNOWS carries no result — a
 #: "not applicable" placeholder, a dose view whose every fit was refused, a line
 #: that is zero everywhere. The figure is still written (the output path stays
@@ -94,7 +96,7 @@ def figure_is_uninformative(path: Path | str) -> str | None:
     except Exception:  # noqa: BLE001 - probe: an unreadable file is simply not marked
         return None
     if isinstance(value, str) and value.startswith(_UNINFORMATIVE_PREFIX):
-        return value[len(_UNINFORMATIVE_PREFIX):] or "unstated"
+        return value[len(_UNINFORMATIVE_PREFIX) :] or "unstated"
     return None
 
 
@@ -148,6 +150,7 @@ def _save_figure_atomic(
             os.unlink(tmp)
         raise
 
+
 PLOT_DPI = 300
 
 # Canonical drug-concentration axis label. Shared by every growth_*
@@ -178,16 +181,13 @@ _METRIC_DISPLAY = {
     "growth_rate_all_windows": "Growth rate, all windows",
     # Labelled 'biomass-weighted', never 'population' — the reported
     # rate keeps its label unchanged and gets no new qualifier.
-    "growth_rate_biomass_weighted_positive_only":
-        "Growth rate, positive windows only, biomass-weighted",
-    "growth_rate_biomass_weighted_all_windows":
-        "Growth rate, all windows, biomass-weighted",
+    "growth_rate_biomass_weighted_positive_only": "Growth rate, positive windows only, biomass-weighted",
+    "growth_rate_biomass_weighted_all_windows": "Growth rate, all windows, biomass-weighted",
     # d ln N/dt, measured without division calls. 'Cell number', never
     # 'population' (the biomass-weighted rate's wording rule).
     "growth_rate_cell_number_all_windows": "Growth rate, cell number",
     # The unfiltered biomass rate the cell-number rate pairs with.
-    "growth_rate_biomass_weighted_whole_channel":
-        "Growth rate, all windows, biomass-weighted, whole channel",
+    "growth_rate_biomass_weighted_whole_channel": "Growth rate, all windows, biomass-weighted, whole channel",
 }
 
 
@@ -331,7 +331,8 @@ def wrap_level(text: str, width: int = _TICK_WRAP_CHARS) -> str:
         # a wide one.
         chunks = (
             textwrap.wrap(line, width, break_on_hyphens=False, break_long_words=False)
-            if len(line) > width else [line]
+            if len(line) > width
+            else [line]
         ) or [line]
         # The separator goes at the END of a line a "+" actually broke, so the
         # reader sees the recipe carries on ("ICH-M9+2XGlu+" / "2XTE+2XVit").
@@ -356,9 +357,8 @@ def fit_category_ticks(ax: Any, labels: Sequence[Any]) -> None:
 
     Args:
         ax: The matplotlib axes whose x tick labels are rewritten (in place).
-        labels: The category labels in tick order, one per x position from 0; when the
-            longest is at most 12 characters nothing changes, above 16 they are also
-            rotated.
+        labels: The category labels in tick order, one per x position from 0. Nothing
+            changes up to 12 characters; above 16 they are also rotated.
     """
     texts = [str(x) for x in labels]
     if not texts:
@@ -380,8 +380,8 @@ def category_figsize(
     """Widen a figure so N categorical levels each get room for their label.
 
     Args:
-        labels: The category labels the x axis will show; each gets 1 in of width, or
-            1.5 in when any is longer than 12 characters, plus 2 in.
+        labels: The category labels on the x axis. Each gets 1 in of width, or 1.5 in
+            when any is over 12 characters, plus 2 in.
         base: The (width, height) in inches to start from; the width is only ever
             widened and the height is returned unchanged.
     """
@@ -389,6 +389,57 @@ def category_figsize(
     longest = max((len(str(x)) for x in labels), default=0)
     per = 1.5 if longest > _TICK_WRAP_CHARS else 1.0
     return (max(base[0], n * per + 2.0), base[1])
+
+
+#: A legend line, in characters: a group's label wider than this is wrapped, so
+#: a legend stays a few inches wide whatever the group names.
+LEGEND_WRAP_CHARS = 60
+
+
+def wrap_labels(labels: Iterable[Any], width: int = LEGEND_WRAP_CHARS) -> list[str]:
+    """Each label wrapped to ``width`` characters, broken only at spaces: a long
+    group name (a level of 166 characters) makes its legend or tick label
+    taller, never the saved figure inches wider. A word
+    longer than ``width`` (a strain pair, ``A-R``) is kept whole on its line.
+
+    Args:
+        labels: The labels, in the order to return them.
+        width: The longest line, in characters.
+    """
+    import textwrap
+
+    return [
+        textwrap.fill(str(label), width, break_long_words=False, break_on_hyphens=False)
+        for label in labels
+    ]
+
+
+def legend_beside_panels(ax: Any, *, panels: Iterable[Any] | None = None) -> None:
+    """Hang ``ax``'s legend outside the panels, at their right, its top on
+    ``ax``'s top. Does nothing when ``ax`` has no legend.
+
+    Inside a panel, the legend of a long group name sat on the data or ran past
+    the figure's edge. The caller builds the legend, with its labels wrapped,
+    and calls this after ``tight_layout``, which then keeps the panels' size;
+    saving with ``bbox_inches="tight"`` widens the figure to hold the legend.
+
+    Args:
+        ax: The panel whose legend is moved.
+        panels: The panels the legend must clear, tick labels and notes included. None
+            (a lone panel) starts it 2% of the panel's width to the right.
+    """
+    legend = ax.get_legend()
+    if legend is None:
+        return
+    x = 1.02
+    if panels is not None:
+        renderer = ax.figure._get_renderer()
+        legend.set_in_layout(False)  # the panels' own extent, without the legend
+        edge = max(p.get_tightbbox(renderer).x1 for p in panels if p is not None)
+        legend.set_in_layout(True)
+        x = ax.transAxes.inverted().transform((edge + 6.0, 0.0))[0]
+    legend.set_loc("upper left")
+    legend.set_bbox_to_anchor((x, 1.0), transform=ax.transAxes)
 
 
 def plot_growth_rate_boxplot(
@@ -465,13 +516,24 @@ def plot_growth_rate_boxplot(
     fig = Figure(figsize=figsize)
     ax = fig.subplots()
     sns.boxplot(
-        data=df, x=x_col, y=y_col, hue=hue_col, palette=palette, ax=ax, order=order,
+        data=df,
+        x=x_col,
+        y=y_col,
+        hue=hue_col,
+        palette=palette,
+        ax=ax,
+        order=order,
         hue_order=hue_order,
     )
     if zero_line:
         ax.axhline(0, color="grey", linestyle="--", linewidth=0.7)
     if legend_title is not None:
         ax.legend(title=legend_title, fontsize=9)
+    if (legend := ax.get_legend()) is not None:
+        # On the legend as drawn, so seaborn's own keeps its look; a short name is
+        # left as it was. Unwrapped, a long one set the saved figure's width.
+        for text in legend.get_texts():
+            text.set_text(wrap_labels([text.get_text()])[0])
     # Default the x-label to the BOUND axis, not to Cm. Both callers relied on
     # this default, so every such boxplot read "Chloramphenicol concentration
     # (µM)" under whatever the experiment was actually grouped by — a plot
@@ -565,14 +627,12 @@ def active_scope(
         scope: The analysis scope name (`whole_chamber`, `interface_<R>um`,
             `interface_both_<R>um`); `None` or the whole chamber adds no caption. The
             previous scope is restored on exit.
-        whole: The label the figures give the channel an ``interface_<R>um`` scope
-            keeps over the whole chamber (its legend's name for it), so the caption
-            names it; `None` says "partner", unless *record_dir* names it.
-        record_dir: With *whole* `None`, the ``Growth_rates_analysis/`` directory
-            whose ``growth_scopes.json`` names the channel every position keeps
-            whole (`io.scopes.unselected_channel`); a plate keeping different
-            channels, or no record, leaves "partner" (a caption never fails a
-            stage).
+        whole: The label of the channel an ``interface_<R>um`` scope keeps over the
+            whole chamber, for the caption. `None` says "partner", unless *record_dir*
+            names it.
+        record_dir: With *whole* `None`, the ``Growth_rates_analysis/`` directory whose
+            ``growth_scopes.json`` names that channel (`io.scopes.unselected_channel`).
+            Channels that differ between positions name none.
         legend: How the figures name a channel (`channel_legend` over their
             palette, say), applied to the channel *record_dir* names; `None`
             shows the channel name.
@@ -678,22 +738,20 @@ def active_footnote(
     Args:
         text: The note to add; leading and trailing whitespace is stripped, and empty or
             `None` adds nothing. The previous note is restored on exit.
-        left_out: What the stage's own rules leave out of the figures (levels a
-            validation refused, say), as ``(phrase, reason, labels)`` entries:
-            ``("left out (refused by division validation)", None, ["GFP at 5"])``.
-            They join the ONE left-out line, after the declared, gate and
-            reporter kinds, fitted by its rule, and are not prose, so the
-            names never count against the budget. A label is shown as given,
-            never folded into a range. Nested blocks add theirs after the outer
-            block's; the previous entries are restored on exit.
+        left_out: What the stage's own rules leave out, as ``(phrase, reason, labels)``
+            entries. They join the one left-out line, labels as given. Nested blocks add
+            theirs.
     """
     previous = getattr(_ACTIVE_FOOTNOTE, "value", None)
     previous_entries = getattr(_ACTIVE_LEFT_OUT_ENTRIES, "value", None)
     note = (text or "").strip()
     _ACTIVE_FOOTNOTE.value = "\n".join(t for t in (previous, note) if t) or None
     entries = tuple(
-        (str(phrase), None if reason is None else str(reason),
-         tuple(str(label) for label in labels))
+        (
+            str(phrase),
+            None if reason is None else str(reason),
+            tuple(str(label) for label in labels),
+        )
         for phrase, reason, labels in left_out or ()
         if labels
     )
@@ -732,8 +790,11 @@ def wrap_footnote(fig: Any, text: str | None) -> str | None:
     except (AttributeError, TypeError, ValueError):
         width_in = 6.4
     width = max(40, int(width_in * _FOOTNOTE_CHARS_PER_INCH))
-    return "\n".join(textwrap.fill(line, width, break_on_hyphens=False)
-                     for line in text.strip().split("\n"))
+    return "\n".join(
+        textwrap.fill(line, width, break_on_hyphens=False)
+        for line in text.strip().split("\n")
+    )
+
 
 #: The foot caption's distance from the figure's bottom edge, in points. Fixed in
 #: points, not a fraction of the height: at 0.005 of a 15 in figure it rode 5 pt
@@ -745,9 +806,7 @@ _CAPTION_OFFSET_PT = 2.0
 _CAPTION_GAP_PT = 2.0
 
 
-def _exclusion_items(
-    declared: Any, labels: Any = None
-) -> tuple[tuple[str, str], ...]:
+def _exclusion_items(declared: Any, labels: Any = None) -> tuple[tuple[str, str], ...]:
     """``(("Pos02", reason), ...)`` from a ``ReplicateGate``, a
     ``{position number: reason}`` map or a ``{"Pos02": reason}`` details map."""
     excluded = getattr(declared, "excluded", declared)
@@ -800,10 +859,15 @@ def active_exclusions(declared: Any, left_out: Any = ()):
     from friendchip.runners._helpers.scope import display_position_names
 
     labels = getattr(declared, "labels", None)
-    _ACTIVE_LEFT_OUT.value = tuple(sorted(
-        (display_position_names(str(label), labels), str(reason))
-        for label, reason in (left_out or ())
-    )) or None
+    _ACTIVE_LEFT_OUT.value = (
+        tuple(
+            sorted(
+                (display_position_names(str(label), labels), str(reason))
+                for label, reason in (left_out or ())
+            )
+        )
+        or None
+    )
     try:
         yield
     finally:
@@ -871,10 +935,12 @@ def _more(n: int) -> str:
     return f"; and {n} more" if n > 0 else ""
 
 
-def _entry_text(phrase: str, reason: str | None, labels: list[str],
-                ranges: bool = True) -> str:
-    return (f"{_named(labels, ranges)} {phrase}"
-            + (f": {reason}" if reason is not None else ""))
+def _entry_text(
+    phrase: str, reason: str | None, labels: list[str], ranges: bool = True
+) -> str:
+    return f"{_named(labels, ranges)} {phrase}" + (
+        f": {reason}" if reason is not None else ""
+    )
 
 
 def _fit_entries(entries: list[_Entry], limit: int) -> tuple[str, int, bool]:
@@ -908,7 +974,10 @@ def _fit_entries(entries: list[_Entry], limit: int) -> tuple[str, int, bool]:
 
 
 def _left_out_line(
-    declared: Any = (), left_out: Any = (), reporter: Any = (), width_in: float = 6.4,
+    declared: Any = (),
+    left_out: Any = (),
+    reporter: Any = (),
+    width_in: float = 6.4,
     extra: Any = (),
 ) -> str:
     """The ONE line naming what a figure leaves out: the
@@ -925,12 +994,17 @@ def _left_out_line(
     limit = max(40, int(width_in * _CAPTION_CHARS_PER_INCH))
     kinds: list[tuple[str, list[tuple[str, str | None]], bool]] = [
         (phrase, [(str(label), str(reason)) for label, reason in items or ()], True)
-        for phrase, items in ((_DECLARED_ENTRY, declared), (_GATE_ENTRY, left_out),
-                              (_REPORTER_ENTRY, reporter))]
+        for phrase, items in (
+            (_DECLARED_ENTRY, declared),
+            (_GATE_ENTRY, left_out),
+            (_REPORTER_ENTRY, reporter),
+        )
+    ]
     own: dict[str, list[tuple[str, str | None]]] = {}
     for phrase, reason, labels in extra or ():
         own.setdefault(str(phrase), []).extend(
-            (str(label), None if reason is None else str(reason)) for label in labels)
+            (str(label), None if reason is None else str(reason)) for label in labels
+        )
     kinds += [(phrase, items, False) for phrase, items in own.items()]
     kinds = [kind for kind in kinds if kind[1]]
     if not kinds:
@@ -944,11 +1018,13 @@ def _left_out_line(
             named = groups.setdefault(reason, [])
             if label not in named:
                 named.append(label)
-        by_reason += [(phrase, reason, labels, ranges)
-                      for reason, labels in groups.items()]
+        by_reason += [
+            (phrase, reason, labels, ranges) for reason, labels in groups.items()
+        ]
         labels = list(dict.fromkeys(label for label, _ in items))
-        per_kind.append((phrase, next(iter(groups)) if len(groups) == 1 else None,
-                         labels, ranges))
+        per_kind.append(
+            (phrase, next(iter(groups)) if len(groups) == 1 else None, labels, ranges)
+        )
         names_only.append((phrase, None, labels, ranges))
     line = ""
     for entries in (by_reason, per_kind, names_only):
@@ -973,9 +1049,7 @@ def reporter_exclusion_caption(items: Any, width_in: float = 6.4) -> str:
     return _left_out_line(reporter=items, width_in=width_in)
 
 
-def exclusion_caption(
-    items: Any, width_in: float = 6.4, left_out: Any = ()
-) -> str:
+def exclusion_caption(items: Any, width_in: float = 6.4, left_out: Any = ()) -> str:
     """The foot line for declared exclusions, then the chambers the data's own
     gate left out, ``left_out`` ("Pos02 left out of the level statistics: below
     20 cells per frame"): ONE line cut to ``width_in``, ending "and
@@ -983,9 +1057,9 @@ def exclusion_caption(
     are none.
 
     Args:
-        items: The declared exclusions: a tuple of `(label, reason)` pairs, used as is,
-            or anything else the declared-exclusion reader accepts (a `ReplicateGate`, a
-            `{position number: reason}` or `{"PosNN": reason}` map).
+        items: The declared exclusions: a tuple of `(label, reason)` pairs, or what the
+            declared-exclusion reader accepts (a `ReplicateGate`, or a `{position:
+            reason}` map).
         width_in: Figure width in inches the line is cut to (15 characters per
             inch, never under 40).
         left_out: `(label, reason)` pairs the split's own gate left out.
@@ -1059,9 +1133,8 @@ def frame_on_values(
         shown: Every value drawn; those beyond the new limits are counted and stated on
             the axes.
         axis: `"y"` (the default) or `"x"`: which axis is framed.
-        pad_frac: Margin beyond the framed range, as a fraction of its span (in log10
-            units on a log axis, at least 0.05 decade; on a linear axis at least 10% of
-            the largest value).
+        pad_frac: Margin beyond the framed range, as a fraction of its span (minimum:
+            0.05 decade on a log axis, 10% of the largest value otherwise).
         noun: What the values are called in the "N <noun> off scale" note.
         note_top: Put the note in the top-right corner instead of the bottom-right.
     """
@@ -1084,9 +1157,14 @@ def frame_on_values(
     n_off = int(((seen < lo) | (seen > hi)).sum())
     if n_off:
         ax.text(
-            0.98, 0.98 if note_top else 0.02, f"{n_off} {noun} off scale",
-            transform=ax.transAxes, ha="right",
-            va="top" if note_top else "bottom", fontsize=8, color="#888888",
+            0.98,
+            0.98 if note_top else 0.02,
+            f"{n_off} {noun} off scale",
+            transform=ax.transAxes,
+            ha="right",
+            va="top" if note_top else "bottom",
+            fontsize=8,
+            color="#888888",
         )
     return n_off
 
@@ -1141,24 +1219,35 @@ def _stamp_active_scope(fig: Any) -> None:
         width_in = float(fig.get_figwidth())
     except (AttributeError, TypeError, ValueError):
         width_in = 6.4
-    scope_line = wrap_footnote(fig, scope_caption(
-        getattr(_ACTIVE_SCOPE, "value", None),
-        getattr(_ACTIVE_SCOPE_WHOLE, "value", None),
-    )) or ""
+    scope_line = (
+        wrap_footnote(
+            fig,
+            scope_caption(
+                getattr(_ACTIVE_SCOPE, "value", None),
+                getattr(_ACTIVE_SCOPE_WHOLE, "value", None),
+            ),
+        )
+        or ""
+    )
     footnote = getattr(_ACTIVE_FOOTNOTE, "value", None) or ""
     _check_note_budget(
-        f"{scope_line}\n{footnote}", getattr(fig, "_friendchip_save_path", None))
-    caption = "\n".join(c for c in (
-        scope_line,
-        _left_out_line(
-            getattr(_ACTIVE_EXCLUSIONS, "value", None) or (),
-            getattr(_ACTIVE_LEFT_OUT, "value", None) or (),
-            getattr(_ACTIVE_REPORTER_EXCLUSIONS, "value", None) or (),
-            width_in,
-            getattr(_ACTIVE_LEFT_OUT_ENTRIES, "value", None) or (),
-        ),
-        footnote,
-    ) if c)
+        f"{scope_line}\n{footnote}", getattr(fig, "_friendchip_save_path", None)
+    )
+    caption = "\n".join(
+        c
+        for c in (
+            scope_line,
+            _left_out_line(
+                getattr(_ACTIVE_EXCLUSIONS, "value", None) or (),
+                getattr(_ACTIVE_LEFT_OUT, "value", None) or (),
+                getattr(_ACTIVE_REPORTER_EXCLUSIONS, "value", None) or (),
+                width_in,
+                getattr(_ACTIVE_LEFT_OUT_ENTRIES, "value", None) or (),
+            ),
+            footnote,
+        )
+        if c
+    )
     if not caption:
         return
     # The caption gets room at the foot, EVERY line of it, so it never prints
@@ -1170,7 +1259,9 @@ def _stamp_active_scope(fig: Any) -> None:
     # 6x4 in figure.
     from matplotlib.layout_engine import ConstrainedLayoutEngine
 
-    text = fig.text(0.005, 0.0, caption, ha="left", va="bottom", fontsize=8, color="0.3")
+    text = fig.text(
+        0.005, 0.0, caption, ha="left", va="bottom", fontsize=8, color="0.3"
+    )
     extra = caption.count("\n")
     need_in = _caption_room_in(fig, text)
     engine = fig.get_layout_engine()
@@ -1196,10 +1287,14 @@ def _stamp_active_scope(fig: Any) -> None:
         if dh > 0:
             for ax in fig.axes:
                 pos = ax.get_position(original=True)
-                ax.set_position([
-                    pos.x0, (pos.y0 * h + dh) / (h + dh), pos.width,
-                    pos.height * h / (h + dh),
-                ])
+                ax.set_position(
+                    [
+                        pos.x0,
+                        (pos.y0 * h + dh) / (h + dh),
+                        pos.width,
+                        pos.height * h / (h + dh),
+                    ]
+                )
             fig.set_figheight(h + dh)
     text.set_y(_CAPTION_OFFSET_PT / 72.0 / float(fig.get_figheight()))
     fig._friendchip_scope_stamped = True
@@ -1225,7 +1320,8 @@ def _lowest_axes_artist_in(fig: Any) -> float | None:
     try:
         renderer = fig._get_renderer()
         bottoms = [
-            float(box.y0) for ax in fig.axes
+            float(box.y0)
+            for ax in fig.axes
             if (box := ax.get_tightbbox(renderer)) is not None
         ]
         dpi = float(fig.dpi)
@@ -1281,19 +1377,13 @@ _TITLE_CHARS_PER_INCH = 10.0
 def _fit_title(ax: Any, title: str) -> str:
     """Wrap ``title`` so it fits the figure it is drawn on.
 
-    A title is set in points and a figure in inches, so a long title on a
-    narrow figure runs off BOTH edges — and nothing else on the canvas says
-    so. Measured 2026-09-20 on a one-level (pooled) box plot, 6 in wide:
-    "Growth rate distribution (positive-growth windows) by All positions"
-    lost its last word on both sides; the same class ran a title off the
-    canvas on 2026-08-03. Wrapping at the figure's width keeps every word.
-    A title that already carries newlines is wrapped line by line, so a
-    caller's own second line stays where it put it.
+    A title is set in points and a figure in inches, so a long title on a narrow figure
+    runs off both edges, and nothing on the figure says so. Wrapping keeps every word. A
+    title that already has newlines is wrapped line by line.
 
-    The title is centred on the AXES, not the figure, so the room it has is
-    twice the distance from the axes' centre to the nearer canvas edge. A
-    colourbar pulls the axes left: wrapped at the full figure width, the
-    paired-strain scatter's title ran off the left edge.
+    The title is centred on the axes, not on the figure. The room it has is twice the
+    distance from the axes' centre to the nearer edge of the canvas. A colourbar pulls
+    the axes to the left, so the full figure width would be too much.
     """
 
     try:
@@ -1315,6 +1405,7 @@ def _balanced_fill(line: str, limit: int) -> str:
 
     if len(line) <= limit or not line.strip():
         return line
+
     def _wrap(width: int) -> list[str]:
         return textwrap.wrap(line, width=width, break_on_hyphens=False)
 
@@ -1333,24 +1424,15 @@ _LABEL_CHARS_PER_INCH = 12.0
 def _fit_axis_label(ax: Any, text: str, *, vertical: bool) -> str:
     """Wrap an axis label so it fits the edge it is drawn along.
 
-    The same defect as `_fit_title`, one dimension over: a y-label runs along the
-    figure's HEIGHT, and a long one is clipped at BOTH ends with nothing on the
-    canvas saying so. Measured 2026-09-20 on the baseline-normalised mean-CI
-    figure, whose label grew to "Mean growth rate, normalised (relative to
-    baseline, 95% CI)" when the unit was corrected and lost its
-    first and last words on a 6x4 in figure — the label was right and unreadable.
-    An x-label wraps against the width, as the title does.
+    A y-label runs along the figure's height and an x-label along its width. A long one
+    is cut at both ends, and nothing on the figure says so. The label is
+    wrapped, not shrunk, because a smaller font is easily overlooked. A label that
+    already has newlines is wrapped line by line.
 
-    Wrapping rather than shrinking, because a smaller font is the thing nobody
-    notices has happened. A label that already carries newlines is wrapped line by
-    line, so a caller's own break stays where it put it.
-
-    A label is centred on its axis, so like a title (`_fit_title`) its room is
-    twice the distance from the axis's centre to the nearer canvas edge. Wrapped
-    to the full figure height instead, the 6 in normalised paired-strain
-    scatter's y-label ran past the axis into the x-label. Not the
-    axis's own length: that wrapped a 26-character label on every small panel of
-    a multi-panel figure, which had room for it.
+    A label is centred on its axis, so its room is twice the distance from the axis's
+    centre to the nearer edge of the canvas, as for a title (`_fit_title`).
+    The axis's own length is not the limit: it would wrap short labels on every small
+    panel of a multi-panel figure.
     """
     try:
         inches = float(
@@ -1375,33 +1457,22 @@ def _apply_plot_style(
     title: str | None = None,
     y_from_zero: bool | None = None,
 ) -> None:
-    """Standard FriendChip plot aesthetics: clean spines, no grid, consistent fonts.
+    """Standard FriendChip plot style: clean spines, no grid, consistent fonts.
 
-    ``y_from_zero`` anchors the y-axis at 0 so growth-rate-magnitude plots are
-    scale-comparable across figures: 0 is always in view, with a margin PAST it
-    rather than flush on the spine — the bound that would otherwise sit on the
-    wrong side of zero is opened to a 5% margin, and a bound that already spans
-    zero keeps the margin its own data earned. That applies to the TOP as well as
-    the bottom, because an all-negative signed rate is an ordinary trajectory
-    here and its autoscaled top is below zero. Every case therefore looks alike,
-    which is the point: they are the same quantity. Must be applied after the
-    data is plotted — like the rest of the styling here — so the auto-scaled
-    bounds are preserved. Anchoring only widens the window; it never excludes an
-    observation.
+    ``y_from_zero`` keeps 0 in view on the y-axis, so growth rates can be compared
+    across figures. A growth rate has a true zero, and an axis that starts at the
+    smallest value exaggerates every difference on it.
 
-    **DEFAULTED FROM THE Y-LABEL, not off.** It began as an opt-in flag, and the
-    opt-in was the defect: three figures the user found on 2026-08-19 —
-    `greulich_model_fit`, `greulich_growth_rates_bw`, `normalized_growth_rates` —
-    simply never passed it, so a normalised growth rate falling 1.00 → 0.30 filled
-    the whole canvas from a floor of 0.25 and read as near-total inhibition. A
-    growth rate has a true zero; an axis that starts at the smallest datum
-    exaggerates every difference on it, and nothing on the figure says so. Keying
-    the default off the y-label makes the rule follow the QUANTITY rather than a
-    per-call-site memory, which is the same reason `axis_label` owns the axis text.
+    It is on by default when the y-label names a growth rate. Correlation coefficients,
+    z-scores and effect sizes do not trigger it. Pass ``False`` to switch it off. Log
+    scales are skipped, because 0 is not on them.
 
-    Pass ``False`` to override — and correlation coefficients, z-scores and effect
-    sizes need no override: their labels do not name a growth rate, so they never
-    trip the default. Log scales are skipped outright, 0 not being on them."""
+    The bound on the wrong side of zero, at the top or the bottom, is opened to a 5%
+    margin past it. A bound that already spans zero is kept. The window only widens, so
+    no observation is cut off.
+
+    Call it after the data is plotted, so the automatic bounds are kept.
+    """
     _check_axis_text(xlabel, ylabel, title)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
@@ -1417,21 +1488,12 @@ def _apply_plot_style(
         y_from_zero = bool(ylabel and _GROWTH_RATE_LABEL.search(ylabel))
     if y_from_zero and ax.get_yscale() == "linear":
         lo, hi = ax.get_ylim()
-        # A bound of EXACTLY 0 puts the zero line on the spine. Give the clamped
-        # side the 5% margin autoscale would have left; leave a bound that is
-        # already on the far side of zero alone rather than pad it twice.
-        #
-        # BOTH bounds are checked, not just the floor. Only widening the bottom
-        # kept the promise for the ordinary case (a positive series autoscaled to
-        # a floor above 0) and silently broke it for the symmetric one: an
-        # entirely NEGATIVE signed growth rate — `growth_rate_all_windows` under
-        # the drug, a legitimate trajectory and not an invalid input — autoscales
-        # to a top below 0, so the axis stayed wholly negative and the reference
-        # this flag exists to guarantee was off the canvas. The
-        # span is used for the margin so a series far from zero is not given a
-        # margin proportional to its DISTANCE from zero.
-        # `or 1.0`: a degenerate window (a caller that pinned 0..0) would
-        # otherwise ask matplotlib for identical limits.
+        # Keep the zero line on the canvas and off the spine. A bound that does not pass
+        # zero is moved past it by `_ZERO_MARGIN_FRAC` of the span. A bound already on
+        # the far side of zero is not padded again. Check BOTH bounds: an entirely
+        # NEGATIVE signed growth rate (`growth_rate_all_windows`) autoscales to a top
+        # below 0. `or 1.0`: a window pinned to 0..0 would otherwise ask
+        # matplotlib for identical limits.
         span = max(hi - lo, abs(hi), abs(lo)) or 1.0
         margin = _ZERO_MARGIN_FRAC * span
         floor = lo if lo < 0.0 else -margin

@@ -135,9 +135,7 @@ def _payload_switch(
         return default
     if isinstance(value, bool):
         return value
-    raise _NotASwitch(
-        f"{key} = {value!r} must be true or false (unquoted); {outcome}."
-    )
+    raise _NotASwitch(f"{key} = {value!r} must be true or false (unquoted); {outcome}.")
 
 
 #: The notification switches a sender reads as ON when they hold anything but a
@@ -217,7 +215,9 @@ def _optical_flow_settings_patch(
             payload, "enabled", _of_def["enabled"], "optical_flow.enabled"
         )
         save_visualizations = _payload_switch(
-            payload, "saveVisualizations", _of_def["save_visualizations"],
+            payload,
+            "saveVisualizations",
+            _of_def["save_visualizations"],
             "optical_flow.save_visualizations",
         )
     except _NotASwitch as exc:
@@ -286,9 +286,15 @@ def _growth_of_settings_patch(
     try:
         # 0 keeps the legacy ROI-edge form; above ~0.45 the line is deep enough that
         # it encloses only the slow deep end and reads that, not the chamber.
-        flux_line = max(0.0, min(0.45, float(
-            payload.get("fluxLineDepthFrac", _gof_def["flux_line_depth_frac"])
-        )))
+        flux_line = max(
+            0.0,
+            min(
+                0.45,
+                float(
+                    payload.get("fluxLineDepthFrac", _gof_def["flux_line_depth_frac"])
+                ),
+            ),
+        )
     except (TypeError, ValueError):
         flux_line = _gof_def["flux_line_depth_frac"]
 
@@ -350,7 +356,9 @@ def _notifications_settings_patch(
     _token_env_def = _notif_def["telegram_bot_token_env"]
     _chat_id_env_def = _notif_def["telegram_chat_id_env"]
     token_env = str(payload.get("tokenEnv") or _token_env_def).strip() or _token_env_def
-    chat_id_env = str(payload.get("chatIdEnv") or _chat_id_env_def).strip() or _chat_id_env_def
+    chat_id_env = (
+        str(payload.get("chatIdEnv") or _chat_id_env_def).strip() or _chat_id_env_def
+    )
 
     # The backend selection — a name or a LIST of names. Validated through the
     # same door the runtime uses, so an unknown value from a stale client falls
@@ -365,12 +373,18 @@ def _notifications_settings_patch(
     )
 
     _hook_env_def = _notif_def["discord_webhook_url_env"]
-    hook_env = str(payload.get("discordWebhookEnv") or _hook_env_def).strip() or _hook_env_def
+    hook_env = (
+        str(payload.get("discordWebhookEnv") or _hook_env_def).strip() or _hook_env_def
+    )
     # None, not "" — a blank field means "read the env var", and an empty string
     # would be a literal URL of zero length that _resolve_webhook_url must then
     # special-case. Keep the absent/blank distinction at the boundary.
     raw_hook = payload.get("discordWebhookUrl")
-    webhook_url = str(raw_hook).strip() if raw_hook is not None and str(raw_hook).strip() else None
+    webhook_url = (
+        str(raw_hook).strip()
+        if raw_hook is not None and str(raw_hook).strip()
+        else None
+    )
 
     _port_def = _notif_def["smtp_port"]
     raw_port = payload.get("smtpPort")
@@ -396,8 +410,12 @@ def _notifications_settings_patch(
 
     _user_env_def = _notif_def["smtp_user_env"]
     _pass_env_def = _notif_def["smtp_password_env"]
-    smtp_user_env = str(payload.get("smtpUserEnv") or _user_env_def).strip() or _user_env_def
-    smtp_pass_env = str(payload.get("smtpPasswordEnv") or _pass_env_def).strip() or _pass_env_def
+    smtp_user_env = (
+        str(payload.get("smtpUserEnv") or _user_env_def).strip() or _user_env_def
+    )
+    smtp_pass_env = (
+        str(payload.get("smtpPasswordEnv") or _pass_env_def).strip() or _pass_env_def
+    )
 
     # None for a blank field, exactly as the Discord webhook does: "unset" and
     # "an empty string" must stay distinguishable at the boundary, or every
@@ -489,7 +507,7 @@ def _parse_frame_range_pair(
             return int(number)
         except (TypeError, ValueError, OverflowError):
             raise ValueError(
-                f"Movies {name} {which} \"{value}\" is not a whole frame number; "
+                f'Movies {name} {which} "{value}" is not a whole frame number; '
                 "give a frame number, or leave it blank."
             ) from None
 
@@ -500,8 +518,7 @@ def _parse_frame_range_pair(
     shown = f"{fs}-{'' if fe == _OPEN_FRAME_END else fe}"
     if fs < 1:
         raise ValueError(
-            f"Movies {name} {shown} starts below frame 1; frames are numbered "
-            "from 1."
+            f"Movies {name} {shown} starts below frame 1; frames are numbered from 1."
         )
     if fe != _OPEN_FRAME_END and fe < fs:
         raise ValueError(
@@ -543,8 +560,14 @@ def _movies_settings_patch(
 
 
 def _movies_number(
-    value: Any, key: str, lo: float, hi: float, default: Any,
-    said: list[str], *, whole: bool = False,
+    value: Any,
+    key: str,
+    lo: float,
+    hi: float,
+    default: Any,
+    said: list[str],
+    *,
+    whole: bool = False,
 ) -> Any:
     """A Movies number box's value, clamped to ``lo``..``hi`` (cut to a whole
     number when ``whole``), with a line in ``said`` for every change.
@@ -565,13 +588,18 @@ def _movies_number(
         said.append(f"{key}: {value!r} is not a number; {shown}")
         return default
     if not math.isfinite(typed):
-        raise _NotFinite(f"{key} = {value!r} is not a finite number; nothing was saved.")
+        raise _NotFinite(
+            f"{key} = {value!r} is not a finite number; nothing was saved."
+        )
     kept = max(lo, min(hi, typed))
     why = ""
     if kept != typed:
-        why = (f"{_number_text(typed)} is below {_number_text(lo)}" if hi == math.inf
-               else f"{_number_text(typed)} is outside {_number_text(lo)} to "
-                    f"{_number_text(hi)}")
+        why = (
+            f"{_number_text(typed)} is below {_number_text(lo)}"
+            if hi == math.inf
+            else f"{_number_text(typed)} is outside {_number_text(lo)} to "
+            f"{_number_text(hi)}"
+        )
     if whole:
         if not why and int(kept) != kept:
             why = f"{_number_text(typed)} is not a whole number"
@@ -599,12 +627,26 @@ def _build_movies_settings_patch(
 
     _mov_def = default_config()["movies"]
     # The ranges the boxes state (`index.html` min / max); a change is said.
-    fps = _movies_number(payload.get("fps"), "movies.fps", 1, 120,
-                         _mov_def["fps"], said, whole=True)
-    quality = _movies_number(payload.get("quality"), "movies.quality", 0, 100,
-                             _mov_def["quality"], said, whole=True)
-    boost_factor = _movies_number(payload.get("boostFactor"), "movies.boost_factor",
-                                  0.1, 10.0, _mov_def["boost_factor"], said)
+    fps = _movies_number(
+        payload.get("fps"), "movies.fps", 1, 120, _mov_def["fps"], said, whole=True
+    )
+    quality = _movies_number(
+        payload.get("quality"),
+        "movies.quality",
+        0,
+        100,
+        _mov_def["quality"],
+        said,
+        whole=True,
+    )
+    boost_factor = _movies_number(
+        payload.get("boostFactor"),
+        "movies.boost_factor",
+        0.1,
+        10.0,
+        _mov_def["boost_factor"],
+        said,
+    )
     layout = _resolve_choice(
         payload.get("layout", _mov_def["layout"]),
         CONFIG_CHOICES["movies.layout"],
@@ -642,11 +684,15 @@ def _build_movies_settings_patch(
     )
     try:
         use_split_ranges = _payload_switch(
-            payload, "useSplitRanges", _mov_def["use_split_ranges"],
+            payload,
+            "useSplitRanges",
+            _mov_def["use_split_ranges"],
             "movies.use_split_ranges",
         )
         dark_background = _payload_switch(
-            payload, "darkBackground", _mov_def["dark_background"],
+            payload,
+            "darkBackground",
+            _mov_def["dark_background"],
             "movies.dark_background",
         )
         frame_range = _parse_frame_range_pair(
@@ -716,8 +762,11 @@ def _build_movies_settings_patch(
             # A half-set or inverted pair is kept as typed (it is what a field holds
             # mid-typing); the renderer warns and draws no range, as for counts.
             if range_unit == "percentile":
-                outside = [v for v in (display_min, display_max)
-                           if v is not None and not 0.0 <= v <= 100.0]
+                outside = [
+                    v
+                    for v in (display_min, display_max)
+                    if v is not None and not 0.0 <= v <= 100.0
+                ]
                 if outside:
                     return None, (
                         f"Movies {ch_name.strip()} range is in percentiles, which run "
@@ -757,10 +806,18 @@ def _build_movies_settings_patch(
                 "colour": colour,
                 # 0.0 is a legitimate opacity (a channel deliberately invisible), so
                 # the default is applied on ABSENCE, never on falsiness.
-                "opacity": float(_movies_number(
-                    ch_data.get("opacity") if isinstance(ch_data, Mapping) else None,
-                    f"{where}.opacity", 0.0, 1.0, 1.0, said,
-                )),
+                "opacity": float(
+                    _movies_number(
+                        ch_data.get("opacity")
+                        if isinstance(ch_data, Mapping)
+                        else None,
+                        f"{where}.opacity",
+                        0.0,
+                        1.0,
+                        1.0,
+                        said,
+                    )
+                ),
                 # No tint and no boost for this channel — its own greyscale.
                 "natural": natural,
                 # A fixed display range (in raw counts, or percentiles with
@@ -771,10 +828,18 @@ def _build_movies_settings_patch(
                 "display_min": display_min,
                 "display_max": display_max,
                 "range_unit": range_unit,
-                "smooth_px": float(_movies_number(
-                    ch_data.get("smooth_px") if isinstance(ch_data, Mapping) else None,
-                    f"{where}.smooth_px", 0.0, 20.0, 0.0, said,
-                )),
+                "smooth_px": float(
+                    _movies_number(
+                        ch_data.get("smooth_px")
+                        if isinstance(ch_data, Mapping)
+                        else None,
+                        f"{where}.smooth_px",
+                        0.0,
+                        20.0,
+                        0.0,
+                        said,
+                    )
+                ),
                 # `image` draws the frame; `cell` fills each tracked cell with its
                 # reporter mean minus the `paint_background` from the lineage table
                 # (expression mode; the renderer refuses it, saying why, elsewhere).
@@ -786,7 +851,8 @@ def _build_movies_settings_patch(
                     setting="movies.channels.*.paint",
                 ),
                 "paint_background": _resolve_choice(
-                    ch_data.get("paint_background") if isinstance(ch_data, Mapping)
+                    ch_data.get("paint_background")
+                    if isinstance(ch_data, Mapping)
                     else None,
                     CONFIG_CHOICES["movies.channels.*.paint_background"],
                     CONFIG_CHOICES["movies.channels.*.paint_background"][0],
@@ -801,12 +867,22 @@ def _build_movies_settings_patch(
 
     # No ceiling: the grid takes any count of rows and columns from 1.
     multipanel_rows: int | None = _movies_number(
-        payload.get("multipanelRows"), "movies.multipanel_rows", 1, math.inf,
-        None, said, whole=True,
+        payload.get("multipanelRows"),
+        "movies.multipanel_rows",
+        1,
+        math.inf,
+        None,
+        said,
+        whole=True,
     )
     multipanel_cols: int | None = _movies_number(
-        payload.get("multipanelCols"), "movies.multipanel_cols", 1, math.inf,
-        None, said, whole=True,
+        payload.get("multipanelCols"),
+        "movies.multipanel_cols",
+        1,
+        math.inf,
+        None,
+        said,
+        whole=True,
     )
 
     # A FLAT LIST OF SLOT NAMES, which is what the browser sends
@@ -902,6 +978,7 @@ def _parse_interface_threshold(
     must have a cut: a save that leaves one out is a 400, never a
     silent fallback that would select that scope's cells by another distance's rule.
     """
+
     def cut(value: Any) -> float:
         try:
             out = float(value)
@@ -931,7 +1008,9 @@ def _parse_interface_threshold(
                 try:
                     key = f"{float(um.strip().removesuffix('um').removesuffix('µm')):g}"
                 except ValueError as exc:
-                    raise ValueError(f"interface threshold distance {um!r} is not a number") from exc
+                    raise ValueError(
+                        f"interface threshold distance {um!r} is not a number"
+                    ) from exc
                 mapping[key] = cut(value)
             raw = mapping
     if isinstance(raw, dict):
@@ -954,28 +1033,22 @@ def _parse_excluded_positions(
     what: str = "excluded position",
     config: Mapping[str, Any] | None = None,
 ) -> list[dict[str, str]] | None:
-    """``growthExcludedPositions`` → ``[{"position": "Pos02", "reason": …}]``.
+    """Parse ``growthExcludedPositions`` into ``[{"position": "Pos02", "reason": …}]``.
 
-    One ``Pos02: reason`` per line (or that list itself). ``None`` = the browser
-    did not send it, and the key is POPPED so the stored list stands. A blank
-    text clears every exclusion. A missing reason, a line naming no position,
-    the same position twice, or one the experiment does not select is a 400:
-    the runners refuse the same things (`declared_exclusions`), and a 400 here
-    says so before a stage does. "Not selected" is the runners' one
-    rule, `unknown_declared_positions`, against *positions*: the selection this
-    same save writes, never empty here (`_pipeline_settings_patch` refuses a
-    save with none first), so the runners' no-selection disk check does not
-    arise. The one parser of both position
-    lists: ``reporterExcludedPositions`` (`reporter_exclusions`) passes
-    *what* so its message names the reporter list.
+    The text holds one ``Pos02: reason`` per line; the list itself is accepted too.
+    ``None`` means the browser did not send the field, and the stored list stands. A
+    blank text clears every exclusion. ``reporterExcludedPositions``
+    (`reporter_exclusions`) is parsed here too, and *what* names the list in
+    messages.
 
-    An entry naming an image *config* cuts into chambers is kept as typed: it
-    excludes every selected chamber of the image, one ticked later included,
-    as the runners read it (`_hand_images_to_chambers`; user 2026-12-07). It is refused, by the image's own name, when none of its
-    chambers is in *positions*, and like any entry when it has no reason. A
-    chamber line beside it (an older save wrote one per chamber)
-    is kept too: a chamber's own line wins over its image's, in the runners as
-    here, so no line the user wrote is dropped.
+    Raises a ``ValueError`` (a 400) for what the runners refuse (`declared_exclusions`): a missing reason, a line naming no position, a position listed twice, or
+    one not in *positions*, the selection this save writes
+    (`unknown_declared_positions`).
+
+    A line naming an image that *config* cuts into chambers is kept as typed. It
+    excludes every selected chamber of the image, one ticked later included
+    (`_hand_images_to_chambers`; user 2026-12-07), and is refused when none
+    is selected. A chamber's own line beside it is kept too, and wins over it.
     """
     if raw is None:
         return None
@@ -994,7 +1067,8 @@ def _parse_excluded_positions(
     elif isinstance(raw, list):
         entries = [
             (str(e.get("position", "")).strip(), str(e.get("reason") or "").strip())
-            for e in raw if isinstance(e, Mapping)
+            for e in raw
+            if isinstance(e, Mapping)
         ]
     else:
         raise ValueError(f"{what}s must be one 'Pos02: <reason>' per line")
@@ -1004,7 +1078,11 @@ def _parse_excluded_positions(
     # An image cut into chambers stands for its chambers: it is "selected" when
     # one of them is (`with_chambers` expanded *positions* already).
     images = {
-        n: {c for c in (_parse_position_index(name) for name in chambers) if c is not None}
+        n: {
+            c
+            for c in (_parse_position_index(name) for name in chambers)
+            if c is not None
+        }
         for image, chambers in (chambered_images(config) if config else {}).items()
         if (n := _parse_position_index(image)) is not None
     }
@@ -1149,24 +1227,20 @@ def _cleared_box(value: Any) -> bool:
 def _sanitize_denoising_params(
     method: str, raw: Any, *, from_page: bool = True
 ) -> dict[str, Any]:
-    """The chosen method's parameters, each read as its default's type.
+    """Read the chosen method's parameters, each as its default's type.
 
-    A blank number from the page (a box sent cleared, ``""``) is the default; a
-    blank in the stored parameters is not a box, and the rule refuses it. A
-    number that does not parse is kept as given, for the stage's own rule to
-    refuse: saved as the default, a stored ``"5.7"`` strength became 5 while the
-    stage refused it. A value that parses
-    but the denoising stage cannot use raises too, by the stage's own rule
-    (`denoising_param_refusal`), so saving it would not spoil the next run: a
-    TV-Chambolle ``weight`` not above 0 fails every frame; a
-    bilateral ``sigma_spatial`` of 0 writes NaN pixels into every frame; an
-    NL-means ``patch_distance`` of 0 leaves every frame unchanged and one below
-    0 writes NaN; a ``patch_size`` below 1 is no patch; and a NaN or infinite
-    number (a NaN ``sigma_color`` turns the whole frame NaN) is refused for
-    every parameter. A switch (NL-means'
-    ``fast_mode``) is not read through ``bool()``, which saved the string
-    ``"false"`` as true: anything but ``true`` or ``false`` is refused. A whole-number parameter given with a fraction (a wavelet
-    strength of 5.7) is refused, not saved truncated.
+    A blank number from the page (a cleared box, ``""``) becomes the default. A blank in
+    the stored parameters is refused. An unknown ``wavelet_mode`` warns and becomes the
+    default.
+
+    The result must pass `denoising_param_refusal`, the stage's own rule, so that a save
+    cannot spoil the next run. Three kinds of
+    value are kept as given, because converting them would hide them from that rule:
+
+    * a number that does not parse;
+    * a switch that is not ``true`` or ``false``, because ``bool()`` reads the string
+      ``"false"`` as true;
+    * a fraction for a whole-number parameter, which ``int()`` would truncate.
 
     Args:
         method: A key of ``DENOISING_METHODS``, already resolved.
@@ -1330,9 +1404,17 @@ def _pipeline_settings_notes(config: Mapping[str, Any]) -> list[str]:
 #: ``max`` (`EveryNumberFieldsRangeIsThePagesTests`). A value outside is clamped
 #: and the save's answer says so.
 NUMBER_FIELDS: dict[str, tuple[str, float, float]] = {
-    "segRatioThreshold": ("segmentation.gfp_derivation.calibrated_ratio_threshold", 0.0, 1.0),
+    "segRatioThreshold": (
+        "segmentation.gfp_derivation.calibrated_ratio_threshold",
+        0.0,
+        1.0,
+    ),
     "segPlaneFloor": ("segmentation.gfp_derivation.plane_floor", 0.0, 1.0),
-    "segMinCorroborated": ("segmentation.gfp_derivation.min_corroborated_cells", 0, 10000),
+    "segMinCorroborated": (
+        "segmentation.gfp_derivation.min_corroborated_cells",
+        0,
+        10000,
+    ),
     "trackMaxDist": ("tracking.max_distance", 1, 2000),
     "trackMaxAngle": ("tracking.max_angle", 1, 180),
     "trackMomentumWeight": ("tracking.momentum_weight", 0.0, 10.0),
@@ -1346,15 +1428,31 @@ NUMBER_FIELDS: dict[str, tuple[str, float, float]] = {
     "growthSmoothingMinObs": ("growth_movies.movie_smoothing_min_obs", 1, 50),
     "growthBrightnessLo": ("growth_movies.brightness_scale.range[0]", -10.0, 100.0),
     "growthBrightnessHi": ("growth_movies.brightness_scale.range[1]", -10.0, 100.0),
-    "growthBrightnessClampLo": ("growth_movies.brightness_scale.clamp[0]", -10.0, 100.0),
-    "growthBrightnessClampHi": ("growth_movies.brightness_scale.clamp[1]", -10.0, 100.0),
+    "growthBrightnessClampLo": (
+        "growth_movies.brightness_scale.clamp[0]",
+        -10.0,
+        100.0,
+    ),
+    "growthBrightnessClampHi": (
+        "growth_movies.brightness_scale.clamp[1]",
+        -10.0,
+        100.0,
+    ),
     "growthSigAlpha": ("growth_significance.alpha", 0.0, 1.0),
     "growthSigDormant": ("growth_significance.dormant_threshold", 0.0, 1.0),
     "singleCellFilamentPct": ("single_cell_analysis.filament_percentile", 0.0, 100.0),
     "singleCellLongCellUm": ("single_cell_analysis.long_cell_threshold_um", 0.1, 100.0),
     "interactionFrameStride": ("interaction_model.frame_stride", 1, 1000),
-    "interactionLambdaMin": ("interaction_model.screening_length_min_um", 0.001, 1000.0),
-    "interactionLambdaMax": ("interaction_model.screening_length_max_um", 0.01, 10000.0),
+    "interactionLambdaMin": (
+        "interaction_model.screening_length_min_um",
+        0.001,
+        1000.0,
+    ),
+    "interactionLambdaMax": (
+        "interaction_model.screening_length_max_um",
+        0.01,
+        10000.0,
+    ),
     "dataQualityQcPositions": ("data_quality.qc_positions", 0, 1000),
     "dataQualityQcPositionSeed": ("data_quality.qc_position_seed", 0, 1000000),
     "dataQualityParitySampleFrames": ("data_quality.parity_sample_frames", 1, 1000),
@@ -1365,7 +1463,11 @@ NUMBER_FIELDS: dict[str, tuple[str, float, float]] = {
     "dataQualityAreaRatioMax": ("data_quality.area_ratio_max", 1.0, 1000.0),
     "lineageSelectionBins": ("lineage_selection.n_phenotype_bins", 3, 200),
     "lineageSelectionMinTracks": ("lineage_selection.min_tracks_per_group", 1, 100000),
-    "lineageSelectionBoundaryMargin": ("lineage_selection.boundary_margin_um", 0.0, 10000.0),
+    "lineageSelectionBoundaryMargin": (
+        "lineage_selection.boundary_margin_um",
+        0.0,
+        10000.0,
+    ),
     "growthRadiusRangeMin": ("growth_radius_analysis.radius_range_um[0]", 0.01, 1000.0),
     "growthRadiusRangeMax": ("growth_radius_analysis.radius_range_um[1]", 0.01, 1000.0),
     "growthRadiusStep": ("growth_radius_analysis.radius_step_um", 0.01, 100.0),
@@ -1375,8 +1477,16 @@ NUMBER_FIELDS: dict[str, tuple[str, float, float]] = {
     "growthTimeBetweenImages": ("growth_analysis.time_between_images_min", 0.1, 600.0),
     "growthRsquaredThreshold": ("growth_analysis.rsquared_threshold", 0.0, 1.0),
     "growthTimeMinFrames": ("growth_time_analysis.min_frames", 1, 1000),
-    "growthRadiusTolerance": ("growth_radius_analysis.density_radius_tolerance", 0.0, 100.0),
-    "growthMinPeakCorrelation": ("growth_radius_analysis.min_peak_correlation", 0.0, 1.0),
+    "growthRadiusTolerance": (
+        "growth_radius_analysis.density_radius_tolerance",
+        0.0,
+        100.0,
+    ),
+    "growthMinPeakCorrelation": (
+        "growth_radius_analysis.min_peak_correlation",
+        0.0,
+        1.0,
+    ),
     "growthDepthBinMicrons": ("growth_depth_analysis.depth_bin_microns", 0.1, 10000.0),
     "chamberWidthMicrons": ("chamber.chamber_width_microns", 0.1, 100000.0),
     "chamberDepthMicrons": ("chamber.chamber_depth_microns", 0.1, 100000.0),
@@ -1476,18 +1586,26 @@ def _build_pipeline_settings_patch(
     number was clamped at to what the note says of it; ``said`` takes a whole
     line for any other change the save makes (an exclusion handed to an
     image's chambers)."""
-    positions = _comma_list(payload.get("positions")) or _selected_position_names(config)
+    positions = _comma_list(payload.get("positions")) or _selected_position_names(
+        config
+    )
     channels = _comma_list(payload.get("channels"))
     if not channels:
         channels_section = config.get("channels")
-        selected = channels_section.get("selected") if isinstance(channels_section, Mapping) else []
+        selected = (
+            channels_section.get("selected")
+            if isinstance(channels_section, Mapping)
+            else []
+        )
         channels = _comma_list(selected)
     if not positions:
         return None, "Select positions before saving pipeline settings."
     if not channels:
         return None, "Select channels before saving pipeline settings."
 
-    denoising_channels = _denoising_channels(config, payload.get("denoisingChannels"), channels)
+    denoising_channels = _denoising_channels(
+        config, payload.get("denoisingChannels"), channels
+    )
 
     # Blank is the shipped method, silently: the one door's own rule. A request
     # that does not carry the method (absent or null) keeps the stored one, read
@@ -1575,7 +1693,9 @@ def _build_pipeline_settings_patch(
             return kept
         rounded = round(kept, digits)
         if rounded != kept and key not in clamped:
-            clamped[key] = f"{_number_text(typed)} has more than {digits} decimal places"
+            clamped[key] = (
+                f"{_number_text(typed)} has more than {digits} decimal places"
+            )
         return rounded
 
     def _pw(field: str, default: int) -> int:
@@ -1612,18 +1732,32 @@ def _build_pipeline_settings_patch(
     ls_def = _d["lineage_selection"]
     compute_def = _d["compute"]
 
-    seg_use_denoised = _pb("segUseDenoised", seg_def["use_denoised"], "segmentation.use_denoised")
-    seg_derive_gfp = _pb("segDeriveGFP", seg_def["derive_gfp_from_phase"], "segmentation.derive_gfp_from_phase")
-    seg_derive_mcherry = _pb("segDeriveMCherry", seg_def["derive_mcherry_from_phase"], "segmentation.derive_mcherry_from_phase")
+    seg_use_denoised = _pb(
+        "segUseDenoised", seg_def["use_denoised"], "segmentation.use_denoised"
+    )
+    seg_derive_gfp = _pb(
+        "segDeriveGFP",
+        seg_def["derive_gfp_from_phase"],
+        "segmentation.derive_gfp_from_phase",
+    )
+    seg_derive_mcherry = _pb(
+        "segDeriveMCherry",
+        seg_def["derive_mcherry_from_phase"],
+        "segmentation.derive_mcherry_from_phase",
+    )
     seg_identity_rule = _resolve_choice(
         payload.get("segIdentityRule") or seg_gfp_def["identity_rule"],
         CONFIG_CHOICES["segmentation.gfp_derivation.identity_rule"],
         seg_gfp_def["identity_rule"],
         setting="segmentation.gfp_derivation.identity_rule",
     )
-    seg_ratio_threshold = _pn("segRatioThreshold", seg_gfp_def["calibrated_ratio_threshold"], 3)
+    seg_ratio_threshold = _pn(
+        "segRatioThreshold", seg_gfp_def["calibrated_ratio_threshold"], 3
+    )
     seg_plane_floor = _pn("segPlaneFloor", seg_gfp_def["plane_floor"], 3)
-    seg_min_corroborated = _pw("segMinCorroborated", seg_gfp_def["min_corroborated_cells"])
+    seg_min_corroborated = _pw(
+        "segMinCorroborated", seg_gfp_def["min_corroborated_cells"]
+    )
     # Per-stage channel narrowing; empty = inherit `channels.selected` (the
     # experiment's set, which must keep Phase for the stages before these two).
     trk_channels = _comma_list(payload.get("trackChannels"))
@@ -1631,7 +1765,9 @@ def _build_pipeline_settings_patch(
     trk_max_dist = _pw("trackMaxDist", trk_def["max_distance"])
     trk_max_angle = _pw("trackMaxAngle", trk_def["max_angle"])
     trk_use_gpu = _pb("trackUseGpu", trk_def["use_gpu"], "tracking.use_gpu")
-    trk_use_momentum = _pb("trackUseMomentum", trk_def["use_momentum"], "tracking.use_momentum")
+    trk_use_momentum = _pb(
+        "trackUseMomentum", trk_def["use_momentum"], "tracking.use_momentum"
+    )
     # hi=10: the bias is weight / 10 of the link distance, so 10 is the largest
     # weight that keeps a distance from going negative; tracking reads
     # the value unclamped.
@@ -1660,23 +1796,42 @@ def _build_pipeline_settings_patch(
     }
     # Blank = the default scope (Phase), never "nowhere": an unticked group must not
     # silently turn the pair off.
-    seg_omni_channels = _comma_list(payload.get("segOmniChannels")) or list(seg_omni_def["channels"])
+    seg_omni_channels = _comma_list(payload.get("segOmniChannels")) or list(
+        seg_omni_def["channels"]
+    )
     trk_max_gpu_jobs = _pw("trackMaxGpuJobs", trk_def["max_gpu_jobs"])
-    lin_skip_cell_props = _pb("linSkipCellProps", lin_def["skip_cell_props"], "lineage.skip_cell_props")
+    lin_skip_cell_props = _pb(
+        "linSkipCellProps", lin_def["skip_cell_props"], "lineage.skip_cell_props"
+    )
 
-    raw_expt_config = str(payload.get("exptType") or payload.get("growthExptConfig") or "").strip() or None
+    raw_expt_config = (
+        str(payload.get("exptType") or payload.get("growthExptConfig") or "").strip()
+        or None
+    )
     # Blank = derive (sheet composition / folder name); a typed name wins verbatim.
-    raw_experiment_group = str(payload.get("growthExperimentGroup") or "").strip() or None
-    growth_skip_movies = _pb("growthSkipMovies", gm_def["skip_movies"], "growth_movies.skip_movies")
-    growth_unfiltered_movies = _pb("growthUnfilteredMovies", gm_def["unfiltered_movies"], "growth_movies.unfiltered_movies")
-    growth_smoothing_window = max(1, _pw("growthSmoothingWindow", gm_def["movie_smoothing_window"]))
+    raw_experiment_group = (
+        str(payload.get("growthExperimentGroup") or "").strip() or None
+    )
+    growth_skip_movies = _pb(
+        "growthSkipMovies", gm_def["skip_movies"], "growth_movies.skip_movies"
+    )
+    growth_unfiltered_movies = _pb(
+        "growthUnfilteredMovies",
+        gm_def["unfiltered_movies"],
+        "growth_movies.unfiltered_movies",
+    )
+    growth_smoothing_window = max(
+        1, _pw("growthSmoothingWindow", gm_def["movie_smoothing_window"])
+    )
     growth_smoothing_method = _resolve_choice(
         payload.get("growthSmoothingMethod") or gm_def["movie_smoothing_method"],
         CONFIG_CHOICES["growth_movies.movie_smoothing_method"],
         gm_def["movie_smoothing_method"],
         setting="growth_movies.movie_smoothing_method",
     )
-    growth_smoothing_min_obs = max(1, _pw("growthSmoothingMinObs", gm_def["movie_smoothing_min_obs"]))
+    growth_smoothing_min_obs = max(
+        1, _pw("growthSmoothingMinObs", gm_def["movie_smoothing_min_obs"])
+    )
     _bs_def = gm_def["brightness_scale"]
     growth_brightness_mode = _resolve_choice(
         payload.get("growthBrightnessMode") or _bs_def["mode"],
@@ -1688,7 +1843,10 @@ def _build_pipeline_settings_patch(
     growth_brightness_hi = _pn("growthBrightnessHi", _bs_def["range"][1], 4)
     growth_brightness_clamp_lo = _pn("growthBrightnessClampLo", _bs_def["clamp"][0], 4)
     growth_brightness_clamp_hi = _pn("growthBrightnessClampHi", _bs_def["clamp"][1], 4)
-    raw_sig_metric = str(payload.get("growthSigMetric") or gsig_def["metric"]).strip() or gsig_def["metric"]
+    raw_sig_metric = (
+        str(payload.get("growthSigMetric") or gsig_def["metric"]).strip()
+        or gsig_def["metric"]
+    )
     # The runner takes any alpha strictly between 0 and 1 (its interval is at
     # 1 - alpha), so that is the bound, the one its box states, and
     # an alpha inside it is kept as typed: no rounding rewrites a hand-set one on
@@ -1705,34 +1863,58 @@ def _build_pipeline_settings_patch(
             )
         growth_sig_alpha = gsig_def["alpha"]
     growth_sig_dormant = _pn("growthSigDormant", gsig_def["dormant_threshold"], 4)
-    single_cell_filament_pct = _pn("singleCellFilamentPct", sca_def["filament_percentile"], 2)
-    single_cell_long_cell_um = _pn("singleCellLongCellUm", sca_def["long_cell_threshold_um"], 3)
+    single_cell_filament_pct = _pn(
+        "singleCellFilamentPct", sca_def["filament_percentile"], 2
+    )
+    single_cell_long_cell_um = _pn(
+        "singleCellLongCellUm", sca_def["long_cell_threshold_um"], 3
+    )
     single_cell_intensity = _pb(
-        "singleCellIntensity", sca_def["intensity_analysis"],
+        "singleCellIntensity",
+        sca_def["intensity_analysis"],
         "single_cell_analysis.intensity_analysis",
     )
     interaction_frame_stride = max(
         1, _pw("interactionFrameStride", im_def["frame_stride"])
     )
-    interaction_lambda_min = _pn("interactionLambdaMin", im_def["screening_length_min_um"], 3)
-    interaction_lambda_max = _pn("interactionLambdaMax", im_def["screening_length_max_um"], 3)
+    interaction_lambda_min = _pn(
+        "interactionLambdaMin", im_def["screening_length_min_um"], 3
+    )
+    interaction_lambda_max = _pn(
+        "interactionLambdaMax", im_def["screening_length_max_um"], 3
+    )
     # Data-quality ground-truth QC (data_quality)
     # 0 is a legitimate value for both (all positions / seed 0), so these clamp at
     # 0 rather than 1 (numeric config: `is None`, never `or`).
     dq_qc_positions = max(0, _pw("dataQualityQcPositions", dq_def["qc_positions"]))
-    dq_qc_position_seed = max(0, _pw("dataQualityQcPositionSeed", dq_def["qc_position_seed"]))
-    dq_parity_sample_frames = max(1, _pw("dataQualityParitySampleFrames", dq_def["parity_sample_frames"]))
+    dq_qc_position_seed = max(
+        0, _pw("dataQualityQcPositionSeed", dq_def["qc_position_seed"])
+    )
+    dq_parity_sample_frames = max(
+        1, _pw("dataQualityParitySampleFrames", dq_def["parity_sample_frames"])
+    )
     dq_parity_rel_tol = _pn("dataQualityParityRelTol", dq_def["parity_rel_tol"], 6)
-    dq_montage_n_tracks = max(0, _pw("dataQualityMontageNTracks", dq_def["montage_n_tracks"]))
-    dq_min_track_frames = max(1, _pw("dataQualityMinTrackFrames", dq_def["min_track_frames"]))
-    dq_id_switch_jump_factor = _pn("dataQualityIdSwitchJumpFactor", dq_def["id_switch_jump_factor"], 3)
+    dq_montage_n_tracks = max(
+        0, _pw("dataQualityMontageNTracks", dq_def["montage_n_tracks"])
+    )
+    dq_min_track_frames = max(
+        1, _pw("dataQualityMinTrackFrames", dq_def["min_track_frames"])
+    )
+    dq_id_switch_jump_factor = _pn(
+        "dataQualityIdSwitchJumpFactor", dq_def["id_switch_jump_factor"], 3
+    )
     dq_area_ratio_max = _pn("dataQualityAreaRatioMax", dq_def["area_ratio_max"], 3)
     # Lineage-selection (Phase C)
     ls_n_bins = max(3, _pw("lineageSelectionBins", ls_def["n_phenotype_bins"]))
-    ls_min_tracks = max(1, _pw("lineageSelectionMinTracks", ls_def["min_tracks_per_group"]))
-    ls_boundary_margin = _pn("lineageSelectionBoundaryMargin", ls_def["boundary_margin_um"], 3)
+    ls_min_tracks = max(
+        1, _pw("lineageSelectionMinTracks", ls_def["min_tracks_per_group"])
+    )
+    ls_boundary_margin = _pn(
+        "lineageSelectionBoundaryMargin", ls_def["boundary_margin_um"], 3
+    )
     ls_intensity_phenotype = _pb(
-        "lineageSelectionIntensity", ls_def["intensity_phenotype"],
+        "lineageSelectionIntensity",
+        ls_def["intensity_phenotype"],
         "lineage_selection.intensity_phenotype",
     )
     _ls_aef_raw = payload.get("lineageSelectionEndFrame")
@@ -1742,16 +1924,29 @@ def _build_pipeline_settings_patch(
             ls_end_frame = max(0, int(_ls_aef_raw))
         except (TypeError, ValueError):
             ls_end_frame = None
-    radius_movies_skip = _pb("growthRadiusMoviesSkip", grm_def["skip_movies"], "growth_radius_movies.skip_movies")
-    raw_radius_prefix = str(payload.get("growthRadiusPrefix") or "").strip() or gra_def["output_prefix"]
+    radius_movies_skip = _pb(
+        "growthRadiusMoviesSkip",
+        grm_def["skip_movies"],
+        "growth_radius_movies.skip_movies",
+    )
+    raw_radius_prefix = (
+        str(payload.get("growthRadiusPrefix") or "").strip() or gra_def["output_prefix"]
+    )
     # The sweep in MICRONS (schema 6): these controls were labelled
     # µm while they held px. Same ids, now the µm keys.
-    growth_radius_range_min = _pn("growthRadiusRangeMin", gra_def["radius_range_um"][0], 4)
-    growth_radius_range_max = _pn("growthRadiusRangeMax", gra_def["radius_range_um"][1], 4)
+    growth_radius_range_min = _pn(
+        "growthRadiusRangeMin", gra_def["radius_range_um"][0], 4
+    )
+    growth_radius_range_max = _pn(
+        "growthRadiusRangeMax", gra_def["radius_range_um"][1], 4
+    )
     if growth_radius_range_min > growth_radius_range_max:
         # Swapped, and said. An end's own note (a clamp or a
         # rounding) moves with its value, so each line names what that end holds.
-        growth_radius_range_min, growth_radius_range_max = growth_radius_range_max, growth_radius_range_min
+        growth_radius_range_min, growth_radius_range_max = (
+            growth_radius_range_max,
+            growth_radius_range_min,
+        )
         start_key = NUMBER_FIELDS["growthRadiusRangeMin"][0]
         end_key = NUMBER_FIELDS["growthRadiusRangeMax"][0]
         start_note, end_note = clamped.pop(start_key, None), clamped.pop(end_key, None)
@@ -1774,13 +1969,17 @@ def _build_pipeline_settings_patch(
     _raw_pxsz = payload.get("growthPixelSizeUm")
     if isinstance(_raw_pxsz, dict):
         _raw_pxsz = next(
-            (v for v in _raw_pxsz.values()
-             if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0),
+            (
+                v
+                for v in _raw_pxsz.values()
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+            ),
             None,
         )
     growth_pixel_size_um: float | None
     if (
-        isinstance(_raw_pxsz, (int, float)) and not isinstance(_raw_pxsz, bool)
+        isinstance(_raw_pxsz, (int, float))
+        and not isinstance(_raw_pxsz, bool)
         and float(_raw_pxsz) > 0
     ):
         # The box's own 0.0001 to 100 and six places; a change to what was
@@ -1795,34 +1994,56 @@ def _build_pipeline_settings_patch(
             )
     else:
         growth_pixel_size_um = None
-    growth_calculate_growth = _pb("growthCalculateGrowth", ga_def["calculate_growth"], "growth_analysis.calculate_growth")
-    growth_truncate_at_jump = _pb("growthTruncateAtJump", ga_def["truncate_at_jump"], "growth_analysis.truncate_at_jump")
+    growth_calculate_growth = _pb(
+        "growthCalculateGrowth",
+        ga_def["calculate_growth"],
+        "growth_analysis.calculate_growth",
+    )
+    growth_truncate_at_jump = _pb(
+        "growthTruncateAtJump",
+        ga_def["truncate_at_jump"],
+        "growth_analysis.truncate_at_jump",
+    )
     # NOT rounded. This is a derived physical constant — 0.2·ln2·60/dt, the old
     # per-frame gate at dt=5 — and the default carries 16 significant digits so a
     # 5-min experiment stays bit-identical to the pre-2026-08-02 policy. `round(…, 4)`
     # here rewrote it to 1.6636 on EVERY save of this section, silently loosening the
     # gate and breaking that parity; measured on a co-culture experiment, 2026-04-23.
-    growth_max_step_rate = _pn("growthMaxStepRate", ga_def["max_step_growth_rate_per_hour"])
-    growth_min_image_number = max(2, _pw("growthMinImageNumber", ga_def["min_image_number"]))
+    growth_max_step_rate = _pn(
+        "growthMaxStepRate", ga_def["max_step_growth_rate_per_hour"]
+    )
+    growth_min_image_number = max(
+        2, _pw("growthMinImageNumber", ga_def["min_image_number"])
+    )
     # 0 = gate off, so the floor is 0 and not 1 (the repo's numeric-config rule).
-    growth_min_cells_per_frame = _pn("growthMinCellsPerFrame", ga_def["min_cells_per_frame"], 1)
+    growth_min_cells_per_frame = _pn(
+        "growthMinCellsPerFrame", ga_def["min_cells_per_frame"], 1
+    )
     # An image's chambers are what is analysed, so a declaration may
     # name one: checked against the selection as the runners expand it.
     declarable = with_chambers(config, positions)
     try:
         growth_excluded_positions = _parse_excluded_positions(
-            payload.get("growthExcludedPositions"), declarable, config=config,
+            payload.get("growthExcludedPositions"),
+            declarable,
+            config=config,
         )
         # acquisition.reporter_excluded_positions: edited beside the
         # growth list, so it is checked against the same positions.
         reporter_excluded_positions = _parse_excluded_positions(
-            payload.get("reporterExcludedPositions"), declarable,
-            what="reporter-excluded position", config=config,
+            payload.get("reporterExcludedPositions"),
+            declarable,
+            what="reporter-excluded position",
+            config=config,
         )
     except ValueError as exc:
         return None, str(exc)
-    growth_time_between_images = _pn("growthTimeBetweenImages", ga_def["time_between_images_min"], 2)
-    growth_rsquared_threshold = _pn("growthRsquaredThreshold", ga_def["rsquared_threshold"], 4)
+    growth_time_between_images = _pn(
+        "growthTimeBetweenImages", ga_def["time_between_images_min"], 2
+    )
+    growth_rsquared_threshold = _pn(
+        "growthRsquaredThreshold", ga_def["rsquared_threshold"], 4
+    )
 
     # Growth time-series analysis (growth_time_analysis)
     gta_min_frames = max(1, _pw("growthTimeMinFrames", gta_def["min_frames"]))
@@ -1834,12 +2055,17 @@ def _build_pipeline_settings_patch(
     gra_selected_splits = _comma_list(payload.get("growthRadiusSelectedSplits")) or None
 
     # Radius correlation analysis (growth_radius_analysis)
-    growth_radius_tolerance = _pn("growthRadiusTolerance", gra_def["density_radius_tolerance"], 4)
-    gra_min_peak_corr = _pn("growthMinPeakCorrelation", gra_def["min_peak_correlation"], 4)
+    growth_radius_tolerance = _pn(
+        "growthRadiusTolerance", gra_def["density_radius_tolerance"], 4
+    )
+    gra_min_peak_corr = _pn(
+        "growthMinPeakCorrelation", gra_def["min_peak_correlation"], 4
+    )
     # A dropped or rounded distance is said with the clamps.
     distance_notes: list[str] = []
     gra_distances = _distances_microns(
-        payload.get("growthDistancesMicrons"), gra_def["distances_microns"],
+        payload.get("growthDistancesMicrons"),
+        gra_def["distances_microns"],
         distance_notes,
     )
     if distance_notes:
@@ -1884,18 +2110,32 @@ def _build_pipeline_settings_patch(
         )
     else:
         compute_max_gpu_jobs = _pw("computeMaxGpuJobs", compute_def["max_gpu_jobs"])
-    compute_gpu_mem_per_job = max(0, _pw("computeGpuMemPerJobMb", compute_def["gpu_mem_per_job_mb"]))
-    compute_gpu_headroom = _pn("computeGpuMemHeadroom", compute_def["gpu_mem_headroom"], 3)
+    compute_gpu_mem_per_job = max(
+        0, _pw("computeGpuMemPerJobMb", compute_def["gpu_mem_per_job_mb"])
+    )
+    compute_gpu_headroom = _pn(
+        "computeGpuMemHeadroom", compute_def["gpu_mem_headroom"], 3
+    )
     # lo=0, not 0.05: 0 commits no share of free RAM, so a RAM-sized stage runs one
     # job at a time (`_helpers._ram_admission`); a 0.05 floor rewrote it on save.
     # hi=1: the whole of the free RAM above the reserve, which the sizer takes.
-    compute_ram_headroom = _pn("computeRamHeadroomFrac", compute_def["ram_headroom_frac"], 3)
-    compute_ram_reserve_gb = _pn("computeRamReserveGb", compute_def["ram_reserve_gb"], 2)
+    compute_ram_headroom = _pn(
+        "computeRamHeadroomFrac", compute_def["ram_headroom_frac"], 3
+    )
+    compute_ram_reserve_gb = _pn(
+        "computeRamReserveGb", compute_def["ram_reserve_gb"], 2
+    )
     # No ceiling on either: the execution layer reads both unclamped.
     compute_max_retries = max(0, _pw("computeMaxRetries", compute_def["max_retries"]))
-    compute_retry_backoff = _pn("computeRetryBackoffS", compute_def["retry_backoff_s"], 1)
-    compute_bio2tiff_max_positions = max(0, _pw("computeBio2tiffMaxPositions", compute_def["bio2tiff_max_positions"]))
-    compute_bio2tiff_read_batch = max(1, _pw("computeBio2tiffReadBatch", compute_def["bio2tiff_read_batch"]))
+    compute_retry_backoff = _pn(
+        "computeRetryBackoffS", compute_def["retry_backoff_s"], 1
+    )
+    compute_bio2tiff_max_positions = max(
+        0, _pw("computeBio2tiffMaxPositions", compute_def["bio2tiff_max_positions"])
+    )
+    compute_bio2tiff_read_batch = max(
+        1, _pw("computeBio2tiffReadBatch", compute_def["bio2tiff_read_batch"])
+    )
     # Allocation ceilings (SLURM/HPC); 0 = auto-detect ([INV-20]).
     compute_max_cpus = max(0, _pw("computeMaxCpus", compute_def["max_cpus"]))
     compute_max_ram_gb = _pn("computeMaxRamGb", compute_def["max_ram_gb"], 2)
@@ -1908,7 +2148,11 @@ def _build_pipeline_settings_patch(
         },
         "positions": {"selected": positions},
         "channels": {"selected": channels},
-        "denoising": {"channels": denoising_channels, "method": method, "params": params},
+        "denoising": {
+            "channels": denoising_channels,
+            "method": method,
+            "params": params,
+        },
         "segmentation": {
             "use_denoised": seg_use_denoised,
             "derive_gfp_from_phase": seg_derive_gfp,
@@ -2025,7 +2269,8 @@ def _build_pipeline_settings_patch(
                 # UNKNOWN — a deliberate tri-state the runners read — so it maps
                 # to `[]`, while an absent key still leaves the stored list alone.
                 {"dose_splits": _split_tokens(payload.get("doseSplits"))}
-                if payload.get("doseSplits") is not None else {}
+                if payload.get("doseSplits") is not None
+                else {}
             ),
         },
         "growth_analysis": {
@@ -2173,7 +2418,7 @@ def _compute_split_ranges(
         if s <= r_end:
             resolved.append({"name": name, "start_frame": s, "range": [s, r_end]})
     for idx, first in enumerate(resolved):
-        for second in resolved[idx + 1:]:
+        for second in resolved[idx + 1 :]:
             lo = max(first["range"][0], second["range"][0])
             hi = min(first["range"][1], second["range"][1])
             if lo <= hi:
@@ -2205,16 +2450,20 @@ def _acquisition_patch(payload: Mapping[str, Any]) -> tuple[dict[str, Any] | Non
         # key must not silently turn an expression experiment back into two
         # strains.
         expression = (
-            None if payload.get("fluorescenceIsExpression") is None
+            None
+            if payload.get("fluorescenceIsExpression") is None
             else _payload_switch(
-                payload, "fluorescenceIsExpression", False,
+                payload,
+                "fluorescenceIsExpression",
+                False,
                 "acquisition.fluorescence_is_expression",
             )
         )
     except _NotASwitch as exc:
         return None, str(exc)
     acquisition: dict[str, Any] = {
-        "digitizer_bits": str(raw_bits), "contrast_adjustment": contrast,
+        "digitizer_bits": str(raw_bits),
+        "contrast_adjustment": contrast,
     }
     if expression is not None:
         acquisition["fluorescence_is_expression"] = expression
@@ -2282,9 +2531,7 @@ def _split_table_rows(
                 f"row {number} (start frame {start_frame}) has no name: not saved"
             )
         elif start_frame < 1:
-            notes.append(
-                f"'{name}' starts at frame {start_frame}, below 1: not saved"
-            )
+            notes.append(f"'{name}' starts at frame {start_frame}, below 1: not saved")
         else:
             splits.append((name, start_frame, end_frame))
     return splits
@@ -2327,7 +2574,8 @@ def _splits_patch_with_notes(
             "selected": [r["name"] for r in split_ranges],
             "split_ranges": split_ranges,
             "auto_ends": [
-                name for name, _s, e in sorted(splits, key=lambda x: x[1])
+                name
+                for name, _s, e in sorted(splits, key=lambda x: x[1])
                 if e is None and name in saved
             ],
         }

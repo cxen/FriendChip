@@ -1,45 +1,25 @@
-"""A *study* — the set of experiments that belong together across microscopes.
+"""A *study*: the experiments that belong together across microscopes.
 
-The share files raw data per instrument (``<share>/<instrument>/<pair>/<date>/``),
-which is the right archive layout and the wrong analysis one: the same strain
-pair is imaged on two microscopes, so every cross-experiment reader that walks
-ONE tree (``aggregate``, ``unified_explore``, ``growth_significance_multi``)
-reaches half the study. The share also refuses symlinks, so a link farm cannot
-join the trees.
-
-A study is therefore a **directory with a registry**, ``friendchip_study.json``::
+Raw data is filed per instrument, so one strain pair can lie in several trees.
+A study is a directory with a registry, ``friendchip_study.json``::
 
     {
       "study_schema": 1,
       "name": "StrainA+StrainB_Glu_Dose0-20",
-      "include": [".../scope1/StrainA+StrainB_Glu_Dose0-20/*",
-                  ".../scope2/StrainA+StrainB_Glu_Dose0-20/*"],
-      "exclude": {".../StrainA+StrainB_Glu_Dose0-20/<date>": "timelapse break at frame 232"},
+      "include": [".../scope1/StrainA+StrainB_Glu_Dose0-20/*"],
+      "exclude": {".../<date>": "timelapse break at frame 232"},
       "notes": ""
     }
 
-Three rules keep it from becoming the status record that outlives its subject
-([INV-21]):
+* **Membership comes from globs**, so a new date joins without an edit. Only exclusions
+  are written by hand, each with its reason. :func:`sync_studies` writes the registries.
+* **Outputs record their inputs.** ``aggregate`` and ``growth-database`` write
+  ``_study_manifest.json``: per member, a hash of the files read and one of the analysis
+  settings. :func:`study_status` computes both again ([INV-21]).
+* **An output without a manifest is "unregistered"**, never "current".
 
-* **Membership is derived, never enumerated.** ``include`` holds GLOBS, so a new
-  date on either microscope joins with no edit; the only hand-written lines are
-  exclusions, each with its reason. :func:`sync_studies` writes and refreshes the
-  registries from a scan of the instrument trees and reports the delta.
-* **The outputs carry a fingerprint of their inputs, beside them.** ``aggregate``
-  and ``growth-database`` write ``_study_manifest.json`` into the study directory
-  recording, per member, the content hash of the files read and the hash of the
-  analysis parameters — the two hashes ``growth_database`` already uses for
-  identity, because a re-run with new parameters is not the same data with a
-  fresher mtime, and Samba mtimes lie. :func:`study_status` re-derives both from
-  disk and names any member that moved, vanished, or appeared since.
-* **A study without a manifest is "unregistered", never "current".** A
-  hand-assembled ``unified_growth_data.csv`` has no members to fingerprint, so
-  the answer is "cannot judge", stated.
-
-``microscope`` is recorded per member from the experiment's config
-(``experiment.microscope``), else the ``Microscope <name>`` path segment, else
-the raw file's vendor — so the blocking factor the layout used to encode
-implicitly is a column every cross-experiment table carries.
+A member's ``microscope`` comes from its config, else the ``Microscope <name>`` folder
+in its path, else the raw file's vendor.
 """
 
 from __future__ import annotations
@@ -65,9 +45,14 @@ from friendchip.io.scopes import (
     WHOLE_CHAMBER,
     data_quality_verdict,
     growth_data_csv,
+    is_scope,
     scopes_available,
 )
-from friendchip.runners._helpers import ANALYSIS_DIR_NAME, expand_roots
+from friendchip.runners._helpers import (
+    ANALYSIS_DIR_NAME,
+    expand_roots,
+    pooled_table_refusal,
+)
 
 logger = logging.getLogger("friendchip.study")
 
@@ -195,8 +180,7 @@ SKIPPED_NO_EXPERIMENT = "no experiment"
 
 _SKIP_NOTE_PREFIX = {
     SKIPPED_BY_NAME: (
-        "Skipped by name (starts with '_' or '.', as study sync and study "
-        "status do)"
+        "Skipped by name (starts with '_' or '.', as study sync and study status do)"
     ),
     SKIPPED_NO_EXPERIMENT: (
         "Skipped as no experiment (no friendchip_config.json, Metadata.txt or "
@@ -364,9 +348,7 @@ def describe_member(exp_dir: Path, *, excluded_reason: str | None = None) -> Mem
         date=identity.name,
         strain_condition=identity.parent.name,
         microscope=microscope_of(identity, config),
-        analysis_root=str(analysis)
-        if growth_data_csv(analysis).is_file()
-        else None,
+        analysis_root=str(analysis) if growth_data_csv(analysis).is_file() else None,
         axis=bound_axis(exp_dir, config),
         excluded_reason=excluded_reason,
     )
@@ -524,32 +506,20 @@ def sync_studies(
 ) -> SyncReport:
     """Create or refresh one study per pair found under the instrument roots.
 
-    A registry that exists keeps its exclusions and notes; only ``include``
-    grows (a new instrument for a known pair) and the member snapshot moves.
-    Nothing is ever removed from a registry by a sync — a member that vanished
-    is REPORTED, because a directory that disappeared from the share is a
-    question for a person, not a line to drop. ``apply=False`` is a dry run
-    that returns the same report without writing.
+    An existing registry keeps its exclusions and notes. Only ``include`` grows, and the
+    snapshot of the members is updated. Nothing is removed: a member that is gone from
+    the share is reported, for a person to decide.
 
-    **The scope is discovery UNION the registries already under the root**, and
-    that union is the whole point. Discovery returns a pair only
-    when at least one of its experiments is visible, so iterating discovery
-    alone means a pair whose LAST date disappeared never reaches the
-    vanished-member comparison at all: the command reports success for its
-    siblings and says nothing about it — the exact case "a vanished member is
-    named" exists for, missed because the pair had no survivor to carry it into
-    the loop. The sync test deleted one date while another of the same pair
-    survived, so it could not see the zero-survivor boundary.
+    It covers the pairs found now and the registries already under the root.
+    Otherwise a pair whose last experiment disappeared would not be reported. A registry
+    reached only this way keeps its ``include``, so one that was narrowed by hand stays
+    narrow.
 
-    A registry reached only this way is reconciled, never re-derived: its
-    ``include`` does not grow (nothing was discovered to add) and its
-    exclusions and notes are untouched, which is what keeps a hand-narrowed arm
-    (a study split by grouping factor, each arm listing its members) from being
-    widened back. And when an
-    instrument root could not be listed, the absence is reported as
-    unverifiable rather than as data that vanished — an unmounted share must not
-    read as a deletion — and ``apply=True`` writes nothing at all: no registry,
-    no new include, no snapshot (the report is still filled in).
+    When an instrument root cannot be listed, its experiments are reported as not
+    verifiable, not as gone, because the share may not be mounted. Nothing is then
+    written, also with ``apply=True``.
+
+    Returns the report, the same for a dry run.
 
     Args:
         studies_root: The directory holding one study directory per pair (``~``
@@ -708,25 +678,26 @@ def _params_sha(exp_dir: Path) -> str:
     return _params_sha256(_load_config_quiet(exp_dir))
 
 
-def aggregate_fingerprint(member: Member) -> dict[str, str]:
+def aggregate_fingerprint(member: Member, *, as_built: bool = False) -> dict[str, str]:
     """The two hashes `aggregate` depends on for one member.
 
     Args:
         member: The study member; its analysis root (else
             ``<experiment>/Growth_rates_analysis``) is hashed for the content,
             its config for the parameters.
+        as_built: Hash what a build reads now, see ``aggregate_input_files``.
     """
     exp = Path(member.experiment_dir)
     root = (
         Path(member.analysis_root) if member.analysis_root else exp / ANALYSIS_DIR_NAME
     )
     return {
-        "content_sha256": _sha256_files(aggregate_input_files(root)),
+        "content_sha256": _sha256_files(aggregate_input_files(root, as_built=as_built)),
         "params_sha256": _params_sha(exp),
     }
 
 
-def aggregate_input_files(root: Path) -> list[Path]:
+def aggregate_input_files(root: Path, *, as_built: bool = False) -> list[Path]:
     """Every file ``aggregate`` reads for one member: ``AGGREGATE_INPUTS``, the
     scope record and each interface scope's table — the
     aggregate carries those rows under ``scope``, so a rerun that changes only an
@@ -739,6 +710,9 @@ def aggregate_input_files(root: Path) -> list[Path]:
     Args:
         root: The member's ``Growth_rates_analysis`` directory. Listed files need
             not exist.
+        as_built: Leave out the time courses that a build leaves out
+            (``current_time_files``). Set for the build's record; a status check then
+            reads stale.
     """
     files = [root / n for n in AGGREGATE_INPUTS]
     files.append(root / SCOPE_RECORD_NAME)
@@ -751,11 +725,17 @@ def aggregate_input_files(root: Path) -> list[Path]:
     # only of the splits the member's config declares, as the aggregate reads
     # them.
     from friendchip.io.frame_times import FRAME_TIMES_NAME
-    from friendchip.runners._helpers import growth_time_files, member_tiff_root
+    from friendchip.runners._helpers import (
+        current_time_files,
+        growth_time_files,
+        member_tiff_root,
+    )
 
     time_files, _stale = growth_time_files(
         root, WHOLE_CHAMBER, _load_config_quiet(root.parent)
     )
+    if as_built:
+        time_files, _refused = current_time_files(root.parent, time_files)
     files += [p for _split, p in time_files]
     # Under the member's own TIFF root (`paths.tiff_directory`), the file the
     # aggregate's clock reads.
@@ -763,7 +743,7 @@ def aggregate_input_files(root: Path) -> list[Path]:
     return files
 
 
-def database_fingerprint(member: Member) -> dict[str, str]:
+def database_fingerprint(member: Member, *, as_built: bool = False) -> dict[str, str]:
     """The three hashes `growth-database` depends on for one member.
 
     The third, ``ingest_params_sha256``, covers the config values the ingest
@@ -774,6 +754,7 @@ def database_fingerprint(member: Member) -> dict[str, str]:
         member: The study member; every file the warehouse ingests from its
             analysis root (else ``<experiment>/Growth_rates_analysis``) is hashed
             for the content, its config for the parameters.
+        as_built: As for ``aggregate_input_files``.
     """
     from friendchip.runners.growth_database import (
         _candidate_files,
@@ -786,7 +767,9 @@ def database_fingerprint(member: Member) -> dict[str, str]:
         Path(member.analysis_root) if member.analysis_root else exp / ANALYSIS_DIR_NAME
     )
     return {
-        "content_sha256": _content_sha256(_candidate_files(root), root=root),
+        "content_sha256": _content_sha256(
+            _candidate_files(root, as_built=as_built), root=root
+        ),
         "params_sha256": _params_sha(exp),
         "ingest_params_sha256": _ingest_params_sha256(_load_config_quiet(exp)),
     }
@@ -823,13 +806,13 @@ def output_kind(output_name: str) -> str:
     the suffix is consulted before giving up.
 
     Args:
-        output_name: The output's file name as recorded in the manifest (one of
-            the two default names, or a custom one; a ``.duckdb`` suffix means
-            ``database``, anything else ``aggregate``).
+        output_name: The output's file name as in the manifest. A ``.duckdb`` suffix
+            means ``database``, anything else ``aggregate``.
     """
     if output_name in _FINGERPRINTS:
         return (
-            "database" if _FINGERPRINTS[output_name] is database_fingerprint
+            "database"
+            if _FINGERPRINTS[output_name] is database_fingerprint
             else "aggregate"
         )
     return "database" if output_name.lower().endswith(".duckdb") else "aggregate"
@@ -851,21 +834,15 @@ def record_output(
 ) -> Path:
     """Write (or update) the study manifest entry for one output.
 
-    ``fingerprints`` lets the builder pass hashes it already computed (the
-    database ingests every file anyway); otherwise they are derived here with the
-    output's own fingerprint function. Only members with an analysis root are
-    recorded — an unanalysed member contributed nothing, and `study_status`
-    reports it under "not analysed" from the registry, not from here.
+    ``fingerprints`` passes hashes the builder already has. Otherwise they are computed
+    here with the output's own function. Only members with an analysis are recorded;
+    `study_status` reports the others as "not analysed" from the registry.
 
-    ``output_path`` is WHERE that output was written, and it exists because the
-    name alone is ambiguous. ``--out /elsewhere/<default name>``
-    records under the default basename, so without the path it overwrote the
-    study's own entry and `study_status` would then certify an OLDER file
-    sitting in the study directory as CURRENT, on the strength of a build that
-    never touched it. Stored relative to the study directory when it is inside
-    one — a study is copied between machines, and an absolute path does not
-    survive that. Omitted only by a caller with no path to give; `study_status`
-    treats an entry without one as legacy and keeps the old name-only reading.
+    ``output_path`` is where the output was written. A build with ``--out``
+    can have the study's own file name in another directory. By name alone, the older
+    file in the study would then read as current. The path is stored relative to the
+    study directory when it is inside it, so that a study can be copied. `study_status`
+    reads an entry without a path by name only.
 
     Args:
         study_dir: The study directory whose ``_study_manifest.json`` is updated.
@@ -883,7 +860,7 @@ def record_output(
     for m in members:
         if m.analysis_root is None or m.excluded_reason is not None:
             continue
-        fp = (fingerprints or {}).get(m.experiment_dir) or fp_fn(m)
+        fp = (fingerprints or {}).get(m.experiment_dir) or fp_fn(m, as_built=True)
         entries[m.experiment_dir] = {
             "date": m.date,
             "strain_condition": m.strain_condition,
@@ -904,7 +881,8 @@ def record_output(
     if output_path is not None:
         resolved = Path(output_path).expanduser().resolve()
         entry["path"] = (
-            str(resolved.relative_to(sdir)) if resolved.is_relative_to(sdir)
+            str(resolved.relative_to(sdir))
+            if resolved.is_relative_to(sdir)
             else str(resolved)
         )
     outputs[output_name] = entry
@@ -931,7 +909,9 @@ class OutputStatus:
     #: A warehouse member whose ingest-only settings (the dose splits) differ from
     #: the build, or whose record predates that digest and cannot say.
     stale_ingest: list[str] = field(default_factory=list)
-    missing: list[str] = field(default_factory=list)  # recorded; no longer analysed, or no longer a member
+    missing: list[str] = field(
+        default_factory=list
+    )  # recorded; no longer analysed, or no longer a member
     new: list[str] = field(default_factory=list)  # member with analysis, not recorded
     #: Where the recorded build was written, when the entry says AND it is not
     #: the file in the study directory — i.e. when the record cannot speak for
@@ -948,8 +928,11 @@ class OutputStatus:
         if not self.recorded or self.recorded_elsewhere:
             return "unregistered"
         if (
-            self.stale_content or self.stale_params or self.stale_ingest
-            or self.missing or self.new
+            self.stale_content
+            or self.stale_params
+            or self.stale_ingest
+            or self.missing
+            or self.new
         ):
             return "stale"
         return "current"
@@ -962,6 +945,8 @@ class StudyStatus:
     members: list[Member]
     outputs: list[OutputStatus]
     axis_disagreement: dict[str, list[str]]
+    #: What was made from the aggregate (`growth-significance-multi`), when there.
+    analyses: list[AnalysisStatus] = field(default_factory=list)
 
     @property
     def not_analysed(self) -> list[Member]:
@@ -972,11 +957,156 @@ class StudyStatus:
         ]
 
 
+def _refused_members(analysed: Iterable[str]) -> dict[str, set[str]]:
+    """Per output kind (`output_kind`), the experiment directories a build leaves
+    out, whole or their time course, because a lineage table under it was rebuilt
+    since: the growth tables or the curves. Each is logged with the reason and its cure.
+
+    Asked beside the content hash, never mixed into it: the hash is of the files
+    a build reads, and this compares names, sizes and times. Only the database
+    reads the interface scopes' curves, so those alone leave the aggregate as it is.
+    """
+    from friendchip.runners._helpers import current_time_files, growth_time_files
+
+    refused: dict[str, set[str]] = {kind: set() for kind in _KIND_FINGERPRINTS}
+    for exp in sorted(analysed):
+        source, root = Path(exp), Path(exp) / ANALYSIS_DIR_NAME
+        if reason := pooled_table_refusal(root, source):
+            for members in refused.values():
+                members.add(exp)
+            logger.warning("%s: %s; left out of the study until then", exp, reason)
+            continue
+        config = _load_config_quiet(source)
+        for scope in scopes_available(root):
+            files, _stale = growth_time_files(root, scope, config)
+            for folder, why in current_time_files(source, files)[1].items():
+                refused["database"].add(exp)
+                if scope == WHOLE_CHAMBER:
+                    refused["aggregate"].add(exp)
+                logger.warning(
+                    "%s: %s %s; left out of the study until then", exp, folder, why
+                )
+    return refused
+
+
+# ---------------------------------------------------------------------------
+# Statistics made from the aggregate
+# ---------------------------------------------------------------------------
+
+#: The directory, under each scope's, that `growth-significance-multi` writes.
+SIGNIFICANCE_MULTI = "growth_significance_multi"
+
+#: The manifest key of what was made FROM an output of the study rather than from
+#: its members: ``{analysis: {metric: {written, table, table_sha256}}}``. Per
+#: metric, as a run of one metric leaves the other's files as they were.
+MANIFEST_ANALYSES_KEY = "analyses"
+
+
+def table_fingerprint(table: Path) -> str:
+    """The content hash `record_analysis` and `study_status` compare a table by;
+    empty when it is not there.
+
+    Args:
+        table: The CSV an analysis of the study reads.
+    """
+    return _sha256_files([table]) if table.is_file() else ""
+
+
+def record_analysis(
+    study_dir: str | Path,
+    analysis: str,
+    metrics: Iterable[str],
+    table: Path,
+    table_sha256: str,
+) -> Path:
+    """Record in the study manifest which table an analysis of it was made from.
+
+    Args:
+        study_dir: The study directory whose ``_study_manifest.json`` is updated.
+        analysis: The analysis' directory name under each scope.
+        metrics: The growth-rate columns this run analysed; another's entry stays.
+        table: The table read, inside the study directory.
+        table_sha256: Its `table_fingerprint`, taken before it was read.
+    """
+    manifest = dict(load_manifest(study_dir))
+    manifest["manifest_schema"] = 1
+    analyses = dict(manifest.get(MANIFEST_ANALYSES_KEY) or {})
+    entry = dict(analyses.get(analysis) or {})
+    for metric in metrics:
+        entry[metric] = {
+            "written": datetime.now(UTC).isoformat(),
+            "table": table.name,
+            "table_sha256": table_sha256,
+        }
+    analyses[analysis] = entry
+    manifest[MANIFEST_ANALYSES_KEY] = analyses
+    path = manifest_path(study_dir)
+    save_json_atomic(path, manifest)
+    return path
+
+
+@dataclass
+class AnalysisStatus:
+    """Whether an analysis of the aggregate was made from the one on disk."""
+
+    analysis: str
+    recorded: bool
+    #: Growth-rate columns with files on disk: analysed from the table now there,
+    #: from another one, and by a run no record names.
+    current: list[str] = field(default_factory=list)
+    stale: list[str] = field(default_factory=list)
+    unrecorded: list[str] = field(default_factory=list)
+
+    @property
+    def verdict(self) -> str:
+        if not self.recorded:
+            return "unregistered"
+        return "stale" if self.stale or self.unrecorded else "current"
+
+
+def _analysis_statuses(sdir: Path, manifest: Mapping[str, Any]) -> list[AnalysisStatus]:
+    """One status per analysis of the aggregate with files in the study, over the
+    metrics those files are of."""
+    from friendchip.runners._helpers import metric_owner
+
+    analysis = SIGNIFICANCE_MULTI
+    entry = (manifest.get(MANIFEST_ANALYSES_KEY) or {}).get(analysis) or {}
+    on_disk = {
+        # The normalised view of a metric is the same run's.
+        (metric_owner(p.name, entry) or "").removesuffix("_normalised")
+        for scope in sorted(sdir.glob(f"*/{analysis}"))
+        if is_scope(scope.parent.name)
+        for p in scope.rglob("*")
+        if p.is_file()
+    } - {""}
+    if not on_disk:
+        return []
+    status = AnalysisStatus(analysis, recorded=bool(entry))
+    hashes: dict[str, str] = {}
+    for metric in sorted(on_disk):
+        rec = entry.get(metric)
+        if not isinstance(rec, Mapping):
+            status.unrecorded.append(metric)
+            continue
+        name = str(rec.get("table") or "")
+        if name not in hashes:
+            hashes[name] = table_fingerprint(sdir / name)
+        same = bool(hashes[name]) and hashes[name] == rec.get("table_sha256")
+        (status.current if same else status.stale).append(metric)
+    return [status]
+
+
 def study_status(study_dir: str | Path) -> StudyStatus:
     """Re-derive every member's fingerprint and compare with the manifest.
 
     Reads the files each output depends on, so on the share it costs a few
     seconds per member; that is the price of an answer that cannot be stale.
+
+    A member re-tracked since its growth tables were pooled has unchanged growth
+    files, but a rebuild would now leave it out (`pooled_table_refusal`), so a
+    recorded one counts as changed content in the aggregate and the database; so
+    does one whose time course is of another tracking (`current_time_files`). The
+    reason and its cure are logged as a warning.
 
     Args:
         study_dir: The study directory (its registry and ``_study_manifest.json``
@@ -994,6 +1124,8 @@ def study_status(study_dir: str | Path) -> StudyStatus:
     }
 
     outputs: list[OutputStatus] = []
+    #: Asked once, and only when there is an output to judge.
+    refused: dict[str, set[str]] | None = None
     # The two defaults ALWAYS, plus whatever else has been recorded. Looping the
     # defaults alone meant a custom `--out` name wrote a manifest entry that
     # status never examined, so no source change could ever make that output
@@ -1003,7 +1135,9 @@ def study_status(study_dir: str | Path) -> StudyStatus:
         # The recorded kind wins over one guessed from the name: the builder
         # knew. A legacy entry that recorded none falls back to the name, which
         # is what it was built under.
-        kind = str((entry or {}).get("kind") or "") if isinstance(entry, Mapping) else ""
+        kind = (
+            str((entry or {}).get("kind") or "") if isinstance(entry, Mapping) else ""
+        )
         fp_fn = _KIND_FINGERPRINTS.get(kind) or _KIND_FINGERPRINTS[output_kind(name)]
         st = OutputStatus(
             output=name,
@@ -1026,6 +1160,9 @@ def study_status(study_dir: str | Path) -> StudyStatus:
         if not st.exists or not st.recorded or st.recorded_elsewhere:
             outputs.append(st)
             continue
+        if refused is None:
+            refused = _refused_members(analysed)
+        left_out = refused["database" if fp_fn is database_fingerprint else "aggregate"]
         recorded_members = dict((entry or {}).get("members") or {})
         for exp_dir, rec in recorded_members.items():
             m = analysed.get(exp_dir)
@@ -1033,13 +1170,14 @@ def study_status(study_dir: str | Path) -> StudyStatus:
                 st.missing.append(exp_dir)
                 continue
             fp = fp_fn(m)
-            if fp["content_sha256"] != rec.get("content_sha256"):
+            if fp["content_sha256"] != rec.get("content_sha256") or (
+                exp_dir in left_out
+            ):
                 st.stale_content.append(exp_dir)
             elif fp["params_sha256"] != rec.get("params_sha256"):
                 st.stale_params.append(exp_dir)
-            elif (
-                "ingest_params_sha256" in fp
-                and fp["ingest_params_sha256"] != rec.get("ingest_params_sha256")
+            elif "ingest_params_sha256" in fp and fp["ingest_params_sha256"] != rec.get(
+                "ingest_params_sha256"
             ):
                 # Only a warehouse fingerprint carries it. A record written
                 # before the digest existed has none, and reads stale once: it
@@ -1056,4 +1194,5 @@ def study_status(study_dir: str | Path) -> StudyStatus:
         members=members,
         outputs=outputs,
         axis_disagreement=axis_disagreement(members),
+        analyses=_analysis_statuses(sdir, manifest),
     )

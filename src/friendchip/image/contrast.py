@@ -14,9 +14,8 @@ def convert_digitizer_bits(image: np.ndarray, source_bits: str) -> np.ndarray:
 
     Args:
         image: The raw pixel array; not mutated.
-        source_bits: The digitizer depth as a string: ``"8"`` or ``"12"`` is scaled
-            up to the full 16-bit range (saturating, never wrapping); ``"16"`` or
-            any other value is cast to uint16 unscaled.
+        source_bits: The digitizer depth as a string. ``"8"`` and ``"12"`` are scaled up
+            to the 16-bit range; ``"16"`` or any other value is cast unscaled.
     """
 
     if source_bits == "16":

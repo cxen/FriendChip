@@ -192,12 +192,9 @@ def channel_edit_patch(
     Args:
         config: The experiment config (read only); it must hold a scan record
             (``bio2tiff.detected_raw_channels``), else the edit is refused.
-        edits: The request body: a list of rows, each ``{"raw": <raw name>}``
-            with an optional ``"name"`` (blank clears the typed name) and an
-            optional ``"export"`` bool (null is absent; anything but a JSON
-            bool refuses the whole edit). A row naming a raw channel that is
-            neither scanned nor typed is ignored. Anything not a list is refused
-            with a message.
+        edits: The request body: rows with ``"raw"``, and optionally ``"name"`` (blank
+            clears it) and ``"export"`` (bool). Unknown raw channels are ignored; a
+            malformed body is refused.
     """
     raws = _scanned_raw_channels(config)
     if not raws:

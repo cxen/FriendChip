@@ -290,6 +290,12 @@ export const PRESET_LABELS = {
 };
 export const presetLabel = (key) => PRESET_LABELS[key] || key;
 
+/* Why a position or channel list is empty, and both ways to fill it: they are never
+ * read from a Tiff/ tree placed by hand, which says nothing of the size or interval.
+ * On an experiment worked on in another copy, the list is empty for that reason. */
+export const noneDetected = what => elsewhereNote() ||
+  `No ${what} detected yet \u2014 they come from the Bio2TIFF page: scan the raw file there, or import a folder of TIFFs.`;
+
 export const GOTO_LABELS = {
   setup: "Go to Bio2TIFF",
   crop: "Go to Crop / Stab",

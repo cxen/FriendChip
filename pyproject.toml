@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "friendchip"
 # Bump version manually here and in pixi.toml [workspace].version before tagging.
 # setuptools_scm is a straightforward future migration once the repo is public and tagged.
-version = "1.4.0"
+version = "1.5.0"
 description = "Microfluidics timelapse to single-cell growth rates: one config per experiment, from raw .lif/.nd2 through GPU segmentation and tracking to cross-feeding and dose-response analyses."
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -61,6 +61,12 @@ ignore = ["E501", "B009", "B010"]
 # repo root. `pixi run -e bioio typecheck` runs `ty check src/` against the bioio env,
 # with ty.toml leaving out the marimo notebook templates (src/friendchip/notebooks/)
 # and silencing the unused-ignore warning a platform-only import directive raises.
+
+[tool.ruff.format]
+# `lint` runs `ruff format --check .`, and this leaves what is not the package's source as
+# it was written, and the notebook templates, which marimo writes. `ruff format .`
+# fixes a failure.
+exclude = ["*.md", ".claude/**", "examples/**", "plugin/**", "scripts/**", "src/friendchip/notebooks/*.py"]
 
 [tool.ruff.lint.per-file-ignores]
 # marimo notebooks: a cell's trailing bare expression IS its rendered output (B018 is

@@ -3,6 +3,7 @@
 Ported from the equivalent helpers in ``Python scripts/helper_functions.py``.
 Used by the growth-analysis runner family.
 """
+
 from __future__ import annotations
 
 import json
@@ -49,13 +50,15 @@ VERIFICATIONS_DIR_NAME = "Verifications"
 #: Subdirectories under a channel dir that are NOT split directories — the ONE set
 #: every split walker uses (`_discover_midap_dirs` had its own,
 #: which disagreed on tracking_output_backup, masks and meta).
-CHANNEL_SPLIT_EXCLUDES = frozenset({
-    LINEAGE_DIR_NAME,
-    TRACKING_OUTPUT_DIR,
-    "tracking_output_backup",
-    "masks",
-    VERIFICATIONS_DIR_NAME,
-})
+CHANNEL_SPLIT_EXCLUDES = frozenset(
+    {
+        LINEAGE_DIR_NAME,
+        TRACKING_OUTPUT_DIR,
+        "tracking_output_backup",
+        "masks",
+        VERIFICATIONS_DIR_NAME,
+    }
+)
 #: Folder names a split may not have: every name a split walker skips under a
 #: channel dir — `CHANNEL_SPLIT_EXCLUDES` plus ``meta``, which lineage's
 #: tracking-table walker also skips. A split tracking wrote into one of them would
@@ -63,7 +66,6 @@ CHANNEL_SPLIT_EXCLUDES = frozenset({
 RESERVED_SPLIT_DIR_NAMES = CHANNEL_SPLIT_EXCLUDES | {"meta"}
 #: Subdirectories under a POSITION dir of the tracking tree that are not channels.
 TRACKING_POSITION_EXCLUDES = frozenset({LINEAGE_DIR_NAME, TRACKING_OUTPUT_DIR, "meta"})
-
 
 
 @dataclass(frozen=True)
@@ -121,20 +123,27 @@ def _recorded_layout(record: Path) -> TrackedLayout:
         return PER_SPLIT
     layout, span = data.get(LAYOUT_KEY), data.get(SPAN_KEY)
     if layout != WHOLE_MOVIE_LAYOUT:
-        _warn_marker_once(record, (
-            f"records layout {layout!r}, which is neither {WHOLE_MOVIE_LAYOUT!r} "
-            f"nor {PER_SPLIT_LAYOUT!r}"
-        ))
+        _warn_marker_once(
+            record,
+            (
+                f"records layout {layout!r}, which is neither {WHOLE_MOVIE_LAYOUT!r} "
+                f"nor {PER_SPLIT_LAYOUT!r}"
+            ),
+        )
         return PER_SPLIT
     if not (
-        isinstance(span, list) and len(span) == 2
+        isinstance(span, list)
+        and len(span) == 2
         and all(isinstance(v, int) and not isinstance(v, bool) for v in span)
         and 1 <= span[0] <= span[1]
     ):
-        _warn_marker_once(record, (
-            f"records the {WHOLE_MOVIE_LAYOUT!r} layout with span {span!r}, not "
-            "[first, last] absolute frames"
-        ))
+        _warn_marker_once(
+            record,
+            (
+                f"records the {WHOLE_MOVIE_LAYOUT!r} layout with span {span!r}, not "
+                "[first, last] absolute frames"
+            ),
+        )
         return PER_SPLIT
     return TrackedLayout(WHOLE_MOVIE_LAYOUT, (span[0], span[1]))
 
@@ -154,10 +163,9 @@ def tracked_layout(channel_dir: Path, *, of: str = LINEAGE_DIR_NAME) -> TrackedL
 
     Args:
         channel_dir: One channel's tracking directory, ``Tracking/PosNN/<Channel>/``.
-        of: Whose record answers: ``"lineage"`` (readers of the lineage
-            outputs) or ``"tracking"`` (the root `TRACKING_MANIFEST_NAME`, for
-            lineage reading what tracking wrote; recorded whether or not the run
-            completed, which is the resume record's question).
+        of: Whose record answers: ``"lineage"`` for readers of the lineage outputs, or
+            ``"tracking"`` (the root `TRACKING_MANIFEST_NAME`) for lineage reading what
+            tracking wrote.
 
     Raises:
         ValueError: ``of`` is neither.
@@ -167,7 +175,9 @@ def tracked_layout(channel_dir: Path, *, of: str = LINEAGE_DIR_NAME) -> TrackedL
         return _recorded_layout(channel_dir / LINEAGE_DIR_NAME / LINEAGE_MANIFEST_NAME)
     if of == "tracking":
         return _recorded_layout(channel_dir / TRACKING_MANIFEST_NAME)
-    raise ValueError(f"tracked_layout(of={of!r}): ask {LINEAGE_DIR_NAME!r} or 'tracking'")
+    raise ValueError(
+        f"tracked_layout(of={of!r}): ask {LINEAGE_DIR_NAME!r} or 'tracking'"
+    )
 
 
 def tracked_span(
@@ -222,9 +232,11 @@ def tracking_channel_names(pos_tracking_dir: Path) -> list[str]:
     if not pos_tracking_dir.is_dir():
         return []
     return [
-        d.name for d in sorted(pos_tracking_dir.iterdir())
+        d.name
+        for d in sorted(pos_tracking_dir.iterdir())
         if d.is_dir() and d.name not in TRACKING_POSITION_EXCLUDES
     ]
+
 
 #: Everything that is NOT a letter, a digit or a SIGN becomes a separator. The
 #: signs are kept verbatim: a user names a split ``-CA`` (no cholic acid) in one
@@ -417,7 +429,8 @@ def _split_trees(channel_dir: Path) -> list[Path]:
     except OSError:
         return []
     return [
-        child for child in children
+        child
+        for child in children
         if child.is_dir()
         and not child.name.startswith(".")
         and child.name not in RESERVED_SPLIT_DIR_NAMES
@@ -492,7 +505,8 @@ def tracked_channel_dirs(
     names = list(positions or ())
     if not names:
         names = sorted(
-            p.name for p in tracking_root.iterdir()
+            p.name
+            for p in tracking_root.iterdir()
             if p.is_dir() and parse_position_index(p.name) is not None
         )
     found: list[tuple[str, str, Path]] = []
@@ -626,25 +640,26 @@ def require_within(path: Path, root: Path) -> Path:
 def split_name_collisions(names: Iterable[str]) -> list[str]:
     """Problems that would make two configured splits share an output path.
 
-    Split names reach disk through three canonicalisers — tracking keeps case
-    and ``._+-`` (`tracking_split_dir_name`), the analyses lower-case and
-    hyphenate (`sanitize_split_label`), and a selected split is MATCHED to a
-    tracking directory with the separators dropped altogether
-    (`_normalize_token`). Neither of the last two is coarser than the other
-    (``a_b``/``ab`` meet only in the matcher, ``a-b``/``a_b`` only in the
-    analyses), so a pair is checked under all three, the folder without case (the
-    shares are case-insensitive). ``treatment A`` / ``treatment_A`` or
-    ``starved_drug`` / ``starved-drug`` were accepted and the later split overwrote the
-    earlier one's tables. ``-CA``, ``+CA`` and ``CA`` are distinct
-    everywhere, tracking's folder included. A name whose tracking folder
-    (`tracking_split_dir_name`) is one of `RESERVED_SPLIT_DIR_NAMES`, compared
-    without case, is a problem too: every split walker skips that folder, so the
-    split would silently disappear (``Verifications`` is a ``--test`` run's tree). Empty list = no problem.
+    Split names are changed in three ways on their way to disk:
+
+    * tracking keeps case and ``._+-`` (`tracking_split_dir_name`);
+    * the analyses lower-case and hyphenate (`sanitize_split_label`);
+    * a selected split is matched to its folder without separators (`_normalize_token`).
+
+    Each can merge names the others keep apart, so a pair is checked under all three,
+    and the tracking folder without case, because network shares can ignore it.
+    ``starved_drug`` and ``starved-drug`` collide, for example, and the later split
+    would overwrite the earlier one's tables. ``-CA``, ``+CA`` and ``CA``
+    are distinct everywhere.
+
+    A name whose tracking folder is one of `RESERVED_SPLIT_DIR_NAMES` is a problem too,
+    because everything that lists splits skips that folder.
+
+    An empty list means no problem.
 
     Args:
-        names: The configured split names, in configuration order; each is
-            stripped. A name with no letter or digit, or one whose folder name is
-            reserved, is itself a problem.
+        names: The configured split names, in order; each is stripped. A name with no
+            letter or digit is itself a problem.
     """
     problems: list[str] = []
     seen: dict[tuple[str, str], str] = {}
@@ -676,7 +691,8 @@ def split_name_collisions(names: Iterable[str]) -> list[str]:
                 problems.append(
                     f"split names {first!r} and {name!r} cannot be told apart on "
                     f"disk (both read as {shown!r}); rename one"
-                    if first != name else f"split name {name!r} is used twice"
+                    if first != name
+                    else f"split name {name!r} is used twice"
                 )
                 break
         else:
@@ -694,8 +710,10 @@ def split_output_dir(base: Path, split_token: str | None) -> Path:
             empty or `ROOT_SPLIT_TOKEN` means the unsplit run. The
             subdirectory is its `sanitize_split_label` token.
     """
-    label = None if not split_token or split_token == ROOT_SPLIT_TOKEN else (
-        sanitize_split_label(split_token)
+    label = (
+        None
+        if not split_token or split_token == ROOT_SPLIT_TOKEN
+        else (sanitize_split_label(split_token))
     )
     return (base / label) if label else base
 
@@ -707,7 +725,9 @@ def split_label_or_none(split_token: str | None) -> str | None:
         split_token: A split label or token; `ROOT_SPLIT_TOKEN`, ``None`` and a
             label with no letter or digit give ``None``.
     """
-    return None if split_token == ROOT_SPLIT_TOKEN else sanitize_split_label(split_token)
+    return (
+        None if split_token == ROOT_SPLIT_TOKEN else sanitize_split_label(split_token)
+    )
 
 
 def refuse_pooled_splits(table: Any) -> None:
@@ -728,16 +748,18 @@ def refuse_pooled_splits(table: Any) -> None:
     """
     if "split_label" not in table.columns:
         return
-    labels = sorted({
-        str(v).strip() for v in table["split_label"].dropna().unique()
-        if str(v).strip()
-    })
+    labels = sorted(
+        {
+            str(v).strip()
+            for v in table["split_label"].dropna().unique()
+            if str(v).strip()
+        }
+    )
     if len(labels) > 1:
         raise ValueError(
             f"This frame carries more than one split ({', '.join(labels)}). "
-            "Splits are sequential media switches and must never be pooled: pass "
-            "one split's rows at a time, or call `run_from_paths`, which "
-            "dispatches them into separate per-split analyses."
+            "Splits are media switches and are never pooled: pass one split's "
+            "rows, or call `run_from_paths`, which analyses each split apart."
         )
 
 
@@ -748,8 +770,10 @@ def split_file_suffix(split_token: str | None) -> str:
         split_token: A split label or token as the runners carry it; ``None``,
             empty or `ROOT_SPLIT_TOKEN` means the unsplit run.
     """
-    label = None if not split_token or split_token == ROOT_SPLIT_TOKEN else (
-        sanitize_split_label(split_token)
+    label = (
+        None
+        if not split_token or split_token == ROOT_SPLIT_TOKEN
+        else (sanitize_split_label(split_token))
     )
     return f"_{label}" if label else ""
 
@@ -830,7 +854,8 @@ def normalize_selected_splits(value: object, *, key: str | None = None) -> list[
             logging.getLogger("friendchip.splits").warning(
                 "%s is %r, not a list: it is read as every split. Write the "
                 'split names as a JSON list, for example ["a", "b"].',
-                key, value,
+                key,
+                value,
             )
     return []
 
@@ -897,6 +922,15 @@ def resolve_midap_like_dir(
 ) -> tuple[Path, str | None] | None:
     """Return (midap_path, split_name) for *channel_dir*, or None if not found.
 
+    A split label matches its folder ignoring case and every separator except ``+`` and
+    ``-`` (``starved_drug`` finds ``starvedDrug``; ``starved-drug`` does not).
+    `ROOT_SPLIT_TOKEN` asks for the unsplit ``lineage/``.
+
+    A folder whose ``tracking_manifest.json`` records another split than its name is
+    never returned, and a warning names it. On a channel tracked over the whole movie
+    (`tracked_layout`) no split folder is returned: the root ``lineage/`` answers for
+    `ROOT_SPLIT_TOKEN` and for no selection.
+
     Args:
         channel_dir: One channel's tracking directory,
             ``Tracking/PosNN/<Channel>/``; its own ``lineage/`` is the unsplit
@@ -906,18 +940,9 @@ def resolve_midap_like_dir(
         excludes: Child directory names that are never splits (callers pass
             `CHANNEL_SPLIT_EXCLUDES`); hidden directories are always skipped.
         logger: Where the warnings go; ``None`` uses ``friendchip.splits``.
-        selected_splits: Split labels to look for, in preference order, matched
-            ignoring case and every separator except ``+`` and ``-``, which must
-            match (``starved_drug`` finds ``starvedDrug``, ``starved-drug`` does not);
-            `ROOT_SPLIT_TOKEN` asks for the
-            unsplit ``lineage/``. The first that exists wins; none found gives
-            ``None`` and a warning. ``None`` or empty takes the unsplit
-            ``lineage/`` if present, else the first split alphabetically.
-            Either way a folder whose ``tracking_manifest.json`` records another
-            split than its name is never returned, and is named in a warning.
-            On a channel tracked over the whole movie (`tracked_layout`) the
-            root ``lineage/`` is the answer for `ROOT_SPLIT_TOKEN` and for no
-            selection, and no split folder beside it is ever returned.
+        selected_splits: Split labels in preference order; the first that exists wins,
+            else ``None`` and a warning. Empty prefers the unsplit ``lineage/``, then
+            the first alphabetically.
 
     Raises:
         WholeMovieSplitNotCut: A named split comes first among
@@ -939,9 +964,8 @@ def resolve_midap_like_dir(
             first, last = layout.span or (0, 0)
             raise WholeMovieSplitNotCut(
                 f"{label} under {channel_dir.parent.name} is tracked over the whole "
-                f"movie (frames {first}-{last}); split {asked[0]!r} would need its "
-                "rows cut out of that table, which this version does not do, and "
-                "the whole table is every split's rows pooled"
+                f"movie (frames {first}-{last}): its table holds every split's rows, "
+                f"and this version cannot cut split {asked[0]!r} out of it"
             )
         return channel_dir / LINEAGE_DIR_NAME, None
 
@@ -972,7 +996,11 @@ def resolve_midap_like_dir(
             log.warning(
                 "'%s' under %s/%s holds split %r by its tracking manifest; not read "
                 "as '%s' (rename it to %r if it holds that split)",
-                child.name, channel_dir.parent.name, label, recorded, child.name,
+                child.name,
+                channel_dir.parent.name,
+                label,
+                recorded,
+                child.name,
                 tracking_split_dir_name(recorded),
             )
             continue
@@ -1024,9 +1052,13 @@ def resolve_midap_like_dir(
             )
             log.warning(
                 "Requested splits %s not found for %s under %s%s",
-                ", ".join(preference_labels), label, channel_dir,
+                ", ".join(preference_labels),
+                label,
+                channel_dir,
                 "; an older tracking wrote a '+' split without its sign into "
-                + ", ".join(unsigned) if unsigned else "",
+                + ", ".join(unsigned)
+                if unsigned
+                else "",
             )
         return None
 
@@ -1040,7 +1072,10 @@ def resolve_midap_like_dir(
         others = ", ".join(n for n, _ in candidates[1:])
         log.warning(
             "Multiple lineage outputs for %s under %s; using '%s' (others: %s)",
-            label, channel_dir, split_name, others,
+            label,
+            channel_dir,
+            split_name,
+            others,
         )
     return midap_dir, split_name
 
@@ -1057,7 +1092,10 @@ def discover_split_directories(
     # (hardcoded strain channels), and no exclude set discovers
     # `lineage/` and `tracking_output/` as splits. Every caller already passes both.
     folders, root_available = _discover_split_folders(
-        tracking_root, positions=positions, channels=channels, excludes=excludes,
+        tracking_root,
+        positions=positions,
+        channels=channels,
+        excludes=excludes,
     )
     return sorted(folders), root_available
 
@@ -1077,7 +1115,10 @@ def _discover_split_folders(
     is whether any channel root holds a ``lineage/``.
     """
     tree = _walk_tracked_tree(
-        tracking_root, positions=positions, channels=channels, excludes=excludes,
+        tracking_root,
+        positions=positions,
+        channels=channels,
+        excludes=excludes,
     )
     return tree.folders, tree.root_available or bool(tree.whole_movie)
 
@@ -1128,7 +1169,8 @@ def _walk_tracked_tree(
             if number is not None:
                 by_number.setdefault(number, e)
     pos_dirs = (
-        [by_number[i] for i in positions if i in by_number] if positions
+        [by_number[i] for i in positions if i in by_number]
+        if positions
         else [by_number[n] for n in sorted(by_number)]
     )
 
@@ -1249,7 +1291,9 @@ def warn_split_folder_without_sign(
         "Tracking folder %r%s is split %r written without its '+' by an "
         "older tracking: not read as a split. Rename it to %r "
         "(friendchip status lists where).",
-        folder, f" under {where}" if where else "", signed,
+        folder,
+        f" under {where}" if where else "",
+        signed,
         tracking_split_dir_name(signed),
     )
 
@@ -1327,19 +1371,20 @@ def undeclared_split_folder(folder: str | None, declared: Sequence[str]) -> bool
     """Whether a tracking folder holds a split the config no longer declares.
 
     A per-split tracking wrote one folder per ``splits.split_ranges`` entry
-    (`tracking_split_dir_name`) and, with splits declared, nothing at the
-    channel root (tracking now writes one marked tree at the root instead). So while splits are declared, an unmarked root and a folder that no
-    declared split matches (the matcher `resolve_midap_like_dir` uses: case and
-    separators ignored, signs kept) are an earlier run's leftovers: a renamed
-    split, or the unsplit run from before splits were added. With no
-    split declared, no folder is stale. By name alone: a channel root tracked
-    over the whole movie is not the unsplit run, which `tracked_layout` answers
-    and `declared_split_run_order` asks.
+    (`tracking_split_dir_name`) and nothing at the channel root. While splits are
+    declared, these are therefore an earlier run's:
 
-    A folder an older tracking wrote a declared ``+`` split into without its
-    sign (``CA/`` for ``+CA``, `split_spelt_without_sign`) is stale too: read,
-    it was a second split ``ca`` beside ``+ca``, or the split under another
-    name. Renamed to the signed spelling it is that split's folder.
+    * a folder that no declared split matches, case and separators ignored and signs
+      kept;
+    * the channel root, which is the unsplit run;
+    * a folder that holds a declared ``+`` split under a name without its sign (``CA/``
+      for ``+CA``, `split_spelt_without_sign`). Renamed with the sign, it is that
+      split's folder.
+
+    With no split declared, no folder is stale.
+
+    Only the name is judged. Whether the root was tracked over the whole movie is a
+    question for `tracked_layout`, which `declared_split_run_order` asks.
 
     Args:
         folder: The folder's name under ``Tracking/PosNN/<Channel>/``; ``None``
@@ -1364,27 +1409,21 @@ def declared_split_run_order(
     channels: Sequence[str],
     excludes: Iterable[str],
 ) -> tuple[list[str], list[str]]:
-    """The splits to process from disk, less the folders of undeclared splits.
+    """The splits to process from disk, without the folders of undeclared splits.
 
-    Returns ``(order, stale)``. With no split declared, ``order`` is
-    `determine_split_run_order`'s discovery unchanged and ``stale`` is empty.
-    With splits declared, ``order`` keeps the discovered folders a declared split
-    matches, in discovery order and spelt as on disk, and ``stale`` names the
-    rest (`undeclared_split_folder`), the root as `STALE_ROOT_FOLDER_LABEL`.
-    A folder a declared split owns by name is stale too when every folder of
-    that name records, in its ``tracking_manifest.json``, the ``+`` split an
-    older tracking wrote into it (``CA/`` recording ``+CA`` with ``CA`` also
-    declared).
-    ``order`` may then be empty: the root is never added back as a fallback.
+    Returns ``(order, stale)``. With no split declared, ``order`` is the discovery of
+    `determine_split_run_order`.
 
-    A channel tracked over the whole movie (`tracked_layout`) holds every
-    declared split in its root ``lineage/``: its root is not stale, each declared
-    split joins ``order`` spelt as tracking names its folder
-    (`tracking_split_dir_name`; one a per-split folder already spells is not
-    added twice), and every split folder beside it is superseded, named in
-    ``stale`` as ``PosNN/<Channel>/<folder>``, whether or not splits are
-    declared. A name leaves ``order`` only where no per-split channel still
-    holds it, so a tree re-tracked at some positions keeps the rest.
+    With splits declared, ``order`` keeps the folders a declared split matches, in
+    discovery order and spelt as on disk. ``stale`` names the rest
+    (`undeclared_split_folder`), the root as `STALE_ROOT_FOLDER_LABEL`. A folder whose
+    every record names the ``+`` split an older tracking wrote into it is stale too. ``order`` can be empty: the root is no fallback.
+
+    A channel tracked over the whole movie (`tracked_layout`) holds every declared split
+    in its root ``lineage/``. Each joins ``order`` (`tracking_split_dir_name`), and the
+    split folders beside it go to ``stale`` as ``PosNN/<Channel>/<folder>``. A name
+    leaves ``order`` only where no per-split channel still holds it, so a partly
+    re-tracked tree keeps the rest.
 
     Args:
         tracking_root: The experiment's ``Tracking/`` directory; ``None`` or
@@ -1397,7 +1436,10 @@ def declared_split_run_order(
             `CHANNEL_SPLIT_EXCLUDES`).
     """
     tree = _walk_tracked_tree(
-        tracking_root, positions=positions, channels=channels, excludes=excludes,
+        tracking_root,
+        positions=positions,
+        channels=channels,
+        excludes=excludes,
     )
     superseded = _superseded_labels(tree)
     if not name_list(list(declared)):
@@ -1436,7 +1478,8 @@ def declared_split_run_order(
     for folder in sorted(recorded):
         for channel_dir, signed in recorded[folder]:
             warn_split_folder_without_sign(
-                folder, signed,
+                folder,
+                signed,
                 where=f"{channel_dir.parent.name}/{channel_dir.name}",
             )
     return order, stale + superseded
@@ -1451,23 +1494,20 @@ def analysis_split_run_order(
     channels: Sequence[str],
     excludes: Iterable[str] = CHANNEL_SPLIT_EXCLUDES,
 ) -> tuple[list[str], list[str]]:
-    """The splits an analysis processes, and the stale tracking folders it leaves alone.
+    """The splits an analysis processes, and the stale tracking folders it leaves
+    unread.
 
-    The one door every split-discovering stage asks. Returns
-    ``(order, stale)``. A split selection is taken as it stands, with nothing
-    stale (`determine_split_run_order`). Without one, the splits come from the
-    tracking tree through `declared_split_run_order`: while ``declared`` names
-    splits, a folder of an undeclared split (a renamed one, or a ``+`` split's
-    folder an older tracking wrote without the sign) and the channel root
-    (the unsplit run from before splits were added) are ``stale``, not in
-    ``order``, and ``order`` may be empty, since the root is never added back
-    as a fallback. With nothing declared, ``order`` is the discovery
-    as before, never empty.
+    Every stage that discovers splits asks here. Returns ``(order, stale)``.
 
-    Raises ``ValueError`` when the selection lists the unsplit run while
-    ``declared`` names splits: one growth rate across media switches is not a
-    result (user, 2026-12-13). Callers refuse with it, as with a
-    split declaration two folders would share.
+    A split selection is used as given, with nothing stale. Without one, the splits come
+    from the tracking tree (`declared_split_run_order`). While ``declared`` names
+    splits, the folder of an undeclared split and the channel root are ``stale``, and
+    ``order`` can be empty, because the root is no fallback. With nothing
+    declared, ``order`` is the discovery and never empty.
+
+    Raises ``ValueError`` when the selection lists the unsplit run while ``declared``
+    names splits: one growth rate across media switches is not a result.
+    The caller refuses the run with it.
 
     Args:
         tracking_root: The experiment's ``Tracking/`` directory; ``None`` or
@@ -1483,20 +1523,25 @@ def analysis_split_run_order(
     """
     if normalize_selected_splits(selected_splits):
         order = determine_split_run_order(
-            tracking_root, selected_splits=selected_splits, positions=positions,
-            channels=channels, excludes=excludes,
+            tracking_root,
+            selected_splits=selected_splits,
+            positions=positions,
+            channels=channels,
+            excludes=excludes,
         )
         if declared and ROOT_SPLIT_TOKEN in order:
             raise ValueError(
                 f"selected_splits lists {ROOT_SPLIT_LABEL!r}, but this experiment "
-                f"declares splits ({', '.join(declared)}): a table over the whole "
-                "movie would mix the media. List declared splits, or leave the "
-                "selection blank for all of them."
+                f"declares splits ({', '.join(declared)}), which a whole-movie table "
+                "would mix. List declared splits, or leave it blank for all."
             )
         return order, []
     return declared_split_run_order(
-        tracking_root, declared=declared, positions=positions,
-        channels=channels, excludes=excludes,
+        tracking_root,
+        declared=declared,
+        positions=positions,
+        channels=channels,
+        excludes=excludes,
     )
 
 
@@ -1520,7 +1565,8 @@ def stale_split_output_dirs(
     kept = {split_output_dir(base, token) for token in order}
     # A superseded folder (`PosNN/<Channel>/<folder>`) fed the folder's split dir.
     return {
-        base if folder == STALE_ROOT_FOLDER_LABEL
+        base
+        if folder == STALE_ROOT_FOLDER_LABEL
         else split_output_dir(base, folder.rpartition("/")[2])
         for folder in stale
     } - kept
@@ -1545,9 +1591,10 @@ def stale_split_note(stale: Sequence[str], *, verb: str = "Not analysed") -> str
     if undeclared:
         note += (
             f" {verb}: {len(undeclared)} tracking folder(s) of splits "
-            "splits.split_ranges does not declare (an earlier run's; delete them or "
-            "re-run tracking; one written without a split's '+' is renamed "
-            "instead, as friendchip status lists): " + ", ".join(undeclared) + "."
+            "splits.split_ranges does not declare. Delete them or re-run tracking; "
+            "rename one that lost its '+' (friendchip status lists them): "
+            + ", ".join(undeclared)
+            + "."
         )
     if superseded:
         note += (
@@ -1558,9 +1605,7 @@ def stale_split_note(stale: Sequence[str], *, verb: str = "Not analysed") -> str
     return note
 
 
-def selected_split_dirs(
-    base: Path, selected_splits: object
-) -> set[Path] | None:
+def selected_split_dirs(base: Path, selected_splits: object) -> set[Path] | None:
     """The split directories under ``base`` that a split selection restricts a stage to.
 
     ``None`` when nothing is selected: the stage takes every split it finds. A
@@ -1579,7 +1624,9 @@ def selected_split_dirs(
     if not normalize_selected_splits(selected_splits):
         return None
     order = determine_split_run_order(
-        None, selected_splits=normalize_selected_splits(selected_splits),
-        channels=(), excludes=(),
+        None,
+        selected_splits=normalize_selected_splits(selected_splits),
+        channels=(),
+        excludes=(),
     )
     return {split_output_dir(base, token) for token in order}

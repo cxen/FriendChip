@@ -1,37 +1,20 @@
-"""Where a chamber's back wall sits inside its crop.
+"""Where a chamber's walls sit inside its crop.
 
-Depth is measured from the true chamber opening (`scope._opening_depth_um`):
-the depth inside the crop plus ``chamber_depth − crop_height``, which assumed the
-crop's closed edge IS the back wall. A crop drawn with a background buffer past
-the wall, to keep the cells against it, put every depth that buffer too close to
-the opening. This module measures the buffer from the images and records it.
+Depth is measured from the chamber's opening, placed ``chamber_depth`` from the back
+wall. A crop drawn past that wall would move every depth toward the opening, so the
+margin is measured from the images.
 
-The measurement: stabilised Phase frames spread over the movie, the crop widened
-along the chamber axis, the per-row texture (mean absolute pixel difference over
-the crop's central half of columns) taken as its median over the frames. Inside
-the chamber the cells make texture; past the wall the substrate is flat. Walking
-in from the substrate, the wall is the first row where the texture rises through
-the midpoint between the substrate's level and the chamber interior's, to a
-fraction of a pixel.
+**Measurement**, on stabilised Phase frames across the movie. Cells make texture, and
+the substrate past the wall is flat. The wall is the first row, coming in from the
+substrate, where the texture rises through the midpoint of the two. Without enough
+contrast (`BACK_WALL_MIN_CONTRAST`), or past `BACK_WALL_MAX_PX`, the wall is unmeasured:
+the margin is 0, and the record says why.
 
-A chamber whose texture does not stand above the substrate's by
-`BACK_WALL_MIN_CONTRAST` (an empty chamber), or whose reading falls outside the
-window or past `BACK_WALL_MAX_PX`, is UNMEASURED: its buffer is 0, the crop's
-closed edge taken as the wall as before, and the record says why.
+The side walls are read the same way. `chamber_window` gives the pixels past
+the walls that density disks leave out, never at the opening.
 
-The two side walls are read the same way across the columns, over the back half
-of the crop's rows (a chamber empties from the mouth), and recorded beside the back
-wall. A crop drawn with a margin past a wall holds background there, which
-a density disk would count as empty chamber; `chamber_window` gives the whole pixels
-of the crop past the back and side walls that the density disks leave out. Only a
-measured margin past the wall clips: a crop that stops inside the cell layer
-(a negative reading) clips nothing, as before. The opening side is never clipped.
-
-`measure_back_walls` measures, on a stage's run path, and records the reading in
-``Tiff/<PosNN>/meta/back_wall.json`` (a chamber's under its own name, as the
-stabilisation shifts are), keyed by the crop and stabilisation rectangles, the turn
-and the method: a redrawn crop re-measures. `chamber_anchor` and `chamber_window`
-only read it.
+`measure_back_walls` writes ``Tiff/<PosNN>/meta/back_wall.json``, and a redrawn crop is
+measured again. `chamber_anchor` and `chamber_window` only read it.
 """
 
 from __future__ import annotations
@@ -143,7 +126,9 @@ class ChamberAnchor(NamedTuple):
     wall_measured: bool
 
 
-def back_wall_record_path(tiff_root: Path, config: Mapping[str, Any], pos_name: str) -> Path:
+def back_wall_record_path(
+    tiff_root: Path, config: Mapping[str, Any], pos_name: str
+) -> Path:
     """Where *pos_name*'s reading is cached: its image's ``meta/``, a chamber's
     file named for the chamber (two chambers of one image have their own crops).
 
@@ -175,9 +160,7 @@ def _texture_profile(
         if image is None or image.ndim != 2:
             continue
         number = _frame_number_from_name(path)
-        tx, ty = (
-            _shift_for_frame(shifts, number, first_frame) if shifts else (0.0, 0.0)
-        )
+        tx, ty = _shift_for_frame(shifts, number, first_frame) if shifts else (0.0, 0.0)
         cut = _apply_shift_and_crop(
             image.astype(np.float32), tx, ty, roi, rotation_deg=rotation_deg
         )
@@ -199,7 +182,9 @@ def _texture_profile(
     return np.median(np.asarray(rows), axis=0)
 
 
-def _first_rise(texture: np.ndarray, start: int, step: int, stop: int, level: float) -> float | None:
+def _first_rise(
+    texture: np.ndarray, start: int, step: int, stop: int, level: float
+) -> float | None:
     """Walking from *start* by *step* (never reaching *stop*), the fractional
     index where *texture* first rises to *level*; ``None`` when it never does."""
     k = start
@@ -230,9 +215,7 @@ def _column_texture_profile(
         if image is None or image.ndim != 2:
             continue
         number = _frame_number_from_name(path)
-        tx, ty = (
-            _shift_for_frame(shifts, number, first_frame) if shifts else (0.0, 0.0)
-        )
+        tx, ty = _shift_for_frame(shifts, number, first_frame) if shifts else (0.0, 0.0)
         cut = _apply_shift_and_crop(
             image.astype(np.float32), tx, ty, roi, rotation_deg=rotation_deg
         )
@@ -281,22 +264,34 @@ def side_from_profile(
         start, step, stop = texture.size - 1, -1, before + w // 2
     contrast = interior / outside if outside > 0 else float("inf")
     if not contrast >= BACK_WALL_MIN_CONTRAST:
-        return SideWall(0.0, False, round(contrast, 2),
-                        "the chamber's texture does not stand above the substrate's")
+        return SideWall(
+            0.0,
+            False,
+            round(contrast, 2),
+            "the chamber's texture does not stand above the substrate's",
+        )
     edge = _first_rise(texture, start, step, stop, (interior + outside) / 2.0)
     if edge is None:
         return SideWall(0.0, False, round(contrast, 2), "no wall inside the window")
     wall = edge + 0.5 - before
     buffer = round(float(wall if side == "left" else w - wall), 2)
     if abs(buffer) > BACK_WALL_MAX_PX:
-        return SideWall(0.0, False, round(contrast, 2),
-                        f"a {side} wall {buffer:g} px from the crop edge is too far "
-                        "for a wall")
+        return SideWall(
+            0.0,
+            False,
+            round(contrast, 2),
+            f"a {side} wall {buffer:g} px from the crop edge is too far for a wall",
+        )
     return SideWall(buffer, True, round(contrast, 2), None)
 
 
 def wall_from_profile(
-    texture: np.ndarray, *, opening_side: str, crop_height_px: int, before: int, after: int
+    texture: np.ndarray,
+    *,
+    opening_side: str,
+    crop_height_px: int,
+    before: int,
+    after: int,
 ) -> BackWall:
     """Read the back-wall buffer from a per-row texture profile.
 
@@ -320,13 +315,16 @@ def wall_from_profile(
     # the mouth, so its middle can hold a few cells while the back stays packed,
     # and a level read there put the threshold out in the substrate's halo.
     back_quarter = (
-        texture[before + 3 * h // 4 : before + h] if opening_side == "top"
+        texture[before + 3 * h // 4 : before + h]
+        if opening_side == "top"
         else texture[before : before + h // 4]
     )
     interior = float(np.median(back_quarter))
     back_rows = after if opening_side == "top" else before
     if back_rows < BACK_WALL_MIN_OUTSIDE_ROWS:
-        return BackWall(0.0, False, None, "too little image past the crop's closed edge")
+        return BackWall(
+            0.0, False, None, "too little image past the crop's closed edge"
+        )
     if opening_side == "top":
         outside_rows = texture[before + h + after // 2 :]
         start, step, stop = texture.size - 1, -1, before + h // 2
@@ -336,21 +334,33 @@ def wall_from_profile(
     outside = float(np.median(outside_rows))
     contrast = interior / outside if outside > 0 else float("inf")
     if not contrast >= BACK_WALL_MIN_CONTRAST:
-        return BackWall(0.0, False, round(contrast, 2),
-                        "the chamber's texture does not stand above the substrate's")
+        return BackWall(
+            0.0,
+            False,
+            round(contrast, 2),
+            "the chamber's texture does not stand above the substrate's",
+        )
     edge = _first_rise(texture, start, step, stop, (interior + outside) / 2.0)
     if edge is None:
         return BackWall(0.0, False, round(contrast, 2), "no wall inside the window")
     wall = edge + 0.5 - before  # row centre -> edge coordinate, crop-relative
     buffer = round(float((h - wall) if opening_side == "top" else wall), 2)
     if buffer > BACK_WALL_MAX_PX:
-        return BackWall(0.0, False, round(contrast, 2),
-                        f"the cells end {buffer:g} px inside the crop's closed edge, "
-                        "too far for a wall (an emptied back?)")
+        return BackWall(
+            0.0,
+            False,
+            round(contrast, 2),
+            f"the cells end {buffer:g} px inside the crop's closed edge, "
+            "too far for a wall (an emptied back?)",
+        )
     if buffer < -BACK_WALL_MAX_PX:
-        return BackWall(0.0, False, round(contrast, 2),
-                        f"texture {-buffer:g} px past the crop's closed edge, too far "
-                        "for a wall (something in the substrate?)")
+        return BackWall(
+            0.0,
+            False,
+            round(contrast, 2),
+            f"texture {-buffer:g} px past the crop's closed edge, too far "
+            "for a wall (something in the substrate?)",
+        )
     return BackWall(buffer, True, round(contrast, 2), None)
 
 
@@ -372,8 +382,12 @@ def _record_key(config: Mapping[str, Any], pos_name: str) -> dict[str, Any]:
 def _side_from_record(stored: Any) -> SideWall | None:
     if not isinstance(stored, dict):
         return None
-    return SideWall(float(stored.get("buffer_px", 0.0)), bool(stored.get("measured")),
-                    stored.get("contrast"), stored.get("reason"))
+    return SideWall(
+        float(stored.get("buffer_px", 0.0)),
+        bool(stored.get("measured")),
+        stored.get("contrast"),
+        stored.get("reason"),
+    )
 
 
 def _read_record(path: Path, key: Mapping[str, Any]) -> BackWall | None:
@@ -384,16 +398,22 @@ def _read_record(path: Path, key: Mapping[str, Any]) -> BackWall | None:
     if not isinstance(stored, dict) or stored.get("key") != key:
         return None
     sides = stored.get("sides") if isinstance(stored.get("sides"), dict) else {}
-    return BackWall(float(stored.get("buffer_px", 0.0)), bool(stored.get("measured")),
-                    stored.get("contrast"), stored.get("reason"),
-                    bool(stored.get("stabilised", True)),
-                    _side_from_record(sides.get("left")),
-                    _side_from_record(sides.get("right")))
+    return BackWall(
+        float(stored.get("buffer_px", 0.0)),
+        bool(stored.get("measured")),
+        stored.get("contrast"),
+        stored.get("reason"),
+        bool(stored.get("stabilised", True)),
+        _side_from_record(sides.get("left")),
+        _side_from_record(sides.get("right")),
+    )
 
 
 def _record_body(key: Mapping[str, Any], reading: BackWall) -> dict[str, Any]:
     body: dict[str, Any] = {"key": dict(key)}
-    body.update({k: v for k, v in reading._asdict().items() if k not in ("left", "right")})
+    body.update(
+        {k: v for k, v in reading._asdict().items() if k not in ("left", "right")}
+    )
     body["sides"] = {
         name: (wall._asdict() if wall is not None else None)
         for name, wall in (("left", reading.left), ("right", reading.right))
@@ -477,8 +497,12 @@ def measure_back_walls(
         key = _record_key(config, pos_name)
         path = back_wall_record_path(tiff_root, config, pos_name)
         reading = _read_record(path, key)
-        if reading is not None and not reading.stabilised and (
-            _read_stab_shifts_cached(config, pos_name, tiff_root).shifts is not None
+        if (
+            reading is not None
+            and not reading.stabilised
+            and (
+                _read_stab_shifts_cached(config, pos_name, tiff_root).shifts is not None
+            )
         ):
             reading = None  # read before the shifts existed: measure on them now
         if reading is None:
@@ -487,25 +511,39 @@ def measure_back_walls(
                 try:
                     save_json_atomic(path, _record_body(key, reading))
                 except OSError as exc:
-                    logger.warning("%s: back-wall reading not recorded (%s)", pos_name, exc)
+                    logger.warning(
+                        "%s: back-wall reading not recorded (%s)", pos_name, exc
+                    )
             if reading.measured:
-                logger.info("%s: the crop runs %.1f px past the back wall", pos_name,
-                            reading.buffer_px)
+                logger.info(
+                    "%s: the crop runs %.1f px past the back wall",
+                    pos_name,
+                    reading.buffer_px,
+                )
             else:
                 logger.warning(
                     "%s: back wall not found (%s); its depths take the crop's closed "
-                    "edge as the wall", pos_name, reading.reason,
+                    "edge as the wall",
+                    pos_name,
+                    reading.reason,
                 )
             for name, wall in (("left", reading.left), ("right", reading.right)):
                 if wall is not None and wall.measured:
-                    logger.info("%s: the crop runs %.1f px past the %s wall",
-                                pos_name, wall.buffer_px, name)
+                    logger.info(
+                        "%s: the crop runs %.1f px past the %s wall",
+                        pos_name,
+                        wall.buffer_px,
+                        name,
+                    )
         readings[pos_name] = reading
     return readings
 
 
 def _measure(
-    config: Mapping[str, Any], pos_name: str, tiff_root: Path, opening_side: str,
+    config: Mapping[str, Any],
+    pos_name: str,
+    tiff_root: Path,
+    opening_side: str,
     roi: tuple[int, int, int, int],
 ) -> BackWall:
     pos_dir = tiff_root / source_position(config, pos_name)
@@ -514,7 +552,9 @@ def _measure(
     if not files:
         return BackWall(0.0, False, None, "no Phase frames")
     first = _frame_number_from_name(files[0])
-    pick = sorted({int(i) for i in np.linspace(0, len(files) - 1, BACK_WALL_FRAMES).round()})
+    pick = sorted(
+        {int(i) for i in np.linspace(0, len(files) - 1, BACK_WALL_FRAMES).round()}
+    )
     probe = _load_image(files[pick[0]])
     if probe is None or probe.ndim != 2:
         return BackWall(0.0, False, None, "Phase frame unreadable")
@@ -526,7 +566,11 @@ def _measure(
     frames = [files[i] for i in pick]
     rotation = float(_rotation_from_config(config, pos_name))
     texture = _texture_profile(
-        frames, shifts, first, (x, y - before, w, h + before + after), rotation,
+        frames,
+        shifts,
+        first,
+        (x, y - before, w, h + before + after),
+        rotation,
     )
     if texture is None:
         return BackWall(0.0, False, None, "Phase frames unreadable")
@@ -536,7 +580,12 @@ def _measure(
     left = max(0, min(BACK_WALL_MARGIN_PX, int(x)))
     right = max(0, min(BACK_WALL_MARGIN_PX, int(width - (x + w))))
     columns = _column_texture_profile(
-        frames, shifts, first, (x - left, y, w + left + right, h), rotation, opening_side,
+        frames,
+        shifts,
+        first,
+        (x - left, y, w + left + right, h),
+        rotation,
+        opening_side,
     )
     if columns is None:
         return reading
@@ -567,9 +616,12 @@ def chamber_anchor(config: Mapping[str, Any], pos_name: str) -> ChamberAnchor | 
     side, height = orient
     tiff_root = _experiment_tiff_root(config)
     reading = (
-        _read_record(back_wall_record_path(tiff_root, config, pos_name),
-                     _record_key(config, pos_name))
-        if tiff_root is not None else None
+        _read_record(
+            back_wall_record_path(tiff_root, config, pos_name),
+            _record_key(config, pos_name),
+        )
+        if tiff_root is not None
+        else None
     )
     if reading is None or not reading.measured:
         return ChamberAnchor(side, float(height), 0.0, False)
@@ -601,8 +653,10 @@ def chamber_window(config: Mapping[str, Any], pos_name: str) -> ChamberWindow:
     tiff_root = _experiment_tiff_root(config)
     if orient is None or tiff_root is None:
         return whole
-    reading = _read_record(back_wall_record_path(tiff_root, config, pos_name),
-                           _record_key(config, pos_name))
+    reading = _read_record(
+        back_wall_record_path(tiff_root, config, pos_name),
+        _record_key(config, pos_name),
+    )
     if reading is None:
         return whole
     back = _margin_px(reading)
@@ -654,5 +708,10 @@ def walls_recorded(config: Mapping[str, Any], pos_name: str) -> bool:
     tiff_root = _experiment_tiff_root(config)
     if _chamber_orientation(config, pos_name) is None or tiff_root is None:
         return False
-    return _read_record(back_wall_record_path(tiff_root, config, pos_name),
-                        _record_key(config, pos_name)) is not None
+    return (
+        _read_record(
+            back_wall_record_path(tiff_root, config, pos_name),
+            _record_key(config, pos_name),
+        )
+        is not None
+    )

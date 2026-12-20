@@ -214,16 +214,22 @@ def _display_units(
     if px_um and dt_min:
         pair_min = float(dt_min) * stride
         return {
-            "to_speed": px_um * (60.0 / pair_min), "speed_unit": "µm/h",
-            "to_rate": 60.0 / pair_min, "rate_unit": "1/h",
-            "to_len": float(px_um), "len_unit": "µm",
+            "to_speed": px_um * (60.0 / pair_min),
+            "speed_unit": "µm/h",
+            "to_rate": 60.0 / pair_min,
+            "rate_unit": "1/h",
+            "to_len": float(px_um),
+            "len_unit": "µm",
             "hours_per_frame": float(dt_min) / 60.0,
         }
     per = "frame" if stride == 1 else f"{stride} frames"
     return {
-        "to_speed": 1.0, "speed_unit": f"px/{per}",
-        "to_rate": 1.0, "rate_unit": f"1/{per}",
-        "to_len": 1.0, "len_unit": "px",
+        "to_speed": 1.0,
+        "speed_unit": f"px/{per}",
+        "to_rate": 1.0,
+        "rate_unit": f"1/{per}",
+        "to_len": 1.0,
+        "len_unit": "px",
         "hours_per_frame": (float(dt_min) / 60.0) if dt_min else None,
     }
 
@@ -334,14 +340,21 @@ def _position_geometry_refusal(
         return None
     if not any(
         _resolve_image_source(
-            denoised_root, tiff_dir, pos, ch, raw_pos=source_position(config, pos),
+            denoised_root,
+            tiff_dir,
+            pos,
+            ch,
+            raw_pos=source_position(config, pos),
         )[1]
         for ch in channels
     ):
         return None
     return crop_stab_geometry_refusal(
-        config, pos,
-        frame_shape=lambda: _position_frame_shape(tiff_dir, source_position(config, pos)),
+        config,
+        pos,
+        frame_shape=lambda: _position_frame_shape(
+            tiff_dir, source_position(config, pos)
+        ),
     ) or raw_tiffs_refusal(config, pos, tiff_dir, channels)
 
 
@@ -390,7 +403,9 @@ def _sidecar_from_config(
             # reference). Record that frame number so _prepare_image can resolve
             # each frame's shift by absolute frame number via _shift_for_frame —
             # robust to a split / sub-range export, unlike positional indexing.
-            stab["first_fn"] = _phase_first_frame(tiff_root / source_position(config, pos))
+            stab["first_fn"] = _phase_first_frame(
+                tiff_root / source_position(config, pos)
+            )
 
     return {"crop": crop, "stab": stab}
 
@@ -411,13 +426,13 @@ def _geometry_key(sidecar: Mapping[str, Any]) -> Any:
         **({"rotation_deg": crop["rotation_deg"]} if crop.get("rotation_deg") else {}),
         **(
             {"rotation_refused": crop["rotation_refused"]}
-            if crop.get("rotation_refused") else {}
+            if crop.get("rotation_refused")
+            else {}
         ),
         "first_fn": stab.get("first_fn"),
         "frames": list(stab.get("frames") or []),
         "shifts": [[round(float(tx), 3), round(float(ty), 3)] for tx, ty in shifts],
     }
-
 
 
 def _rotation_of(sidecar: Mapping[str, Any]) -> float:
@@ -480,7 +495,8 @@ def _prepare_image(
             frames = stab.get("frames")
             shift = _shift_for_frame(
                 _stab_shifts_with_frames(pairs, [int(f) for f in frames])
-                if isinstance(frames, list) else pairs,
+                if isinstance(frames, list)
+                else pairs,
                 frame_number,
                 int(stab.get("first_fn", 0)),
             )
@@ -493,16 +509,24 @@ def _prepare_image(
         if global_range is not None:
             lo, hi = global_range
             span = float(hi - lo) if hi > lo else 1.0
-            img_norm = np.clip((img.astype(np.float32) - lo) / span * 255, 0, 255).astype(np.uint8)
+            img_norm = np.clip(
+                (img.astype(np.float32) - lo) / span * 255, 0, 255
+            ).astype(np.uint8)
         else:
             p1, p99 = np.percentile(img, [1, 99])
             span = float(p99 - p1) if p99 > p1 else 1.0
-            img_norm = np.clip((img.astype(np.float32) - p1) / span * 255, 0, 255).astype(np.uint8)
+            img_norm = np.clip(
+                (img.astype(np.float32) - p1) / span * 255, 0, 255
+            ).astype(np.uint8)
     else:
         img_norm = img
 
     if apply_clahe:
-        effective_clahe = clahe if clahe is not None else cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        effective_clahe = (
+            clahe
+            if clahe is not None
+            else cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        )
         img_norm = effective_clahe.apply(img_norm)
 
     return img_norm
@@ -513,8 +537,11 @@ def _prepare_image(
 # ---------------------------------------------------------------------------
 
 
-def _compute_farneback(prev: np.ndarray, curr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _compute_farneback(
+    prev: np.ndarray, curr: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     import cv2  # type: ignore[import-untyped]
+
     pyr_scale: float = float(_FB_PARAMS["pyr_scale"])
     levels: int = int(_FB_PARAMS["levels"])
     winsize: int = int(_FB_PARAMS["winsize"])
@@ -523,8 +550,16 @@ def _compute_farneback(prev: np.ndarray, curr: np.ndarray) -> tuple[np.ndarray, 
     poly_sigma: float = float(_FB_PARAMS["poly_sigma"])
     flags: int = int(_FB_PARAMS["flags"])
     flow = cv2.calcOpticalFlowFarneback(  # ty: ignore[no-matching-overload]
-        prev, curr, None,
-        pyr_scale, levels, winsize, iterations, poly_n, poly_sigma, flags,
+        prev,
+        curr,
+        None,
+        pyr_scale,
+        levels,
+        winsize,
+        iterations,
+        poly_n,
+        poly_sigma,
+        flags,
     )
     return flow[..., 0], flow[..., 1]
 
@@ -545,7 +580,8 @@ def _clean_flow(
             # to a full-frame threshold instead of an IndexError.
             logger.warning(
                 "Flow %s and mask %s shape mismatch — using full-frame threshold",
-                mag.shape, mask.shape,
+                mag.shape,
+                mask.shape,
             )
         valid = mag.ravel()
     if valid.size == 0:
@@ -650,14 +686,28 @@ def _save_results(
 
     # summary_table.csv
     mag_frames = metrics_stack.get("magnitude", [])
-    lines = ["Frame Number,Mean Magnitude,Std Magnitude,Mean Direction,Mean Divergence,Mean Curl"]
+    lines = [
+        "Frame Number,Mean Magnitude,Std Magnitude,Mean Direction,Mean Divergence,Mean Curl"
+    ]
     for i, fn in enumerate(frame_numbers):
         if i >= len(mag_frames):
             break
         mag = mag_frames[i]
-        dir_f = metrics_stack["direction"][i] if i < len(metrics_stack.get("direction", [])) else np.zeros_like(mag)
-        div_f = metrics_stack["divergence"][i] if i < len(metrics_stack.get("divergence", [])) else np.zeros_like(mag)
-        curl_f = metrics_stack["curl"][i] if i < len(metrics_stack.get("curl", [])) else np.zeros_like(mag)
+        dir_f = (
+            metrics_stack["direction"][i]
+            if i < len(metrics_stack.get("direction", []))
+            else np.zeros_like(mag)
+        )
+        div_f = (
+            metrics_stack["divergence"][i]
+            if i < len(metrics_stack.get("divergence", []))
+            else np.zeros_like(mag)
+        )
+        curl_f = (
+            metrics_stack["curl"][i]
+            if i < len(metrics_stack.get("curl", []))
+            else np.zeros_like(mag)
+        )
         cell_px = mag[mag > 0]
         mean_mag = float(cell_px.mean()) if cell_px.size > 0 else 0.0
         std_mag = float(cell_px.std()) if cell_px.size > 0 else 0.0
@@ -710,7 +760,9 @@ def _save_summary_png(
         fig = Figure(figsize=(6.6, 5.4))
         ax = fig.subplots()
         im = ax.imshow(
-            mean_magnitude * to_speed, cmap=_speed_cmap(), interpolation="nearest",
+            mean_magnitude * to_speed,
+            cmap=_speed_cmap(),
+            interpolation="nearest",
             aspect="equal",
         )
         cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
@@ -735,14 +787,17 @@ def _save_summary_png(
 
     try:
         _save_kymograph_png(
-            viz_dir, channel, method,
+            viz_dir,
+            channel,
+            method,
             profiles=profiles,
             frame_numbers=frame_numbers,
             frame_pairs=frame_pairs,
             stride=stride,
             opening_side=opening_side,
             px_um=px_um,
-            chamber_depth_um=chamber_depth_um, back_buffer_um=back_buffer_um,
+            chamber_depth_um=chamber_depth_um,
+            back_buffer_um=back_buffer_um,
             dt_min=dt_min,
             flux_row=flux_row,
         )
@@ -763,21 +818,15 @@ _MIN_COLOUR_SPAN = 1e-6
 
 
 def _depth_oriented(rows: np.ndarray, opening_side: str | None) -> np.ndarray:
-    """Re-order per-row values so index 0 is the row AT the opening.
+    """Order per-row values so that index 0 is the row at the opening.
 
-    Rows arrive in IMAGE order. A kymograph's y axis is distance from the opening,
-    so a bottom-opening chamber has to be reversed. Getting this wrong draws a
-    correct figure upside down, which is worse than not drawing it at all: the
-    outflow ramp would read as rising AWAY from the mouth, i.e. as evidence
-    against the very continuity argument the stage rests on.
+    Rows arrive in image order, and a kymograph's y axis is the distance from the
+    opening. Only a bottom opening is reversed. Reversing the wrong way would draw the
+    outflow as if it rose away from the mouth.
 
-    An UNRESOLVED orientation is left in image order and is NOT reversed. The
-    test used to be ``opening_side == "top"``, so ``None`` took the bottom
-    branch and the figure was drawn against an opening the geometry never
-    resolved — with "Distance from opening" on the axis and a flux line across
-    it. The shared `_chamber_orientation` contract is explicit that
-    a caller must not guess when it returns None; the caller labels the
-    fallback, this only stops the flip.
+    With an unresolved orientation (``None``) the rows stay in image order.
+    `_chamber_orientation` requires that a caller does not guess then. The caller must
+    label such an axis as image rows.
     """
     if opening_side == "bottom":
         return rows[..., ::-1]
@@ -800,23 +849,21 @@ def _save_kymograph_png(
     frame_pairs: list[tuple[int, int]] | None = None,
     stride: int = 1,
 ) -> None:
-    """Depth against time: outflow speed, local production, and the two totals.
+    """Draw outflow speed and local production by depth and time, with their means.
 
-    A dead-end chamber's whole argument is that production accumulates with depth
-    and leaves through one opening, so the quantity that carries it is a function
-    of DEPTH and TIME — and until this figure existed the stage wrote neither. The
-    per-frame sheet shows one column of this image, and the movie shows the columns
-    one at a time; only here can a reader see that the outflow ramp is a standing
-    structure rather than something that drifts, or catch the frames where it
-    breaks down.
+    Only here can a reader see whether the outflow's rise with depth persists through
+    the run, and at which frames it breaks down. Below the kymographs are the
+    whole-chamber means over time. The dashed line is the row `growth_of` integrates the
+    flux across.
 
-    The flux line `growth_of` integrates across is drawn on both panels, so the
-    number that stage reports can be read against the field it came from.
+    With an unresolved orientation the axis is the image row, the speed is unsigned and
+    no flux line is drawn.
 
-    Columns are placed at each pair's real frame interval (``frame_pairs``); an
-    unmeasured interval is drawn blank, never covered by stretching its
-    neighbours. Without ``frame_pairs`` each column is taken to end at its frame
-    number and span one ``stride``.
+    A column is placed at its pair's real frame interval (``frame_pairs``). An
+    unmeasured interval is blank, never covered by stretching a neighbour. Without
+    ``frame_pairs`` each column ends at its frame number and spans one ``stride``.
+
+    Nothing is written for fewer than two pairs or rows, or without speed profiles.
     """
     from matplotlib.figure import Figure  # type: ignore[import-untyped]
 
@@ -862,24 +909,37 @@ def _save_kymograph_png(
     anchored = bool(oriented and len_unit == "µm" and chamber_depth_um)
     depth_edges = (
         np.arange(h + 1, dtype=float) * to_len
-        + (depth_offset_um(
-            h, to_len, float(chamber_depth_um or 0.0),
-            back_buffer_px=back_buffer_um / to_len,
-        ) if anchored else 0.0)
-        if oriented else np.arange(h + 1, dtype=float)
+        + (
+            depth_offset_um(
+                h,
+                to_len,
+                float(chamber_depth_um or 0.0),
+                back_buffer_px=back_buffer_um / to_len,
+            )
+            if anchored
+            else 0.0
+        )
+        if oriented
+        else np.arange(h + 1, dtype=float)
     )
     # The depth (from the opening) of the row growth_of measures across.
     flux_depth = (
-        float(_display_depth(
-            flux_row, opening_side, h, units, chamber_depth_um, back_buffer_um
-        ))
-        if oriented and flux_row is not None else None
+        float(
+            _display_depth(
+                flux_row, opening_side, h, units, chamber_depth_um, back_buffer_um
+            )
+        )
+        if oriented and flux_row is not None
+        else None
     )
     depth_label = (
-        f"Distance from opening ({len_unit})" if oriented
+        f"Distance from opening ({len_unit})"
+        if oriented
         else "Image row (chamber orientation unresolved)"
     )
-    speed_label = f"Outflow speed ({speed_unit})" if oriented else f"Speed ({speed_unit})"
+    speed_label = (
+        f"Outflow speed ({speed_unit})" if oriented else f"Speed ({speed_unit})"
+    )
     unresolved_note = "" if oriented else " — orientation unresolved, unsigned speed"
 
     n_panels = 3 if dv is not None else 2
@@ -924,16 +984,23 @@ def _save_kymograph_png(
         else {"cmap": _speed_cmap(), "vmin": 0.0, "vmax": vmax}
     )
     im = ax.pcolormesh(
-        t_edges, depth_edges, sp_cols.T * to_speed, shading="flat", **mesh_kw,
+        t_edges,
+        depth_edges,
+        sp_cols.T * to_speed,
+        shading="flat",
+        **mesh_kw,
     )
     cb = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.01)
     cb.set_label(speed_label, fontsize=9)
     if flux_depth is not None:
         ax.axhline(flux_depth, color="#00c8ff", lw=1.4, ls="--")
     _apply_plot_style(
-        ax, xlabel="", ylabel=depth_label,
+        ax,
+        xlabel="",
+        ylabel=depth_label,
         title=(
-            f"{channel} — outflow speed vs depth and time" if oriented
+            f"{channel} — outflow speed vs depth and time"
+            if oriented
             else f"{channel} — speed vs image row and time{unresolved_note}"
         ),
     )
@@ -942,17 +1009,25 @@ def _save_kymograph_png(
         ax = axes[1]
         dlim = _sym_lim(dv, to_rate)
         im = ax.pcolormesh(
-            t_edges, depth_edges, dv_cols.T * to_rate,
-            cmap="RdBu_r", vmin=-dlim, vmax=dlim, shading="flat",
+            t_edges,
+            depth_edges,
+            dv_cols.T * to_rate,
+            cmap="RdBu_r",
+            vmin=-dlim,
+            vmax=dlim,
+            shading="flat",
         )
         cb = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.01)
         cb.set_label(f"Production ({rate_unit})", fontsize=9)
         if flux_depth is not None:
             ax.axhline(flux_depth, color="#00c8ff", lw=1.4, ls="--")
         _apply_plot_style(
-            ax, xlabel="", ylabel=depth_label,
+            ax,
+            xlabel="",
+            ylabel=depth_label,
             title=(
-                "Local production vs depth and time" if oriented
+                "Local production vs depth and time"
+                if oriented
                 else "Local production vs image row and time"
             ),
         )
@@ -966,7 +1041,8 @@ def _save_kymograph_png(
         sp_mean = np.nanmean(sp_cols, axis=1) * to_speed
         dv_mean = (
             np.nanmean(dv_cols, axis=1) * to_rate
-            if dv_cols is not None else np.full(t.size, np.nan)
+            if dv_cols is not None
+            else np.full(t.size, np.nan)
         )
     ax.plot(t, sp_mean, color="#1f77b4", lw=1.2)
     with warnings.catch_warnings():
@@ -976,10 +1052,10 @@ def _save_kymograph_png(
     if math.isfinite(sp_grand):
         ax.axhline(sp_grand, color="#1f77b4", lw=0.9, ls="--")
     _apply_plot_style(
-        ax, xlabel=t_label,
+        ax,
+        xlabel=t_label,
         ylabel=(
-            f"Mean outflow ({speed_unit})" if oriented
-            else f"Mean speed ({speed_unit})"
+            f"Mean outflow ({speed_unit})" if oriented else f"Mean speed ({speed_unit})"
         ),
         title="Whole-chamber means",
     )
@@ -1000,7 +1076,11 @@ def _to_uint8(a: np.ndarray) -> np.ndarray:
     if a.dtype == np.uint8:
         return a
     mx = float(a.max())
-    return (a.astype(np.float32) / mx * 255).astype(np.uint8) if mx > 0 else a.astype(np.uint8)
+    return (
+        (a.astype(np.float32) / mx * 255).astype(np.uint8)
+        if mx > 0
+        else a.astype(np.uint8)
+    )
 
 
 def _compute_consistent_ranges(
@@ -1013,12 +1093,16 @@ def _compute_consistent_ranges(
     if mag_frames:
         all_mag = np.concatenate([f.ravel() for f in mag_frames])
         pos = all_mag[all_mag > 0]
-        ranges["magnitude"] = (0.0, float(np.percentile(pos, 99)) if pos.size > 0 else 1.0)
+        ranges["magnitude"] = (
+            0.0,
+            float(np.percentile(pos, 99)) if pos.size > 0 else 1.0,
+        )
     div_frames = metrics_stack.get("divergence", [])
     if div_frames:
         all_div = np.concatenate([f.ravel() for f in div_frames])
         abs_max = float(np.percentile(np.abs(all_div), 99))
         ranges["divergence"] = (-abs_max, abs_max if abs_max > 0 else 1.0)
+
     # Pinned y-limits for the depth profiles: an autoscaled axis changes its tick
     # label widths between frames and the re-laid-out grid makes the movie "jump".
     # Limits come from the SAME gated row means the panels plot — a per-pixel
@@ -1033,11 +1117,18 @@ def _compute_consistent_ranges(
         median, which is much less extreme than the individual row means the
         percentile is computed from.
         """
-        if rows is None or rows.ndim != 2 or rows.size == 0 or not np.isfinite(rows).any():
+        if (
+            rows is None
+            or rows.ndim != 2
+            or rows.size == 0
+            or not np.isfinite(rows).any()
+        ):
             return None
         n_bins = 24
         h = rows.shape[1]
-        idx = np.clip(np.digitize(np.arange(h), np.linspace(0, h, n_bins + 1)) - 1, 0, n_bins - 1)
+        idx = np.clip(
+            np.digitize(np.arange(h), np.linspace(0, h, n_bins + 1)) - 1, 0, n_bins - 1
+        )
         # Per bin, the envelope ACROSS FRAMES of what the panel draws (binned median
         # and 25-75 band), then extremes over bins. Not pooled: one pathological
         # frame contributes to every bin and no tail percentile excludes it.
@@ -1070,7 +1161,8 @@ def _compute_consistent_ranges(
     vr = _plotted_extremes(prof.get("speed"))
     if vr is None and metrics_stack.get("flow_y"):
         vr = _sym(
-            np.concatenate([np.nanmean(f, axis=1) for f in metrics_stack["flow_y"]]), 1.3
+            np.concatenate([np.nanmean(f, axis=1) for f in metrics_stack["flow_y"]]),
+            1.3,
         )
     if vr:
         ranges["velocity_profile"] = vr
@@ -1145,7 +1237,10 @@ def _gated_row_means(
 
 
 def _display_depth(
-    rows: Any, opening_side: str, h: int, units: Mapping[str, Any],
+    rows: Any,
+    opening_side: str,
+    h: int,
+    units: Mapping[str, Any],
     chamber_depth_um: float | None,
     back_buffer_um: float,
 ) -> Any:
@@ -1161,10 +1256,16 @@ def _display_depth(
     to_len = float(units.get("to_len") or 1.0)
     if units.get("len_unit") == "µm" and chamber_depth_um:
         return _opening_depth_um(
-            rows, opening_side, h, to_len, float(chamber_depth_um),
+            rows,
+            opening_side,
+            h,
+            to_len,
+            float(chamber_depth_um),
             back_buffer_px=back_buffer_um / to_len,
         )
-    return _opening_depth_um(rows, opening_side, h, to_len, h * to_len, back_buffer_px=0.0)
+    return _opening_depth_um(
+        rows, opening_side, h, to_len, h * to_len, back_buffer_px=0.0
+    )
 
 
 def _depth_profile(
@@ -1177,20 +1278,16 @@ def _depth_profile(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Bin a per-pixel field into a depth profile of row means.
 
-    Returns ``(depth_centres_px, median, lo, hi)`` where the band is the 25-75th
-    percentile of the ROW MEANS falling in each bin.
+    Returns ``(depth_centres, median, lo, hi)``, with the depths in the units of
+    ``depth_px``. The band is the 25th to 75th percentile of the row means in each bin.
 
-    Two things this does that a bare ``nanmean(axis=1)`` does not, both of which
-    were visible in the movie:
+    A row whose biomass coverage is below ``min_coverage`` is left out
+    (`_gated_row_means`). Its mean over a few pixels at the mouth would set the y-limits
+    of every frame. Without ``cells`` no row is left out. A bin with no usable row is
+    NaN.
 
-    * **A row with almost no biomass is dropped, not plotted.** The mean over two
-      pixels at the very mouth of the chamber is enormous and arbitrary, and it
-      set the y-limits for every frame — the real curve was squashed into the
-      bottom fifth of the axis by a spike over a handful of pixels.
-    * **The band says how much the rows within a bin disagree**, which is the
-      honest statement of how well-determined the profile is at that depth. It is
-      deliberately NOT the per-pixel spread: per-pixel flow is an order of
-      magnitude noisier than the row mean and a pixel band swamps the curve.
+    The band shows how much the rows of a bin disagree. It is not the per-pixel spread,
+    which is about ten times noisier and would hide the curve.
     """
     row_mean = _gated_row_means(values, cells, min_coverage=min_coverage)
     lo_d, hi_d = float(depth_px.min()), float(depth_px.max())
@@ -1237,8 +1334,16 @@ def _add_scale_bar(ax: Any, px_um: float | None, w: int, h: int) -> None:
     x0 = x1 - bar_px
     y = h * 0.95
     ax.plot([x0, x1], [y, y], color="white", lw=3, solid_capstyle="butt")
-    ax.text((x0 + x1) / 2, y - h * 0.02, "10 µm", color="white",
-            ha="center", va="bottom", fontsize=8, weight="bold")
+    ax.text(
+        (x0 + x1) / 2,
+        y - h * 0.02,
+        "10 µm",
+        color="white",
+        ha="center",
+        va="bottom",
+        fontsize=8,
+        weight="bold",
+    )
 
 
 def _plot_flow_frame(
@@ -1263,36 +1368,22 @@ def _plot_flow_frame(
     series_idx: int | None = None,
     stride: int = 1,
 ) -> Path | None:
-    """Save the per-frame flow diagnostic sheet (3 rows) for one frame pair.
+    """Save the diagnostic sheet of one frame pair; return its path, None on failure.
 
-    Layout — images on the top two rows, a full-width time strip beneath:
+    * Top row: the frame with the chamber geometry, the flow vectors coloured by speed,
+      and the speed map.
+    * Middle row: the production map, outflow against depth, and production against
+      depth.
+    * Bottom strip: where this frame sits in the run, over both whole-chamber series.
 
-    ==========================  ==========================  =====================
-    Frame + geometry            Vectors coloured by speed   Speed (µm/h)
-    Production (µm/h per µm)    Outflow vs depth            Production vs depth
-    Where this frame sits in the run (both series, current frame marked)
-    ==========================  ==========================  =====================
+    Vectors and maps are drawn over biomass only. The depth profiles come from
+    `_depth_profile`. Production is the divergence, a local growth rate; its map is
+    smoothed for display.
 
-    Redesigned twice. The 2026-08-13 pass replaced a sheet that showed the raw
-    image in three of six panels and profiled ACROSS the chamber rather than down
-    it. This pass fixes what looking at that one showed:
+    Without `opening_side` the two depth panels say that the orientation is unresolved.
+    Without `series` the strip is omitted. A failure is logged at debug level.
 
-    * **The vectors were an unreadable red hairball.** They are now coloured by
-      speed, drawn only over biomass, and carry a reference key — an arrow length
-      meant nothing at all before, since the scale was fixed and unstated.
-    * **The depth profiles were dominated by rows with almost no biomass** (a
-      spike at depth 0 that set the y-limits) and, for divergence, by per-pixel
-      noise that made the panel unreadable. Both are now binned with a coverage
-      gate and carry a 25-75% band across the rows in each bin.
-    * **Divergence was in 1/frame**, which is comparable to nothing. It is the
-      LOCAL GROWTH RATE, so it now reads in 1/h beside a growth rate in 1/h, and
-      is smoothed for display because at full resolution it draws cell outlines.
-    * **A frame had no context.** The strip says where this frame sits in the run
-      and what the two whole-chamber numbers were doing at the time, which is what
-      makes a movie frame interpretable rather than merely pretty.
-
-    Falls back gracefully: without `opening_side` the depth panels are omitted and
-    the image panels still render; without `series` the strip is omitted.
+    The canvas size must not depend on the data: every sheet is one movie frame.
     """
     # OO Figure API (no pyplot/Gcf) — this runs inside run_jobs_parallel workers.
     try:
@@ -1301,7 +1392,9 @@ def _plot_flow_frame(
         mag = metrics.get("magnitude", np.zeros_like(prev_img, dtype=np.float32))
         flow_x = metrics.get("flow_x", np.zeros_like(prev_img, dtype=np.float32))
         flow_y = metrics.get("flow_y", np.zeros_like(prev_img, dtype=np.float32))
-        divergence = metrics.get("divergence", np.zeros_like(prev_img, dtype=np.float32))
+        divergence = metrics.get(
+            "divergence", np.zeros_like(prev_img, dtype=np.float32)
+        )
         h, w = flow_x.shape
 
         cells = None
@@ -1336,9 +1429,15 @@ def _plot_flow_frame(
         has_strip = bool(series and series.get("frames"))
         fig = Figure(figsize=(15, 11.2))
         gs = fig.add_gridspec(
-            3, 3, height_ratios=[1.0, 1.0, 0.40 if has_strip else 0.001],
-            hspace=0.30, wspace=0.26,
-            left=0.06, right=0.97, top=0.92, bottom=0.07,
+            3,
+            3,
+            height_ratios=[1.0, 1.0, 0.40 if has_strip else 0.001],
+            hspace=0.30,
+            wspace=0.26,
+            left=0.06,
+            right=0.97,
+            top=0.92,
+            bottom=0.07,
         )
 
         # --- Panel 1: the current frame, with the chamber geometry on it. -----
@@ -1370,16 +1469,28 @@ def _plot_flow_frame(
             "magnitude", (0.0, float(mag.max()) or 1.0)
         )
         q = ax.quiver(
-            xg, yg, u, v, spd, cmap=_speed_cmap(),
+            xg,
+            yg,
+            u,
+            v,
+            spd,
+            cmap=_speed_cmap(),
             clim=(mag_vmin * to_speed, mag_vmax * to_speed),
-            scale=70, width=0.003,
+            scale=70,
+            width=0.003,
         )
         key_len = max(1.0, round((mag_vmax * 0.6) or 1.0, 1))
         # The key sits BELOW the panel, where the colour bars are: at y=1.03 it
         # printed across the panel title.
         ax.quiverkey(
-            q, 0.85, -0.045, key_len, f"{key_len * to_speed:.0f} {speed_unit}",
-            labelpos="W", coordinates="axes", fontproperties={"size": 8},
+            q,
+            0.85,
+            -0.045,
+            key_len,
+            f"{key_len * to_speed:.0f} {speed_unit}",
+            labelpos="W",
+            coordinates="axes",
+            fontproperties={"size": 8},
         )
         _mark(ax)
         ax.axis("off")
@@ -1391,8 +1502,11 @@ def _plot_flow_frame(
         if cells is not None:
             mag_disp[~cells] = np.nan
         im = ax.imshow(
-            mag_disp * to_speed, cmap=_speed_cmap(),
-            vmin=mag_vmin * to_speed, vmax=mag_vmax * to_speed, aspect="equal",
+            mag_disp * to_speed,
+            cmap=_speed_cmap(),
+            vmin=mag_vmin * to_speed,
+            vmax=mag_vmax * to_speed,
+            aspect="equal",
         )
         _cbar(fig, im, ax, f"Speed ({speed_unit})")
         _mark(ax)
@@ -1411,7 +1525,11 @@ def _plot_flow_frame(
         if pm:
             dlim = abs(pm[1]) * to_rate
         else:
-            dlim = float(np.nanpercentile(np.abs(div_disp), 99)) if np.isfinite(div_disp).any() else 1.0
+            dlim = (
+                float(np.nanpercentile(np.abs(div_disp), 99))
+                if np.isfinite(div_disp).any()
+                else 1.0
+            )
         dlim = dlim or 1.0
         im = ax.imshow(div_disp, cmap="RdBu_r", vmin=-dlim, vmax=dlim, aspect="equal")
         _cbar(fig, im, ax, f"Production ({rate_unit})")
@@ -1433,8 +1551,14 @@ def _plot_flow_frame(
 
             ax = fig.add_subplot(gs[1, 1])
             c, med, lo, hi = _depth_profile(v_out, cells, depth_axis)
-            ax.fill_between(c, lo * to_speed, hi * to_speed,
-                            color="#1f77b4", alpha=0.22, linewidth=0)
+            ax.fill_between(
+                c,
+                lo * to_speed,
+                hi * to_speed,
+                color="#1f77b4",
+                alpha=0.22,
+                linewidth=0,
+            )
             ax.plot(c, med * to_speed, color="#1f77b4", lw=1.8)
             if flux_depth is not None:
                 ax.axvline(flux_depth, color="#00c8ff", ls="--")
@@ -1450,8 +1574,9 @@ def _plot_flow_frame(
 
             ax = fig.add_subplot(gs[1, 2])
             c, med, lo, hi = _depth_profile(divergence, cells, depth_axis)
-            ax.fill_between(c, lo * to_rate, hi * to_rate,
-                            color="#d62728", alpha=0.22, linewidth=0)
+            ax.fill_between(
+                c, lo * to_rate, hi * to_rate, color="#d62728", alpha=0.22, linewidth=0
+            )
             ax.plot(c, med * to_rate, color="#d62728", lw=1.8)
             if flux_depth is not None:
                 ax.axvline(flux_depth, color="#00c8ff", ls="--")
@@ -1467,8 +1592,14 @@ def _plot_flow_frame(
         else:
             for col in (1, 2):
                 ax = fig.add_subplot(gs[1, col])
-                ax.text(0.5, 0.5, "chamber orientation\nunresolved",
-                        ha="center", va="center", transform=ax.transAxes)
+                ax.text(
+                    0.5,
+                    0.5,
+                    "chamber orientation\nunresolved",
+                    ha="center",
+                    va="center",
+                    transform=ax.transAxes,
+                )
                 ax.axis("off")
 
         # --- The time strip: where this frame sits in the run. ----------------
@@ -1480,12 +1611,21 @@ def _plot_flow_frame(
             spd_s = np.asarray(series.get("speed", []), dtype=float)
             x_label = "Time (h)" if series.get("time_h") else "Frame"
             if prod.size == t.size and prod.size:
-                ax.plot(t, prod, color="#d62728", lw=1.2, label=f"Production ({rate_unit})")
+                ax.plot(
+                    t, prod, color="#d62728", lw=1.2, label=f"Production ({rate_unit})"
+                )
             ax2 = ax.twinx()
             if spd_s.size == t.size and spd_s.size:
-                ax2.plot(t, spd_s, color="#1f77b4", lw=1.2,
-                         label=f"Outflow speed ({speed_unit})")
-                ax2.set_ylabel(f"Outflow speed ({speed_unit})", fontsize=9, color="#1f77b4")
+                ax2.plot(
+                    t,
+                    spd_s,
+                    color="#1f77b4",
+                    lw=1.2,
+                    label=f"Outflow speed ({speed_unit})",
+                )
+                ax2.set_ylabel(
+                    f"Outflow speed ({speed_unit})", fontsize=9, color="#1f77b4"
+                )
                 ax2.tick_params(axis="y", labelsize=8, colors="#1f77b4")
                 ax2.spines["top"].set_visible(False)
             if series_idx is not None and 0 <= series_idx < t.size:
@@ -1533,13 +1673,15 @@ def _create_video_from_pngs(
     )
 
 
-
 #: A job's verdict from :func:`_job_applicability`.
 #: ``ok`` — run it. ``absent`` — the channel is not at this position at all, so
 #: there is nothing to do and nothing wrong. ``no_masks`` / ``insufficient`` — the
 #: images ARE there and the masks are not, which is a real, actionable problem.
 _JOB_OK, _JOB_ABSENT, _JOB_NO_MASKS, _JOB_INSUFFICIENT = (
-    "ok", "absent", "no_masks", "insufficient",
+    "ok",
+    "absent",
+    "no_masks",
+    "insufficient",
 )
 
 
@@ -1554,29 +1696,28 @@ def _job_applicability(
     frame_range: list[int] | None,
     raw_pos: str | None = None,
 ) -> tuple[str, str]:
-    """Does this job apply here — and if not, is that a shape or a shortfall?
+    """Whether this job applies here, and if not, whether something is missing.
 
-    The ONE door for the three-way answer, shared by ``_process_job``, the
-    verifier and ``preview_resume`` ([INV-11]). It has to be shared, because run
-    and verify were making OPPOSITE calls on the same position: the run skipped a
-    channel whose mask directory is absent (a legitimate experiment shape — five
-    positions on the 2026-07-01 experiment simply have no mCherry), while the verifier required
-    that channel's ``magnitude.h5`` and reported the whole stage incomplete after
-    an otherwise successful run.
+    Returns ``(verdict, reason)``. This is the one door for ``_process_job``, the
+    verifier and ``preview_resume``. They must agree on what is a skip ([INV-11]).
 
-    The distinction it adds is the one the run's mask-directory test could not
-    make: a channel whose IMAGES are on disk and whose masks are not was reported
-    as "not present for this position", which is how a deleted segmentation
-    directory came to read as an experiment shape. That is the same call the
-    ``insufficient`` branch below already makes — "images present but masks
-    missing" fails, as it does in ``tracking`` — so it is applied here too rather
-    than only when the directory happens to exist.
+    * ``_JOB_OK``: at least two masks of ``mask_type`` in the frame range.
+    * ``_JOB_ABSENT``: neither masks nor images. The channel was not acquired at this
+      position, and the job is skipped.
+    * ``_JOB_NO_MASKS``: images are there and the mask directory is not. The job fails,
+      because a deleted segmentation must not read as a channel that was never acquired.
+    * ``_JOB_INSUFFICIENT``: the mask directory holds fewer than two such masks. The job
+      fails.
     """
     mask_suffix = _MASK_SUFFIX_MAP.get(mask_type, f"_{mask_type}.tif")
     mask_dir = masks_root / pos / channel
     if not mask_dir.is_dir():
         img_source, _needs = _resolve_image_source(
-            denoised_root, tiff_dir, pos, channel, raw_pos=raw_pos,
+            denoised_root,
+            tiff_dir,
+            pos,
+            channel,
+            raw_pos=raw_pos,
         )
         if not img_source.is_dir() or not _collect_image_files(img_source):
             return _JOB_ABSENT, f"no {channel} masks or images at {pos}"
@@ -1584,7 +1725,9 @@ def _job_applicability(
             f"{channel} images are present at {pos} but {mask_dir} is not — "
             "the channel was acquired and never segmented"
         )
-    n_masks = len(_filter_frame_range(_collect_masks(mask_dir, mask_suffix), frame_range))
+    n_masks = len(
+        _filter_frame_range(_collect_masks(mask_dir, mask_suffix), frame_range)
+    )
     if n_masks < 2:
         return _JOB_INSUFFICIENT, (
             f"fewer than 2 '{mask_type}' masks ({mask_suffix}) in {mask_dir}"
@@ -1607,46 +1750,32 @@ def _job_dependencies(
     restore_contrast: bool = False,
     raw_pos: str | None = None,
 ) -> tuple[list[Path], dict[str, Any]]:
-    """The ONE answer to "what is this job computed FROM".
+    """What this job is computed from: ``(inputs, params)`` for the resume record.
 
-    Returns ``(inputs, params)`` for the resume record. Three call sites need it
-    and must agree — ``_process_job``, the manifest it writes, and
-    ``preview_resume`` — so it is resolved here rather than at each ([INV-11]).
+    ``_process_job``, the manifest it writes and ``preview_resume`` all take it from
+    here, because they must agree ([INV-11]).
 
-    The inputs used to be **nothing**: every call passed no ``inputs`` at all, so
-    ``check_inputs`` was false and the stored fingerprint was the empty list. A
-    finished job was therefore returned as complete after re-segmentation, a
-    re-export, a crop change or a ``denoised_method`` change, provided two masks
-    still existed — even though the within-stage resume work had recorded this
-    stage's input-fingerprint invalidation as done. The parameters were as thin: the frame
-    range and the split NAMES, while paired flow depends on the masks, the chosen
-    raw/denoised image source, and the crop/stabilisation geometry.
+    The inputs are the masks in range and, for paired flow, the raw or denoised images.
+    The parameters cover everything that changes the fields under ``data/``: the frame
+    range, the pairing mode, the mask type, the image source and the crop/stab geometry.
+    ``restores_contrast`` is recorded only when a raw export's contrast is restored.
+    ``save_visualizations`` is there too, because turning it on must produce the
+    figures.
 
-    The split names are no longer in it: the flow is computed over
-    the whole frame range and never reads a split, so adding, removing or
-    renaming one re-ran every job for nothing. ``growth_of`` applies the splits
-    to this stage's output. A record written with the names is still read as
-    current (``_record_params``) and upgraded by the next run.
+    Two things are left out on purpose:
 
-    Scope of the parameter set, and its one stated limitation. It covers
-    everything that changes the NUMERICAL fields under ``data/`` — the masks, the
-    image source, the crop/stabilisation geometry, the pairing mode and the
-    range — plus ``save_visualizations``, which is not numerical but decides
-    whether the per-frame outputs exist at all: a ``false -> true`` flip would
-    otherwise resume forever without ever producing what the user just switched
-    on. It deliberately does NOT cover the presentational scalars of the
-    diagnostic sheet (pixel size, frame interval, opening side, flux-line depth).
-    Those would force an expensive numerical recompute for a cosmetic change, and
-    ``opening_side`` in particular is derived per position, which ``preview_resume``
-    cannot cheaply resolve — keying on it would make the preview and the run
-    disagree, trading one status-record defect for another. Changing them means
-    re-running with ``--force``.
+    * The split names: the flow never reads a split. `_record_params` still
+      accepts a record that holds them.
+    * The sheet's display values (pixel size, frame interval, opening side, flux-line
+      depth). They would force a recompute for a cosmetic change. Changing them needs
+      ``--force``.
     """
     mask_suffix = _MASK_SUFFIX_MAP.get(mask_type, f"_{mask_type}.tif")
     mask_dir = masks_root / pos / channel
     mask_files = (
         _filter_frame_range(_collect_masks(mask_dir, mask_suffix), frame_range)
-        if mask_dir.is_dir() else []
+        if mask_dir.is_dir()
+        else []
     )
 
     inputs: list[Path] = list(mask_files)
@@ -1654,9 +1783,15 @@ def _job_dependencies(
     restored = False
     if pairing_mode == "paired":
         img_source, needs_transform = _resolve_image_source(
-            denoised_root, tiff_dir, pos, channel, raw_pos=raw_pos,
+            denoised_root,
+            tiff_dir,
+            pos,
+            channel,
+            raw_pos=raw_pos,
         )
-        image_source_kind = f"{'raw' if needs_transform else 'denoised'}:{img_source.name}"
+        image_source_kind = (
+            f"{'raw' if needs_transform else 'denoised'}:{img_source.name}"
+        )
         restored = restore_contrast and needs_transform
         if img_source.is_dir():
             inputs.extend(sorted(_collect_image_files(img_source).values()))
@@ -1747,7 +1882,8 @@ def _job_is_done(
     decision = _data_is_done(data_dir, params, inputs, force=force)
     owed = (
         _figure_state(data_dir, bool(params.get("save_visualizations"))).owed
-        if decision.complete else None
+        if decision.complete
+        else None
     )
     if owed:
         return ResumeDecision(False, f"figures not drawn last run ({owed})")
@@ -1861,24 +1997,21 @@ def _mark_job_done(
     record can never describe a narrower dependency set than the check that will
     read it back.
     """
-    # Everything in data/ EXCEPT the record itself and any temp file. On a fresh
-    # run `_job.json` does not exist yet and the count came out right; on a forced
-    # or changed-range rerun `_clear_stale_outputs` leaves it (it is not in
-    # `_OUTPUT_GLOBS`), so the new record counted ITSELF among the outputs. And
-    # `_count_outputs` excludes it — so `n_outputs` was permanently one larger than
-    # anything could ever count, every later attempt reported a mismatch,
-    # recomputed, and wrote the same wrong number again. The job never resumed and
-    # its verifier read stale after a perfectly good write. The skip
-    # set mirrors `_count_outputs`, because the two have to agree.
+    # Every file in data/ except the record itself and temp files. The skip set must
+    # mirror `_count_outputs`. `_job.json` can already be there: a redraw of lost
+    # figures keeps the old record. A record that counted itself would never match the
+    # disk, and the job would never resume.
     outputs = (
         [
-            p for p in data_dir.iterdir()
+            p
+            for p in data_dir.iterdir()
             if p.is_file()
             and p.name != JOB_MANIFEST_NAME
             and not p.name.endswith(".tmp")
             and not is_temp_name(p.name)
         ]
-        if data_dir.is_dir() else []
+        if data_dir.is_dir()
+        else []
     )
     write_job_manifest(
         data_dir,
@@ -1891,8 +2024,13 @@ def _mark_job_done(
             "timestamp": _now_utc(),
             _FIGURES_RECORDED_KEY: True,
             **(
-                {(_FIGURES_GIVEN_UP_KEY if given_up else _FIGURES_OWED_KEY): figures_lost}
-                if figures_lost else {}
+                {
+                    (
+                        _FIGURES_GIVEN_UP_KEY if given_up else _FIGURES_OWED_KEY
+                    ): figures_lost
+                }
+                if figures_lost
+                else {}
             ),
         },
     )
@@ -1918,25 +2056,18 @@ def _compute_global_range(
     apply_transform: bool = True,
     restore_contrast: bool = False,
 ) -> tuple[float, float] | None:
-    """Sample up to sample_size frames and compute a global 1-99th percentile range.
+    """The 1st and 99th intensity percentiles over a sample of the frames, or None.
 
-    ``apply_transform=False`` when the frames are already cropped (a denoised
-    source — see ``_resolve_image_source``); cropping them again would measure a
-    sub-rectangle of the chamber and normalise the whole series to it.
+    At most ``sample_size`` frames are read, at an even stride over the whole sequence.
+    Do not sample at random: the range would change between runs, and the flow fields
+    with it. Only pixels above 0 count.
 
-    Sampled at an even STRIDE across the sequence, not randomly. The docstring's
-    intent — "sample across the full frame sequence so frame-to-frame brightness
-    changes don't shift the normalisation baseline" — is what a stride guarantees
-    and a random draw only approximates; and `random.sample` was unseeded, which
-    made the whole stage irreproducible. Measured 2026-08-13 on the 2026-08-04 experiment Pos06:
-    two runs of the same data on the same frames drew different samples, got
-    intensity ranges of 8635-58189 and 9239-60375, and produced flow fields
-    differing by a median 16.9 px/frame at their worst pixel, over 1.65% of the
-    field — concentrated at the chamber mouth, where contrast is weakest and the
-    normalisation therefore matters most. The integrated growth rate barely moved
-    (0.441840 vs 0.442008, 0.04%), so no published number is affected, but a stage
-    whose output changes when nothing changed cannot be diffed, cached, or trusted
-    to have been re-run for the reason you think.
+    Pass ``apply_transform=False`` when the frames are already cropped (a denoised
+    source, ``_resolve_image_source``). Cropping them again would measure part of the
+    chamber and normalise the whole series to it. Only the crop and the turn are applied
+    here, never the stabilisation shift.
+
+    Returns None when there are no images or no readable pixel above 0.
     """
     if not image_paths:
         return None
@@ -1948,12 +2079,17 @@ def _compute_global_range(
     intensities: list[float] = []
     for p in sampled:
         # A raw export's contrast first, as every frame the flow reads.
-        img = _as_exported(_load_image(p), p.parent.name, restore_contrast=restore_contrast)
+        img = _as_exported(
+            _load_image(p), p.parent.name, restore_contrast=restore_contrast
+        )
         if img is None:
             continue
         if apply_transform:
             img = _apply_shift_and_crop(
-                img, 0.0, 0.0, _roi_tuple(sidecar),
+                img,
+                0.0,
+                0.0,
+                _roi_tuple(sidecar),
                 rotation_deg=_rotation_of(sidecar),
             )
         flat = img[img > 0].ravel().astype(np.float64)
@@ -2012,8 +2148,13 @@ def _process_job(
     mask_dir = masks_root / pos / channel
     # The one door, shared with the verifier and the preview ([INV-11]).
     verdict, why = _job_applicability(
-        masks_root=masks_root, tiff_dir=tiff_dir, denoised_root=denoised_root,
-        pos=pos, channel=channel, mask_type=mask_type, frame_range=frame_range,
+        masks_root=masks_root,
+        tiff_dir=tiff_dir,
+        denoised_root=denoised_root,
+        pos=pos,
+        channel=channel,
+        mask_type=mask_type,
+        frame_range=frame_range,
         raw_pos=raw_pos,
     )
     if verdict == _JOB_ABSENT:
@@ -2021,7 +2162,9 @@ def _process_job(
         # Reported as a skip so it cannot fail the stage.
         logger.info(
             "%s/%s: %s — channel not present for this position, skipping",
-            pos, channel, why,
+            pos,
+            channel,
+            why,
         )
         return "skipped"
     if verdict == _JOB_NO_MASKS:
@@ -2038,23 +2181,33 @@ def _process_job(
         # reason. Say which suffix was sought, what produces it, and what is
         # actually on disk.
         available = sorted(
-            t for t, suf in _MASK_SUFFIX_MAP.items()
+            t
+            for t, suf in _MASK_SUFFIX_MAP.items()
             if t != mask_type and len(_collect_masks(mask_dir, suf)) >= 2
         )
         producer = _MASK_PRODUCER.get(mask_type)
         if not mask_files and producer and producer != "segmentation":
             logger.warning(
-                "%s/%s: no '%s' masks (%s) in %s — that mask type is written by "
-                "`friendchip %s`, which has not been run for this position. "
+                "%s/%s: no '%s' masks (%s) in %s. `friendchip %s` writes them and "
+                "has not run for this position. "
                 "Run it first, or set optical_flow.mask_types to one of: %s",
-                pos, channel, mask_type, mask_suffix, mask_dir, producer,
+                pos,
+                channel,
+                mask_type,
+                mask_suffix,
+                mask_dir,
+                producer,
                 ", ".join(available) or "none found",
             )
         else:
             logger.warning(
                 "%s/%s: fewer than 2 '%s' masks (%s) in %s — skipping. Present "
                 "instead: %s",
-                pos, channel, mask_type, mask_suffix, mask_dir,
+                pos,
+                channel,
+                mask_type,
+                mask_suffix,
+                mask_dir,
                 ", ".join(available) or "none",
             )
         # The directory exists, so the channel WAS acquired — the selected mask type
@@ -2075,11 +2228,18 @@ def _process_job(
     # decided without them, which is precisely how the fingerprint came to be
     # empty. It costs one directory listing per job.
     job_inputs, job_params = _job_dependencies(
-        masks_root=masks_root, tiff_dir=tiff_dir, denoised_root=denoised_root,
-        pos=pos, channel=channel, mask_type=mask_type,
-        pairing_mode=pairing_mode, frame_range=frame_range,
-        geometry=_geometry_key(sidecar), save_visualizations=save_visualizations,
-        restore_contrast=restore_contrast, raw_pos=raw_pos,
+        masks_root=masks_root,
+        tiff_dir=tiff_dir,
+        denoised_root=denoised_root,
+        pos=pos,
+        channel=channel,
+        mask_type=mask_type,
+        pairing_mode=pairing_mode,
+        frame_range=frame_range,
+        geometry=_geometry_key(sidecar),
+        save_visualizations=save_visualizations,
+        restore_contrast=restore_contrast,
+        raw_pos=raw_pos,
     )
     if not force and _record_params(data_dir, job_params, splits) is not job_params:
         _upgrade_record_params(data_dir, job_params)
@@ -2102,9 +2262,7 @@ def _process_job(
         else None
     )
     if stored is not None:
-        logger.info(
-            "%s: redrawing the figures from the stored flow fields", job_label
-        )
+        logger.info("%s: redrawing the figures from the stored flow fields", job_label)
     for _leaf in (viz_dir,) if stored is not None else (data_dir, viz_dir):
         if _leaf.is_dir():
             _clear_stale_outputs(_leaf, _OUTPUT_GLOBS)
@@ -2116,36 +2274,32 @@ def _process_job(
         with contextlib.suppress(OSError):
             (data_dir / JOB_MANIFEST_NAME).unlink(missing_ok=True)
 
-    # The intensity images paired mode compares, and whether they still need the
-    # crop/stab applied (`_resolve_image_source` — a denoised frame already has
-    # it). `pairing_mode` is NOT downgraded here any more: it used to
-    # flip to "unpaired" in place AFTER `analysis_dir` was built, so a job with no
-    # images ran the mask-to-mask branch and wrote it under `<mask_type>_paired/`,
-    # and an empty image directory did the same without even that warning because
-    # the loop's guard was `and image_map`. Paired was asked for, so
-    # a paired job that cannot be paired FAILS by name rather than silently
-    # becoming a different analysis under the other one's name — the masks are
-    # here, so the channel was acquired and its TIFFs should be too, the same call
-    # this runner already makes for "images present but masks missing" above. The
-    # RESOLUTION now happens above, with the resume dependencies; only the refusal
-    # stays here, so a job that is genuinely complete is not failed for inputs it
-    # no longer needs — a changed input set invalidates it first, and it then
-    # fails here on the way to recomputing.
+    # The images paired mode compares, and whether they still need the crop/stab (a
+    # denoised frame already has it, `_resolve_image_source`). A paired job
+    # without images fails by name. It must never fall back to unpaired flow, which
+    # would be written under the paired folder's name. The refusal comes
+    # after the resume check: a complete job does not fail for images it no longer
+    # needs, and a changed input set has already invalidated it.
     image_map: dict[int, Path] = {}
     images_need_transform = True
     img_source: Path | None = None
     if pairing_mode == "paired":
         img_source, images_need_transform = _resolve_image_source(
-            denoised_root, tiff_dir, pos, channel, raw_pos=raw_pos,
+            denoised_root,
+            tiff_dir,
+            pos,
+            channel,
+            raw_pos=raw_pos,
         )
         image_map = _collect_image_files(img_source) if img_source.is_dir() else {}
         if not image_map:
             logger.error(
-                "%s/%s: paired optical flow was requested but %s holds no images "
-                "(directory %s) — refusing to compare masks against masks under a "
-                "'paired' name. Export the TIFFs, or set "
+                "%s/%s: paired optical flow needs images, but %s holds none "
+                "(directory %s). Export the TIFFs, or set "
                 "optical_flow.pairing_mode to 'unpaired'.",
-                pos, channel, img_source,
+                pos,
+                channel,
+                img_source,
                 "missing" if not img_source.is_dir() else "empty",
             )
             return "failed"
@@ -2162,17 +2316,23 @@ def _process_job(
     if pairing_mode == "paired":
         all_image_paths = sorted(image_map.values(), key=lambda p: p.name)
         global_range = _compute_global_range(
-            all_image_paths, sidecar, apply_transform=images_need_transform,
+            all_image_paths,
+            sidecar,
+            apply_transform=images_need_transform,
             restore_contrast=restore_images,
         )
         if global_range:
             logger.info(
-                "Global intensity range for %s/%s: %.1f–%.1f", pos, channel, *global_range
+                "Global intensity range for %s/%s: %.1f–%.1f",
+                pos,
+                channel,
+                *global_range,
             )
         else:
             logger.debug(
                 "Could not compute global range for %s/%s — using per-frame normalisation",
-                pos, channel,
+                pos,
+                channel,
             )
 
     metrics_stack: dict[str, list[np.ndarray]] = {k: [] for k in _METRIC_NAMES}
@@ -2196,16 +2356,11 @@ def _process_job(
     profile_rows_speed: list[np.ndarray] = []
     profile_rows_div: list[np.ndarray] = []
 
-    # A pair is ONE stride of the mask set. Neighbouring mask files
-    # across a gap (1, 2, 5, 6 -> 2->5) are a displacement over a different
-    # interval, and every conversion downstream divides by one interval. Such a
-    # pair is DROPPED, not normalised by its elapsed time: Farneback is a
-    # small-displacement estimator tuned to one step, so a 3-step field is not
-    # three times a 1-step one (divisions, cells leaving, motion beyond the
-    # pyramid) and rescaling it would dress an unreliable number as calibrated.
-    # It is recorded by name in frame_mapping.json and counted in the log, and
-    # growth_of applies the same rule to what it reads. A uniform stride (every
-    # 10th frame) is the stride itself, not a gap — its convention is unchanged.
+    # A pair is one stride of the mask set. A pair across a gap (1, 2, 5,
+    # 6: 2 to 5) is dropped, not divided by its elapsed time. Farneback estimates small
+    # displacements, and a three-step field is not three times a one-step one. The pair
+    # is named in frame_mapping.json and counted in the log. `growth_of` applies the
+    # same rule to what it reads. A uniform stride (every 10th frame) is not a gap.
     if pairing_mode == "paired":
         # A mixed-cadence export: the derived masks are on every Phase
         # frame but this channel's images only on the frames it was acquired. Pair
@@ -2214,11 +2369,17 @@ def _process_job(
         skipped_loops = not_acquired_frames(tiff_dir, raw_pos or pos, channel)
         if skipped_loops:
             before = len(mask_files)
-            mask_files = [p for p in mask_files if _frame_number(p) not in skipped_loops]
+            mask_files = [
+                p for p in mask_files if _frame_number(p) not in skipped_loops
+            ]
             logger.info(
                 "%s/%s: %d mask frame(s) have no %s image (loops the microscope did "
                 "not acquire it); paired flow compares the %d acquired frame(s)",
-                pos, channel, before - len(mask_files), channel, len(mask_files),
+                pos,
+                channel,
+                before - len(mask_files),
+                channel,
+                len(mask_files),
             )
     all_fns = [_frame_number(p) for p in mask_files]
     stride = frame_pair_stride(all_fns) or 1
@@ -2271,8 +2432,14 @@ def _process_job(
                         {"pair": [prev_fn, curr_fn], "reason": "missing_image"}
                     )
                     continue
-                prev_raw = reuse[1] if reuse else _as_exported(
-                    _load_image(prev_img_path), channel, restore_contrast=restore_images
+                prev_raw = (
+                    reuse[1]
+                    if reuse
+                    else _as_exported(
+                        _load_image(prev_img_path),
+                        channel,
+                        restore_contrast=restore_images,
+                    )
                 )
                 curr_raw = _as_exported(
                     _load_image(curr_img_path), channel, restore_contrast=restore_images
@@ -2282,8 +2449,28 @@ def _process_job(
                         {"pair": [prev_fn, curr_fn], "reason": "unreadable_image"}
                     )
                     continue
-                prev_img = reuse[2] if reuse else _prepare_image(prev_raw, sidecar, prev_fn, apply_clahe=True, global_range=global_range, clahe=clahe_obj, apply_transform=images_need_transform)
-                curr_img = _prepare_image(curr_raw, sidecar, curr_fn, apply_clahe=True, global_range=global_range, clahe=clahe_obj, apply_transform=images_need_transform)
+                prev_img = (
+                    reuse[2]
+                    if reuse
+                    else _prepare_image(
+                        prev_raw,
+                        sidecar,
+                        prev_fn,
+                        apply_clahe=True,
+                        global_range=global_range,
+                        clahe=clahe_obj,
+                        apply_transform=images_need_transform,
+                    )
+                )
+                curr_img = _prepare_image(
+                    curr_raw,
+                    sidecar,
+                    curr_fn,
+                    apply_clahe=True,
+                    global_range=global_range,
+                    clahe=clahe_obj,
+                    apply_transform=images_need_transform,
+                )
             else:
                 prev_raw = reuse[1] if reuse else _load_image(prev_mask_path)
                 curr_raw = _load_image(curr_mask_path)
@@ -2298,31 +2485,38 @@ def _process_job(
 
             # Ensure same spatial shape
             if prev_img.shape != curr_img.shape:
-                curr_img = cv2.resize(curr_img, (prev_img.shape[1], prev_img.shape[0]),
-                                      interpolation=cv2.INTER_NEAREST)
+                curr_img = cv2.resize(
+                    curr_img,
+                    (prev_img.shape[1], prev_img.shape[0]),
+                    interpolation=cv2.INTER_NEAREST,
+                )
 
             # Load mask to pass to clean_flow (in unpaired mode it IS curr_raw)
-            mask_arr = _load_image(curr_mask_path) if pairing_mode == "paired" else curr_raw
+            mask_arr = (
+                _load_image(curr_mask_path) if pairing_mode == "paired" else curr_raw
+            )
 
             # Compute flow (Farneback is the sole method)
             try:
                 fx, fy = _compute_farneback(prev_img, curr_img)
             except Exception as exc:  # noqa: BLE001 - besteffort
-                logger.warning("Flow computation failed at pair (%d, %d): %s", prev_fn, curr_fn, exc)
-                skipped_pairs.append({"pair": [prev_fn, curr_fn], "reason": "flow_failed"})
+                logger.warning(
+                    "Flow computation failed at pair (%d, %d): %s",
+                    prev_fn,
+                    curr_fn,
+                    exc,
+                )
+                skipped_pairs.append(
+                    {"pair": [prev_fn, curr_fn], "reason": "flow_failed"}
+                )
                 continue
             fx, fy = _clean_flow(fx, fy, mask_arr)
             m = _compute_metrics(fx, fy)
 
-        # `None` means the mask is UNKNOWN (absent, or a different shape from the
-        # flow field) — only then is the whole field the best available stand-in.
-        # An all-False selection is a valid mask with NO biomass, which is a
-        # different statement and must not become the same one: folding the two
-        # into `None` made an empty channel frame report the mean of the
-        # background as its "outflow" and "production", finite and plausible,
-        # exactly where the per-frame panels show nothing at all — the coverage
-        # gate reversed at zero coverage. Raw paired images carry
-        # non-zero background flow, so the number was never ~0 either.
+        # `None` means the mask is unknown (absent, or another shape than the flow
+        # field). Only then does the whole field stand in. An all-False selection is a
+        # valid mask with no biomass and must stay distinct: as `None` it would report
+        # the background's mean as outflow and production.
         cells_now = (
             mask_arr > 0
             if (mask_arr is not None and mask_arr.shape == fx.shape)
@@ -2342,7 +2536,11 @@ def _process_job(
             series_speed.append(float("nan"))
         else:
             series_production.append(
-                float(np.mean(m["divergence"][cells_now] if mask_known else m["divergence"]))
+                float(
+                    np.mean(
+                        m["divergence"][cells_now] if mask_known else m["divergence"]
+                    )
+                )
             )
             series_speed.append(
                 float(np.mean(out_now[cells_now] if mask_known else out_now))
@@ -2357,31 +2555,39 @@ def _process_job(
         frame_numbers.append(curr_fn)
         frame_pairs.append((prev_fn, curr_fn))
 
-        if save_visualizations and pairing_mode == "paired" and not (
-            prev_fn in image_map and curr_fn in image_map
+        if (
+            save_visualizations
+            and pairing_mode == "paired"
+            and not (prev_fn in image_map and curr_fn in image_map)
         ):
             # Only a redraw gets here: it takes the flow from the stored fields
             # without reading the images, so a missing one is met only now.
             sheet_image_missing.append(f"{prev_fn}-{curr_fn}")
         elif save_visualizations:
-            viz_records.append({
-                "prev_fn": prev_fn,
-                "curr_fn": curr_fn,
-                "prev_loop_idx": i - 1,
-                "curr_loop_idx": i,
-                # Paired mode has both images (checked above, or by the compute
-                # path) — no `mask_path` default here either, or the per-frame
-                # sheet would draw a mask where the flow was computed from an image.
-                "prev_img_path": (
-                    image_map[prev_fn] if pairing_mode == "paired" else prev_mask_path
-                ),
-                "curr_img_path": (
-                    image_map[curr_fn] if pairing_mode == "paired" else curr_mask_path
-                ),
-                "curr_mask_path": curr_mask_path,
-                "metrics_idx": len(frame_numbers) - 1,
-                "is_paired": pairing_mode == "paired",
-            })
+            viz_records.append(
+                {
+                    "prev_fn": prev_fn,
+                    "curr_fn": curr_fn,
+                    "prev_loop_idx": i - 1,
+                    "curr_loop_idx": i,
+                    # Paired mode has both images (checked above, or by the compute
+                    # path) — no `mask_path` default here either, or the per-frame
+                    # sheet would draw a mask where the flow was computed from an image.
+                    "prev_img_path": (
+                        image_map[prev_fn]
+                        if pairing_mode == "paired"
+                        else prev_mask_path
+                    ),
+                    "curr_img_path": (
+                        image_map[curr_fn]
+                        if pairing_mode == "paired"
+                        else curr_mask_path
+                    ),
+                    "curr_mask_path": curr_mask_path,
+                    "metrics_idx": len(frame_numbers) - 1,
+                    "is_paired": pairing_mode == "paired",
+                }
+            )
 
     if skipped_pairs:
         by_reason: dict[str, list[list[int]]] = {}
@@ -2390,10 +2596,14 @@ def _process_job(
         logger.warning(
             "%s/%s/%s: %d of %d neighbouring mask pair(s) NOT measured (stride %d "
             "frame(s)): %s",
-            pos, channel, mask_type, len(skipped_pairs), len(mask_files) - 1, stride,
+            pos,
+            channel,
+            mask_type,
+            len(skipped_pairs),
+            len(mask_files) - 1,
+            stride,
             "; ".join(
-                f"{reason} x{len(v)} e.g. "
-                + ", ".join(f"{a}->{b}" for a, b in v[:5])
+                f"{reason} x{len(v)} e.g. " + ", ".join(f"{a}->{b}" for a, b in v[:5])
                 for reason, v in sorted(by_reason.items())
             ),
         )
@@ -2403,22 +2613,32 @@ def _process_job(
             "%s/%s/%s: %d of %d measured frame(s) have an EMPTY mask — their "
             "biomass-gated speed/production and depth profiles are unavailable "
             "(NaN), not zero. e.g. frame(s) %s",
-            pos, channel, mask_type, len(empty_mask_frames), len(frame_numbers),
+            pos,
+            channel,
+            mask_type,
+            len(empty_mask_frames),
+            len(frame_numbers),
             ", ".join(str(f) for f in empty_mask_frames[:5]),
         )
 
     if not frame_numbers:
         logger.warning(
             "%s/%s/%s: no frames processed",
-            pos, channel, mask_type,
+            pos,
+            channel,
+            mask_type,
         )
         return "failed"
 
     try:
         if stored is None:  # a redraw leaves data/ as it is
             _save_results(
-                data_dir, frame_numbers, frame_pairs, metrics_stack,
-                frame_stride=stride, skipped_pairs=skipped_pairs,
+                data_dir,
+                frame_numbers,
+                frame_pairs,
+                metrics_stack,
+                frame_stride=stride,
+                skipped_pairs=skipped_pairs,
                 pairing_mode=pairing_label,
                 image_source=(img_source if img_source is not None else mask_dir),
             )
@@ -2428,18 +2648,26 @@ def _process_job(
             flux_config or {}, mean_mag.shape[0], mean_mag.shape[1], opening_side
         )
         profiles = {
-            "speed": np.stack(profile_rows_speed, axis=0) if profile_rows_speed else np.empty((0, 0)),
-            "divergence": np.stack(profile_rows_div, axis=0) if profile_rows_div else np.empty((0, 0)),
+            "speed": np.stack(profile_rows_speed, axis=0)
+            if profile_rows_speed
+            else np.empty((0, 0)),
+            "divergence": np.stack(profile_rows_div, axis=0)
+            if profile_rows_div
+            else np.empty((0, 0)),
         }
         summary_lost = _save_summary_png(
-            viz_dir, channel, OPTICAL_FLOW_METHOD, mean_mag,
+            viz_dir,
+            channel,
+            OPTICAL_FLOW_METHOD,
+            mean_mag,
             profiles=profiles,
             frame_numbers=frame_numbers,
             frame_pairs=frame_pairs,
             stride=stride,
             opening_side=opening_side,
             px_um=px_um,
-            chamber_depth_um=chamber_depth_um, back_buffer_um=back_buffer_um,
+            chamber_depth_um=chamber_depth_um,
+            back_buffer_um=back_buffer_um,
             dt_min=dt_min,
             flux_row=flux_row,
         )
@@ -2450,7 +2678,10 @@ def _process_job(
             logger.warning(
                 "%s/%s/%s: %d frame sheet(s) not drawn: an intensity image is no "
                 "longer there (missing_image; first: frames %s)",
-                pos, channel, mask_type, len(sheet_image_missing),
+                pos,
+                channel,
+                mask_type,
+                len(sheet_image_missing),
                 sheet_image_missing[0],
             )
         if save_visualizations and (viz_records or sheet_image_missing):
@@ -2462,7 +2693,9 @@ def _process_job(
                 series = {
                     "frames": [float(f) for f in frame_numbers],
                     "time_h": (
-                        [(f - 1) * dt_min / 60.0 for f in frame_numbers] if dt_min else []
+                        [(f - 1) * dt_min / 60.0 for f in frame_numbers]
+                        if dt_min
+                        else []
                     ),
                     "production": [v * _to_rate for v in series_production],
                     "speed": [v * _to_speed for v in series_speed],
@@ -2477,11 +2710,13 @@ def _process_job(
                     rec_metrics = {k: v[rec_idx] for k, v in metrics_stack.items() if v}
                     restore_rec = restore_images and bool(rec["is_paired"])
                     prev_raw2 = _as_exported(
-                        _load_image(rec["prev_img_path"]), channel,
+                        _load_image(rec["prev_img_path"]),
+                        channel,
                         restore_contrast=restore_rec,
                     )
                     curr_raw2 = _as_exported(
-                        _load_image(rec["curr_img_path"]), channel,
+                        _load_image(rec["curr_img_path"]),
+                        channel,
                         restore_contrast=restore_rec,
                     )
                     if prev_raw2 is None or curr_raw2 is None:
@@ -2489,13 +2724,21 @@ def _process_job(
                         continue
                     if rec["is_paired"]:
                         prev_vis = _prepare_image(
-                            prev_raw2, sidecar, rec["prev_fn"],
-                            apply_clahe=True, global_range=global_range, clahe=clahe_obj,
+                            prev_raw2,
+                            sidecar,
+                            rec["prev_fn"],
+                            apply_clahe=True,
+                            global_range=global_range,
+                            clahe=clahe_obj,
                             apply_transform=images_need_transform,
                         )
                         curr_vis = _prepare_image(
-                            curr_raw2, sidecar, rec["curr_fn"],
-                            apply_clahe=True, global_range=global_range, clahe=clahe_obj,
+                            curr_raw2,
+                            sidecar,
+                            rec["curr_fn"],
+                            apply_clahe=True,
+                            global_range=global_range,
+                            clahe=clahe_obj,
                             apply_transform=images_need_transform,
                         )
                     else:
@@ -2503,11 +2746,18 @@ def _process_job(
                         curr_vis = _to_uint8(curr_raw2)
                     mask_raw2 = _load_image(rec["curr_mask_path"])
                     png = _plot_flow_frame(
-                        prev_vis, curr_vis, mask_raw2, rec_metrics,
-                        viz_dir, rec["prev_fn"], rec["curr_fn"], consistent_ranges,
+                        prev_vis,
+                        curr_vis,
+                        mask_raw2,
+                        rec_metrics,
+                        viz_dir,
+                        rec["prev_fn"],
+                        rec["curr_fn"],
+                        consistent_ranges,
                         opening_side=opening_side,
                         px_um=px_um,
-                        chamber_depth_um=chamber_depth_um, back_buffer_um=back_buffer_um,
+                        chamber_depth_um=chamber_depth_um,
+                        back_buffer_um=back_buffer_um,
                         dt_min=dt_min,
                         flux_row=flux_row,
                         series=series,
@@ -2525,38 +2775,55 @@ def _process_job(
                     ]
                 if lost:
                     figures_lost = (
-                        f"{len(lost)} frame sheet(s), first frames {lost[0]}; "
-                        "no video"
+                        f"{len(lost)} frame sheet(s), first frames {lost[0]}; no video"
                     )
                     logger.warning(
                         "%s/%s/%s: %d of %d frame sheet(s) could not be drawn "
                         "(first: frames %s); the video was NOT written",
-                        pos, channel, mask_type, len(lost),
-                        len(viz_records) + len(sheet_image_missing), lost[0],
+                        pos,
+                        channel,
+                        mask_type,
+                        len(lost),
+                        len(viz_records) + len(sheet_image_missing),
+                        lost[0],
                     )
                 elif png_paths:
-                    video_path = viz_dir / f"flow_analysis_{channel}_{OPTICAL_FLOW_METHOD}.mp4"
+                    video_path = (
+                        viz_dir / f"flow_analysis_{channel}_{OPTICAL_FLOW_METHOD}.mp4"
+                    )
                     if _create_video_from_pngs(
                         sorted(png_paths), video_path, gpu_encode=gpu_encode
                     ):
                         logger.info(
                             "%s/%s/%s: %d frame PNGs + video written to %s",
-                            pos, channel, mask_type, len(png_paths), viz_dir,
+                            pos,
+                            channel,
+                            mask_type,
+                            len(png_paths),
+                            viz_dir,
                         )
                     else:  # the encoder's own warning says why
                         figures_lost = "the video (encode failed)"
                         logger.warning(
                             "%s/%s/%s: %d frame PNGs written to %s; the video "
                             "was NOT written",
-                            pos, channel, mask_type, len(png_paths), viz_dir,
+                            pos,
+                            channel,
+                            mask_type,
+                            len(png_paths),
+                            viz_dir,
                         )
             except Exception as exc:  # noqa: BLE001 - besteffort
                 figures_lost = f"the frame sheets and video ({exc})"
-                logger.warning("Per-frame visualization failed for %s/%s: %s", pos, channel, exc)
+                logger.warning(
+                    "Per-frame visualization failed for %s/%s: %s", pos, channel, exc
+                )
         # A run-level summary that failed is owed like a sheet: the job is not
         # finished, and the next plain run redraws it from the stored fields.
         if summary_lost:
-            figures_lost = "; ".join([*summary_lost, *([figures_lost] if figures_lost else [])])
+            figures_lost = "; ".join(
+                [*summary_lost, *([figures_lost] if figures_lost else [])]
+            )
         # Lost again on a REDRAW (same stored fields, same inputs): not owed any
         # more, or every plain re-run would try it and verify would never pass.
         # Named in the record and by verify; `--force` tries again.
@@ -2565,21 +2832,33 @@ def _process_job(
             logger.warning(
                 "%s: the redraw could not draw them either (%s); a plain re-run "
                 "will not try again (re-run with --force to)",
-                job_label, figures_lost,
+                job_label,
+                figures_lost,
             )
         _mark_job_done(
-            data_dir, job_label, job_params, job_inputs,
-            figures_lost=figures_lost, given_up=given_up,
+            data_dir,
+            job_label,
+            job_params,
+            job_inputs,
+            figures_lost=figures_lost,
+            given_up=given_up,
         )
         logger.info(
             "%s/%s/%s: %d frame pairs written to %s",
-            pos, channel, mask_type, len(frame_numbers), data_dir,
+            pos,
+            channel,
+            mask_type,
+            len(frame_numbers),
+            data_dir,
         )
         return "ok"
     except Exception as exc:  # noqa: BLE001 - besteffort
         logger.error(
             "Failed to save results for %s/%s/%s: %s",
-            pos, channel, mask_type, exc,
+            pos,
+            channel,
+            mask_type,
+            exc,
         )
         return "failed"
 
@@ -2617,11 +2896,23 @@ def _optical_flow_job(
     pos, channel, mask_type, pairing_mode, sidecar = job
     label = f"{pos}/{channel}/{mask_type}"
     status = _process_job(
-        pos, channel, mask_type, pairing_mode,
-        masks_root, tiff_dir, of_root, sidecar,
-        frame_ranges.get(pos), denoised_root, save_visualizations, splits, gpu_encode,
+        pos,
+        channel,
+        mask_type,
+        pairing_mode,
+        masks_root,
+        tiff_dir,
+        of_root,
+        sidecar,
+        frame_ranges.get(pos),
+        denoised_root,
+        save_visualizations,
+        splits,
+        gpu_encode,
         (orientations or {}).get(pos),
-        px_um, dt_min, flux_config,
+        px_um,
+        dt_min,
+        flux_config,
         force=force,
         chamber_depth_um=chamber_depth_um,
         back_buffer_um=(back_buffers_um or {}).get(pos, 0.0),
@@ -2663,7 +2954,11 @@ _TEST_FRAME_SPAN = 10
 
 
 def _position_frame_range(
-    config: Mapping[str, Any], pos: str, *, test: bool, tiff_root: Path | None = None,
+    config: Mapping[str, Any],
+    pos: str,
+    *,
+    test: bool,
+    tiff_root: Path | None = None,
 ) -> list[int] | None:
     """The frames this stage reads at *pos*: the experiment's range there (its
     Mark-and-Find group, else the top level) through the shared resolver.
@@ -2679,7 +2974,8 @@ def _position_frame_range(
         if rng is None:
             first = (
                 _phase_first_frame(tiff_root / source_position(config, pos))
-                if tiff_root is not None else 0
+                if tiff_root is not None
+                else 0
             )
             rng = [first, first + _TEST_FRAME_SPAN]
         else:
@@ -2720,7 +3016,9 @@ def _resolve_of_scope(config: Mapping[str, Any], *, test: bool = False) -> _OfSc
         # writes. It was joined as a directory name, `Denoised_images/wavelet`, which
         # matches nothing the writer names (`wavelet_<params>`), so this never found
         # its input. Not strict: a missing set falls back to raw.
-        denoised_root = find_denoised_root(config, src, method=denoised_method, strict=False)
+        denoised_root = find_denoised_root(
+            config, src, method=denoised_method, strict=False
+        )
         if denoised_root is None:
             denoised_missing = denoised_method
 
@@ -2732,7 +3030,9 @@ def _resolve_of_scope(config: Mapping[str, Any], *, test: bool = False) -> _OfSc
         mask_types=flow_mask_types(config),
         pairing_mode=config_choice(config, "optical_flow.pairing_mode"),
         frame_ranges={
-            p: _position_frame_range(config, p, test=test, tiff_root=_tiff_root(config, src))
+            p: _position_frame_range(
+                config, p, test=test, tiff_root=_tiff_root(config, src)
+            )
             for p in positions
         },
         splits_key=splits_key,
@@ -2762,9 +3062,7 @@ def _of_enabled(config: Mapping[str, Any]) -> bool:
     return True
 
 
-def preview_resume(
-    config: Mapping[str, Any], *, test: bool = False
-) -> ResumePreview:
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
     """How many optical-flow jobs a re-run would SKIP, and how many redo.
 
     Read by ``friendchip plan``. Scope comes from
@@ -2780,19 +3078,19 @@ def preview_resume(
     instead of "you have not turned this on".
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `optical_flow.enabled` (a disabled stage returns a note),
-            `paths.source_directory`, the `optical_flow` section, the position and
-            channel selections, each position's frame range, the split names, the
-            crop/stab rectangles and `--force` are read.
+        config: The experiment config: the `optical_flow` section (a disabled stage
+            returns a note), the position and channel selections, frame ranges, splits,
+            crop/stab rectangles and `--force`.
         test: Preview the test-mode run (the highest-numbered position, the first 11
-            frames of its frame range when one is set, no visualisations, under
-            `Optical_flow_analysis/Verifications/`) instead of the full one.
+            frames, under `Optical_flow_analysis/Verifications/`) instead of the full
+            one.
     """
     try:
         enabled = _of_enabled(config)
     except ValueError as exc:
-        return ResumePreview("optical_flow", note=f"optical_flow would refuse to run: {exc}")
+        return ResumePreview(
+            "optical_flow", note=f"optical_flow would refuse to run: {exc}"
+        )
     if not enabled:
         return ResumePreview("optical_flow", note="optical_flow.enabled is false")
     if not source_directory(config):
@@ -2814,9 +3112,13 @@ def preview_resume(
             analysis_dir = f"{mask_type}_{pairing_label}"
             for channel in sc.channels:
                 verdict, _why = _job_applicability(
-                    masks_root=masks_root, tiff_dir=tiff_dir,
-                    denoised_root=denoised_root, pos=pos, channel=channel,
-                    mask_type=mask_type, frame_range=frame_range,
+                    masks_root=masks_root,
+                    tiff_dir=tiff_dir,
+                    denoised_root=denoised_root,
+                    pos=pos,
+                    channel=channel,
+                    mask_type=mask_type,
+                    frame_range=frame_range,
                     raw_pos=source_position(config, pos),
                 )
                 if verdict == _JOB_ABSENT:
@@ -2830,67 +3132,65 @@ def preview_resume(
                 # recomputes into the current layout. The legacy read
                 # is right for CONSUMERS and wrong for predicting this
                 # runner.
-                data_dir = optical_flow_job_dir(
-                    of_root, pos, analysis_dir, channel,
-                ) / "data"
+                data_dir = (
+                    optical_flow_job_dir(
+                        of_root,
+                        pos,
+                        analysis_dir,
+                        channel,
+                    )
+                    / "data"
+                )
                 job_inputs, job_params = _job_dependencies(
-                    masks_root=masks_root, tiff_dir=tiff_dir,
-                    denoised_root=denoised_root, pos=pos, channel=channel,
-                    mask_type=mask_type, pairing_mode=pairing_mode,
+                    masks_root=masks_root,
+                    tiff_dir=tiff_dir,
+                    denoised_root=denoised_root,
+                    pos=pos,
+                    channel=channel,
+                    mask_type=mask_type,
+                    pairing_mode=pairing_mode,
                     frame_range=frame_range,
-                    geometry=geometry, save_visualizations=sc.save_visualizations,
+                    geometry=geometry,
+                    save_visualizations=sc.save_visualizations,
                     restore_contrast=restore_export_contrast(
                         config, tiff_dir, pos, channel
                     ),
                     raw_pos=source_position(config, pos),
                 )
                 decision = _job_is_done(
-                    data_dir, _record_params(data_dir, job_params, sc.splits_key),
-                    job_inputs, force=force_recompute(config),
+                    data_dir,
+                    _record_params(data_dir, job_params, sc.splits_key),
+                    job_inputs,
+                    force=force_recompute(config),
                 )
                 if decision.complete:
                     skip += 1
                     continue
                 redo += 1
                 if len(reasons) < _PREVIEW_REASON_SAMPLE:
-                    reasons.append(
-                        f"{pos}/{mask_type}/{channel}: {decision.reason}"
-                    )
+                    reasons.append(f"{pos}/{mask_type}/{channel}: {decision.reason}")
 
-    return ResumePreview(
-        "optical_flow", skip=skip, redo=redo, reasons=tuple(reasons)
-    )
+    return ResumePreview("optical_flow", skip=skip, redo=redo, reasons=tuple(reasons))
 
 
 def verify_optical_flow_outputs(
     config: Mapping[str, Any], sc: _OfScope
 ) -> dict[str, Any]:
-    """Check each job's ``magnitude.h5``, and that it is THIS run's.
+    """Check each job's ``magnitude.h5``, and that it is this run's.
 
-    An existence check gets strictly more permissive with time: the outputs are
-    never cleared, so a later run's verifier is satisfied by an earlier one's h5 —
-    including after the frame range or the split selection changed, which is
-    exactly what the job manifest right beside it records.
+    An earlier run's file would pass a check that only asks whether one exists. This
+    checks the job's record against the disk and the settings
+    (``manifest_contradicts_disk``), over every input in ``_job_dependencies``. A record
+    for frames 1–10 therefore fails under a config that now says 1–20.
 
-    It asks ``_job_is_done``'s own question, over ``_job_dependencies``' full
-    dependency set. It used to call ``manifest_contradicts_disk`` with **no
-    arguments at all**, while its caller resolved the current frame range and
-    splits and discarded them as ``_fr``/``_sp`` — so a record for frames 1–10
-    with intact files verified clean under a configuration now saying 1–20, which
-    preview and run both call a redo.
+    A channel that is not at a position is skipped here as in the run
+    (``_process_job``). A job without a record is older than the records and is not
+    reported as out of date ([INV-21]).
 
-    It also makes the same applicability call the run makes. Requiring
-    ``magnitude.h5`` for every configured position × channel reported a stage
-    INCOMPLETE after a successful run on any experiment where a channel is simply
-    not at some positions — the case ``_process_job`` skips by design.
-
-    A job with NO manifest predates the record and is not reported stale, so an
-    already-processed experiment does not start failing verification ([INV-21]).
-
-    A job whose numbers are complete and whose frame sheets or video are owed is
-    listed under ``figures_not_drawn`` and is not a pass (a plain re-run redraws
-    them); figures a redraw gave up on are listed under ``figures_given_up`` and
-    do not fail it (``_figure_state``).
+    A job with complete numbers whose frame sheets or video are missing is listed under
+    ``figures_not_drawn`` and does not pass. Running the stage again draws them. Figures
+    that a redraw gave up on are under ``figures_given_up`` and do not fail it
+    (``_figure_state``).
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); the
@@ -2911,11 +3211,16 @@ def verify_optical_flow_outputs(
     for pos in positions:
         # The refusal run() made, from the same door ([INV-11]).
         refusal = _position_geometry_refusal(
-            config, pos=pos, channels=channels, pairing_mode=sc.pairing_mode,
-            tiff_dir=tiff_dir, denoised_root=denoised_root,
+            config,
+            pos=pos,
+            channels=channels,
+            pairing_mode=sc.pairing_mode,
+            tiff_dir=tiff_dir,
+            denoised_root=denoised_root,
         )
         geometry = (
-            None if refusal is not None
+            None
+            if refusal is not None
             else _geometry_key(_sidecar_from_config(config, pos, tiff_dir))
         )
         frame_range = sc.frame_ranges[pos]
@@ -2925,9 +3230,13 @@ def verify_optical_flow_outputs(
                 for channel in channels:
                     key = f"{pos}/{analysis_dir}/{channel}/magnitude.h5"
                     verdict, why = _job_applicability(
-                        masks_root=masks_root, tiff_dir=tiff_dir,
-                        denoised_root=denoised_root, pos=pos, channel=channel,
-                        mask_type=mask_type, frame_range=frame_range,
+                        masks_root=masks_root,
+                        tiff_dir=tiff_dir,
+                        denoised_root=denoised_root,
+                        pos=pos,
+                        channel=channel,
+                        mask_type=mask_type,
+                        frame_range=frame_range,
                         raw_pos=source_position(config, pos),
                     )
                     if verdict == _JOB_ABSENT:
@@ -2946,24 +3255,37 @@ def verify_optical_flow_outputs(
                         continue
                     # prefer_existing: a tree written before the dead <method>
                     # level was dropped must still verify, not report missing.
-                    data_dir = optical_flow_job_dir(
-                        sc.of_root, pos, analysis_dir, channel, prefer_existing=True,
-                    ) / "data"
+                    data_dir = (
+                        optical_flow_job_dir(
+                            sc.of_root,
+                            pos,
+                            analysis_dir,
+                            channel,
+                            prefer_existing=True,
+                        )
+                        / "data"
+                    )
                     h5 = data_dir / "magnitude.h5"
                     (found if h5.exists() else missing).append(key)
                     job_inputs, job_params = _job_dependencies(
-                        masks_root=masks_root, tiff_dir=tiff_dir,
-                        denoised_root=denoised_root, pos=pos, channel=channel,
-                        mask_type=mask_type, pairing_mode=pairing_mode,
+                        masks_root=masks_root,
+                        tiff_dir=tiff_dir,
+                        denoised_root=denoised_root,
+                        pos=pos,
+                        channel=channel,
+                        mask_type=mask_type,
+                        pairing_mode=pairing_mode,
                         frame_range=frame_range,
-                        geometry=geometry, save_visualizations=sc.save_visualizations,
+                        geometry=geometry,
+                        save_visualizations=sc.save_visualizations,
                         restore_contrast=restore_export_contrast(
                             config, tiff_dir, pos, channel
                         ),
                         raw_pos=source_position(config, pos),
                     )
                     reason = manifest_contradicts_disk(
-                        data_dir, inputs=job_inputs,
+                        data_dir,
+                        inputs=job_inputs,
                         params=_record_params(data_dir, job_params, sc.splits_key),
                         check_inputs=bool(job_inputs),
                     )
@@ -3000,7 +3322,9 @@ def verify_optical_flow_outputs(
         "figures_given_up": figures_given_up,
         "not_applicable": not_applicable,
         "complete": (
-            len(missing) == 0 and not stale and not figures_not_drawn
+            len(missing) == 0
+            and not stale
+            and not figures_not_drawn
             and scope_error is None
         ),
         **({"error": scope_error} if scope_error else {}),
@@ -3014,10 +3338,9 @@ def verify_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); with
             `optical_flow.enabled` false the check returns complete with a note.
-        test: Check what a `test=True` run writes (the highest-numbered position, the
-            first 11 frames of its frame range when one is set, under
-            `Optical_flow_analysis/Verifications/`) instead of the full run's outputs;
-            the scope is `run()`'s own ([INV-11]).
+        test: Check what a `test=True` run writes (under
+            `Optical_flow_analysis/Verifications/`) instead of the full run's outputs.
+            The scope is `run()`'s own ([INV-11]).
     """
     # The experiment root lives under `experiment.`/`paths.`, not a bare
     # `config.get("source_directory")` — that returns "" and every verified path
@@ -3025,15 +3348,29 @@ def verify_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str
     try:
         enabled = _of_enabled(config)
     except ValueError as exc:  # run() refuses it too
-        return {"found": [], "missing": [], "stale_jobs": [], "not_applicable": [],
-                "figures_not_drawn": [], "figures_given_up": [],
-                "complete": False, "error": str(exc)}
+        return {
+            "found": [],
+            "missing": [],
+            "stale_jobs": [],
+            "not_applicable": [],
+            "figures_not_drawn": [],
+            "figures_given_up": [],
+            "complete": False,
+            "error": str(exc),
+        }
     if not enabled:
         # Deliberately complete: the stage does nothing when it is off, so
         # reporting it incomplete would make a disabled analysis look broken.
-        return {"found": [], "missing": [], "stale_jobs": [], "not_applicable": [],
-                "figures_not_drawn": [], "figures_given_up": [],
-                "complete": True, "note": "optical_flow.enabled is false"}
+        return {
+            "found": [],
+            "missing": [],
+            "stale_jobs": [],
+            "not_applicable": [],
+            "figures_not_drawn": [],
+            "figures_given_up": [],
+            "complete": True,
+            "note": "optical_flow.enabled is false",
+        }
     return verify_optical_flow_outputs(config, _resolve_of_scope(config, test=test))
 
 
@@ -3051,15 +3388,12 @@ def run(
     """Farneback optical flow per position, mask type and channel (HDF5 output).
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `optical_flow.enabled` (a disabled stage returns rc=0 with a note),
-            `paths.source_directory`, the `optical_flow` section, the position and
-            channel selections, each position's frame range, the split names and the
-            crop/stab rectangles are read.
-        test: Test mode (`--test`): only the highest-numbered position and the first 11
-            frames of its frame range (of its Phase listing when no range is set), no
-            visualisations; reads the real masks and TIFFs and writes under
-            `Optical_flow_analysis/Verifications/` instead of the real tree.
+        config: The experiment config: the `optical_flow` section (a disabled stage
+            returns rc=0 with a note), the position and channel selections, frame
+            ranges, splits and crop/stab rectangles.
+        test: Test mode (`--test`): the highest-numbered position and the first 11
+            frames, without visualisations, under
+            `Optical_flow_analysis/Verifications/`.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -3078,41 +3412,54 @@ def run(
     if not source_directory(config):
         return StageResult("optical_flow", 1, "paths.source_directory is not set")
     if not _resolve_positions(config):
-        return StageResult("optical_flow", 1, "No positions selected (positions.selected)")
+        return StageResult(
+            "optical_flow", 1, "No positions selected (positions.selected)"
+        )
     # [INV-11] the one scope, shared with verify_outputs and preview_resume.
     sc = _resolve_of_scope(config, test=test)
     if not sc.source_dir.is_dir():
-        return StageResult("optical_flow", 1, f"Source directory not found: {sc.source_dir}")
+        return StageResult(
+            "optical_flow", 1, f"Source directory not found: {sc.source_dir}"
+        )
     if not sc.channels:
-        return StageResult("optical_flow", 1, "No channels selected (channels.selected)")
+        return StageResult(
+            "optical_flow", 1, "No channels selected (channels.selected)"
+        )
     if not sc.masks_root.is_dir():
         return StageResult(
             "optical_flow", 1, f"Segmentation_masks not found: {sc.masks_root}"
         )
     if sc.denoised_missing:
         logger.warning(
-            "no denoised set for method %r (optical_flow.denoised_method) — falling back to raw TIFFs", sc.denoised_missing
+            "no denoised set for method %r (optical_flow.denoised_method) — falling back to raw TIFFs",
+            sc.denoised_missing,
         )
     positions, channels, mask_types = sc.positions, sc.channels, sc.mask_types
     pairing_mode, masks_root, tiff_dir = sc.pairing_mode, sc.masks_root, sc.tiff_dir
     if test:
         logger.info(
             "Test mode: position=%s, frame_range=%s",
-            positions[0], sc.frame_ranges[positions[0]],
+            positions[0],
+            sc.frame_ranges[positions[0]],
         )
 
     logger.info(
         "Optical flow: %d position(s), %d channel(s), mask_types=%s, method=%s, pairing=%s",
-        len(positions), len(channels), mask_types, OPTICAL_FLOW_METHOD, pairing_mode,
+        len(positions),
+        len(channels),
+        mask_types,
+        OPTICAL_FLOW_METHOD,
+        pairing_mode,
     )
-    _emit(progress_callback, f"Optical flow: {len(positions)} position(s) × {len(channels)} channel(s)")
+    _emit(
+        progress_callback,
+        f"Optical flow: {len(positions)} position(s) × {len(channels)} channel(s)",
+    )
     # Each chamber's back wall, measured and recorded before the depth axes are
     # drawn; an undecidable orientation simply has no depth panels.
     if not test:
         measure_back_walls(config, positions)
-    anchors = {
-        p: a for p in positions if (a := chamber_anchor(config, p)) is not None
-    }
+    anchors = {p: a for p in positions if (a := chamber_anchor(config, p)) is not None}
     px_um = _resolve_pixel_size_um(config, channels[0] if channels else "")
 
     # Build job list
@@ -3120,8 +3467,12 @@ def run(
     refused: dict[str, str] = {}
     for pos in positions:
         refusal = _position_geometry_refusal(
-            config, pos=pos, channels=channels, pairing_mode=pairing_mode,
-            tiff_dir=tiff_dir, denoised_root=sc.denoised_root,
+            config,
+            pos=pos,
+            channels=channels,
+            pairing_mode=pairing_mode,
+            tiff_dir=tiff_dir,
+            denoised_root=sc.denoised_root,
         )
         if refusal is not None:
             # Fail THAT position by name; its siblings proceed.
@@ -3143,9 +3494,13 @@ def run(
         for mask_type in mask_types:
             for channel in channels:
                 verdict, _why = _job_applicability(
-                    masks_root=masks_root, tiff_dir=tiff_dir,
-                    denoised_root=sc.denoised_root, pos=pos, channel=channel,
-                    mask_type=mask_type, frame_range=sc.frame_ranges[pos],
+                    masks_root=masks_root,
+                    tiff_dir=tiff_dir,
+                    denoised_root=sc.denoised_root,
+                    pos=pos,
+                    channel=channel,
+                    mask_type=mask_type,
+                    frame_range=sc.frame_ranges[pos],
                     raw_pos=source_position(config, pos),
                 )
                 (skipped if verdict == _JOB_ABSENT else failed).append(
@@ -3156,8 +3511,9 @@ def run(
     # worker is pure (returns (label, ok)) and pyplot-free, so the default native
     # backend gives true multi-process speedup with crash isolation. Per-job
     # completion is reported on the main thread via on_result.
-    def _collect(job: tuple[str, str, str, str, dict[str, Any]],
-                 result: tuple[str, str]) -> None:
+    def _collect(
+        job: tuple[str, str, str, str, dict[str, Any]], result: tuple[str, str]
+    ) -> None:
         label, status = result
         if status == "ok":
             _emit(progress_callback, f"Done: {label}")
@@ -3188,7 +3544,9 @@ def run(
             flux_config={"growth_of": dict(_section(config, "growth_of"))},
             # (pos, channel) pairs whose TIFFs are a raw export.
             restore_contrast=frozenset(
-                (p, c) for p in positions for c in channels
+                (p, c)
+                for p in positions
+                for c in channels
                 if restore_export_contrast(config, tiff_dir, p, c)
             ),
             # Each position's source image, for its raw frames.
@@ -3225,9 +3583,15 @@ def run(
             msg += f" ({len(skipped)} channel(s) not present, skipped)"
         logger.warning(msg)
         return StageResult(
-            "optical_flow", 1, msg,
-            details={"failed": failed, "skipped": skipped,
-                     "elapsed_s": round(elapsed, 1), **verification},
+            "optical_flow",
+            1,
+            msg,
+            details={
+                "failed": failed,
+                "skipped": skipped,
+                "elapsed_s": round(elapsed, 1),
+                **verification,
+            },
         )
 
     msg = (
@@ -3257,6 +3621,8 @@ def run(
         )
     logger.info(msg)
     return StageResult(
-        "optical_flow", 0, msg,
+        "optical_flow",
+        0,
+        msg,
         details={"elapsed_s": round(elapsed, 1), **verification},
     )

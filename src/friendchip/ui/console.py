@@ -149,7 +149,14 @@ def setup_logging(level: int = logging.INFO) -> None:
     root.propagate = False
 
 
-_PROGRESS_PATTERNS = ("pos", "opening ", "segmenting", "tracking ", "frame ", "position")
+_PROGRESS_PATTERNS = (
+    "pos",
+    "opening ",
+    "segmenting",
+    "tracking ",
+    "frame ",
+    "position",
+)
 
 
 def make_runner_callbacks(
@@ -180,14 +187,19 @@ def make_runner_callbacks(
         if any(k in lower for k in ("error", "failed", "exception")):
             console.log(f"[{stage_name}]", msg, style="friendchip.error", markup=False)
         elif any(k in lower for k in ("warning", "warn", "skipping", "skipped")):
-            console.log(f"[{stage_name}]", msg, style="friendchip.warning", markup=False)
-        elif any(k in lower for k in ("finished", "completed", "done", "success", "verified")):
-            console.log(f"[{stage_name}]", msg, style="friendchip.success", markup=False)
+            console.log(
+                f"[{stage_name}]", msg, style="friendchip.warning", markup=False
+            )
+        elif any(
+            k in lower for k in ("finished", "completed", "done", "success", "verified")
+        ):
+            console.log(
+                f"[{stage_name}]", msg, style="friendchip.success", markup=False
+            )
         else:
             console.log(f"[{stage_name}]", msg, markup=False)
 
     return _callback, progress
-
 
 
 def print_info(message: str) -> None:
@@ -231,12 +243,9 @@ def print_data_quality_verdict(verdict: Mapping[str, Any]) -> None:
     TIFFs) shows ``—`` rather than a pass/fail mark.
 
     Args:
-        verdict: The ``verdict`` from the data_quality stage's result details:
-            either the per-layer blocks (``invariants``, ``parity``,
-            ``parity_l2b``, ``tracking``) or, as the stage returns it,
-            ``trustworthy`` plus a ``per_split`` pass/fail map, with the
-            ``splits_without_result`` and ``{split: {job: reason}}``
-            ``jobs_without_result`` that make it REVIEW NEEDED.
+        verdict: The ``verdict`` in the stage's result details: the blocks per layer, or
+            ``trustworthy`` with the ``per_split`` map and the splits and jobs without a
+            result.
     """
     trust = bool(verdict.get("trustworthy", False))
 
@@ -258,7 +267,9 @@ def print_data_quality_verdict(verdict: Mapping[str, Any]) -> None:
         for name, ok in per_split.items():
             table.add_row(
                 str(name),
-                "[friendchip.success]✓ pass[/]" if ok else "[friendchip.error]✗ FAIL[/]",
+                "[friendchip.success]✓ pass[/]"
+                if ok
+                else "[friendchip.error]✗ FAIL[/]",
             )
         # A split whose every job was lost is in no `per_split` entry and the
         # verdict does not cover it, so it gets its own row.
@@ -285,7 +296,11 @@ def print_data_quality_verdict(verdict: Mapping[str, Any]) -> None:
     def _mark(block: Mapping[str, Any], *, default_eval: bool = True) -> str:
         if not block.get("evaluated", default_eval):
             return "[friendchip.muted]—[/]"
-        return "[friendchip.success]✓ pass[/]" if block.get("pass") else "[friendchip.error]✗ FAIL[/]"
+        return (
+            "[friendchip.success]✓ pass[/]"
+            if block.get("pass")
+            else "[friendchip.error]✗ FAIL[/]"
+        )
 
     def _val(block: Mapping[str, Any], fmt: str, *, default_eval: bool = True) -> str:
         if not block.get("evaluated", default_eval):

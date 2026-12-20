@@ -1,6 +1,6 @@
 # Command: `batch`
 
-Run one stage — or the whole automated pipeline — over a list of experiments, **one at a time**.
+Runs one stage, or the whole automated pipeline, over a list of experiments, **one at a time**.
 
 ```bash
 pixi run -e bioio friendchip batch bio2tiff --list campaign.tsv --log campaign_bio2tiff.log
@@ -8,171 +8,163 @@ pixi run -e bioio friendchip batch pipeline --list campaign.tsv --log campaign_p
 pixi run -e bioio friendchip batch movies   --list campaign.tsv --dry-run
 ```
 
-`campaign.tsv` holds one experiment directory per line, optionally as `<label><TAB><path>`; blank
-lines and `#` comments are ignored. Every directory must already hold a `friendchip_config.json`
-(see [[Command configure]] — `--template` makes those in bulk). A typo in the list fails **before**
-the first hour of work, not after it.
-
 ## When to use it
 
-- A **campaign**: the same design on many dates.
-- Any time you would otherwise write a `for` loop over `friendchip <stage>` — that loop has to
-  reinvent "is it done?" and "is it already running?", and both are easy to get wrong.
+- You have a campaign: the same design on many dates.
+- You would otherwise write a `for` loop over `friendchip <stage>`. The batch also checks whether a stage is
+  already done, and whether one is already running.
 
 ## Do this
 
-1. Make sure every experiment has its `friendchip_config.json` ([[Command configure]];
-   `--template` makes them in bulk).
-2. Write the list: one experiment directory per line, optionally `<label><TAB><path>`.
-3. Run it with `--dry-run` first: it reads every config and report and prints what it would run
-   (`WOULD`) and what it would skip as already `ok` (`SKIP`). Add `--manifest <pixi.toml>` to see
-   the exact commands.
-4. Run it for real with `--log <file>`, in its own terminal tab: it runs one experiment at a time
-   and can take all night. Add `--skip-movies` to a `pipeline` batch to get every experiment's
-   tables first, and `--study-sync <studies-root>` to refresh the studies it touched at the end.
-5. If it stops, fix what the `STOP` line names and run the same command again: what already reads
-   `ok` is skipped.
+1. Give every experiment its `friendchip_config.json` ([[Command configure]]; `--template` makes many at once).
+2. Write the list, `campaign.tsv`: one experiment directory per line, or `<label><TAB><path>`. Blank lines and
+   `#` comments are ignored. A wrong path stops the batch before any work starts.
+3. Run it with `--dry-run`. It prints what it would run (`WOULD`) and what is already `ok` (`SKIP`). Add
+   `--manifest <pixi.toml>` to see the exact commands.
+4. Run it with `--log <file>`, in its own terminal tab. It can take all night.
+   - `--skip-movies` finishes every experiment's tables first (`pipeline` only).
+   - `--study-sync <studies-root>` refreshes the studies that hold these experiments, at the end.
+5. If it stops, fix what the `STOP` line names and run the same command again. A stage that already reads `ok`
+   is skipped.
 
 ## How to judge
 
-Read the summary table the log ends with: one row per experiment and stage.
+Read the summary table at the end of the log. It has one row per experiment and stage.
 
-- **Every row `ok`, `partial`, `skipped` or `waited-then-ok`, exit code 0**: done. A `partial` row
-  is done for the batch, but [[Command status]] calls it partial: read its row there.
-- **A `failed` row and a `STOP` line**: the batch stopped there (the default). The `FAIL` line
-  names the process exit code and the report; fix the cause and re-run the same command.
-- **A `NOTE` line**: not a failure, but worth reading: a report reading `ok`/`partial` while the
-  process exited non-zero, or a part run another machine left unfinished (check it there).
-- **`STUDY FAIL` / `STUDY SKIP`**: the study refresh did not run or rebuilt nothing; the line says
-  why (see *`--study-sync`* below).
+| What you see | What it means | What to do |
+|---|---|---|
+| Every row is `ok`, `partial`, `skipped` or `waited-then-ok`, exit code 0 | Done. | Check any `partial` row with [[Command status]], which says what is missing. |
+| A `failed` row and a `STOP` line | The batch stopped there. | Read the `FAIL` line: it names the exit code and the report. Fix the cause and run the same command again. |
+| A `NOTE` line | Not a failure, but read it. A stage reads `ok` while its process ended with an error, or another machine left a part run unfinished. | Check what the line names. |
+| `STUDY FAIL` or `STUDY SKIP` | The studies were not refreshed. The line says why. | See *`--study-sync`* below. |
 
 ## Next step
 
-Run [[Command status]] on each experiment, then do the data-quality montage review
-([[Command montage-review]]) on every newly processed one before reading its results.
+Run [[Command status]] on each experiment. Then do the montage review ([[Command montage-review]]) of every newly
+processed one before you read its results.
 
 ## Reference
-
-### What "done" means
-
-The batch never trusts a process exit code alone. After each stage's command returns it reads the
-stage report and classifies it as [[Command status]] does: `ok` and `partial` proceed, anything
-else is a failure. A report the attempt did not write (the command died before writing one, so the
-previous run's record is still there) is a failure whatever it says. How it reads the report beside `status`:
-
-- **The batch reads the row `status` folds** (the whole-run report and the `--positions` runs
-  written after it), and skips or accepts it only when it speaks for every position: a later
-  `--positions` run that failed or was killed makes the stage run again; a stage that has only ever
-  run per position is skipped when it reads `ok` over `positions.selected`, and run again whole
-  when no selection is set or it reads `partial`.
-- **A part run left unfinished on another machine does not restart a stage whose whole run reads
-  `ok`.** `status` calls such a stage `unknown`: the newer `--positions` run or array task never
-  wrote a result, and whether it still runs cannot be checked from here. The batch trusts the whole
-  run's `ok`, skips the stage and warns with the other machine's name:
-
-  ```
-  NOTE  20250107 segmentation — a newer run over part of the stage on node7 never wrote a result; trusting the whole-stage ok (2025-01-07T21:44:00). Check there whether it still runs or was killed
-  SKIP  20250107 segmentation — already ok (2025-01-07T21:44:00)
-  ```
-
-  If it was killed, its positions may hold incomplete outputs: run the stage again with
-  `--rerun-ok`, or that run's positions with `--positions`. An unfinished run of **this** machine
-  still makes the stage run again.
-- **`partial` counts as done**: the batch proceeds and can exit 0 on it, while `status` exits 1 on
-  the same report.
-
-**Not inside a SLURM array task.** With `SLURM_ARRAY_TASK_ID` set, a stage records itself as that
-task's shard, not as the whole-run report, so a stage could read as a failure after
-succeeding. The batch therefore refuses to start there (exit 1, before the list is read),
-`--dry-run` included. Run it from a non-array job or a login shell; in an array task run
-`friendchip <stage>` directly.
-
-Only a stage whose report already reads `ok` is **skipped**, so an interrupted batch is resumed by
-re-running the same command; a `partial` stage is run again. If a `friendchip` process is already
-running against an experiment's config, the batch **waits** for it rather than starting a second
-one — the match is literal, so paths with `+` or spaces are safe. When that run exits the batch
-reads the report again: `ok` or `partial` counts as done (a `partial` from `--positions` runs alone does not), anything
-else runs the stage.
-
-Why this exists: in one measured case an ad-hoc shell loop read the report's *start* record
-(`"Stage started."`, `return_code: null`) as completion and launched seven exports at once on a
-network share; fixed, it then failed its own liveness check on a `StrainA+StrainB` directory (a
-regex `+`) and did it again. Both facts are recorded by FriendChip; the batch is what reads them.
 
 ### Flags
 
 | Flag | Default | What it does |
 |---|---|---|
-| `what` (positional) | — | A stage name (`bio2tiff`, `movies`, `segmentation`, …), a stage alias (`segment`, `track`, which run and report as their full stage) or `pipeline` = the `run_pipeline.sh` order (segmentation → tracking → lineage → the analyses → the movies), each stage in its own pixi environment. |
+| `what` (positional) | — | A stage name (`bio2tiff`, `movies`, `segmentation`, …), a stage alias (`segment`, `track`), or `pipeline` (below). |
 | `--list <file>` | required | The experiment list. |
-| `--log <file>` | none | Append every batch line (see *The batch log* below) to this file as well as printing it. A stage's console output is not captured: it prints to the batch's own terminal. A pipeline stage also writes its log file to the experiment's `Logs/` (`<UTC time>_<stage>.log`); `movies` writes none. |
-| `--retries N` | 1 | Re-run a stage that did not end `ok`/`partial` this many times. One retry is right for `bio2tiff`, which is resume-safe: a killed run's two missing frames refill in a minute. |
-| `--continue-on-error` | off | Skip the failed experiment's remaining stages and go on to the next experiment. Default is to **stop** — a pipeline running all night past a failure is the case this command was written against. |
-| `--dry-run` | off | Print the commands (`WOULD` lines); run nothing. It still reads every config and stage report, so a stage already `ok` is a `SKIP` as in a real run, and it does not wait on a live run. The printed commands carry `--manifest-path` only when `--manifest` is given — a real run adds this checkout's — so pass `--manifest` to see exactly what would run. With `--study-sync` it runs the registry sync without writing (the instrument roots are still listed) and prints every rebuild as `WOULD … (if not current)` without checking which outputs are current: an upper bound on what a real run rebuilds. |
-| `--rerun-ok` | off | Re-run stages whose report already says `ok`. |
-| `--manifest <pixi.toml>` | this checkout | Which `pixi.toml` the stages and the study rebuilds run through (`pixi run --manifest-path`). Default: the one pixi is running the batch from, else the nearest above the installed package; not looked up on a dry run. |
-| `--study-sync <studies-root>` | off | After the last experiment, refresh the [[Command study]] outputs that read what the batch changed — see below. |
-| `--study-instruments <glob…>` | the registries' own roots | Instrument roots for that sync. Needed only for a microscope no registry names yet. A repeated flag adds to the list. |
-| `--skip-movies` | off | `pipeline` only: leave out `growth_movies` and `growth_radius_movies`, the slowest stages, so every experiment's tables land first. Render them afterwards with `batch growth_movies` and `batch growth_radius_movies` over the same list; skip-on-ok makes that a no-op for any experiment that already has them. |
+| `--log <file>` | none | Append every batch line to this file as well as printing it (*The batch log* below). |
+| `--retries N` | 1 | Run a stage again, up to this many times, when it did not end `ok` or `partial`. |
+| `--continue-on-error` | off | After a failure, skip the rest of that experiment and go on to the next. By default the batch stops. |
+| `--dry-run` | off | Print the commands and run nothing (below). |
+| `--rerun-ok` | off | Also run the stages that already read `ok`. |
+| `--manifest <pixi.toml>` | this checkout | The `pixi.toml` that the stages and the study rebuilds run through. By default, the one pixi runs the batch from, or else the nearest one above the installed package. |
+| `--study-sync <studies-root>` | off | After the last experiment, refresh the studies it changed ([[Command study]]). |
+| `--study-instruments <glob…>` | the registries' own roots | Instrument roots for that refresh. You need it only for a microscope that no registry names yet. Repeat the flag to add more. |
+| `--skip-movies` | off | `pipeline` only: leave out `growth_movies` and `growth_radius_movies`, the slowest stages. Render them later with `batch growth_movies` and `batch growth_radius_movies` over the same list. |
 
-Exit code 0 when no stage failed — every stage ended `ok`/`partial`, was skipped as already `ok`,
-or read `ok`/`partial` after waiting on another run — and, with `--study-sync`, every study rebuild
-landed; 1 otherwise. Every run ends with the summary table described below.
+**`pipeline`** runs the order of `run_pipeline.sh`, each stage in its own Pixi environment: `segmentation`,
+`tracking`, `lineage`, the 13 stages of [[Command reanalyse]], then `accessory_masks`, `optical_flow` and
+`growth_of`. It does not include `bio2tiff` or `denoising`.
+
+**`--dry-run`** still reads every config and report, and does not wait for a live run.
+
+- Its commands show `--manifest-path` only when you give `--manifest`. A real run always adds it.
+- With `--study-sync` it lists the instrument roots but writes nothing. It prints every rebuild as
+  `WOULD … (if not current)`, so a real run may rebuild fewer.
+
+### Exit code
+
+0 when every stage ended `ok` or `partial`, was already `ok`, or read `ok` or `partial` after a wait, and every
+study rebuild succeeded. 1 otherwise.
+
+### What counts as done
+
+After each stage, the batch reads the stage report as [[Command status]] does. The process exit code alone is
+never enough.
+
+- `ok` and `partial` are done. Anything else is a failure. `status` itself exits with 1 on a `partial` report.
+- A report that this attempt did not write is a failure, whatever it says.
+- On the next run of the same command, only `ok` is skipped. A `partial` stage runs again.
+
+**Runs narrowed with `--positions`** count only when the report speaks for every position:
+
+| The stage's reports | What the batch does |
+|---|---|
+| The whole run reads `ok`, and a later `--positions` run failed or was killed on this machine | runs the stage again |
+| Only `--positions` runs, together `ok` over every position in `positions.selected` | skips the stage |
+| Only `--positions` runs, and they read `partial` or no positions are selected | runs the whole stage |
+| The whole run reads `ok`, and a newer part run on **another** machine never wrote a result | trusts the `ok`, skips the stage and warns (below) |
+
+```
+NOTE  20250107 segmentation: a newer run over part of the stage on node7 wrote no result. The whole-stage ok (2025-01-07T21:44:00) is used. Check there whether it still runs or was killed
+SKIP  20250107 segmentation — already ok (2025-01-07T21:44:00)
+```
+
+If that other run was killed, its positions may hold incomplete outputs. Run the stage again with `--rerun-ok`, or
+run those positions with `--positions`.
+
+### When another run is live
+
+If a `friendchip` process already works on an experiment's config, the batch **waits** until it exits, then reads
+the report. `ok` or `partial` counts as done, except a `partial` that comes from `--positions` runs alone.
+Anything else runs the stage. The batch sees only runs on this machine, and only on Linux.
+
+The batch refuses to start inside a SLURM array task (`SLURM_ARRAY_TASK_ID` is set), with `--dry-run` too. It
+exits with code 1. Run it from a login shell or a job that is not an array. Inside an array task, run
+`friendchip <stage>` directly.
+
+### Sequential by design
+
+Experiments never overlap, because two runs sized to the same computer can exhaust its memory. Within one
+experiment, a stage still works on many positions at once.
 
 ### The batch log
 
-Every line starts with a UTC timestamp and goes to the terminal, and to `--log` when given.
+Every line starts with a UTC time. It goes to the terminal, and to `--log` when given. A stage's own output goes
+to the terminal only. A pipeline stage also writes `Logs/<UTC time>_<stage>.log` in the experiment. `movies`
+writes no log file.
 
 | Tag | Meaning |
 |---|---|
-| `ARMED` | The first line: the stage plan and the number of experiments (`[DRY RUN]` on a dry run). |
+| `ARMED` | The first line: the stages and the number of experiments, with `[DRY RUN]` on a dry run. |
 | `SKIP` | The stage's report already reads `ok`. |
-| `WOULD` | Dry run: the command that would run. Also, with `--study-sync`, each study rebuild. |
-| `WAIT`, `ENDED` | Another `friendchip` run holds the config; `ENDED` gives the report once it has exited. |
+| `WOULD` | Dry run: the command, or the study rebuild, that would run. |
+| `WAIT`, `ENDED` | Another `friendchip` run holds the config. `ENDED` gives its report once it has exited. |
 | `START`, `RETRY` | An attempt begins, with its full command. |
-| `DONE`, `PART` | The attempt wrote a report reading `ok` / `partial`. |
-| `FAIL` | The attempt ended without a report of its own reading `ok`/`partial`; the process exit code and the report are named. |
-| `NOTE` | Worth reading, not a failure: a report reading `ok`/`partial` while the process exited non-zero, or a whole run's `ok` trusted beside a newer part run another machine left unfinished (named). |
-| `STOP` | The batch stops after a failed stage (the default), or an experiment's config cannot be read (with `--continue-on-error` that experiment is left out and the batch goes on). |
-| `NEXT` | `--continue-on-error`: going on to the next experiment after a failed stage. |
-| `FINISHED` | Every experiment has been tried (`with failures` when any stage failed). Not written after a `STOP` for a failed stage, and not the last line: the study refresh and the summary follow it. |
-| `SYNC` | `--study-sync`: the registry sync's counts and instrument roots, then an indented `member VANISHED` / `member now EXCLUDED` line per changed member. |
-| `STUDY` | `--study-sync`: a study's decision (`current — nothing to rebuild`, `skipped — …`, `no member analysed yet`); `STUDY FAIL` when the sync could not run, `STUDY SKIP` when no study is rebuilt because a source could not be listed. |
+| `DONE`, `PART` | The attempt's report reads `ok` or `partial`. |
+| `FAIL` | The attempt wrote no report that reads `ok` or `partial`. The line names the exit code and the report. |
+| `NOTE` | Worth reading, but not a failure (*How to judge* above). |
+| `STOP` | The batch stops after a failed stage, or an experiment's config cannot be read. With `--continue-on-error` that experiment is left out and the batch goes on. |
+| `NEXT` | With `--continue-on-error`: on to the next experiment after a failure. |
+| `FINISHED` | Every experiment has been tried, `with failures` when a stage failed. The study refresh and the summary follow. It is missing after a `STOP` for a failed stage. |
+| `SYNC` | `--study-sync`: the counts and instrument roots, then one `member VANISHED` or `member now EXCLUDED` line per changed member. |
+| `STUDY` | `--study-sync`: what it decided for a study: `current — nothing to rebuild`, `skipped — …` or `no member analysed yet`. |
+| `STUDY FAIL`, `STUDY SKIP` | The study sync could not run, or no study is rebuilt because an instrument root could not be listed. |
 
-A study rebuild reuses `START`, `DONE` and `FAIL`, with the study's name where an experiment's
-label would be.
+A study rebuild also uses `START`, `DONE` and `FAIL`, with the study's name as the label.
 
-The log closes, on every path including a `STOP`, with a summary table: one row per experiment and
-stage (and, with `--study-sync`, per study output rebuilt or found current, and per failed sync), giving the label, the stage, the result (`ok`,
-`partial`, `skipped`, `waited-then-ok`, `failed`, `stopped`, `dry-run`), the minutes it took and
-`×N` when it needed more than one attempt.
+The log always ends with the summary table, after a `STOP` too. It has a row per experiment and stage, per study
+output rebuilt or found current, and per failed sync. The columns are the label, the stage, the result, the
+minutes, and `×N` when it took more than one attempt. The result is `ok`, `partial`, `skipped`,
+`waited-then-ok`, `failed`, `stopped` or `dry-run`.
 
-### `--study-sync`: refresh the studies the batch touched
+### `--study-sync`: refresh the studies the batch changed
 
 ```bash
 pixi run -e bioio friendchip batch pipeline --list campaign.tsv --study-sync ~/share/Studies
 ```
 
-The thing that changes the data refreshes what reads it — without it a stale study is found only
-when someone runs `study status`. After the last experiment (and after a `STOP`, for the ones that
-finished) the batch:
+After the last experiment, or after a `STOP`, the batch does two things:
 
-1. runs `study sync --apply` under the root, its instrument roots read from the registries already
-   there (`SYNC` line, plus any `VANISHED` / `now EXCLUDED` member);
-2. for every study holding an experiment whose planned stages **all** ended `ok`/`partial` — run
-   or skipped — rebuilds `aggregate --study` and `growth-database --study`, **but only an output
-   `study status` does not call current**. A re-run of a finished batch therefore rebuilds nothing,
-   and an experiment that failed part-way refreshes nothing on its account.
+1. It runs `study sync --apply` under the root, with the instrument roots from the registries already there.
+2. It finds every study that holds an experiment whose planned stages **all** ended `ok` or `partial`, or were
+   skipped. For each, it rebuilds `aggregate --study` and `growth-database --study`, but only an output that
+   `study status` does not call current.
 
-The root's own registry (the *corpus study*: the study at the studies root itself) and any study whose members bind different grouping
-factors get the database only, and the log says why. A rebuild counts only when the study
-manifest's entry was rewritten by it. When an instrument root cannot be listed, **no** study is
-rebuilt: membership comes from the include globs, so an output built then would silently lose every
-member on that root.
-
-### Sequential by design
-
-Experiments never overlap. `bio2tiff` is bound by a network share's per-file latency and the GPU stages
-by host RAM, so a second experiment in flight makes both slower, not faster — and two runs sized to
-the same box have OOM-killed it. Within one experiment the stage still parallelises across
-positions as it always does.
+- An experiment that failed part-way causes no rebuild.
+- While a member is re-tracked but not re-analysed, the study's outputs are never current. Each batch that
+  touches the study rebuilds them ([[Command aggregate]]).
+- Two kinds of study get the database only, and the log says why: the study at the studies root itself, and one
+  whose members are grouped by different factors.
+- A rebuild counts only when it rewrote the study's manifest entry.
+- When an instrument root cannot be listed, **no** study is rebuilt. Otherwise the outputs would silently lose
+  every member on that root.

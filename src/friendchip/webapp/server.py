@@ -91,7 +91,9 @@ _TEMPLATES_DIR = Path(__file__).parent / "templates"
 _MAX_SSE_CLIENTS = 20
 
 
-def _safe_load_config(path: Path | None, source_dir: Path | None = None) -> dict[str, Any]:
+def _safe_load_config(
+    path: Path | None, source_dir: Path | None = None
+) -> dict[str, Any]:
     """The stored config with every current default back-filled underneath it.
 
     `carry_legacy_values` runs FIRST, because this back-fill is itself a
@@ -112,7 +114,9 @@ def _safe_load_config(path: Path | None, source_dir: Path | None = None) -> dict
             # control states the cuts a run will use.
             per_distance = legacy_interface_threshold(converted)
             if per_distance is not None:
-                converted["growth_radius_analysis"]["interface_threshold"] = per_distance
+                converted["growth_radius_analysis"]["interface_threshold"] = (
+                    per_distance
+                )
             # Likewise the back-filled 0.0 a pre-schema-11 config holds means the
             # noise floor every run now applies.
             floor = legacy_min_peak_correlation(converted)
@@ -131,8 +135,6 @@ def _utc_timestamp() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-
-
 # Re-export the canonical adapter under the long-standing local name (D-04).
 _source_dir_from_config = source_dir_path
 
@@ -141,7 +143,9 @@ def _experiment_config_path(source_dir: Path) -> Path:
     return source_dir.expanduser().resolve() / DEFAULT_CONFIG_FILENAME
 
 
-def _directory_listing(raw_path: str | None = None, *, restrict_to_home: bool = False) -> dict[str, Any]:
+def _directory_listing(
+    raw_path: str | None = None, *, restrict_to_home: bool = False
+) -> dict[str, Any]:
     path = Path(raw_path).expanduser().resolve() if raw_path else Path.home().resolve()
     # When the server is bound to 0.0.0.0 (SSH sessions), restrict browsing to
     # the user's home directory to avoid unintended system-path disclosure.
@@ -226,7 +230,9 @@ def _reconcile_external_config_edit(state: ServerState, path: Path) -> bool:
         "config at %s changed outside the webapp (%s -> %s); replayed this "
         "session's own edits on top of the on-disk version rather than "
         "overwriting it",
-        path, state.config_file_stamp, stamp,
+        path,
+        state.config_file_stamp,
+        stamp,
     )
     return True
 
@@ -333,8 +339,13 @@ def _unreadable_config_text(exc: ValueError) -> str:
 
 # What `_set_source_directory` and the save after it change in the server state.
 _OPEN_FIELDS = (
-    "source_dir", "config_path", "config", "config_baseline", "config_file_stamp",
-    "startup_migration", "backup_owed",
+    "source_dir",
+    "config_path",
+    "config",
+    "config_baseline",
+    "config_file_stamp",
+    "startup_migration",
+    "backup_owed",
 )
 
 
@@ -484,14 +495,21 @@ def _bio2tiff_selection_patch(
 
     bio2tiff = config.get("bio2tiff")
     bio2tiff_section = bio2tiff if isinstance(bio2tiff, Mapping) else {}
-    detected_scene_count = bio2tiff_section.get("detected_scene_count") or payload.get("detectedSceneCount")
-    detected_frame_count = bio2tiff_section.get("detected_frame_count") or payload.get("detectedFrameCount")
+    detected_scene_count = bio2tiff_section.get("detected_scene_count") or payload.get(
+        "detectedSceneCount"
+    )
+    detected_frame_count = bio2tiff_section.get("detected_frame_count") or payload.get(
+        "detectedFrameCount"
+    )
     if isinstance(detected_scene_count, str) and detected_scene_count.isdigit():
         detected_scene_count = int(detected_scene_count)
     if isinstance(detected_frame_count, str) and detected_frame_count.isdigit():
         detected_frame_count = int(detected_frame_count)
     if isinstance(detected_scene_count, int) and pos_end > detected_scene_count:
-        return None, f"Position end cannot exceed detected count {detected_scene_count}."
+        return (
+            None,
+            f"Position end cannot exceed detected count {detected_scene_count}.",
+        )
     if isinstance(detected_frame_count, int) and frame_end > detected_frame_count:
         return None, f"Frame end cannot exceed detected count {detected_frame_count}."
 
@@ -583,7 +601,9 @@ def _bio2tiff_group_selection_patch(
     if isinstance(detected_raw, Mapping):
         for raw_group_id, raw_positions in detected_raw.items():
             if isinstance(raw_positions, list):
-                detected[str(raw_group_id)] = [int(position) for position in raw_positions]
+                detected[str(raw_group_id)] = [
+                    int(position) for position in raw_positions
+                ]
     bio2tiff = config.get("bio2tiff")
     bio2tiff_section = bio2tiff if isinstance(bio2tiff, Mapping) else {}
     frame_counts = {
@@ -604,7 +624,9 @@ def _bio2tiff_group_selection_patch(
             positions = [int(position) for position in raw_positions]
             if positions:
                 detected[group_id] = positions
-            raw_frame_count = raw_entry.get("frameCount") or raw_entry.get("frame_count")
+            raw_frame_count = raw_entry.get("frameCount") or raw_entry.get(
+                "frame_count"
+            )
             if raw_frame_count:
                 frame_counts[group_id] = int(raw_frame_count)
 
@@ -658,7 +680,10 @@ def _bio2tiff_group_selection_patch(
             return None, f"{group_id}: selected positions exceed detected group bounds."
         frame_count = frame_counts.get(group_id)
         if isinstance(frame_count, int) and frame_end > frame_count:
-            return None, f"{group_id}: frame end cannot exceed detected count {frame_count}."
+            return (
+                None,
+                f"{group_id}: frame end cannot exceed detected count {frame_count}.",
+            )
 
         selected = [
             position
@@ -698,7 +723,9 @@ def _bio2tiff_group_selection_patch(
         {
             "group_id": group_id,
             "positions": detected_out[group_id],
-            "frame_count": int(frame_counts.get(group_id) or selection[group_id]["frame_range"][1]),
+            "frame_count": int(
+                frame_counts.get(group_id) or selection[group_id]["frame_range"][1]
+            ),
         }
         for group_id in selected_groups
     ]
@@ -726,8 +753,6 @@ def _bio2tiff_group_selection_patch(
     return patch, ""
 
 
-
-
 def _selected_channel_names(config: Mapping[str, Any]) -> list[str]:
     channels_section = config.get("channels")
     selected = (
@@ -740,9 +765,7 @@ def _selected_channel_names(config: Mapping[str, Any]) -> list[str]:
 
     bio2tiff = config.get("bio2tiff")
     detected = (
-        bio2tiff.get("detected_channels")
-        if isinstance(bio2tiff, Mapping)
-        else []
+        bio2tiff.get("detected_channels") if isinstance(bio2tiff, Mapping) else []
     )
     if isinstance(detected, list):
         return name_list(detected)
@@ -754,9 +777,7 @@ def _selected_position_frame_counts(
     selected_positions: list[str],
 ) -> dict[str, int]:
     ranges = _selected_position_frame_ranges(config, selected_positions)
-    return {
-        position: max(1, hi - lo + 1) for position, (lo, hi) in ranges.items()
-    }
+    return {position: max(1, hi - lo + 1) for position, (lo, hi) in ranges.items()}
 
 
 def _selected_position_frame_ranges(
@@ -854,8 +875,7 @@ def _tiff_file_count(tiff_root: Path, position_name: str, channels: list[str]) -
             channel_dir = position_dir / channel
             if channel_dir.exists():
                 count += sum(
-                    1 for path in channel_dir.glob("*.tif*")
-                    if is_real_data_file(path)
+                    1 for path in channel_dir.glob("*.tif*") if is_real_data_file(path)
                 )
         return count
     return sum(1 for path in position_dir.rglob("*.tif*") if is_real_data_file(path))
@@ -864,22 +884,19 @@ def _tiff_file_count(tiff_root: Path, position_name: str, channels: list[str]) -
 def _exported_channels(
     tiff_root: Path, position_name: str, channels: list[str]
 ) -> list[str]:
-    """Which of the selected channels this position actually holds TIFFs for.
+    """Return the selected channels that this position holds TIFFs for.
 
-    A co-culture experiment can contain monoculture positions: on the 2026-08-04 experiment,
-    Pos01-05 are the prototroph alone and carry no mCherry TIFFs, while Pos06-20
-    are co-cultures. The progress estimate built a full positions × channels
-    cross product, so it demanded mCherry frames that were never acquired there
-    and the bar stuck at 91% — which locks the Crop, Pipeline Settings and Movies
-    tabs, because `updateTabLocks` gates them on `ready`.
+    A co-culture experiment can contain monoculture positions. Counting a channel that
+    was never acquired there would hold the progress bar below 100%, and
+    `updateTabLocks` then keeps the Crop, Pipeline Settings and Movies tabs locked.
 
-    Disk is the ground truth, the same rule `_helpers.position_has_channel`
-    already applies for the same reason: no TIFFs for a channel at a position ⇒
-    not acquired ⇒ not applicable. The caller keeps the full channel set for a
-    position that has exported *nothing* yet, so a run that has not started is
-    still 0% rather than trivially complete. Mid-run is safe too: the export
-    loop writes every selected channel within its first frame block, so a
-    position that has begun already has all of its channel directories.
+    Disk decides, as in `_helpers.position_has_channel`: a channel with no TIFFs at a
+    position counts as not acquired there. A channel whose export failed looks the same,
+    so `_not_exported_note` names the absent ones.
+
+    For a position with no TIFFs at all, the caller must keep the full channel set, or a
+    run that has not started would read as complete. The answer also holds during a run,
+    because the export writes every selected channel within its first frame block.
     """
     position_dir = tiff_root / position_name  # chamber-source-exempt: acquired names
     present: list[str] = []
@@ -1047,9 +1064,11 @@ def _bio2tiff_progress(config: Mapping[str, Any]) -> dict[str, Any]:
     tiff_root = _tiff_root(config)
     # Export progress counts ACQUIRED positions: a chamber's export is its source
     # image's, once.
-    selected_positions = list(dict.fromkeys(
-        source_position(config, p) for p in _selected_position_names(config)
-    ))
+    selected_positions = list(
+        dict.fromkeys(
+            source_position(config, p) for p in _selected_position_names(config)
+        )
+    )
     if tiff_root is None:
         return {
             "ready": False,
@@ -1070,21 +1089,12 @@ def _bio2tiff_progress(config: Mapping[str, Any]) -> dict[str, Any]:
         }
     channels = _selected_channel_names(config)
 
-    # Fast path: skip the per-file TIFF scan when the last export both VERIFIED and
-    # covers the scope currently selected. Counting TIFFs on a network share for 20+
-    # positions is very slow, so the scan is worth avoiding — but the report alone
-    # cannot authorise it. A report carries no export scope and is explicitly not
-    # work authority ([INV-21]); it stays where `source_directory` says while the
-    # selection and `paths.tiff_directory` move under it, so after a verified Pos01
-    # export, adding an unexported Pos02 or pointing the TIFF output at an absent
-    # directory still answered 100% with `missing: []` — and `updateTabLocks` opens
-    # Crop and Movies on that answer.
-    #
-    # What makes the scope question cheap is the export's own co-located record
-    # (`_bio2tiff_export.json`), which the runner already writes beside the TIFFs and
-    # `friendchip verify bio2tiff` already reads: one file naming which positions,
-    # which channels and which FRAMES that export was for. It lives under the CURRENT
-    # tiff root, so a changed or absent output path has no record at all.
+    # Fast path: skip the per-file TIFF count, which is slow on a network share, when
+    # two things hold. The last export verified its outputs, and the export's own record
+    # (`_bio2tiff_export.json`) covers the positions, channels and frames selected now.
+    # The report alone cannot authorise the skip ([INV-21]): it holds no scope, and the
+    # selection or `paths.tiff_directory` can change under it. The record
+    # lies under the current TIFF root, so a changed or absent output path has none.
     if _verified_report_exists(config):
         covered = _export_record_covers_selection(
             tiff_root, selected_positions, channels, config
@@ -1111,6 +1121,7 @@ def _bio2tiff_progress(config: Mapping[str, Any]) -> dict[str, Any]:
     try:
         from friendchip.config.adapters import image_source_directory
         from friendchip.io.discovery import list_microscopy_input_files
+
         # Counts the RAW files to size the expected TIFF output, so it reads the
         # image directory: under staging the working directory holds none, and a
         # count of 0 silently collapsed the expected-output estimate to one file.
@@ -1143,7 +1154,8 @@ def _bio2tiff_progress(config: Mapping[str, Any]) -> dict[str, Any]:
         # Only for the channels this position is counted for: a skipped frame of
         # a channel with nothing on disk must not stand in for a missing Phase TIFF.
         skipped = sum(
-            n for (pos, ch), n in not_acquired.items()
+            n
+            for (pos, ch), n in not_acquired.items()
             if pos == position and (ch in applicable if channels else True)
         )
         expected_by_position[position] = max(
@@ -1351,7 +1363,10 @@ def _apply_patch_to_owner(
     disk and the active experiment is left untouched.
     """
     with state.config_lock:
-        if state.config_path is not None and Path(state.config_path).resolve() == owner_path.resolve():
+        if (
+            state.config_path is not None
+            and Path(state.config_path).resolve() == owner_path.resolve()
+        ):
             state.config = apply_config_patch(state.config, patch)
             # A file startup left alone is not written without its copy: the
             # patch stays in memory and reaches the file with the next save
@@ -1380,7 +1395,9 @@ def _bio2tiff_worker(
     # The experiment this run BELONGS to, fixed now: the user may select another
     # directory while it runs, and the detected-config patch must land in this
     # one's config, not whichever is active at the end.
-    owner_dir = Path(str(source_directory(config) or state.source_dir)).expanduser().resolve()
+    owner_dir = (
+        Path(str(source_directory(config) or state.source_dir)).expanduser().resolve()
+    )
     owner_path = _experiment_config_path(owner_dir)
     _fh = (
         open_file_log(state.source_dir, "bio2tiff")
@@ -1440,7 +1457,9 @@ def _bio2tiff_worker(
 
     with state.bio2tiff_run_lock:
         state.bio2tiff_run_status.update(update)
-    state.broadcast_event("bio2tiff-state", json.dumps({"state": update.get("state", "idle")}))
+    state.broadcast_event(
+        "bio2tiff-state", json.dumps({"state": update.get("state", "idle")})
+    )
 
 
 def _bio2tiff_test_config(
@@ -1496,7 +1515,9 @@ def _bio2tiff_test_config(
                     "config at %s changed outside the webapp (%s -> %s); the "
                     "Bio2TIFF test run reads the on-disk version under the page's "
                     "edits, and nothing is written",
-                    state.config_path, state.config_file_stamp, stamp,
+                    state.config_path,
+                    state.config_file_stamp,
+                    stamp,
                 )
         return deepcopy(dict(config)), ""
 
@@ -1643,6 +1664,7 @@ def _movies_worker(
         if not isinstance(result, StageResult):
             result = StageResult("movies", int(result))
         from friendchip.notify import notify_stage_result
+
         notify_stage_result(config, result)
         run_state = "succeeded" if result.return_code == 0 else "failed"
         if result.message:
@@ -1726,7 +1748,10 @@ def _start_movies_run(
                 "returnCode": None,
                 "message": "Running movies (test)." if test else "Running movies.",
                 "details": {},
-                "log": [f"{_utc_timestamp()} " + ("Running movies (test)." if test else "Running movies.")],
+                "log": [
+                    f"{_utc_timestamp()} "
+                    + ("Running movies (test)." if test else "Running movies.")
+                ],
             }
 
     if already_running:
@@ -1772,8 +1797,6 @@ def _crop_progress(config: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-
-
 def _detect_bright_rect(
     path: Path,
     cx: float,
@@ -1786,32 +1809,22 @@ def _detect_bright_rect(
     restore_contrast: bool = False,
     rotation_deg: float = 0.0,
 ) -> list[int] | None:
-    """Full-width stabilisation strip keyed to the bright label row near the click.
+    """Return a full-width stabilisation strip over the bright label row near the click.
 
-    Click-to-seed stabilisation ROI. The position label (e.g. "13T007") sits in a
-    horizontal band across the frame that spans the full image width, so the
-    returned rect spans the full width in x and only its y-extent is detected.
+    Returns ``[left, top, right, bottom]``, or ``None`` when no bright row lies within
+    ``max_half_h`` rows of the click. A full-width strip registers better than a box on
+    one label. ``cx`` is unused.
 
-    The method is a **row-brightness profile**, not a windowed threshold: a chip
-    packs the label row close to the bright cell band / feed channel, and a fixed
-    window bleeds from one into the other. Instead we count bright pixels per row
-    (bright = ``>= frac × max``, robust to the saturation these exports show — the
-    letters, packed chambers and feed bands all clip to the sensor max, so a
-    *percentile* threshold degenerates), snap the click to the nearest strong
-    bright row, then walk up/down only while a row stays above ``drop_frac × the
-    click row`` — stopping at the dark gap that separates the label row from the
-    neighbouring band. ``y_pad`` adds a small buffer; ``max_half_h`` caps the band
-    so it can't run away when there is no gap. ECC is translation-only, so a
-    full-width strip over the landmark row registers better than a tight box on one
-    label. Validated on hand-picked ground truth (20 positions, mean IoU ~0.89).
+    Counts the bright pixels in each row of the raw frame, bright being from ``frac`` ×
+    the maximum; a percentile would fail, because these exports saturate. A click on a
+    weak row moves to the brightest row in range. The strip grows up and down while a
+    row keeps ``drop_frac`` of that row's count, at most ``max_half_h`` rows each way,
+    and then gains ``y_pad``.
 
-    ``cx`` is accepted for API symmetry but unused (the strip is full-width). Reads
-    raw intensities (not the colormapped preview PNG). Returns ``None`` when no
-    bright row lies within ``max_half_h`` of the click. The four knobs are exposed
-    because label brightness / chip layout vary by scope. ``restore_contrast``
-    (`restore_export_contrast`): the frame is a raw export, stretched here as the
-    export would have written it, which the thresholds were validated on. ``rotation_deg``: the image's turn (`_rotation_from_config`);
-    the page shows the turned frame, so the click and the strip are in it.
+    ``restore_contrast`` stretches a raw export first, as the thresholds were validated
+    on stretched frames. ``rotation_deg`` is the image's turn
+    (`_rotation_from_config`): click and strip are in the turned frame, and the strip is
+    narrowed to leave out its empty corners.
     """
     import numpy as np
     from PIL import Image
@@ -1847,7 +1860,11 @@ def _detect_bright_rect(
     while top > 0 and row[top - 1] >= thresh and (cyi - top) < max_half_h:
         top -= 1
     bottom = cyi
-    while bottom < height - 1 and row[bottom + 1] >= thresh and (bottom - cyi) < max_half_h:
+    while (
+        bottom < height - 1
+        and row[bottom + 1] >= thresh
+        and (bottom - cyi) < max_half_h
+    ):
         bottom += 1
     top = max(0, top - y_pad)
     bottom = min(height, bottom + y_pad)
@@ -1881,7 +1898,9 @@ def _position_row_profile(
     from friendchip import roi_template
 
     # A chamber's frame is its image's.
-    image = _find_sample_image_in_tiff_root(tiff_root, source_position(config, pos_name))
+    image = _find_sample_image_in_tiff_root(
+        tiff_root, source_position(config, pos_name)
+    )
     if image is None:
         return None
     try:
@@ -1903,7 +1922,8 @@ def _position_row_profile(
     return roi_template.row_profile(
         rotate_frame(
             _as_exported(arr, image.parent.name, restore_contrast=restore),
-            rotation, fill="zero",
+            rotation,
+            fill="zero",
         )
     )
 
@@ -1922,9 +1942,7 @@ def _positions_for_crop(config: Mapping[str, Any]) -> list[dict[str, Any]]:
         return []
     crop_section = config.get("crop_stabilisation")
     crop_positions = (
-        crop_section.get("positions")
-        if isinstance(crop_section, Mapping)
-        else {}
+        crop_section.get("positions") if isinstance(crop_section, Mapping) else {}
     )
     if not isinstance(crop_positions, Mapping):
         crop_positions = {}
@@ -1936,7 +1954,9 @@ def _positions_for_crop(config: Mapping[str, Any]) -> list[dict[str, Any]]:
         image = _find_sample_image_in_tiff_root(tiff_root, pos_dir.name)
         for name in chambers.get(pos_dir.name, [pos_dir.name]):
             entry = crop_positions.get(name)
-            crop_rect = entry.get("cropping_rect") if isinstance(entry, Mapping) else None
+            crop_rect = (
+                entry.get("cropping_rect") if isinstance(entry, Mapping) else None
+            )
             stab_rect = (
                 entry.get("stabilization_rect") if isinstance(entry, Mapping) else None
             )
@@ -1998,12 +2018,16 @@ def _normalize_for_png(path: Path, rotation_deg: float = 0.0) -> bytes:
 
 
 @functools.lru_cache(maxsize=64)
-def _normalize_for_png_cached(path: Path, _mtime: int, rotation_deg: float = 0.0) -> bytes:
+def _normalize_for_png_cached(
+    path: Path, _mtime: int, rotation_deg: float = 0.0
+) -> bytes:
     try:
         import numpy as np
         from PIL import Image
     except Exception as exc:  # pragma: no cover - optional image path
-        raise RuntimeError(f"Pillow/numpy are required for image previews: {exc}") from exc
+        raise RuntimeError(
+            f"Pillow/numpy are required for image previews: {exc}"
+        ) from exc
 
     with Image.open(path) as image:
         arr = np.asarray(image)
@@ -2084,8 +2108,11 @@ def _get_tracking_state(state: ServerState, *, rescan: bool = False) -> Any:
                 ViewerSession,
                 discover_viewer_datasets,
             )
+
             datasets = discover_viewer_datasets(source_dir)
-            state.tracking_state = ViewerSession(datasets, source_dir=source_dir) if datasets else None
+            state.tracking_state = (
+                ViewerSession(datasets, source_dir=source_dir) if datasets else None
+            )
         except Exception:  # noqa: BLE001 - besteffort
             state.tracking_state = None
     return state.tracking_state
@@ -2121,6 +2148,7 @@ def _checkpoint_statuses(config: Mapping[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # ServerState — holds all mutable server state shared between routes and workers
 # ---------------------------------------------------------------------------
+
 
 class ServerState:
     def __init__(
@@ -2160,7 +2188,10 @@ class ServerState:
         # default into the file, so by the time any request arrives the config
         # always looks healthy — this snapshot is the only remaining record that
         # it was not, and it is what the staleness banner reports.
-        self.startup_migration: dict[str, Any] = {"added_keys": [], "written_version": None}
+        self.startup_migration: dict[str, Any] = {
+            "added_keys": [],
+            "written_version": None,
+        }
         # The config files an open (startup, the folder picker) left alone
         # because their `.json.old` copy could not be written: resolved path ->
         # why. No write to a file listed here goes ahead without its copy
@@ -2172,7 +2203,9 @@ class ServerState:
         self.sse_lock = threading.Lock()
         self.flask_app: Flask | None = None  # set by create_flask_app
         self._wsgi_server: Any = None  # set by start_config_server
-        self.restrict_filesystem = False  # set to True when binding to 0.0.0.0 (SSH mode)
+        self.restrict_filesystem = (
+            False  # set to True when binding to 0.0.0.0 (SSH mode)
+        )
 
     def mark_config_read(self, path: Path) -> None:
         """Record the file version AND content the server now holds.
@@ -2226,6 +2259,7 @@ class ServerState:
 # Flask app factory
 # ---------------------------------------------------------------------------
 
+
 def create_flask_app(state: ServerState) -> Flask:
     from friendchip.webapp.blueprints import (
         PUBLIC_ENDPOINTS,
@@ -2257,7 +2291,7 @@ def create_flask_app(state: ServerState) -> Flask:
         # All other endpoints (and query-token endpoints lacking a ?token=) authenticate
         # via Authorization: Bearer <token>.
         auth = request.headers.get("Authorization", "")
-        tok = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        tok = auth[len("Bearer ") :] if auth.startswith("Bearer ") else ""
         # Constant-time compare to avoid a token timing side-channel.
         if not secrets.compare_digest(tok, state.token):
             return jsonify({"error": "forbidden"}), 403
@@ -2278,6 +2312,7 @@ def create_flask_app(state: ServerState) -> Flask:
 # Server startup / shutdown
 # ---------------------------------------------------------------------------
 
+
 def _webapp_url(port: int, token: str) -> str:
     """Build the webapp URL. In SSH sessions use the server's network address."""
     host = ssh_server_host() if is_ssh_session() else "127.0.0.1"
@@ -2285,37 +2320,25 @@ def _webapp_url(port: int, token: str) -> str:
 
 
 def _preload_native_extensions() -> None:
-    """Load pandas/pyarrow on the MAIN thread, before any request thread exists.
+    """Load pandas and pyarrow on the main thread, before any request thread exists.
 
-    Not a warm-up optimisation — it is the fix for a hard SIGSEGV that killed the
-    whole ``friendchip configure`` process the first time anyone opened the
-    Tracking or Lineage viewer.
+    This call prevents a crash and is not a warm-up to optimise away. The webapp imports
+    pandas lazily (``webapp/tracking_view.py``), so the first request for the Tracking
+    or Lineage viewer would otherwise load ``libarrow.so`` from a worker thread. Arrow
+    bundles mimalloc, whose per-thread heap lives in thread-local storage. A thread that
+    comes along after such a load can segfault in ``mi_thread_init``, and the process
+    dies with no Python traceback.
 
-    Every pandas import in the read path is deliberately lazy (``import pandas``
-    inside a function, all through ``webapp/tracking_view.py``), so on a freshly started
-    server neither pandas nor pyarrow is loaded — measured: both are still absent
-    when ``start_config_server`` returns. The first pandas-touching request
-    therefore ``dlopen``s ``libarrow.so`` **from a werkzeug worker thread**, while
-    the browser's ``EventSource`` request thread and the serve thread are already
-    running. Arrow bundles mimalloc, whose per-thread heap lives in thread-local
-    storage; a thread that comes along after that load dereferences a near-null
-    TLS slot inside ``mi_thread_init`` and the process dies with no Python
-    traceback.
+    The function also builds an Arrow-backed string array, because the string dtype, not
+    the import, reaches into libarrow.
 
-    The user's kernel log named it exactly::
-
-        Thread-81 (proc[650932]: segfault at 18 ... in libarrow.so.2500.0.0
-
-    Reproduced against this server (``pandas/core/arrays/string_arrow.py``
-    ``_from_sequence``, in a request thread) and closed by this call: 500
-    requests clean where the lazy load died within two.
-
-    Best-effort by construction: pandas is not a hard webapp dependency and a
-    failed preload must never stop the server starting — it only means the
-    process is back to the behaviour this fixes.
+    A failed preload must never stop the server starting, because pandas is not a hard
+    dependency of the webapp. It is logged at debug level, and the crash is then
+    possible again.
     """
     try:
         import pandas
+
         # Materialise an Arrow-backed string array as well as importing: it is
         # the string dtype, not the import, that reaches into libarrow, and
         # pandas 3 builds one for every text column it reads.
@@ -2460,7 +2483,8 @@ def _rewrite_on_open(path: Path, config: Mapping[str, Any]) -> dict[str, Any]:
         return record
     logger.warning(
         "Config %s left as it is: its backup copy could not be written (%s)",
-        path, skipped,
+        path,
+        skipped,
     )
     # Startup never stops on the script either.
     with contextlib.suppress(OSError):
@@ -2600,7 +2624,9 @@ def start_config_server(
 def _log_url(url: str) -> None:
     print_success(f"Open the friendchip config webapp: {url}")
     if is_ssh_session():
-        print_info("SSH session detected — click the link above, no port forwarding needed.")
+        print_info(
+            "SSH session detected — click the link above, no port forwarding needed."
+        )
 
 
 def _print_finish_paths(state: ServerState) -> None:

@@ -104,7 +104,9 @@ def api_crop_detect() -> ResponseReturnValue:
         return "No sample image", 404
     try:
         rect = srv._detect_bright_rect(
-            image, float(x), float(y),
+            image,
+            float(x),
+            float(y),
             restore_contrast=restore_export_contrast(
                 current_state().config, tiff_root, name, image.parent.name
             ),
@@ -113,7 +115,9 @@ def api_crop_detect() -> ResponseReturnValue:
     except Exception as exc:  # noqa: BLE001 - http500
         return str(exc), 500
     if rect is None:
-        return jsonify({"rect": None, "message": "No bright feature near the click"}), 200
+        return jsonify(
+            {"rect": None, "message": "No bright feature near the click"}
+        ), 200
     return jsonify({"rect": rect}), 200
 
 
@@ -154,12 +158,14 @@ def api_crop_seed() -> ResponseReturnValue:
         # chamber of an image, and a chamber's crop is not where the image's is.
         if entry.get("chamber") is not None:
             if not (crop and stab):
-                skipped.append({
-                    "name": name,
-                    "reason": (
-                        f"{entry.get('label') or name} is a chamber: draw it by hand"
-                    ),
-                })
+                skipped.append(
+                    {
+                        "name": name,
+                        "reason": (
+                            f"{entry.get('label') or name} is a chamber: draw it by hand"
+                        ),
+                    }
+                )
             continue
         if crop and stab:
             labelled.append((name, list(stab), list(crop)))
@@ -167,21 +173,25 @@ def api_crop_seed() -> ResponseReturnValue:
             unlabelled.append(name)
 
     if len(labelled) < roi_template.MIN_LABELLED_POSITIONS:
-        return jsonify({
-            "proposals": [],
-            "skipped": skipped,
-            "message": (
-                f"Draw at least {roi_template.MIN_LABELLED_POSITIONS} positions by "
-                f"hand first — {len(labelled)} so far. A template built from one or "
-                "two chips is an average of their noise, and calibrating on a single "
-                "labelled position measured WORSE than not calibrating at all."
-            ),
-        }), 200
+        return jsonify(
+            {
+                "proposals": [],
+                "skipped": skipped,
+                "message": (
+                    f"Draw at least {roi_template.MIN_LABELLED_POSITIONS} positions by "
+                    f"hand first ({len(labelled)} so far). A template from fewer can be "
+                    "less accurate than none."
+                ),
+            }
+        ), 200
     if not unlabelled:
-        return jsonify({
-            "proposals": [], "skipped": skipped,
-            "message": "Every position already has both rectangles.",
-        }), 200
+        return jsonify(
+            {
+                "proposals": [],
+                "skipped": skipped,
+                "message": "Every position already has both rectangles.",
+            }
+        ), 200
 
     try:
         return _seed_from(state.config, tiff_root, labelled, unlabelled, skipped)
@@ -189,10 +199,13 @@ def api_crop_seed() -> ResponseReturnValue:
         # A config value its reader refuses (a quoted
         # acquisition.fluorescence_is_expression) or an export record mixing raw
         # and stretched frames: said, not a bare 500.
-        return jsonify({
-            "proposals": [], "skipped": skipped,
-            "message": f"Could not seed: {exc}",
-        }), 400
+        return jsonify(
+            {
+                "proposals": [],
+                "skipped": skipped,
+                "message": f"Could not seed: {exc}",
+            }
+        ), 400
 
 
 def _seed_from(
@@ -230,10 +243,13 @@ def _seed_from(
     template = roi_template.build_template(samples)
     offsets = roi_template.band_to_crop_offsets(offset_rows)
     if template is None or offsets is None:
-        return jsonify({
-            "proposals": [], "skipped": skipped,
-            "message": "Could not read enough labelled positions to build a template.",
-        }), 200
+        return jsonify(
+            {
+                "proposals": [],
+                "skipped": skipped,
+                "message": "Could not read enough labelled positions to build a template.",
+            }
+        ), 200
 
     proposals = []
     for name in unlabelled:
@@ -253,10 +269,12 @@ def _seed_from(
         if rotation:
             fitted = fit_columns(stab, rotation, shape)
             if fitted is None or rect_outside_frame(crop, shape, rotation):
-                skipped.append({
-                    "name": name,
-                    "reason": "proposed rectangles reach the corners the turn leaves empty",
-                })
+                skipped.append(
+                    {
+                        "name": name,
+                        "reason": "proposed rectangles reach the corners the turn leaves empty",
+                    }
+                )
                 continue
             stab = fitted
         # [INV-06]: never hand back a pair the save endpoint would refuse.
@@ -268,27 +286,33 @@ def _seed_from(
         # Say it did not fit instead: a 41-px "chamber" pinned to the bottom row
         # is what a wrong crop side looked like on 20260820/Pos20.
         if crop[3] - crop[1] < offsets[2] - 1 or stab[3] - stab[1] < offsets[0] - 1:
-            skipped.append({
-                "name": name,
-                "reason": "proposed rectangles fall outside the frame",
-            })
+            skipped.append(
+                {
+                    "name": name,
+                    "reason": "proposed rectangles fall outside the frame",
+                }
+            )
             continue
-        proposals.append({
-            "name": name,
-            "crop": crop,
-            "stabilization": stab,
-            "flipped": bool(flipped),
-        })
+        proposals.append(
+            {
+                "name": name,
+                "crop": crop,
+                "stabilization": stab,
+                "flipped": bool(flipped),
+            }
+        )
 
-    return jsonify({
-        "proposals": proposals,
-        "skipped": skipped,
-        "n_labelled": template.n_samples,
-        "message": (
-            f"Seeded {len(proposals)} position(s) from {template.n_samples} "
-            f"hand-drawn one(s). Check each before saving."
-        ),
-    }), 200
+    return jsonify(
+        {
+            "proposals": proposals,
+            "skipped": skipped,
+            "n_labelled": template.n_samples,
+            "message": (
+                f"Seeded {len(proposals)} position(s) from {template.n_samples} "
+                f"hand-drawn one(s). Check each before saving."
+            ),
+        }
+    ), 200
 
 
 @bp.route("/api/crop/save", methods=["POST"])
@@ -342,7 +366,9 @@ def _save_rects(
             if rect_outside_frame(rect, shape, rotation):
                 turned = (
                     f" turned by {rotation:g} degrees: it reaches a corner the turn "
-                    "leaves empty" if rotation else ""
+                    "leaves empty"
+                    if rotation
+                    else ""
                 )
                 return (
                     f"{label} rectangle {rect} falls outside the {shape[1]}x{shape[0]} "
@@ -379,10 +405,12 @@ def _save_rects(
     # The saved config rides the answer, so the page's copy (Advanced JSON,
     # Pipeline Settings) follows the save without a reload. A
     # refusal above stays plain text.
-    return jsonify({
-        "message": f"Saved rectangles for {shown} to {saved_path}{note}",
-        "config": state.config,
-    }), 200
+    return jsonify(
+        {
+            "message": f"Saved rectangles for {shown} to {saved_path}{note}",
+            "config": state.config,
+        }
+    ), 200
 
 
 @bp.route("/api/crop/rotation", methods=["POST"])
@@ -410,7 +438,10 @@ def api_crop_rotation() -> ResponseReturnValue:
         tiff_root = srv._tiff_root(state.config)
         if every:
             images = sorted(
-                d.name for d in (tiff_root.iterdir() if tiff_root and tiff_root.is_dir() else [])
+                d.name
+                for d in (
+                    tiff_root.iterdir() if tiff_root and tiff_root.is_dir() else []
+                )
                 if d.is_dir() and d.name.startswith("Pos")
             )
             if not images:
@@ -439,16 +470,20 @@ def api_crop_rotation() -> ResponseReturnValue:
     note = (
         "; stabilisation rectangles pulled in off the empty corners: "
         + ", ".join(display_position(state.config, n) for n in trimmed)
-        if trimmed else ""
+        if trimmed
+        else ""
     ) + (
         f"; now reaching a corner the turn leaves empty, redraw: {', '.join(outside)}"
-        if outside else ""
+        if outside
+        else ""
     )
-    return jsonify({
-        "message": f"Turned {which} by {value:g} degrees in {saved_path}{note}",
-        "outside": outside,
-        "config": state.config,
-    }), 200
+    return jsonify(
+        {
+            "message": f"Turned {which} by {value:g} degrees in {saved_path}{note}",
+            "outside": outside,
+            "config": state.config,
+        }
+    ), 200
 
 
 def _strips_fitted_to_turn(
@@ -483,9 +518,11 @@ def _strips_fitted_to_turn(
         before = srv._shown_rotation(config, image)
         for name in chambers.get(image, [image]):
             entry = entries.get(name)
-            rect = coerce_rect(entry.get("stabilization_rect")) if isinstance(
-                entry, Mapping
-            ) else None
+            rect = (
+                coerce_rect(entry.get("stabilization_rect"))
+                if isinstance(entry, Mapping)
+                else None
+            )
             if rect is None:
                 continue
             full = [0, rect[1], shape[1], rect[3]]
@@ -538,7 +575,12 @@ def _crop_entries(config: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _is_exported_image(tiff_root: Path | None, name: str) -> bool:
     """Whether ``name`` has its own ``Tiff/`` folder (an acquired position)."""
-    return tiff_root is not None and (tiff_root / name).is_dir()  # chamber-source-exempt: asks whether the name IS an image
+    return (
+        tiff_root is not None
+        and (  # chamber-source-exempt: asks whether the name IS an image
+            tiff_root / name
+        ).is_dir()
+    )
 
 
 def _chamber_save_refusal(
@@ -567,7 +609,8 @@ def _chamber_save_refusal(
     if source is None:
         number = _parse_position_index(name)
         if (
-            number is not None and number >= CHAMBER_NUMBER_BASE
+            number is not None
+            and number >= CHAMBER_NUMBER_BASE
             and not _is_exported_image(tiff_root, name)
         ):
             return (
@@ -580,12 +623,16 @@ def _chamber_save_refusal(
         if sibling == name:
             continue
         entry = entries.get(sibling)
-        other = coerce_rect(entry.get("cropping_rect")) if isinstance(entry, Mapping) else None
+        other = (
+            coerce_rect(entry.get("cropping_rect"))
+            if isinstance(entry, Mapping)
+            else None
+        )
         if other is not None and _rects_overlap(crop_rect, other):
             return (
                 f"The crop of {display_position(config, name)} overlaps the crop of "
-                f"{display_position(config, sibling)} {other}: cells there would be "
-                "counted in both chambers"
+                f"{display_position(config, sibling)} {other}, so cells "
+                "would count twice"
             )
     return ""
 
@@ -620,17 +667,22 @@ def api_crop_chamber_add() -> ResponseReturnValue:
         config = state.config
         tiff_root = srv._tiff_root(config)
         if chamber_source(config, image) is not None:
-            return jsonify({
-                "error": f"{display_position(config, image)} is a chamber: add a "
-                f"chamber on its image, {chamber_source(config, image)}",
-            }), 400
+            return jsonify(
+                {
+                    "error": f"{display_position(config, image)} is a chamber: add a "
+                    f"chamber on its image, {chamber_source(config, image)}",
+                }
+            ), 400
         if not _is_exported_image(tiff_root, image):
             return jsonify({"error": f"{image} is not an exported image"}), 400
         existing = chambered_images(config).get(image, [])
         entries = _crop_entries(config)
         try:
             if existing:
-                taken = [(_parse_position_index(c) or 0) % CHAMBER_NUMBER_BASE for c in existing]
+                taken = [
+                    (_parse_position_index(c) or 0) % CHAMBER_NUMBER_BASE
+                    for c in existing
+                ]
                 new_numbers = [max(taken) + 1]
             else:
                 new_numbers = [1, 2]
@@ -646,17 +698,21 @@ def api_crop_chamber_add() -> ResponseReturnValue:
             # A chamber's number must be free: not an exported image (an
             # acquisition with 100+ positions) and not another entry.
             if _is_exported_image(tiff_root, name) or name in entries:
-                return jsonify({
-                    "error": f"Cannot add {name}: an exported position or another "
-                    "entry already has that name",
-                }), 400
+                return jsonify(
+                    {
+                        "error": f"Cannot add {name}: an exported position or another "
+                        "entry already has that name",
+                    }
+                ), 400
         base = deepcopy(dict(config))
         section = base.setdefault("crop_stabilisation", {})
         positions = section.setdefault("positions", {})
         added: dict[str, dict[str, Any]] = {}
         if existing:
             first = entries.get(existing[0])
-            stab = first.get("stabilization_rect") if isinstance(first, Mapping) else None
+            stab = (
+                first.get("stabilization_rect") if isinstance(first, Mapping) else None
+            )
             added[names[0]] = {"source": image}
             if stab is not None:
                 added[names[0]]["stabilization_rect"] = deepcopy(stab)
@@ -667,7 +723,9 @@ def api_crop_chamber_add() -> ResponseReturnValue:
             added[names[0]] = {**own, "source": image}
             added[names[1]] = {"source": image}
             if own.get("stabilization_rect") is not None:
-                added[names[1]]["stabilization_rect"] = deepcopy(own["stabilization_rect"])
+                added[names[1]]["stabilization_rect"] = deepcopy(
+                    own["stabilization_rect"]
+                )
         # A declared exclusion naming the image covers its new chambers as it
         # stands: nothing is copied.
         carried_notes = _selections_after_add(base, image, existing, names)
@@ -697,13 +755,15 @@ def api_crop_chamber_add() -> ResponseReturnValue:
             f" Nothing on disk is deleted: outputs already written under {image} "
             "stay on disk."
         )
-    return jsonify({
-        "added": names,
-        "current": names[-1],
-        "message": f"{message} Saved to {saved_path}",
-        # The page's copy follows the save, as after Remove chamber.
-        "config": saved_config,
-    }), 200
+    return jsonify(
+        {
+            "added": names,
+            "current": names[-1],
+            "message": f"{message} Saved to {saved_path}",
+            # The page's copy follows the save, as after Remove chamber.
+            "config": saved_config,
+        }
+    ), 200
 
 
 @bp.route("/api/crop/chamber/remove", methods=["POST"])
@@ -736,7 +796,9 @@ def api_crop_chamber_remove() -> ResponseReturnValue:
         remaining = [c for c in chambered_images(config).get(source, []) if c != name]
         entries = _crop_entries(config)
         base = deepcopy(dict(config))
-        positions = base.setdefault("crop_stabilisation", {}).setdefault("positions", {})
+        positions = base.setdefault("crop_stabilisation", {}).setdefault(
+            "positions", {}
+        )
         positions.pop(name, None)
         patch: dict[str, Any] = {}
         merged_from: str | None = None
@@ -765,15 +827,22 @@ def api_crop_chamber_remove() -> ResponseReturnValue:
                     f"positions.selected names {source} for {merged_label}."
                 )
             if selection["selected"] and not kept_names:
-                return jsonify({
-                    "error": f"{label} is the only position positions.selected names: "
-                    "select another position on Pipeline Settings first (an empty "
-                    "selection is shown there as every position)",
-                }), 400
+                return jsonify(
+                    {
+                        "error": f"{label} is the only position positions.selected names: "
+                        "select another position on Pipeline Settings first (an empty "
+                        "selection is shown there as every position)",
+                    }
+                ), 400
             selection["selected"] = kept_names
         left = [source, *remaining] if merged_from is None else [source]
         selection_notes += _exclusions_after_remove(
-            base, name, label, merged_from, merged_label, source,
+            base,
+            name,
+            label,
+            merged_from,
+            merged_label,
+            source,
             image_unselected=(
                 _selects_any(config.get("positions"), [source, *remaining, name])
                 and not _selects_any(base.get("positions"), left)
@@ -801,20 +870,24 @@ def api_crop_chamber_remove() -> ResponseReturnValue:
         )
     if selection_notes:
         message = f"{message} {' '.join(selection_notes)}"
-    return jsonify({
-        "removed": name,
-        "current": source if merged_from is not None else (remaining[0] if remaining else source),
-        "renamed": (
-            {merged_from: source}
-            if merged_from is not None and merged_from != name
-            else {}
-        ),
-        "message": (
-            f"{message} Nothing on disk is deleted: outputs already written under "
-            f"{', '.join(gone)} stay on disk. Saved to {saved_path}"
-        ),
-        "config": saved_config,
-    }), 200
+    return jsonify(
+        {
+            "removed": name,
+            "current": source
+            if merged_from is not None
+            else (remaining[0] if remaining else source),
+            "renamed": (
+                {merged_from: source}
+                if merged_from is not None and merged_from != name
+                else {}
+            ),
+            "message": (
+                f"{message} Nothing on disk is deleted: outputs already written under "
+                f"{', '.join(gone)} stay on disk. Saved to {saved_path}"
+            ),
+            "config": saved_config,
+        }
+    ), 200
 
 
 def _selection_after_remove(
@@ -908,7 +981,9 @@ def _selections_after_add(
     return notes
 
 
-def _movies_grid_after_first_add(base: dict[str, Any], image: str, first: str) -> list[str]:
+def _movies_grid_after_first_add(
+    base: dict[str, Any], image: str, first: str
+) -> list[str]:
     """Give a Movies grid slot naming ``image`` to its chamber 1, ``first``.
 
     An image cut into chambers is rendered as its chambers; a
@@ -925,9 +1000,15 @@ def _movies_grid_after_first_add(base: dict[str, Any], image: str, first: str) -
     """
     movies = base.get("movies")
     slots = movies.get("multipanel_assignments") if isinstance(movies, dict) else None
-    if not isinstance(movies, dict) or not isinstance(slots, list) or image not in slots:
+    if (
+        not isinstance(movies, dict)
+        or not isinstance(slots, list)
+        or image not in slots
+    ):
         return []
-    movies["multipanel_assignments"] = [first if slot == image else slot for slot in slots]
+    movies["multipanel_assignments"] = [
+        first if slot == image else slot for slot in slots
+    ]
     return [f"movies.multipanel_assignments names {first} for {image}."]
 
 
@@ -968,21 +1049,19 @@ def _exclusions_after_remove(
 ) -> list[str]:
     """Carry the declared exclusions in ``base`` through removing chamber ``name``.
 
-    A removed chamber's entry goes, and the message names its reason, since it
-    is in no selection any more: the next Pipeline Settings save, which sends
-    both lists, was refused for it. The entry of the chamber folded
-    back into ``source`` (``merged_from``, ``name`` itself for a lone chamber) is
-    named ``source`` in its place, the same rectangles under the image's name,
-    unless the selection left does not list ``source``: that line would be
-    refused by the image's name, as it was by the chamber's, so it goes, its
-    reason said (user 2026-12-10). A line naming ``source`` beside
-    it goes, its reason said: a chamber's own line wins over its image's, so the image keeps the reason its remaining chamber was
-    excluded for; without a folded
-    chamber's line the image's line stays as typed, unless ``name`` was the
-    last selected chamber it covered: an image's line with none of its
-    chambers selected is refused by the image's name, by every stage and the
-    next save, so it goes too, its reason said (user 2026-12-09). Every other entry and the order stand, as in
-    `_selection_after_remove`. Edits ``base`` in place; returns the notes.
+    Edits ``base`` in place and returns the notes, which give the reason of every entry
+    that goes. Every other entry and the order stand, as in `_selection_after_remove`.
+
+    * The removed chamber's entry goes: the next save would refuse a name in no
+      selection.
+    * The entry of the chamber folded back into ``source`` (``merged_from``, ``name``
+      itself for a lone chamber) is renamed ``source``. It goes instead when the
+      selection does not list ``source`` (user 2026-12-10).
+    * An entry already naming ``source`` goes when the folded chamber has one, because a
+      chamber's own line wins over its image's.
+    * It also goes under ``image_unselected``, when ``name`` was the last selected
+      chamber it covered (user 2026-12-09). Every stage refuses an image's
+      line with none of its chambers selected.
 
     Args:
         base: The config the save writes, edited in place.
@@ -1021,13 +1100,14 @@ def _exclusions_after_remove(
             position = entry.get("position") if isinstance(entry, Mapping) else None
             if merged_from is not None and position == merged_from:
                 image_reasons = [
-                    e.get("reason") or "" for e in entries
+                    e.get("reason") or ""
+                    for e in entries
                     if isinstance(e, Mapping) and e.get("position") == source
                 ]
                 image_note = (
-                    f"; its line for {source} goes "
-                    f"(reason: {'; '.join(image_reasons)})"
-                    if image_reasons else ""
+                    f"; its line for {source} goes (reason: {'; '.join(image_reasons)})"
+                    if image_reasons
+                    else ""
                 )
                 if source_unselected:
                     notes.append(
@@ -1161,9 +1241,7 @@ def api_crop_import() -> ResponseReturnValue:
         return jsonify({"error": str(exc)}), 400
 
     state = current_state()
-    on_disk = {
-        entry.get("name") for entry in srv._positions_for_crop(state.config)
-    }
+    on_disk = {entry.get("name") for entry in srv._positions_for_crop(state.config)}
     tiff_root = srv._tiff_root(state.config)
     chambers = chambered_images(state.config)
     proposals = []
@@ -1172,25 +1250,32 @@ def api_crop_import() -> ResponseReturnValue:
         crop, stab = rects["cropping_rect"], rects["stabilization_rect"]
         if name in chambers:
             # The file's rectangles are the whole image's.
-            skipped.append({
-                "name": name,
-                "reason": "cut into chambers here: draw each chamber's crop",
-            })
+            skipped.append(
+                {
+                    "name": name,
+                    "reason": "cut into chambers here: draw each chamber's crop",
+                }
+            )
             continue
         if name not in on_disk:
             skipped.append({"name": name, "reason": "position not exported"})
             continue
         # The file's rects are in ITS turned frame: under another turn
         # they would land on other pixels, so they are not proposed.
-        theirs, ours = imported.rotation_of(name), srv._shown_rotation(state.config, name)
+        theirs, ours = (
+            imported.rotation_of(name),
+            srv._shown_rotation(state.config, name),
+        )
         if theirs != ours:
-            skipped.append({
-                "name": name,
-                "reason": (
-                    f"the file turns this image by {theirs:g} degrees and this "
-                    f"experiment by {ours:g}: set the rotation to {theirs:g} first"
-                ),
-            })
+            skipped.append(
+                {
+                    "name": name,
+                    "reason": (
+                        f"the file turns this image by {theirs:g} degrees and this "
+                        f"experiment by {ours:g}: set the rotation to {theirs:g} first"
+                    ),
+                }
+            )
             continue
         # [INV-06]: never hand back a pair the save endpoint would refuse.
         if _rects_overlap(crop, stab):
@@ -1208,28 +1293,34 @@ def api_crop_import() -> ResponseReturnValue:
             rect_outside_frame(crop, shape, rotation)
             or rect_outside_frame(stab, shape, rotation)
         ):
-            skipped.append({
-                "name": name,
-                "reason": (
-                    f"rectangles fall outside the {shape[1]}x{shape[0]} "
-                    "(width x height) frame"
-                ),
-            })
+            skipped.append(
+                {
+                    "name": name,
+                    "reason": (
+                        f"rectangles fall outside the {shape[1]}x{shape[0]} "
+                        "(width x height) frame"
+                    ),
+                }
+            )
             continue
         proposals.append({"name": name, "crop": crop, "stabilization": stab})
-    missing = sorted(n for n in on_disk if isinstance(n, str) and n not in imported.rects)
+    missing = sorted(
+        n for n in on_disk if isinstance(n, str) and n not in imported.rects
+    )
     for name in missing:
         skipped.append({"name": name, "reason": "not in file"})
 
-    return jsonify({
-        "proposals": proposals,
-        "skipped": skipped,
-        "format": imported.format,
-        "file": str(imported.source),
-        "message": (
-            f"Imported {len(proposals)} position(s) from {imported.source.name} "
-            f"({imported.format}). Check each before saving."
-            if proposals
-            else f"No usable rectangles for the exported positions in {imported.source.name}."
-        ),
-    }), 200
+    return jsonify(
+        {
+            "proposals": proposals,
+            "skipped": skipped,
+            "format": imported.format,
+            "file": str(imported.source),
+            "message": (
+                f"Imported {len(proposals)} position(s) from {imported.source.name} "
+                f"({imported.format}). Check each before saving."
+                if proposals
+                else f"No usable rectangles for the exported positions in {imported.source.name}."
+            ),
+        }
+    ), 200

@@ -87,6 +87,7 @@ Every analysis: where the method comes from, what it measures, and how to interp
 - **[[Analysis Interaction Model]]** — screened-diffusion cross-feeding model (mechanistic ℓ_s), plus the joint across-dose donor-emission fit
 - **[[Analysis Lineage Selection]]** — Nozoe–Kussell–Wakamoto fitness landscape
 - **[[Analysis Single-Cell Physiology]]** — filamentation, division, heritability, size homeostasis, intensity
+- **[[Analysis Reporter Expression]]** — how bright each reporter is over time, per level and per lineage, when fluorescence measures expression
 - **[[Analysis Data Quality]]** — ground-truth QC of the per-cell columns
 - **[[Analysis Optical Flow]]** — flow-field biomass growth
 - **[[Analysis Cross-Experiment Aggregation]]** — pooling replicates
@@ -110,6 +111,7 @@ from, why it is used, its formulas, and what it cannot tell you.
 | How do growth and expression change with depth over the movie, and where are the edges? | [[Analysis Chamber Depth]] |
 | Where did the medium switch, and is each analysis window steady? | [[Analysis Data Quality]] |
 | How do cell size, division, and the cell cycle change? | [[Analysis Single-Cell Physiology]] |
+| How much of a reporter do the cells hold, and when does that change? | [[Analysis Reporter Expression]] |
 | Is there selection between lineages, and on which trait? | [[Analysis Lineage Selection]] |
 | Can the per-cell numbers be trusted? | [[Analysis Data Quality]] |
 | Does a segmentation-free estimate of biomass growth agree? | [[Analysis Optical Flow]] |

@@ -46,6 +46,7 @@ DEV_ONLY_PATHS = (
     ".beads",
     ".codex",
     ".cursor",
+    ".git-blame-ignore-revs",
     "docs",
     "wiki/Maintaining-the-Wiki.md",  # dev-doc-exempt: the list of what the public copy leaves out
     "tests",

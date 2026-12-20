@@ -103,7 +103,8 @@ def _remove_listed_outputs(ch_dir: Path, record: Mapping[str, Any]) -> None:
         frame = ch_dir / str(name)
         if (
             frame.parent == ch_dir
-            and frame.suffix.lower() in (".tif", ".tiff")  # listing-exempt: a name its record lists
+            and frame.suffix.lower()
+            in (".tif", ".tiff")  # listing-exempt: a name its record lists
             and frame.is_file()
             and not frame.is_symlink()
         ):
@@ -168,18 +169,24 @@ def _remove_quoted_false_outputs(
             logger.warning(
                 "Removed %d channel set(s) of %s: an earlier run given %s as the "
                 'quoted string "false" ran it on there, as its records show (%s).',
-                len(removed), folder, switch, ", ".join(removed),
+                len(removed),
+                folder,
+                switch,
+                ", ".join(removed),
             )
         if files_left:
             logger.warning(
                 "Left in %s, not listed by the record that proved it: %s",
-                folder, ", ".join(files_left),
+                folder,
+                ", ".join(files_left),
             )
         if undetermined:
             logger.warning(
                 'Kept in %s, the folder a quoted "false" %s also names: no record '
                 "says how these were denoised (%s).",
-                folder, switch, ", ".join(undetermined),
+                folder,
+                switch,
+                ", ".join(undetermined),
             )
         if error is not None:
             report["error"] = error
@@ -205,7 +212,8 @@ def _position_geometry_refusal(
     """
     pos_dir = tiff_root / source_position(config, pos_name)
     return crop_stab_geometry_refusal(
-        config, pos_name,
+        config,
+        pos_name,
         listed_frames=lambda: phase_frame_numbers(pos_dir),
         frame_shape=lambda: _position_frame_shape(
             tiff_root, source_position(config, pos_name)
@@ -230,7 +238,11 @@ def _process_position(
     t0 = time.monotonic()
     pos_dir = tiff_root / source_position(config, pos_name)
     if not pos_dir.is_dir():
-        return {"pos": pos_name, "ok": False, "error": f"directory not found: {pos_dir}"}
+        return {
+            "pos": pos_name,
+            "ok": False,
+            "error": f"directory not found: {pos_dir}",
+        }
 
     # [INV-06] at use: this stage applies the rects to every frame it writes.
     refusal = (
@@ -249,11 +261,17 @@ def _process_position(
         pos_dir, selected_channels, max_frames=max_frames, frame_range=frame_range
     )
     if not channel_work and not channels_without_frames:
-        return {"pos": pos_name, "ok": False, "error": "no matching channel directories"}
+        return {
+            "pos": pos_name,
+            "ok": False,
+            "error": "no matching channel directories",
+        }
 
     roi = _crop_roi_from_config(config, pos_name) if config is not None else None
     rotation = _rotation_from_config(config, pos_name)
-    shifts = _load_stab_shifts(config, pos_name, tiff_root) if config is not None else None
+    shifts = (
+        _load_stab_shifts(config, pos_name, tiff_root) if config is not None else None
+    )
     geometry = _geometry_params(config, pos_name)
 
     frames_written = 0
@@ -285,9 +303,7 @@ def _process_position(
         for _frame_idx, src_path in enumerate(files):
             frames_done += 1
             report_job_progress(frames_done, total_frames)
-            img = _as_exported(
-                _load_image(src_path), channel, restore_contrast=restore
-            )
+            img = _as_exported(_load_image(src_path), channel, restore_contrast=restore)
             if img is None:
                 # Skipped by design, and REPORTED: a downstream
                 # `segmentation.use_denoised` run would otherwise silently lack it.
@@ -309,7 +325,9 @@ def _process_position(
                     result = _denoise_image(img, method=method, params=params)
                     if np.issubdtype(img.dtype, np.integer):
                         info = np.iinfo(img.dtype)
-                        out_arr = np.clip(result * info.max, 0, info.max).astype(img.dtype)
+                        out_arr = np.clip(result * info.max, 0, info.max).astype(
+                            img.dtype
+                        )
                     else:
                         out_arr = result.astype(img.dtype)
                     save_tiff_atomic(out_path, out_arr)
@@ -321,7 +339,10 @@ def _process_position(
                     denoise_failures += 1
                     if first_failure is None:
                         first_failure = f"{channel}/{src_path.name}: {exc}"
-                    _emit(progress_callback, f"  Warning: {pos_name}/{channel}/{src_path.name}: {exc}")
+                    _emit(
+                        progress_callback,
+                        f"  Warning: {pos_name}/{channel}/{src_path.name}: {exc}",
+                    )
                     continue
             else:
                 save_tiff_atomic(out_path, img)
@@ -368,7 +389,10 @@ def _process_position(
             outputs=written_paths,
             inputs=files,
             params=_denoise_record_params(
-                method=method, params=params, denoise=do_denoise, geometry=geometry,
+                method=method,
+                params=params,
+                denoise=do_denoise,
+                geometry=geometry,
                 restores_contrast=restore,
             ),
             # The marker is in `extra` as well as in the hash: the hash can only
@@ -416,8 +440,6 @@ def _process_position(
 # ---------------------------------------------------------------------------
 
 
-
-
 def _channel_work(
     pos_dir: Path,
     selected_channels: Any,
@@ -438,7 +460,8 @@ def _channel_work(
     (`_reporters_only_selection`).
     """
     candidate_dirs = sorted(
-        d for d in pos_dir.iterdir()
+        d
+        for d in pos_dir.iterdir()
         if d.is_dir() and d.name != "meta" and not d.name.startswith(".")
     )
     if selected_channels:
@@ -459,7 +482,9 @@ def _channel_work(
     return work, without
 
 
-def _resolve_denoise_config(config: Mapping[str, Any]) -> tuple[str, dict[str, Any], list[str] | str]:
+def _resolve_denoise_config(
+    config: Mapping[str, Any],
+) -> tuple[str, dict[str, Any], list[str] | str]:
     """Return (method, params, denoise_channels) from config."""
     method = resolve_denoising_method(_section(config, "denoising").get("method"))
     # `denoising_params`, the reader segmentation's lookup uses too, so the two
@@ -531,9 +556,11 @@ def _left_out_note(left_out: Mapping[str, str]) -> str:
     """One sentence naming each left-out channel and why, or ``""``."""
     if not left_out:
         return ""
-    return " Left out, not written: " + "; ".join(
-        f"{channel} ({why})" for channel, why in left_out.items()
-    ) + "."
+    return (
+        " Left out, not written: "
+        + "; ".join(f"{channel} ({why})" for channel, why in left_out.items())
+        + "."
+    )
 
 
 def config_refusal(config: Mapping[str, Any]) -> str | None:
@@ -651,14 +678,11 @@ def run(
     one of its parameters, e.g. ``wavelet_strength_5_wavelet_mode_hard``)
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `paths.source_directory`, the TIFF root, the position and channel
-            selections, each position's frame range, the `denoising` section and the
-            crop/stab rectangles are read.
-        test: Test mode (`--test`): only the highest-numbered position and the first 3
-            frames of each channel there, whatever the frame range; writes under
-            `Denoised_images/<method>_<params>/Verifications/PosNN/<Channel>/`
-            instead of the real tree.
+        config: The experiment config: the source directory, TIFF root, position and
+            channel selections, frame ranges, the `denoising` section and the crop/stab
+            rectangles.
+        test: Test mode (`--test`): the highest-numbered position and the first 3 frames
+            per channel, under `Denoised_images/<method>_<params>/Verifications/`.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -673,7 +697,9 @@ def run(
 
     positions = _resolve_positions(config)
     if not positions:
-        return StageResult("denoising", 1, "No positions configured (positions.selected is empty)")
+        return StageResult(
+            "denoising", 1, "No positions configured (positions.selected is empty)"
+        )
 
     method, params, denoise_channels = _resolve_denoise_config(config)
 
@@ -684,10 +710,12 @@ def run(
     if isinstance(denoise_channels, list) and not denoise_channels:
         msg = (
             "denoising.channels is empty — nothing to denoise, skipping the stage "
-            "(no Denoised_images/ written). Set it to \"*\" or list the channels."
+            '(no Denoised_images/ written). Set it to "*" or list the channels.'
         )
         _emit(progress_callback, msg)
-        return StageResult("denoising", 0, msg, {"skipped": True, "reason": "no_channels"})
+        return StageResult(
+            "denoising", 0, msg, {"skipped": True, "reason": "no_channels"}
+        )
 
     # A selection of reporters only leaves no channel to work on: it
     # denoises nothing, before a parameter is read or a directory made or
@@ -704,8 +732,14 @@ def run(
         logger.warning(msg)
         _emit(progress_callback, msg)
         return StageResult(
-            "denoising", 0, msg,
-            {"skipped": True, "reason": "reporters_only", "channels_left_out": left_out},
+            "denoising",
+            0,
+            msg,
+            {
+                "skipped": True,
+                "reason": "reporters_only",
+                "channels_left_out": left_out,
+            },
         )
 
     # A hand-edited parameter the webapp's save would have refused:
@@ -725,14 +759,14 @@ def run(
     # folder a genuine `false` names are never resumed from, read or written
     # beside (user 2026-11-30). A real run only; `--test` writes
     # under `Verifications/` and removes nothing.
-    mislabelled = None if test else _remove_quoted_false_outputs(
-        source_dir, method, params
+    mislabelled = (
+        None if test else _remove_quoted_false_outputs(source_dir, method, params)
     )
     mislabelled_note = (
         f" Removed {len(mislabelled['removed'])} channel set(s) "
         f"({', '.join(mislabelled['removed'])}) of "
         f"{mislabelled['folder']} that an earlier run, given "
-        f"{mislabelled['switch']} as the quoted string \"false\", denoised with it on."
+        f'{mislabelled["switch"]} as the quoted string "false", denoised with it on.'
         if mislabelled and mislabelled["removed"]
         else ""
     )
@@ -740,7 +774,7 @@ def run(
         msg = (
             "Denoising refused, nothing written: could not remove the frames an "
             f"earlier run given {mislabelled['switch']} as the quoted string "
-            f"\"false\" wrote ({mislabelled['error']}).{mislabelled_note}"
+            f'"false" wrote ({mislabelled["error"]}).{mislabelled_note}'
         )
         logger.error(msg)
         _emit(progress_callback, msg)
@@ -769,7 +803,9 @@ def run(
     # run remaps a fluorescence channel, in the log, the callback and the result.
     remapped = denoised_fluorescence_channels(config)
     quantification_warning = (
-        f"{', '.join(remapped)} denoised. {DENOISED_NOT_QUANTITATIVE}" if remapped else None
+        f"{', '.join(remapped)} denoised. {DENOISED_NOT_QUANTITATIVE}"
+        if remapped
+        else None
     )
     if quantification_warning:
         logger.warning(quantification_warning)
@@ -836,9 +872,8 @@ def run(
     }
 
     if failures:
-        msg = (
-            f"Denoising finished with {positions_failed} failure(s): "
-            + "; ".join(failures)
+        msg = f"Denoising finished with {positions_failed} failure(s): " + "; ".join(
+            failures
         )
         rc = 1
     elif not total_frames:
@@ -847,9 +882,7 @@ def run(
         scope = f"{len(jobs)} position(s)"
         if selected_channels:
             scope += f" x channel(s) {', '.join(selected_channels)}"
-        msg = (
-            f"No frames to denoise: no TIFF in scope under {tiff_root} for {scope}"
-        )
+        msg = f"No frames to denoise: no TIFF in scope under {tiff_root} for {scope}"
         logger.error(msg)
         rc = 1
     else:
@@ -888,14 +921,20 @@ def run(
             "unreadable_sources": unreadable_sources,
             "results": results,
             "verification": verification,
-            **({"quantification_warning": quantification_warning} if quantification_warning else {}),
+            **(
+                {"quantification_warning": quantification_warning}
+                if quantification_warning
+                else {}
+            ),
             **({"channels_left_out": left_out} if left_out else {}),
             **({"mislabelled_folder": mislabelled} if mislabelled else {}),
         },
     )
 
 
-def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str, Any]:
+def verify_denoising_outputs(
+    config: Mapping[str, Any], *, test: bool = False
+) -> dict[str, Any]:
     """Check the denoised TIFFs exist, are non-empty, and are THIS run's.
 
     Existence is derived from the current SOURCE frames, which a previous run's
@@ -909,10 +948,9 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
     Args:
         config: The experiment config (the loaded `friendchip_config.json`); the same
             keys `run()` reads.
-        test: Check what a `test=True` run writes (the highest-numbered position, 3
-            frames per channel, under
+        test: Check what a `test=True` run writes (under
             `Denoised_images/<method>_<params>/Verifications/`) instead of the full
-            run's outputs; the scope is `run()`'s own ([INV-11]).
+            run's outputs. The scope is `run()`'s own ([INV-11]).
 
     Raises:
         ConfigRefusedError: (a ValueError) a parameter `run()` refuses, named
@@ -969,8 +1007,10 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
             continue
         frames_in_position = 0
         channel_work, _without = _channel_work(
-            pos_dir, selected_channels,
-            max_frames=job.max_frames, frame_range=job.frame_range,
+            pos_dir,
+            selected_channels,
+            max_frames=job.max_frames,
+            frame_range=job.frame_range,
         )
         geometry = _geometry_params(config, job.pos_name)
         for channel_dir, src_files, _first_fn in channel_work:
@@ -988,7 +1028,8 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
                     params=_params,
                     denoise=(
                         channel_dir.name in denoise_channels
-                        if isinstance(denoise_channels, list) else True
+                        if isinstance(denoise_channels, list)
+                        else True
                     ),
                     geometry=geometry,
                     legacy=legacy,
@@ -1051,8 +1092,7 @@ def verify_denoising_outputs(config: Mapping[str, Any], *, test: bool = False) -
     if refused:
         # The verdict's error, so the failure message names the refusal.
         result["error"] = (
-            f"{len(refused)} position(s) refused at use ([INV-06]), first: "
-            f"{refused[0]}"
+            f"{len(refused)} position(s) refused at use ([INV-06]), first: {refused[0]}"
         )
     elif missing_positions:
         result["error"] = (

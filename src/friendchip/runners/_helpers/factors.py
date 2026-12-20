@@ -1,58 +1,26 @@
-"""Experiment factors — the generic per-position treatment axes.
+"""Experiment factors: the treatments a sample sheet gives each position.
 
-Phase F1 of the experiment-factors plan. Every growth analysis groups
-positions by one per-position quantity, and that quantity used to be hardwired
-to be *numeric* and *named* ``Cm``::
+An analysis asks for a role (``group_by`` or ``dose``), and the config binds a named
+factor to it. ``Cm`` is one numeric factor, usually bound to ``dose``.
 
-    mapping[str(int(row.Pos))] = float(row.Cm)     # non-numeric → silently dropped
+Resolving only reads files. A stage calls the two writers, `write_profile` and
+`write_cell_identity`.
 
-That collapses any experiment whose variable is not a dose of the drug into
-a single degenerate group, without saying so. This module replaces the four
-near-duplicate loaders with one resolver over a generic factor model:
+Inputs, first found wins: ``Metadata.txt``, then ``samples.csv`` in the same format
+(``;`` or ``,`` delimited). ``strains.csv`` adds strain properties.
+``cm_concentrations.csv`` is an output and is never read as a sheet.
 
-    a position carries an arbitrary set of named FACTORS; an analysis asks for a
-    ROLE (``group_by`` / ``dose``) and config binds a factor to
-    it.
+The sheet has two schemas, told apart by their header row (``_looks_legacy``).
 
-``Cm`` stops being special — it is one numeric factor that happens to be bound
-to ``dose`` in most experiments.
+Conventions:
 
-**Resolving factors reads files and writes none**: the module's two writers,
-`write_profile` and `write_cell_identity`, are called by a stage.
-
-Inputs, in precedence order
----------------------------
-``Metadata.txt``          the sample sheet; ``;`` or ``,`` delimited
-``samples.csv``           accepted alias, same format, read only when
-                          ``Metadata.txt`` is absent
-
-There is no fallback to ``cm_concentrations.csv`` (decision 2026-08-01): it is
-an output of this pipeline, so an experiment with no sample sheet gets a
-warning, never factors read from that file.
-
-``Metadata.txt`` carries **two schemas**, told apart by their header row
-(``_looks_legacy``): the legacy one (``Position;Sample;Treatment;Carbon``, with
-``Cm``/``Condition`` parsed out of ``Treatment``) and the current one
-(``Position;Species;Culture;Medium;Carbon;Antibiotic;Antibiotic_uM;Replicate``,
-every column a factor under its own name). They need separate readers, not just
-separate names: a legacy ``Treatment`` reads ``"Prot + Aux | Cm 0 μM"``, which
-the current parser would split on ``" + "`` into two bogus per-channel values.
-
-plus ``strains.csv`` (strain properties, joined by opaque label) and the config's
-``positions.mark_and_find_groups_detected`` (→ the ``Group`` factor).
-
-Sheet conventions
------------------
-* one row per position, always — a ``(position, channel)`` fact is packed into a
-  single row and expanded in memory, never onto extra rows
-* packed values separate on ``" + "`` (space-plus-space), NOT bare ``+``:
-  ``ICH-M9+2XGlu+2XTE+2XVit`` and ``StrainA+StrainB`` are real values here
-* the chamber's shared environment (``SHARED_ENVIRONMENT_COLUMNS``: medium, carbon,
-  drug and its dose, replicate, …) is never packed — ``" + "`` there is part of
-  the name (``ICH [Difco]-M9 + 0.01XTE + 0.01XVit``)
-* ``<Quantity>`` / ``<Quantity>_<unit>`` name a quantity and its magnitude;
-  a bare-unit header takes its quantity from the preceding column
+* One row per position. Per-channel values are packed into it.
+* Packed values are separated by ``" + "``; a bare ``+`` is part of a name.
+* ``SHARED_ENVIRONMENT_COLUMNS`` (medium, carbon, drug, dose, ...) are never packed.
+* ``<Quantity>_<unit>`` names a quantity and its unit. A bare unit takes its quantity
+  from the column before.
 """
+
 from __future__ import annotations
 
 import csv
@@ -108,9 +76,17 @@ PACK_SEP = " + "
 #: (``ICH [Difco]-M9 + 0.01XTE + 0.01XVit``), never a pack. Matched on the factor
 #: name's stem, so a dose column (``Antibiotic_uM``) follows its quantity. Any other
 #: column keeps the packing rules.
-SHARED_ENVIRONMENT_COLUMNS = frozenset({
-    "medium", "carbon", "antibiotic", "inducer", "temperature", "replicate", "date",
-})
+SHARED_ENVIRONMENT_COLUMNS = frozenset(
+    {
+        "medium",
+        "carbon",
+        "antibiotic",
+        "inducer",
+        "temperature",
+        "replicate",
+        "date",
+    }
+)
 
 
 def _is_shared_environment(name: str) -> bool:
@@ -121,9 +97,21 @@ def _is_shared_environment(name: str) -> bool:
 #: A header that is exactly one of these is a magnitude column; its quantity
 #: name comes from the preceding column (§3.4). "u" normalises to "µ".
 KNOWN_UNITS = {
-    "um": "µM", "µm": "µM", "mm": "mM", "nm": "nM", "m": "M",
-    "ug_ml": "µg/mL", "µg_ml": "µg/mL", "mg_ml": "mg/mL", "ng_ml": "ng/mL",
-    "c": "°C", "k": "K", "min": "min", "h": "h", "s": "s", "percent": "%",
+    "um": "µM",
+    "µm": "µM",
+    "mm": "mM",
+    "nm": "nM",
+    "m": "M",
+    "ug_ml": "µg/mL",
+    "µg_ml": "µg/mL",
+    "mg_ml": "mg/mL",
+    "ng_ml": "ng/mL",
+    "c": "°C",
+    "k": "K",
+    "min": "min",
+    "h": "h",
+    "s": "s",
+    "percent": "%",
 }
 
 #: The legacy schema's own columns. Their presence is what tells the two
@@ -163,13 +151,18 @@ ROLE_NONE_MEANS = {
 #: CANDIDATE only: an explicit `group_by: Replicate` still binds, because
 #: grouping by replicate is a legitimate reproducibility question.
 BLOCKING_FACTOR_NAMES = {
-    "replicate", "replicates", "rep", "biological_replicate", "technical_replicate",
+    "replicate",
+    "replicates",
+    "rep",
+    "biological_replicate",
+    "technical_replicate",
 }
 
 
 # ---------------------------------------------------------------------------
 # Model
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class Factor:
@@ -194,7 +187,7 @@ class Factor:
         uniq = list(dict.fromkeys(seen))
         try:
             return sorted(uniq)
-        except TypeError:                      # mixed types — leave as first-seen
+        except TypeError:  # mixed types — leave as first-seen
             return uniq
 
     @property
@@ -284,6 +277,7 @@ class FactorTable:
 # Small helpers
 # ---------------------------------------------------------------------------
 
+
 def _canonical_factor(factors: dict[str, Factor], name: str) -> str | None:
     """The key `name` names in `factors`, or None — case-insensitive, as sheets vary.
 
@@ -327,7 +321,11 @@ def _split_packed(value: Any) -> list[str]:
     """Split a packed cell on ``" + "``. A non-string is a single part."""
     if not isinstance(value, str):
         return [value]
-    return [p.strip() for p in value.split(PACK_SEP)] if PACK_SEP in value else [value.strip()]
+    return (
+        [p.strip() for p in value.split(PACK_SEP)]
+        if PACK_SEP in value
+        else [value.strip()]
+    )
 
 
 def _normalise_unit(header: str) -> str | None:
@@ -362,6 +360,7 @@ def slug_for_factor_name(name: str) -> str:
 # ---------------------------------------------------------------------------
 # Numeric detection (§4)
 # ---------------------------------------------------------------------------
+
 
 def _common_affixes(values: list[str]) -> tuple[str, str]:
     """Longest common prefix and suffix across a column's values."""
@@ -430,7 +429,7 @@ def detect_numeric(raw: list[Any]) -> tuple[bool, list[float] | None, str | None
 
     stripped: list[float] = []
     for t in text:
-        core = t[len(prefix):len(t) - len(suffix)] if suffix else t[len(prefix):]
+        core = t[len(prefix) : len(t) - len(suffix)] if suffix else t[len(prefix) :]
         fv = _as_float(core.strip())
         if fv is None:
             return False, None, None
@@ -443,6 +442,7 @@ def detect_numeric(raw: list[Any]) -> tuple[bool, list[float] | None, str | None
 # Sheet reading
 # ---------------------------------------------------------------------------
 
+
 def _read_delimited(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     """Read a ``;``- or ``,``-delimited sheet. Header order is preserved."""
     text = path.read_text(encoding="utf-8-sig")
@@ -451,8 +451,10 @@ def _read_delimited(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     reader = csv.DictReader(text.splitlines(), delimiter=delim)
     headers = [h.strip() for h in (reader.fieldnames or [])]
     rows = [
-        {(k.strip() if k else ""): (v.strip() if isinstance(v, str) else v)
-         for k, v in row.items()}
+        {
+            (k.strip() if k else ""): (v.strip() if isinstance(v, str) else v)
+            for k, v in row.items()
+        }
         for row in reader
     ]
     return headers, rows
@@ -532,16 +534,24 @@ def bind_strains_to_channels(
     return chans if len(set(chans)) == len(chans) else None
 
 
-def _channels_from_pack(row: dict[str, str], channel_hint: list[str]) -> list[str] | None:
+def _channels_from_pack(
+    row: dict[str, str], channel_hint: list[str]
+) -> list[str] | None:
     """Channel order for a packed row: an explicit Channel column, else the
     channel each Species part names (`bind_strains_to_channels`), else the one
     acquired channel. ``[]`` = unbindable (packed columns stay unsplit), ``None``
     = no channels selected."""
     for key, value in row.items():
-        if key.lower() in ("channel", "channels") and isinstance(value, str) and value.strip():
-            parts = _split_packed(value) if PACK_SEP in value else [
-                p.strip() for p in value.split("+")
-            ]
+        if (
+            key.lower() in ("channel", "channels")
+            and isinstance(value, str)
+            and value.strip()
+        ):
+            parts = (
+                _split_packed(value)
+                if PACK_SEP in value
+                else [p.strip() for p in value.split("+")]
+            )
             return [p for p in parts if p]
     if not channel_hint:
         return None
@@ -567,6 +577,7 @@ def _channels_from_pack(row: dict[str, str], channel_hint: list[str]) -> list[st
 # The resolver
 # ---------------------------------------------------------------------------
 
+
 def load_strains(
     source_dir: Path, extra_path: Path | None = None, *, quiet: bool = False
 ) -> dict[str, dict[str, str]]:
@@ -581,15 +592,17 @@ def load_strains(
     Args:
         source_dir: The experiment's source directory; ``strains.csv`` is looked for
             there, then under its ``Growth_rates_analysis/``.
-        extra_path: A strain registry file tried before those two; ``None`` uses only
-            the default locations. The first file that exists wins, and an unreadable
-            one gives an empty registry.
-        quiet: True logs neither the number of strains loaded nor that the file
-            could not be read: for a secondary read, whose stage logs both through
-            its own (`load_factors`).
+        extra_path: A strain registry tried before those two; ``None`` uses only the
+            default locations. The first file that exists wins; an unreadable one gives
+            ``{}``.
+        quiet: True logs neither the number of strains nor a read failure, for a second
+            read in a stage that logs both through `load_factors`.
     """
-    for candidate in (extra_path, source_dir / STRAINS_FILENAME,
-                      source_dir / ANALYSIS_DIR_NAME / STRAINS_FILENAME):
+    for candidate in (
+        extra_path,
+        source_dir / STRAINS_FILENAME,
+        source_dir / ANALYSIS_DIR_NAME / STRAINS_FILENAME,
+    ):
         if candidate and candidate.is_file():
             try:
                 _, rows = _read_delimited(candidate)
@@ -599,11 +612,18 @@ def load_strains(
                 return {}
             registry: dict[str, dict[str, str]] = {}
             for row in rows:
-                label = next((v for k, v in row.items()
-                              if k.lower() in ("label", "strain_label", "name")), "")
+                label = next(
+                    (
+                        v
+                        for k, v in row.items()
+                        if k.lower() in ("label", "strain_label", "name")
+                    ),
+                    "",
+                )
                 if label:
                     registry[label.strip()] = {
-                        k: v for k, v in row.items()
+                        k: v
+                        for k, v in row.items()
                         if k.lower() not in ("label", "strain_label", "name")
                     }
             if not quiet:
@@ -708,7 +728,11 @@ def _apply_strain_registry(
     if not registry:
         return []
     strain_factor = next(
-        (f for n, f in factors.items() if n.lower() in ("species", "strain", "strains")),
+        (
+            f
+            for n, f in factors.items()
+            if n.lower() in ("species", "strain", "strains")
+        ),
         None,
     )
     if strain_factor is None:
@@ -741,7 +765,9 @@ def _apply_strain_registry(
         whole = str(cell).strip()
         parts = [whole] if whole in registry else [str(p) for p in _split_packed(cell)]
         entries = [registry.get(part) for part in parts]
-        unknown.update(part for part, e in zip(parts, entries, strict=True) if e is None)
+        unknown.update(
+            part for part, e in zip(parts, entries, strict=True) if e is None
+        )
         for prop in props:
             if len(parts) == 1:
                 if entries[0] is not None and prop in entries[0]:
@@ -759,8 +785,11 @@ def _apply_strain_registry(
         values = pos_level[prop]
         # A joined pairing is categorical: `detect_numeric` would read
         # `3 + 2` / `2 + 2` as numbers with the unit `+ 2`.
-        numeric, parsed, unit = ((False, None, None) if prop in joined
-                                 else detect_numeric(list(values.values())))
+        numeric, parsed, unit = (
+            (False, None, None)
+            if prop in joined
+            else detect_numeric(list(values.values()))
+        )
         if numeric and parsed is not None:
             # `detect_numeric` parses only the cells that are PRESENT, so the keys
             # have to be filtered the same way — the sheet reader already does this.
@@ -771,8 +800,12 @@ def _apply_strain_registry(
             ordered = [k for k in values if not _is_missing(values[k])]
             values = dict(zip(ordered, parsed, strict=True))
         factors[prop] = Factor(
-            name=prop, values=values, numeric=numeric, unit=unit,
-            per_channel=derived[prop], source="strains.csv",
+            name=prop,
+            values=values,
+            numeric=numeric,
+            unit=unit,
+            per_channel=derived[prop],
+            source="strains.csv",
         )
     if unknown:
         return [f"strain label(s) not in {STRAINS_FILENAME}: {sorted(unknown)}"]
@@ -828,7 +861,9 @@ def _group_factor_from_config(config: dict | None) -> Factor | None:
                 values[int(member)] = name
             except (TypeError, ValueError):
                 continue
-    return Factor(name="Group", values=values, source="mark_and_find") if values else None
+    return (
+        Factor(name="Group", values=values, source="mark_and_find") if values else None
+    )
 
 
 def _looks_legacy(headers: list[str]) -> bool:
@@ -885,6 +920,7 @@ def _legacy_metadata_factors(
     four old loaders saw, so an un-migrated experiment resolves the factors it
     always had.
     """
+
     def _cm_val(text: str) -> float | None:
         m = re.search(r"cm\s*([0-9]+(?:\.[0-9]+)?)", text or "", re.IGNORECASE)
         return float(m.group(1)) if m else None
@@ -908,9 +944,13 @@ def _legacy_metadata_factors(
         if pos is None:
             continue
         positions.append(pos)
-        sample, treatment, carbon = _col(row, "sample"), _col(row, "treatment"), _col(row, "carbon")
+        sample, treatment, carbon = (
+            _col(row, "sample"),
+            _col(row, "treatment"),
+            _col(row, "carbon"),
+        )
         description[pos] = sample
-        condition[pos] = (treatment.partition("|")[0].strip() or treatment)
+        condition[pos] = treatment.partition("|")[0].strip() or treatment
         medium[pos] = carbon
         value = _cm_val(treatment)
         if value is None:
@@ -924,13 +964,20 @@ def _legacy_metadata_factors(
                 passthrough.setdefault(key.strip(), {})[pos] = (raw_value or "").strip()
 
     factors: dict[str, Factor] = {}
-    for name, values in (("Description", description), ("Condition", condition),
-                         ("Medium", medium), ("Cm", cm), *passthrough.items()):
+    for name, values in (
+        ("Description", description),
+        ("Condition", condition),
+        ("Medium", medium),
+        ("Cm", cm),
+        *passthrough.items(),
+    ):
         numeric, parsed, unit = detect_numeric(list(values.values()))
         if numeric and parsed is not None:
             ordered = [p for p in values if not _is_missing(values[p])]
             values = dict(zip(ordered, parsed, strict=True))
-        factors[name] = Factor(name, values, numeric=numeric, unit=unit, source="Metadata.txt")
+        factors[name] = Factor(
+            name, values, numeric=numeric, unit=unit, source="Metadata.txt"
+        )
     _ = headers
     return factors, sorted(set(positions))
 
@@ -962,18 +1009,20 @@ def _varying_by_tier(
     treatment column but answers a different question, so ranking it alongside
     `Antibiotic_uM` made every real experiment look ambiguous to `auto`.
     """
-    declared = [f.name for f in factors.values()
-                if f.varies and f.source not in DERIVED_SOURCES | NON_CANDIDATE_SOURCES]
+    declared = [
+        f.name
+        for f in factors.values()
+        if f.varies and f.source not in DERIVED_SOURCES | NON_CANDIDATE_SOURCES
+    ]
     treatment = sorted(n for n in declared if not _is_blocking(n))
     blocking = sorted(n for n in declared if _is_blocking(n))
-    derived = sorted(f.name for f in factors.values()
-                     if f.varies and f.source in DERIVED_SOURCES)
+    derived = sorted(
+        f.name for f in factors.values() if f.varies and f.source in DERIVED_SOURCES
+    )
     return treatment, derived, blocking
 
 
-def _auto_candidates(
-    role: str, factors: dict[str, Factor]
-) -> tuple[list[str], str]:
+def _auto_candidates(role: str, factors: dict[str, Factor]) -> tuple[list[str], str]:
     """Candidate factor names for ``role``, plus a phrase describing the tier.
 
     Precedence for a grouping axis is treatment column -> Mark-and-Find naming ->
@@ -990,8 +1039,11 @@ def _auto_candidates(
         # (same rule as the IC50 / Greulich / screening-length guards). `varies` is
         # load-bearing: configs bind `group_by` beside a CONSTANT `Antibiotic_uM` ([INV-23]).
         return sorted(
-            n for n, f in factors.items()
-            if f.numeric and f.unit and f.varies
+            n
+            for n, f in factors.items()
+            if f.numeric
+            and f.unit
+            and f.varies
             and f.source not in NON_CANDIDATE_SOURCES
         ), "numeric"
     treatment, derived, _blocking = _varying_by_tier(factors)
@@ -1028,7 +1080,7 @@ def _resolve_roles(
         lowered = value.lower() if isinstance(value, str) else ""
 
         if value and lowered == POOLED:
-            roles[role] = None          # declared: pool, and say nothing about it
+            roles[role] = None  # declared: pool, and say nothing about it
             continue
         if value and lowered != AUTO:
             # An explicit name is only a binding if the experiment HAS that factor.
@@ -1040,7 +1092,7 @@ def _resolve_roles(
             # dimension, so it is recorded as a refusal like an ambiguous `auto`.
             known = _canonical_factor(factors, value)
             if known is not None:
-                roles[role] = known     # an explicit factor name, blocking or not
+                roles[role] = known  # an explicit factor name, blocking or not
                 continue
             if factors:
                 roles[role] = None
@@ -1061,8 +1113,14 @@ def _resolve_roles(
         # other varying column so an experiment processed under the old code
         # resolves exactly what it always did. A sheet's column only: a
         # `strains.csv` property named `cm` is no legacy axis.
-        cm = next((n for n, f in factors.items() if n.lower() == "cm"
-                   and f.source not in NON_CANDIDATE_SOURCES), None)
+        cm = next(
+            (
+                n
+                for n, f in factors.items()
+                if n.lower() == "cm" and f.source not in NON_CANDIDATE_SOURCES
+            ),
+            None,
+        )
         if cm:
             roles[role] = cm if (role != "dose" or factors[cm].numeric) else None
             continue
@@ -1082,6 +1140,7 @@ def _resolve_roles(
             f"analysis.factors.{role}, or set it to '{POOLED}' {ROLE_NONE_MEANS[role]}"
         )
     return roles
+
 
 def load_factors(
     source_dir: Path,
@@ -1105,10 +1164,9 @@ def load_factors(
     Args:
         source_dir: The experiment's source directory holding the sample sheet
             (``Metadata.txt`` or ``samples.csv``) and, optionally, ``strains.csv``.
-        config: The experiment config, or ``None``. ``channels.selected`` (less Phase)
-            is what packed per-channel values are split onto,
-            ``positions.mark_and_find_groups_detected`` adds a ``Group`` factor, and
-            ``analysis.factors`` binds the roles (``group_by``, ``dose``).
+        config: The experiment config, or ``None``. Read for ``channels.selected`` (less
+            Phase), ``positions.mark_and_find_groups_detected`` (the ``Group`` factor)
+            and ``analysis.factors`` (the roles).
         strains_path: A strain registry tried before ``strains.csv`` (see
             `load_strains`); ``None`` uses the default locations.
         quiet: True keeps the warnings on ``table.warnings`` without logging them, as
@@ -1120,7 +1178,8 @@ def load_factors(
     source = ""
 
     channel_hint = [
-        c for c in ((config or {}).get("channels") or {}).get("selected", [])
+        c
+        for c in ((config or {}).get("channels") or {}).get("selected", [])
         if isinstance(c, str) and c.lower() != "phase"
     ]
 
@@ -1154,20 +1213,23 @@ def load_factors(
         # so — a wrong axis is worse than no analysis.
         warnings.append(
             f"no sample sheet: expected {' or '.join(SAMPLE_SHEET_NAMES)} in "
-            f"{source_dir}. Every grouped analysis needs one — it is the only "
-            "statement of what each position actually is. One row per position, "
-            "';'- or ','-delimited, first column the position number; every other "
-            "column becomes a factor you can bind to `analysis.factors.group_by`."
+            f"{source_dir}. Grouped analyses need one row per position, "
+            "';'- or ','-delimited, the position number first. Every other "
+            "column is a factor for `analysis.factors.group_by`."
         )
 
-    warnings.extend(_apply_strain_registry(
-        factors, load_strains(source_dir, strains_path, quiet=quiet)
-    ))
+    warnings.extend(
+        _apply_strain_registry(
+            factors, load_strains(source_dir, strains_path, quiet=quiet)
+        )
+    )
 
     group = _group_factor_from_config(config)
     if group is not None:
         if "Group" in factors:
-            warnings.append("factor 'Group' from the sheet shadows the Mark-and-Find groups")
+            warnings.append(
+                "factor 'Group' from the sheet shadows the Mark-and-Find groups"
+            )
         else:
             factors["Group"] = group
             positions = sorted(set(positions) | set(group.values))
@@ -1196,14 +1258,19 @@ def describe_axes(table: FactorTable) -> str:
     """
     lines = []
     for factor in sorted(table.factors.values(), key=lambda f: (not f.varies, f.name)):
-        kind = f"numeric{' ' + factor.unit if factor.unit else ''}" if factor.numeric \
+        kind = (
+            f"numeric{' ' + factor.unit if factor.unit else ''}"
+            if factor.numeric
             else "categorical"
+        )
         levels = ", ".join(str(v) for v in factor.levels[:6])
         if len(factor.levels) > 6:
             levels += ", …"
         state = "" if factor.varies else "  (constant — would collapse to one group)"
-        lines.append(f"    {factor.name:24s} {len(factor.levels):>3} levels, {kind:16s} "
-                     f"{levels}{state}")
+        lines.append(
+            f"    {factor.name:24s} {len(factor.levels):>3} levels, {kind:16s} "
+            f"{levels}{state}"
+        )
     return "\n".join(lines)
 
 
@@ -1225,11 +1292,15 @@ def write_cell_identity(
     if record is None:
         return None
     path = analysis_dir / CELL_IDENTITY_RECORD
-    save_text_atomic(path, json.dumps(record, indent=1, ensure_ascii=False, default=str))
+    save_text_atomic(
+        path, json.dumps(record, indent=1, ensure_ascii=False, default=str)
+    )
     return path
 
 
-def cell_identity_record(source_dir: Path, config: dict | None) -> dict[str, Any] | None:
+def cell_identity_record(
+    source_dir: Path, config: dict | None
+) -> dict[str, Any] | None:
     """The `CELL_IDENTITY_RECORD` content, computed from the sheet now.
 
     ``experiment`` is the style every experiment-wide figure uses (the most
@@ -1266,10 +1337,13 @@ def cell_identity_record(source_dir: Path, config: dict | None) -> dict[str, Any
             "channels": getattr(style, "table", {}) or {},
         },
         "positions": positions,
-        "unbound": sorted(int(p) for p in (sheet_positions or []) if int(p) not in cells),
+        "unbound": sorted(
+            int(p) for p in (sheet_positions or []) if int(p) not in cells
+        ),
         # Why each declared-but-unbindable position was left out.
         "unbound_reasons": {
-            f"{pos}": reason for pos, reason in sorted(unbound_identity(source_dir, config).items())
+            f"{pos}": reason
+            for pos, reason in sorted(unbound_identity(source_dir, config).items())
         },
     }
     return record
@@ -1305,12 +1379,18 @@ def member_cell_identity(
 #: (position, channel) ARE, so a reader labels, colours and groups by the cell,
 #: never by the channel name. ``""`` where the member's sheet does not bind it.
 IDENTITY_COLUMNS: tuple[str, ...] = (
-    "identity_strain", "identity_culture", "identity_role",
-    "identity_label", "identity_colour",
+    "identity_strain",
+    "identity_culture",
+    "identity_role",
+    "identity_label",
+    "identity_colour",
 )
 _IDENTITY_RECORD_KEYS = {
-    "identity_strain": "strain", "identity_culture": "culture", "identity_role": "role",
-    "identity_label": "label", "identity_colour": "color",
+    "identity_strain": "strain",
+    "identity_culture": "culture",
+    "identity_role": "role",
+    "identity_label": "label",
+    "identity_colour": "color",
 }
 
 
@@ -1340,19 +1420,24 @@ def identity_rows(record: Mapping[str, Any] | None) -> list[dict[str, Any]]:
 
     Args:
         record: A parsed identity record (`read_cell_identity`, `cell_identity_record`);
-            ``None``, or a record without ``positions``, gives no rows. Rows come out in
-            position-number order, channels alphabetical within a position.
+            ``None``, or one without ``positions``, gives no rows. Rows are ordered by
+            position number, then channel.
     """
     rows: list[dict[str, Any]] = []
     for pos, cells in sorted(
         ((record or {}).get("positions") or {}).items(), key=lambda kv: int(kv[0])
     ):
         for channel, cell in sorted((cells or {}).items()):
-            rows.append({
-                "position": int(pos), "channel": str(channel),
-                **{col: str((cell or {}).get(key) or "")
-                   for col, key in _IDENTITY_RECORD_KEYS.items()},
-            })
+            rows.append(
+                {
+                    "position": int(pos),
+                    "channel": str(channel),
+                    **{
+                        col: str((cell or {}).get(key) or "")
+                        for col, key in _IDENTITY_RECORD_KEYS.items()
+                    },
+                }
+            )
     return rows
 
 
@@ -1364,8 +1449,8 @@ def stamp_cell_identity(frame: Any, record: Mapping[str, Any] | None) -> Any:
 
     Args:
         frame: A pandas DataFrame with ``position`` (a number or ``PosNN``) and
-            ``channel`` columns. It is not modified; a new frame is returned. Without
-            either column every identity column is ``""``.
+            ``channel`` columns; not modified. Without either, every identity column is
+            ``""``.
         record: The identity record to join (`read_cell_identity`), or ``None`` (every
             identity column ``""``).
     """
@@ -1377,13 +1462,17 @@ def stamp_cell_identity(frame: Any, record: Mapping[str, Any] | None) -> Any:
         for col in IDENTITY_COLUMNS:
             out[col] = ""
         return out
-    keys = list(zip(
-        [position_number_of(v) for v in out["position"]],
-        out["channel"].astype(str), strict=True,
-    ))
+    keys = list(
+        zip(
+            [position_number_of(v) for v in out["position"]],
+            out["channel"].astype(str),
+            strict=True,
+        )
+    )
     for col in IDENTITY_COLUMNS:
         out[col] = pd.Series(
-            [str((lookup.get(k) or {}).get(col, "")) for k in keys], index=out.index,
+            [str((lookup.get(k) or {}).get(col, "")) for k in keys],
+            index=out.index,
             dtype=object,
         )
     return out
@@ -1426,8 +1515,10 @@ def cell_type_of(frame: Any) -> Any:
 
     from .scope import ROLE_NOT_DECLARED, _is_fluor_channel
 
-    channels = frame["channel"].astype(str) if "channel" in frame.columns else pd.Series(
-        "", index=frame.index, dtype=object
+    channels = (
+        frame["channel"].astype(str)
+        if "channel" in frame.columns
+        else pd.Series("", index=frame.index, dtype=object)
     )
     if not has_cell_identity(frame):
         return channels.copy()
@@ -1445,10 +1536,8 @@ def cell_type_token(cell_type: Any) -> str:
     suffix guards free-text treatment levels; cell types are a short vocabulary.
 
     Args:
-        cell_type: A cell type as `cell_type_of` gives it (any value, taken as text).
-            Each run of characters other than ASCII letters and digits becomes ``_``
-            (``Δ`` included), a run at either end is dropped, and an empty result
-            reads ``unnamed``.
+        cell_type: A cell type, taken as text. Runs of anything but ASCII letters and
+            digits become ``_``, dropped at the ends; empty reads ``unnamed``.
     """
     token = re.sub(r"[^0-9A-Za-z]+", "_", str(cell_type)).strip("_")
     return token or "unnamed"
@@ -1472,7 +1561,9 @@ def mixed_channels(record: Mapping[str, Any] | None) -> dict[str, list[str]]:
 
 
 def experiment_cell_group(
-    record: Mapping[str, Any] | None, position: Any, channel: str,
+    record: Mapping[str, Any] | None,
+    position: Any,
+    channel: str,
     mixed: Mapping[str, Any] | None = None,
 ) -> str:
     """One (position, channel)'s level-statistic group within an experiment:
@@ -1499,20 +1590,19 @@ def experiment_cell_group(
 
 
 def cell_group_looks(record: Mapping[str, Any] | None) -> dict[str, dict[str, str]]:
-    """``{group: {"label", "color"}}`` of an experiment whose plate mixes
-    orientations; empty on every other, whose figures keep the channel's own look.
+    """``{group: {"label", "color"}}`` of an experiment whose plate mixes orientations.
 
-    Such a plate's figures draw one series per (channel, cell type)
-    (`experiment_cell_groups`), so one figure holds a prototroph on GFP beside one
-    on mCherry. Each is named ``<cell type> (<channel>)`` and takes its cell type's
-    colour from the identity record, as everywhere; the second channel carrying the
-    same cell type takes a darker shade of it, or two boxes would look the same. A
-    channel bound to one cell type throughout is named the same way. The bare name of
-    a mixed channel is a position the sheet does not bind: it says so, since the
-    experiment's own style names the cell type most positions hold.
-    The experiment's style carries the groups (`resolve_expt_config`), so every
-    figure that looks a group up through `channel_style` or `channel_color_map`
-    draws it so.
+    Empty on every other experiment, whose figures keep the channel's own look.
+
+    A mixed plate's figures draw one series per (channel, cell type)
+    (`experiment_cell_groups`). Each is named ``<cell type> (<channel>)`` and takes its
+    cell type's colour from the identity record. A second channel carrying the same cell
+    type takes a darker shade, to tell the two apart. A channel bound to one cell type
+    throughout is named the same way. The bare name of a mixed channel stands for
+    positions the sheet does not bind, and its label says so.
+
+    The experiment's style carries the groups (`resolve_expt_config`), so every figure
+    that uses `channel_style` or `channel_color_map` draws them this way.
 
     Args:
         record: The experiment's identity record (`member_cell_identity`,
@@ -1563,14 +1653,18 @@ def experiment_cell_groups(frame: Any, record: Mapping[str, Any] | None) -> Any:
     (position, channel) pairs on.
 
     Args:
-        frame: A pandas DataFrame with ``position`` and ``channel`` columns. Returned as
-            is when no channel is mixed or either column is absent; otherwise a copy
-            with ``channel`` rewritten and ``fluor_channel`` added.
+        frame: A pandas DataFrame with ``position`` and ``channel`` columns. With a
+            mixed channel, returns a copy with ``channel`` rewritten and
+            ``fluor_channel`` added; otherwise the frame itself.
         record: The experiment's identity record (`read_cell_identity`), or ``None`` (no
             channel is mixed).
     """
     mixed = mixed_channels(record)
-    if not mixed or "channel" not in getattr(frame, "columns", ()) or "position" not in frame.columns:
+    if (
+        not mixed
+        or "channel" not in getattr(frame, "columns", ())
+        or "position" not in frame.columns
+    ):
         return frame
     lookup = {
         (r["position"], r["channel"]): str(r.get("identity_label") or "").strip()
@@ -1602,7 +1696,8 @@ def channel_groups(frame: Any, channels: Iterable[str]) -> list[str]:
     for ch in channels:
         groups = sorted(
             frame.loc[frame["fluor_channel"].astype(str) == str(ch), "channel"]
-            .astype(str).unique()
+            .astype(str)
+            .unique()
         )
         out.extend(groups or [str(ch)])
     return out
@@ -1628,6 +1723,7 @@ def write_profile(table: FactorTable, analysis_dir: Path) -> Path:
 # ---------------------------------------------------------------------------
 # The consumer entry point (F3)
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class GroupAxis:
@@ -1695,8 +1791,12 @@ def group_axis(source_dir: Path, config: dict | None = None) -> GroupAxis:
     if factor is None:
         return GroupAxis(name="", values={}, slug="", label="")
     return GroupAxis(
-        name=factor.name, values=dict(factor.values), numeric=factor.numeric,
-        unit=factor.unit, slug=factor.slug, label=display_label(factor, table),
+        name=factor.name,
+        values=dict(factor.values),
+        numeric=factor.numeric,
+        unit=factor.unit,
+        slug=factor.slug,
+        label=display_label(factor, table),
     )
 
 
@@ -1713,9 +1813,8 @@ def dose_axis(
         source_dir: The experiment's source directory holding the sample sheet.
         config: The experiment config, or ``None``; ``analysis.factors.dose`` picks the
             factor.
-        quiet: True logs nothing: neither the sheet's warnings (`load_factors`) nor
-            the line saying a constant dose factor does not apply. For a VERIFIER,
-            whose stage logged them when it ran.
+        quiet: True logs neither the sheet's warnings (`load_factors`) nor the note on a
+            constant dose factor, for a verifier whose stage logged them.
     """
     table = load_factors(source_dir, config, quiet=quiet)
     factor = table.role("dose")
@@ -1729,12 +1828,17 @@ def dose_axis(
             return None
         logger.info(
             "dose factor %r is constant (%s) — dose-response does not apply",
-            factor.name, factor.levels[0] if factor.levels else "empty",
+            factor.name,
+            factor.levels[0] if factor.levels else "empty",
         )
         return None
     return GroupAxis(
-        name=factor.name, values=dict(factor.values), numeric=True,
-        unit=factor.unit, slug=factor.slug, label=display_label(factor, table),
+        name=factor.name,
+        values=dict(factor.values),
+        numeric=True,
+        unit=factor.unit,
+        slug=factor.slug,
+        label=display_label(factor, table),
     )
 
 
@@ -1779,7 +1883,11 @@ POOLED_LEVEL = "all"
 #: figure's x-axis and a table's level column say what happened ("all"), and
 #: `axis_slug` is not `cm` — a pooled monoculture must not write `…_vs_cm.png`.
 POOLED_AXIS = GroupAxis(
-    name="Pooled", values={}, numeric=False, unit=None, slug="pooled",
+    name="Pooled",
+    values={},
+    numeric=False,
+    unit=None,
+    slug="pooled",
     label="All positions",
 )
 
@@ -1806,32 +1914,26 @@ def group_map_or_pooled(
     config: dict | None,
     positions: Iterable[int | str],
 ) -> tuple[GroupAxis, dict[int, Any]]:
-    """``(axis, {position: level})`` for a grouped OR a deliberately pooled run.
+    """``(axis, {position: level})`` for a grouped or a deliberately pooled run.
 
-    `build_group_map` returns ``{}`` for three different situations, and five
-    runners treated all three as "Metadata.txt is missing or has no usable
-    rows" at rc=1: no sample sheet (a real error), a role `auto` could not
-    resolve (a real error, with a different cause), and a POOLED axis —
-    ``group_by: "none"``, or a sheet whose only varying column is a blocking
-    factor — which is the documented, correct outcome for a single-condition
-    experiment (wiki/Experiment-Factors.md). On one experiment with
-    `group_by: "none"`, `growth_depth_analysis` returned rc=1 with that message
-    against a complete 20-row sheet, and `reanalyse` stopped there.
+    `build_group_map` returns ``{}`` in three situations. This function tells them apart:
 
-    Pooled means ONE level for every position analysed — `POOLED_LEVEL` under
-    `POOLED_AXIS` — so every per-level table, figure and statistic runs
-    unchanged with a single group; dose-response views stay gated on
-    `is_numeric_map` and skip with their stated reason. The two real errors
-    raise `GroupingUnavailable` naming which one, so a runner reports the
-    cause rather than a guess.
+    * No sample sheet, or a role ``auto`` could not resolve: an error. Raises
+      `GroupingUnavailable`, which names the cause.
+    * A pooled axis: ``group_by: "none"``, or a sheet whose only varying column is a
+      blocking factor. This is correct for a single-condition experiment.
+
+    Pooled means one level, `POOLED_LEVEL` under `POOLED_AXIS`, for every position
+    analysed. Every per-level table, figure and statistic then runs with a single group.
+    Dose-response views stay gated on `is_numeric_map` and are skipped with their
+    reason.
 
     Args:
         source_dir: The experiment's source directory holding the sample sheet.
         config: The experiment config, or ``None``; ``analysis.factors.group_by`` picks
             the factor.
-        positions: The positions the run analyses (``3``, ``"03"`` or ``"Pos03"``). Read
-            only for a pooled axis, where each gets `POOLED_LEVEL`; a value carrying no
-            digits then raises ``ValueError``.
+        positions: The positions the run analyses (``3``, ``"03"`` or ``"Pos03"``), read
+            only for a pooled axis. A value with no digits raises ``ValueError``.
     """
     table = load_factors(source_dir, config)
     axis = group_axis(source_dir, config)
@@ -1926,6 +2028,7 @@ DECLARED_REASON_COLUMN = "declared_exclusion_reason"
 #: the WHOLE position, both strains, whatever a table calls its channels.
 ANY_CHANNEL = "*"
 
+
 class DeclaredExclusionError(ConfigRefusedError):
     """``growth_analysis.excluded_positions`` cannot be read as written. Raised,
     never defaulted: a declaration the code half-understands is the silent
@@ -1946,38 +2049,37 @@ def format_position(position: int) -> str:
 def declared_exclusions(
     config: Mapping[str, Any] | None, *, quiet: bool = False
 ) -> dict[int, str]:
-    """THE resolver for ``growth_analysis.excluded_positions``:
-    ``{position number: reason}``.
+    """``{position number: reason}`` from ``growth_analysis.excluded_positions``.
 
-    A position the user excludes, with a reason, leaves every pooled / per-level
-    statistic, fit and summary figure, exactly as a sparse chamber does, and
-    nothing else: its per-position analysis stays, as the proof of the reason.
-    The whole position — both strains.
+    An excluded position leaves every pooled or per-level statistic, fit and summary
+    figure, with both its strains. Its per-position analysis stays.
 
-    Raises :class:`DeclaredExclusionError` on anything it cannot read exactly:
-    a non-list, an entry without a position number, a blank reason (a reason is
-    REQUIRED — an exclusion nobody can explain is not reproducible), the same
-    position twice, or a position the experiment does not select
-    (``positions.selected`` as the config file holds it, when it lists any; a
-    typo must not exclude nothing silently). A run's ``--positions`` narrows the
-    run, not the experiment, so it is not what the entry is checked against.
-    When the file selects none, a position the tree on disk does not hold is
-    WARNED about, never refused (`unknown_declared_positions`). An
-    entry naming an image cut into chambers excludes each of its SELECTED
-    chambers that has no entry of its own, one selected later included, and the
-    log says so; with none of them selected it is refused by the image's name.
+    Raises :class:`DeclaredExclusionError` on:
+
+    * a value that is not a list, or an entry without a position number;
+    * a blank reason, or the same position twice;
+    * a position that ``positions.selected`` in the config file does not list, when it
+      lists any. A run's ``--positions`` is not consulted.
+
+    When the file selects none, a position missing from disk is only warned about
+    (`unknown_declared_positions`).
+
+    An entry naming an image cut into chambers excludes each of its selected chambers
+    that has no entry of its own, including one selected later, and the log says so.
+    With none selected, the entry is refused by the image's name.
 
     Args:
-        config: The experiment config, or ``None`` (nothing excluded);
-            ``growth_analysis.excluded_positions`` is read and checked against
-            the file's ``positions.selected`` when that list is not empty, else
-            against the positions on disk (a warning; no tree, no check).
-        quiet: True logs neither note (an image's entry handed to its chambers,
-            a position not on disk), for a VERIFIER whose stage logged them when
-            it ran; a later read in the same process still logs them. What is refused is refused either way.
+        config: The experiment config, or ``None`` (nothing excluded). Entries are
+            checked against the file's ``positions.selected``, or the positions on disk
+            when it is empty.
+        quiet: True logs neither note, for a verifier whose stage logged them; a later
+            read in the process still does. Refusals are unchanged.
     """
     return _position_reasons(
-        config, "growth_analysis", "excluded_positions", DeclaredExclusionError,
+        config,
+        "growth_analysis",
+        "excluded_positions",
+        DeclaredExclusionError,
         quiet=quiet,
     )
 
@@ -2058,21 +2160,18 @@ def _hand_images_to_chambers(
 ) -> dict[int, str]:
     """*declared* with each image cut into chambers handed to its selected chambers.
 
-    An image cut into chambers is not itself a position, its chambers are (user
-    decision): its entry excludes each SELECTED chamber without an
-    entry of its own, its reason copied verbatim, and the image's own entry
-    goes. A chamber's own entry wins. Selected is *selected*, the positions the
-    config file selects (`_file_positions_int`), read at every run, so a chamber
-    ticked after the entry was written takes it with no save in between (user
-    2026-12-07); an empty selection selects every chamber. An
-    unselected chamber takes nothing, so it is never refused by a name the user
-    never typed. An image none of whose chambers is selected keeps its own
-    entry, which the caller refuses by the image's name, as the webapp's
-    Pipeline Settings save does: that save keeps the image's line as typed. A
-    config an older save rewrote into a line per chamber gives the same map,
-    so a stage's job record (`replicate_gate_record`) is the one either
-    spelling gives. Named in the log once per process, and not at all when
-    ``quiet``, which leaves the naming to a later read.
+    An image cut into chambers is not itself a position; its chambers are.
+    The image's entry is replaced by one for each selected chamber that has no entry of
+    its own, with the reason copied verbatim.
+
+    *selected* is read from the config file at every run (`_file_positions_int`), so a
+    chamber ticked after the entry was written takes it without a save. An
+    unselected chamber takes nothing. An image with no selected chamber keeps its own
+    entry, which the caller refuses by the image's name, as the webapp's save does.
+
+    A config with one line per chamber gives the same map, so a stage's job record
+    (`replicate_gate_record`) is the same for both spellings. The log names the handover
+    once per process, and not when ``quiet``.
 
     Args:
         name: The key, ``<section>.<key>``, for the log line.
@@ -2091,7 +2190,8 @@ def _hand_images_to_chambers(
         if image_n is None or int(image_n) not in out:
             continue
         numbered = [
-            (chamber, int(n)) for chamber in chambers
+            (chamber, int(n))
+            for chamber in chambers
             if (n := _parse_position_index(chamber)) is not None
         ]
         if chosen and not any(n in chosen for _c, n in numbered):
@@ -2116,7 +2216,10 @@ def _hand_images_to_chambers(
         _WARNED_CHAMBER_HANDOFF.add(key)
         logger.warning(
             "%s: %s is cut into chambers, so its entry excludes %s (reason: %s)%s%s",
-            name, image, ", ".join(handed) or "none of them", reason,
+            name,
+            image,
+            ", ".join(handed) or "none of them",
+            reason,
             f"; a chamber's own entry kept: {', '.join(own)}" if own else "",
             f"; not selected: {', '.join(unselected)}" if unselected else "",
         )
@@ -2175,7 +2278,9 @@ def _positions_on_disk(config: Mapping[str, Any]) -> tuple[list[int], list[str]]
             if root is not None and root.is_dir():
                 # Every folder, a cut image's too: this asks whether a position the
                 # sheet declares exists on disk at all.
-                found.update(p for p, _ in _discover_tracking_positions(root, config=None))
+                found.update(
+                    p for p, _ in _discover_tracking_positions(root, config=None)
+                )
                 listed.append(f"{root}{label}")
     except OSError:
         return [], []
@@ -2208,11 +2313,14 @@ def _warn_declared_positions_not_on_disk(
         return
     _WARNED_NOT_ON_DISK.add(key)
     logger.warning(
-        "%s names %s, not one of the positions on disk in the experiment at %s "
-        "(%s: the PosNN folders under %s); positions.selected lists none, so the "
-        "entry is not refused, and it excludes nothing — check it for a typo",
-        name, ", ".join(map(format_position, unknown)), src,
-        ", ".join(map(format_position, on_disk)), " and ".join(roots),
+        "%s names %s, which is not a position on disk in the experiment at %s "
+        "(%s: the PosNN folders under %s). It excludes nothing: check it for a "
+        "typo",
+        name,
+        ", ".join(map(format_position, unknown)),
+        src,
+        ", ".join(map(format_position, on_disk)),
+        " and ".join(roots),
     )
 
 
@@ -2248,10 +2356,9 @@ def reporter_exclusions(config: Mapping[str, Any] | None) -> dict[int, str]:
     position, a blank reason, a position twice, or one not selected.
 
     Args:
-        config: The experiment config, or ``None`` (nothing excluded);
-            ``acquisition.reporter_excluded_positions`` is read and checked
-            against the file's ``positions.selected`` when that list is not
-            empty, else against the positions on disk (a warning).
+        config: The experiment config, or ``None`` (nothing excluded). Entries are
+            checked against the file's ``positions.selected``, or the positions on disk
+            when it is empty (a warning).
     """
     return _position_reasons(
         config, "acquisition", "reporter_excluded_positions", ReporterExclusionError
@@ -2285,7 +2392,10 @@ def log_reporter_exclusions(
             "%s: %s's reporter readout is declared excluded "
             "(acquisition.reporter_excluded_positions) — left out of every pooled "
             "reporter statistic and figure; its growth and per-position outputs "
-            "are kept. Reason: %s", stage, label, reason,
+            "are kept. Reason: %s",
+            stage,
+            label,
+            reason,
         )
     return details
 
@@ -2334,11 +2444,19 @@ def dose_splits(config: Mapping[str, Any] | None) -> tuple[str, ...]:
     """
     from friendchip.io.splits import sanitize_split_label
 
-    raw = (_section(config or {}, "analysis").get("factors") or {}).get("dose_splits") or []
-    return tuple(sorted({
-        tok for v in raw if str(v).strip()
-        if (tok := sanitize_split_label(str(v)))
-    }))
+    raw = (_section(config or {}, "analysis").get("factors") or {}).get(
+        "dose_splits"
+    ) or []
+    return tuple(
+        sorted(
+            {
+                tok
+                for v in raw
+                if str(v).strip()
+                if (tok := sanitize_split_label(str(v)))
+            }
+        )
+    )
 
 
 def coupled_partners(
@@ -2365,10 +2483,16 @@ def coupled_partners(
     def role_of(v: Any) -> str:
         return str((v.get("role") if isinstance(v, Mapping) else v) or "")
 
-    protos = [c for c, v in cells.items()
-              if role_of(v) == "prototroph" and (keep is None or c in keep)]
-    auxos = [c for c, v in cells.items()
-             if role_of(v) == "auxotroph" and (keep is None or c in keep)]
+    protos = [
+        c
+        for c, v in cells.items()
+        if role_of(v) == "prototroph" and (keep is None or c in keep)
+    ]
+    auxos = [
+        c
+        for c, v in cells.items()
+        if role_of(v) == "auxotroph" and (keep is None or c in keep)
+    ]
     return frozenset(protos + auxos) if len(protos) == 1 and auxos else frozenset()
 
 
@@ -2419,7 +2543,9 @@ def _experiment_roles(
     record = read_cell_identity(src / ANALYSIS_DIR_NAME)
     if record is not None:
         return {
-            int(pos): {str(ch): str((c or {}).get("role") or "") for ch, c in cells.items()}
+            int(pos): {
+                str(ch): str((c or {}).get("role") or "") for ch, c in cells.items()
+            }
             for pos, cells in (record.get("positions") or {}).items()
         }
     if not allow_sheet:
@@ -2450,24 +2576,17 @@ def replicate_gate(
     Args:
         config: The experiment config, or ``None``. It supplies the threshold
             (``growth_analysis.min_cells_per_frame``), the declared exclusions, the dose
-            splits, and the source directory whose identity record (or sample sheet)
-            gives the roles.
-        read_sheet: False reads only the identity record, never the live sample sheet
-            (the status read); True also reads the sheet when there is no record and a
-            dose split is declared.
-        quiet: True reads the sheet, where ``read_sheet`` lets it, and the declared
-            exclusions without logging their warnings: the same roles and
-            exclusions, so the same gate, for a VERIFIER whose stage logged them
-            when it ran. ``read_sheet=False`` is not that: with no
-            identity record it leaves the roles empty, a different gate from the
-            one the run recorded.
+            splits and the source directory, whose identity gives the roles.
+        read_sheet: False reads only the identity record. True also reads the sample
+            sheet when there is no record and a dose split is declared.
+        quiet: True gives the same gate without logging warnings, for a verifier. ``read_sheet=False`` instead can leave the roles empty, which
+            is another gate.
     """
     splits = dose_splits(config)
     return ReplicateGate(
-        min_cells_per_frame(config), declared_exclusions(config, quiet=quiet),
-        _experiment_roles(
-            config, allow_sheet=bool(splits) and read_sheet, quiet=quiet
-        ),
+        min_cells_per_frame(config),
+        declared_exclusions(config, quiet=quiet),
+        _experiment_roles(config, allow_sheet=bool(splits) and read_sheet, quiet=quiet),
         splits,
         chamber_labels(config) or None,
     )
@@ -2522,12 +2641,16 @@ def pair_gate(
             nothing.
     """
     return ReplicateGate(
-        0.0 if min_cells is None else min_cells, dict(excluded or {}),
-        dict(roles), tuple(splits),
+        0.0 if min_cells is None else min_cells,
+        dict(excluded or {}),
+        dict(roles),
+        tuple(splits),
     )
 
 
-def roles_of_identity_rows(rows: Iterable[Mapping[str, Any]]) -> dict[int, dict[str, str]]:
+def roles_of_identity_rows(
+    rows: Iterable[Mapping[str, Any]],
+) -> dict[int, dict[str, str]]:
     """``{position: {channel: role}}`` from :func:`identity_rows` (the warehouse's
     ``cell_identity`` rows, ``identity_role`` per position x channel).
 
@@ -2557,7 +2680,9 @@ def sensitivity_gate(gate: ReplicateGate) -> ReplicateGate:
         gate: The run's gate (`replicate_gate` or `study_replicate_gate`); only its
             threshold changes, raised to 40 unless it is already higher.
     """
-    return gate._replace(min_cells=max(float(gate.min_cells or 0.0), SENSITIVITY_MIN_CELLS))
+    return gate._replace(
+        min_cells=max(float(gate.min_cells or 0.0), SENSITIVITY_MIN_CELLS)
+    )
 
 
 def coupling_armed(gate: ReplicateGate) -> bool:
@@ -2593,13 +2718,17 @@ def replicate_gate_record(gate: ReplicateGate) -> dict[str, Any]:
         gate: The gate the stage ran with.
     """
     record: dict[str, Any] = {
-        "min_cells_per_frame": float(gate.min_cells),  # gate-record-exempt: the one builder
+        "min_cells_per_frame": float(
+            gate.min_cells
+        ),  # gate-record-exempt: the one builder
     }
     if gate.excluded:
         record["excluded_positions"] = {
             format_position(p): r for p, r in sorted(gate.excluded.items())
         }
-    if gate.roles is not None and gate.dose_splits is not None and coupling_armed(gate):  # a study gate: the rows decide
+    if (
+        gate.roles is not None and gate.dose_splits is not None and coupling_armed(gate)
+    ):  # a study gate: the rows decide
         record["partner_gate"] = "coupled"
         record["partner_gate_splits"] = list(gate.dose_splits)
         record["sensitivity_min_cells"] = SENSITIVITY_MIN_CELLS
@@ -2629,7 +2758,10 @@ def log_declared_exclusions(gate: ReplicateGate, stage: str) -> dict[str, str]:
         logger.warning(
             "%s: %s is declared excluded (growth_analysis.excluded_positions) — "
             "left out of every per-level statistic and summary figure; its "
-            "per-position outputs are kept. Reason: %s", stage, label, reason,
+            "per-position outputs are kept. Reason: %s",
+            stage,
+            label,
+            reason,
         )
     return details
 
@@ -2666,7 +2798,9 @@ def report_coupled(
             "%s: left %d position/channel(s) out of the level statistics because "
             "their prototroph / auxotroph partner is below "
             "growth_analysis.min_cells_per_frame (coupled gate): %s",
-            where, len(verdict.coupled), ", ".join(verdict.coupled),
+            where,
+            len(verdict.coupled),
+            ", ".join(verdict.coupled),
         )
         coupled_excluded[key] = list(verdict.coupled)
     note_coupling(log, where, key, verdict, notes)
@@ -2678,7 +2812,9 @@ COUPLED_NOTE_PREFIX = "coupled gate "
 SPARSE_NOTE_PREFIX = "sparse-channel gate: "
 
 
-def _add_gate_note(log: Any, where: str, key: str, entry: str, notes: dict[str, str]) -> None:
+def _add_gate_note(
+    log: Any, where: str, key: str, entry: str, notes: dict[str, str]
+) -> None:
     """Append ``entry`` to ``notes[key]`` (``"; "``-joined) and log it, unless that
     split already holds it. A substring test, not a split on the separator: a
     reason may itself hold ``"; "``."""
@@ -2697,7 +2833,9 @@ def _note_keys(frame: Any) -> list[str]:
     keys = {"root"}
     if frame is not None and "split_label" in getattr(frame, "columns", ()):
         keys = {
-            "root" if v is None or v != v or not str(v).strip() else str(v).strip()  # NaN check
+            "root"
+            if v is None or v != v or not str(v).strip()
+            else str(v).strip()  # NaN check
             for v in frame["split_label"].unique()
         } or {"root"}
     return sorted(keys)
@@ -2732,7 +2870,11 @@ def note_coupling(
 
 
 def note_coupling_by_split(
-    log: Any, where: str, frame: Any, verdict: SparseChannelVerdict, notes: dict[str, str]
+    log: Any,
+    where: str,
+    frame: Any,
+    verdict: SparseChannelVerdict,
+    notes: dict[str, str],
 ) -> None:
     """`note_coupling` for each split ``frame`` holds, for a verdict drawn over
     a table that spans splits: the key is the row's ``split_label`` as
@@ -2781,7 +2923,11 @@ def note_sparse(
 
 
 def note_sparse_by_split(
-    log: Any, where: str, frame: Any, verdict: SparseChannelVerdict, notes: dict[str, str]
+    log: Any,
+    where: str,
+    frame: Any,
+    verdict: SparseChannelVerdict,
+    notes: dict[str, str],
 ) -> None:
     """`note_sparse` for each split ``frame`` holds, for a verdict drawn over a
     table that spans splits: keyed as `note_coupling_by_split` keys.
@@ -2825,7 +2971,9 @@ def declared_row_mask(frame: Any, excluded: Mapping[int, str] | None) -> Any:
         return flag.map(_truthy).astype(bool)
     if not excluded:
         return pd.Series(False, index=index, dtype=bool)
-    pos_col = next((c for c in ("position_numeric", "position") if c in frame.columns), None)
+    pos_col = next(
+        (c for c in ("position_numeric", "position") if c in frame.columns), None
+    )
     if pos_col is None:
         return pd.Series(False, index=index, dtype=bool)
     numbers = _position_series(frame[pos_col])
@@ -2855,7 +3003,8 @@ def stamp_declared_exclusions(frame: Any, excluded: Mapping[int, str]) -> Any:
         return out
     mask = declared_row_mask(out, excluded)
     nums = (
-        _position_series(out["position"]) if "position" in out.columns
+        _position_series(out["position"])
+        if "position" in out.columns
         else [float("nan")] * len(out)
     )
     out[DECLARED_FLAG_COLUMN] = mask.to_numpy()
@@ -2873,9 +3022,8 @@ def stamp_dose_splits(frame: Any, splits: Iterable[str]) -> Any:
     the coupled gate reads each row's own experiment.
 
     Args:
-        frame: A pandas DataFrame of growth rows; copied, not modified. Each row's split
-            is read from ``split_label``. A row with no split, or a frame without that
-            column, is stamped True when *splits* is non-empty and False otherwise.
+        frame: A pandas DataFrame of growth rows; copied. The split is read from
+            ``split_label``. A row without one is True only when *splits* is non-empty.
         splits: The experiment's declared dose split tokens (`dose_splits`, already
             sanitised); empty means none declared.
     """
@@ -2889,6 +3037,7 @@ def stamp_dose_splits(frame: Any, splits: Iterable[str]) -> Any:
     if "split_label" not in out.columns or out.empty:
         out[DOSE_SPLIT_COLUMN] = bool(wanted)
         return out
+
     def _stamp(v: Any) -> bool:
         token = "" if v is None or v != v else sanitize_split_label(str(v))  # NaN check
         return bool(wanted) if not token else token in wanted
@@ -2935,24 +3084,26 @@ class ExcludedPairs(frozenset):
 
 
 class SparseChannelVerdict(NamedTuple):
-    """What :func:`drop_sparse_channels` decided. ``kept`` is the row set that may
-    enter a level statistic; ``dropped`` names the SPARSE rows it removed (an
-    automatic count), ``declared`` the positions the user declared out, each
-    with its reason, and ``coupled`` the rows removed ONLY because
-    their prototroph / auxotroph partner is below the gate — kept
-    apart because they are different facts; ``applied`` is False when the sparse
-    count could not run at all (a declaration applies regardless).
+    """What :func:`drop_sparse_channels` decided.
 
-    ``coupling`` says what became of the pairing: ``""`` (no pair was bound, or
-    nothing to say), ``"applied"`` (a pair in a dose split was judged), or
-    ``"not applied: <why>"`` — a pair is bound but no dose split is known, so
-    the partner is judged by nothing. Never silent. ``coupled_rows`` is the
-    index of the coupled rows in the frame the gate read; ``partner_unjudged_rows``
-    the index of the rows the coupled gate could not judge - inside a dose split, a
-    bound pair whose partner has no count (NaN) or no row, and no other member is
-    measurably below the gate. They are KEPT (no count is not an empty chamber) and
-    a flag over them is NULL, never FALSE, as the sparse flag is NULL on a missing
-    count."""
+    ``kept`` holds the rows that may enter a level statistic. The removed rows are named
+    by cause:
+
+    * ``dropped``: the count is below the gate;
+    * ``declared``: the user excluded the position, with its reason;
+    * ``coupled``: only the prototroph / auxotroph partner is below the gate.
+
+    ``applied`` is False when the count could not run; a declaration applies regardless.
+
+    ``coupling`` is ``"applied"`` when a pair in a dose split was judged,
+    ``"not applied: <why>"`` when a pair is bound but no dose split is known, and ``""``
+    otherwise.
+
+    ``coupled_rows`` is the index of the coupled rows in the frame the gate read.
+    ``partner_unjudged_rows`` is the index of the rows in a dose split whose partner has
+    no count or no row, with no member measurably below the gate. These rows are kept,
+    and a flag over them is NULL, never FALSE.
+    """
 
     kept: Any
     dropped: list[str]
@@ -2987,8 +3138,8 @@ def position_number_of(value: Any) -> int | None:
     twin of the column parser the declared-exclusion masks use.
 
     Args:
-        value: One position cell: an int, a float (``2.0``; NaN gives None) or a label
-            such as ``"Pos02"``. A bool, or anything that does not parse, gives None.
+        value: One position cell: an int, a float (``2.0``) or a label such as
+            ``"Pos02"``. A bool, NaN, or anything that does not parse gives None.
     """
     return _cell_position(value)
 
@@ -3068,7 +3219,8 @@ def declared_positions(frame: Any, gate: ReplicateGate) -> dict[str, str]:
 def _declared_labels(rows: Any, excluded: Mapping[int, str] | None) -> tuple[str, ...]:
     """One ``"<acquisition/>PosNN (declared: <reason>)"`` per declared position."""
     return tuple(
-        f"{where} (declared: {why})" for where, why in _declared_map(rows, excluded).items()
+        f"{where} (declared: {why})"
+        for where, why in _declared_map(rows, excluded).items()
     )
 
 
@@ -3078,45 +3230,28 @@ def _declared_labels(rows: Any, excluded: Mapping[int, str] | None) -> tuple[str
 def drop_sparse_channels(
     df: Any, gate: ReplicateGate, *, column: str = SPARSE_CHANNEL_COLUMN
 ) -> SparseChannelVerdict:
-    """The ONE door for "may this position × channel enter a LEVEL statistic?".
+    """Decide which rows may enter a level statistic. Every such statistic asks here.
 
-    Two reasons a row may not, kept apart in what is reported:
+    A row is left out for one of two reasons, reported apart:
 
-    **Declared**: the user excluded the position, with a reason
-    (``growth_analysis.excluded_positions``, read by :func:`replicate_gate`;
-    on a study aggregate each row's own ``DECLARED_FLAG_COLUMN``). The whole
-    position, every channel, whatever its count. Its per-position outputs stay
-    — they are the proof of the reason; only level statistics leave it.
+    * **Declared**: the user excluded the position (:func:`replicate_gate`; on a study
+      aggregate, each row's ``DECLARED_FLAG_COLUMN``). Every channel goes, whatever its
+      count. Such a row is never also named as sparse.
+    * **Sparse**: the chamber holds too few cells of the strain to be a replicate. The
+      gate counts cells, because one cell can make hundreds of track segments, so
+      `n_tracks` cannot show it.
 
-    **Sparse**: a chamber holding a handful of cells of one strain is not a
-    replicate of the co-culture condition, but its growth rate is a perfectly
-    ordinary number and nothing downstream could tell. Measured on one drug
-    split: one position held 2 cells of a strain per frame against 114-700 in
-    the other 19 positions, and those few cells — re-tracked over 400 frames —
-    carried the dose-0 level mean to 0.126 h^-1, against 0.057 h^-1 with that
-    position left out, and entered the ANOVA as a replicate. Hence a gate on
-    CELLS, which `n_tracks` cannot substitute for: one cell makes hundreds of
-    track segments.
+    Returns a verdict and never raises on data, like :func:`level_coverage`. Three
+    rules:
 
-    Returns a VERDICT and never raises on data, like :func:`level_coverage` —
-    each caller keeps its own error convention (a bare threshold in place of
-    the gate is a programming error and raises ``TypeError``). Three rules the
-    obvious implementation of the count gets wrong:
-
-    * ``min_cells <= 0`` means the gate is OFF, not "drop everything" (the repo's
-      numeric-config rule: a legitimate 0 must survive).
-    * An ABSENT column is not an empty chamber. Every ``growth_data.csv`` written
-      before this column existed lacks it, so the gate reports that it could not
-      run (``applied=False``) rather than passing silently — the caller says so.
-    * A NaN count is KEPT. "Unmeasurable" is not "empty"; excluding on a missing
-      measurement is the same fabrication as a 0.0 standing in for no data.
-
-    A declared row is named in ``declared`` only, never also as sparse.
+    * ``min_cells <= 0`` turns the gate off.
+    * A table without the count column gives ``applied=False``, and the caller says so.
+    * A NaN count is kept: "not measured" does not mean "empty".
 
     Args:
-        df: A pandas DataFrame of growth rows (a ``growth_data.csv``, or a study
-            aggregate), read for ``position``, ``channel``, ``split_label`` and the
-            count column. ``None`` or empty gives a verdict with ``applied=False``.
+        df: A pandas DataFrame of growth rows, read for ``position``, ``channel``,
+            ``split_label`` and the count column. ``None`` or empty gives
+            ``applied=False``.
         gate: The `ReplicateGate` to apply (`replicate_gate`, `study_replicate_gate`,
             ...); a bare number raises ``TypeError``.
         column: The per-row cell count, median tracked cells per frame; defaults to
@@ -3143,9 +3278,12 @@ def drop_sparse_channels(
             coupling=note, partner_unjudged_rows=unjudged, left_out=left_out
         )
     return verdict._replace(
-        kept=rest[~sparse & ~coupled_mask], coupled=tuple(names), coupling=note,
+        kept=rest[~sparse & ~coupled_mask],
+        coupled=tuple(names),
+        coupling=note,
         coupled_rows=rest.index[coupled_mask.to_numpy()],
-        partner_unjudged_rows=unjudged, left_out=left_out,
+        partner_unjudged_rows=unjudged,
+        left_out=left_out,
     )
 
 
@@ -3167,8 +3305,11 @@ def _left_out_chambers(
             continue
         for _, row in rows[mask].iterrows():
             raw = row.get("split_label") if has_split else None
-            token = "" if raw is None or raw != raw else (  # NaN check
-                sanitize_split_label(str(raw)) or ""
+            token = (
+                ""
+                if raw is None or raw != raw
+                # NaN check
+                else (sanitize_split_label(str(raw)) or "")
             )
             found.add((_row_label(row, rows.columns, keys), kind, token))
     return tuple(sorted(found))
@@ -3208,8 +3349,11 @@ def left_out_items(
         split: A split label (sanitised here) whose chambers alone are kept; ``None``
             keeps every split, and ``""`` only the unsplit table's.
     """
-    parts = [source] if isinstance(source, (SparseChannelVerdict, SparseChannelPairs)) \
+    parts = (
+        [source]
+        if isinstance(source, (SparseChannelVerdict, SparseChannelPairs))
         else list(source or ())
+    )
     gate = gate if isinstance(gate, ReplicateGate) else None
     n = f"{gate.min_cells:g}" if gate is not None else "the minimum"
     from friendchip.io.splits import sanitize_split_label
@@ -3248,21 +3392,19 @@ _COUPLING_STUDY_NO_DOSE = (
 def _coupled_rows(
     df: Any, gate: ReplicateGate, min_cells: float, column: str
 ) -> tuple[Any, list[str], str, Any]:
-    """``(mask, names, note, unjudged)``: the rows of ``df`` that are not sparse themselves
-    but whose prototroph / auxotroph partner at the same position, split (and
-    acquisition) is — inside a dose split only.
+    """``(mask, names, note, unjudged)``: the rows of ``df`` left out for their partner.
 
-    Works on the UNIQUE (group, channel) table, not on rows: a growth table holds
-    hundreds of track rows per chamber. A partner with no row, or with a NaN
-    count, never TRIGGERS (no count is not an empty chamber); a row whose own
-    count is NaN is still coupled when its partner is measurably below the gate.
-    A declared position never gets here (``drop_sparse_channels`` removes it
-    first), so it reads as declared and never as coupled.
+    These rows are not sparse themselves, but their prototroph / auxotroph partner at
+    the same position, split and acquisition is. Only dose splits are judged.
+
+    The work is on the unique (group, channel) table, because a growth table holds
+    hundreds of rows per chamber. A partner with no row or a NaN count never triggers. A
+    row whose own count is NaN is still coupled when its partner is below the gate. A
+    declared position never gets here: ``drop_sparse_channels`` removes it first.
 
     ``unjudged`` is a boolean mask over ``df``: the rows in a dose-split pair whose
-    partner's count is NaN (or whose partner has no row) while no member is
-    measurably below the gate - the coupled gate could not say either way, so a
-    flag over them must be NULL.
+    partner has no count or no row, while no member is below the gate. A flag over them
+    must be NULL.
     """
     import pandas as pd  # this module stays importable without pandas
 
@@ -3276,14 +3418,23 @@ def _coupled_rows(
     study = gate.roles is None
     if study and "identity_role" not in cols:
         return none, [], "", none
-    key = pd.DataFrame({
-        "pos": _position_series(df[pos_col]),
-        "ch": df["channel"].astype(str),
-        "n": pd.to_numeric(df[column], errors="coerce"),
-    }, index=df.index)
-    split_src = df["split_label"] if "split_label" in cols else pd.Series(None, index=df.index)
-    tokens = {v: (sanitize_split_label(str(v)) or "") if v == v and v is not None else ""  # NaN check
-              for v in split_src.unique()}
+    key = pd.DataFrame(
+        {
+            "pos": _position_series(df[pos_col]),
+            "ch": df["channel"].astype(str),
+            "n": pd.to_numeric(df[column], errors="coerce"),
+        },
+        index=df.index,
+    )
+    split_src = (
+        df["split_label"] if "split_label" in cols else pd.Series(None, index=df.index)
+    )
+    tokens = {
+        v: (sanitize_split_label(str(v)) or "")
+        if v == v and v is not None
+        else ""  # NaN check
+        for v in split_src.unique()
+    }
     key["split"] = split_src.map(tokens).astype(str)
     group_cols = ["pos", "split"]
     for extra in ("date", "microscope", "scope"):
@@ -3328,10 +3479,7 @@ def _coupled_rows(
             # The partner's count is unknown: NaN, or no row at all. Not a
             # verdict - recorded here, dropped below where a member is low.
             counts = dict(zip(grp["ch"], grp["n"], strict=True))
-            if any(
-                counts.get(o) is None or counts[o] != counts[o]
-                for o in bound
-            ):
+            if any(counts.get(o) is None or counts[o] != counts[o] for o in bound):
                 for ch in members:
                     if any(
                         counts.get(o) is None or counts[o] != counts[o]
@@ -3351,7 +3499,9 @@ def _coupled_rows(
         for ch in sub["ch"]:
             if ch not in set(low["ch"]):
                 culprit = low.iloc[0]
-                coupled[(*gkey, ch)] = f"partner {culprit['ch']}: {culprit['n']:.0f} cells/frame"
+                coupled[(*gkey, ch)] = (
+                    f"partner {culprit['ch']}: {culprit['n']:.0f} cells/frame"
+                )
     note = ""
     if evaluated:
         note = "applied"
@@ -3373,9 +3523,7 @@ def _coupled_rows(
     label_keys = ("date", "microscope", "position", "channel", "split_label")
     rows = df.loc[key.index[hit]]
     seen: set[tuple] = set()
-    for (_, row), k in zip(
-        rows.iterrows(), idx[hit], strict=True
-    ):
+    for (_, row), k in zip(rows.iterrows(), idx[hit], strict=True):
         if k in seen:
             continue
         seen.add(k)
@@ -3391,7 +3539,8 @@ def _count_gate(df: Any, min_cells: float, column: str) -> SparseChannelVerdict:
         return SparseChannelVerdict(df, [], "", False)
     if column not in getattr(df, "columns", ()):
         return SparseChannelVerdict(
-            df, [],
+            df,
+            [],
             f"{column!r} absent — gate not applied (growth_data.csv predates it; "
             "re-run growth_analysis to populate it)",
             False,
@@ -3406,8 +3555,10 @@ def _count_gate(df: Any, min_cells: float, column: str) -> SparseChannelVerdict:
         for _, row in df[sparse].iterrows()
     ]
     return SparseChannelVerdict(
-        df[~sparse], sorted(dropped),
-        f"below growth_analysis.min_cells_per_frame={float(min_cells):g}", True,
+        df[~sparse],
+        sorted(dropped),
+        f"below growth_analysis.min_cells_per_frame={float(min_cells):g}",
+        True,
     )
 
 
@@ -3478,17 +3629,17 @@ def drop_untrustworthy_acquisitions(
             without *column* passes whole, with ``applied=False``.
         column: The data_quality verdict column; defaults to ``dq_trustworthy``.
     """
-    if df is None or getattr(df, "empty", False) or column not in getattr(
-        df, "columns", ()
+    if (
+        df is None
+        or getattr(df, "empty", False)
+        or column not in getattr(df, "columns", ())
     ):
         return DqGateVerdict(df, [], False)
     bad = df[column].map(dq_verdict_of).map(lambda v: v is False).astype(bool)
     if not bool(bad.any()):
         return DqGateVerdict(df, [], True)
     keys = ("date", "microscope")
-    names = sorted({
-        _row_label(row, df.columns, keys) for _, row in df[bad].iterrows()
-    })
+    names = sorted({_row_label(row, df.columns, keys) for _, row in df[bad].iterrows()})
     return DqGateVerdict(df[~bad], names, True)
 
 
@@ -3514,30 +3665,23 @@ class SparseChannelPairs(NamedTuple):
 def sparse_channel_pairs(
     analysis_dir: Path, split_token: str | None, gate: ReplicateGate
 ) -> SparseChannelPairs:
-    """:func:`drop_sparse_channels` for a stage that pools LINEAGE tables per
-    level (``growth_time_analysis``, ``growth_depth_analysis``).
+    """:func:`drop_sparse_channels` for a stage that pools lineage tables per level.
 
-    Those stages read per-position lineage tables, which carry no cell count;
-    the count is ``growth_analysis``'s, on the whole chamber's
-    ``growth_data.csv`` under ``analysis_dir`` (read through the scope door,
-    ``io.scopes.growth_data_csv``). It describes the whole channel, so one
-    answer serves every scope — the interface rows carry the same count on
-    purpose. ``split_token`` selects that split's rows (the root token, or
-    None, an unsplit table's).
+    Lineage tables carry no cell count. The count comes from ``growth_analysis``'s
+    whole-chamber ``growth_data.csv`` (``io.scopes.growth_data_csv``) and describes the
+    whole channel, so one answer serves every scope.
 
-    A (position, channel) with no row here is KEPT, like a NaN count: no count
-    is not an empty chamber. A missing table is the count not running, said in
-    ``verdict.reason``, never a pass — but a DECLARED position (the gate's) is in ``pairs`` whatever the table holds: the declaration is
-    config, not data. Measured on one drug split: a 2-cell chamber drew the
-    dose-0 depth profile at ~0.12 h⁻¹ near the mouth where the other four
-    chambers read ~0.002 (22 bins, 1,564 cell-frames).
+    * A (position, channel) with no row in that table is kept, like a NaN count.
+    * A missing table means the count did not run, and ``verdict.reason`` says so.
+    * A declared position is in ``pairs`` whatever the table holds, because the
+      declaration is config, not data.
 
     Args:
         analysis_dir: The experiment's ``Growth_rates_analysis/`` directory; the
             whole-chamber ``growth_data.csv`` under it supplies the counts.
-        split_token: The split's token; rows whose sanitised ``split_label`` matches it
-            are read. ``None`` (or the root token ``__root__``) selects the rows with no
-            split label, and a table without a ``split_label`` column is read whole.
+        split_token: The split's token, matched against the sanitised ``split_label``.
+            ``None`` or ``__root__`` selects rows with no label; a table without that
+            column is read whole.
         gate: The `ReplicateGate` to apply (`replicate_gate`); a bare number raises
             ``TypeError``.
     """
@@ -3551,17 +3695,25 @@ def sparse_channel_pairs(
 
     gate = _require_gate(gate)
     declared_pairs = {(int(p), ANY_CHANNEL) for p in (gate.excluded or {})}
-    declared_names = tuple(sorted(
-        f"{format_position(p)} (declared: {r})" for p, r in (gate.excluded or {}).items()
-    ))
+    declared_names = tuple(
+        sorted(
+            f"{format_position(p)} (declared: {r})"
+            for p, r in (gate.excluded or {}).items()
+        )
+    )
     table = growth_data_csv(Path(analysis_dir), WHOLE_CHAMBER)
     if not table.is_file():
-        return SparseChannelPairs(ExcludedPairs(declared_pairs), SparseChannelVerdict(
-            None, [],
-            f"no {table.name} under {Path(analysis_dir).name}/ — gate not applied "
-            "(run growth_analysis first)",
-            False, declared_names,
-        ))
+        return SparseChannelPairs(
+            ExcludedPairs(declared_pairs),
+            SparseChannelVerdict(
+                None,
+                [],
+                f"no {table.name} under {Path(analysis_dir).name}/ — gate not applied "
+                "(run growth_analysis first)",
+                False,
+                declared_names,
+            ),
+        )
     df = pd.read_csv(table)
     want = split_label_or_none(split_token) if split_token else None
     if "split_label" in df.columns:
@@ -3587,7 +3739,9 @@ def sparse_channel_pairs(
         }
 
     coupled = (
-        _pairs(df.loc[verdict.coupled_rows]) if verdict.coupled_rows is not None else set()
+        _pairs(df.loc[verdict.coupled_rows])
+        if verdict.coupled_rows is not None
+        else set()
     )
     out = ExcludedPairs(_pairs(excluded) | declared_pairs)
     out.coupled = frozenset(coupled)
@@ -3654,7 +3808,8 @@ def sparse_row_mask(
     # fluorophore beside it: the gate's pairs are (position, fluorophore).
     fluor = (
         frame["fluor_channel"].astype(str)
-        if channel_col == "channel" and "fluor_channel" in columns else channels
+        if channel_col == "channel" and "fluor_channel" in columns
+        else channels
     )
     hits = [
         p == p  # NaN check
@@ -3700,10 +3855,14 @@ def declared_pair_mask(frame: Any, pairs: frozenset[tuple[int, str]]) -> Any:
     declared = {p for p, c in pairs if c == ANY_CHANNEL} if pairs else set()
     if frame is None or frame.empty or not declared:
         return pd.Series(False, index=index, dtype=bool)
-    pos_col = next((c for c in ("position_numeric", "position") if c in frame.columns), None)
+    pos_col = next(
+        (c for c in ("position_numeric", "position") if c in frame.columns), None
+    )
     if pos_col is None:
         return pd.Series(False, index=index, dtype=bool)
-    return _position_series(frame[pos_col]).isin(list(declared)).fillna(False).astype(bool)
+    return (
+        _position_series(frame[pos_col]).isin(list(declared)).fillna(False).astype(bool)
+    )
 
 
 def without_sparse_pairs(
@@ -3727,9 +3886,11 @@ def without_sparse_pairs(
     """
     if frame is None or frame.empty or not pairs:
         return frame
-    return frame[~sparse_row_mask(
-        frame, pairs, channel_col=channel_col, only_channel=only_channel
-    )]
+    return frame[
+        ~sparse_row_mask(
+            frame, pairs, channel_col=channel_col, only_channel=only_channel
+        )
+    ]
 
 
 def level_coverage(
@@ -3790,27 +3951,19 @@ _DIGEST_TAIL_RE = re.compile(rf"_[0-9a-f]{{{_TOKEN_DIGEST_CHARS}}}$")
 
 
 def factor_token(value: Any) -> str:
-    """A filesystem-safe token for one level of a factor.
+    """A filesystem-safe token for one level of a factor. A token names exactly one
+    level.
 
-    **A token names exactly one level.** Numeric levels keep their compact form
-    (``0``, ``12``, ``2.5``) so a Cm experiment's filenames are byte-identical to
-    before. A categorical level is slugified, because ``ICH [MKDB9859]-M9`` cannot
-    go in a filename as-is — and slugification is LOSSY, so the slug alone cannot
-    be the identity: ``M9+TE`` and ``M9-TE`` are distinct levels, distinct
-    grouping keys and distinct treatments, and both slugify to ``m9_te``. Each
-    then wrote its per-level figure to one path, the second `os.replace`-ing the
-    first, and a complete table silently lost a treatment's artifact with no
-    collision warning.
+    A numeric level keeps its compact form (``0``, ``12``, ``2.5``).
 
-    So a categorical token carries a 4-char digest of the FULL value unless the
-    value IS its own slug, in which case nothing was lost and the bare slug is
-    already unique. ``E. coli SA1-GFP + E. coli SB2-mCherry`` additionally has
-    its head shortened, to ``sa1_sb2_9e4b`` rather than 36 characters of path.
+    A categorical level is slugified. Two levels can share a slug: ``M9+TE`` and
+    ``M9-TE`` both give ``m9_te``, and their files would replace each other. The token
+    therefore adds a 4-character digest of the full value, unless the value is already
+    its own slug. A strain pairing is also shortened, as in
+    ``sa1_sb2_9e4b`` for ``E. coli SA1-GFP + E. coli SB2-mCherry``.
 
-    The digest is of the value alone, never of the set of levels present, so a
-    token is stable: adding or removing a position cannot rename another level's
-    files. That is why a collision is resolved by ENCODING rather than by
-    numbering the duplicates — numbering would depend on who else is present.
+    The digest depends on the value alone, never on the other levels present, so adding
+    or removing a position does not rename another level's files.
 
     Args:
         value: One level. A number, or text that reads as one, keeps its compact numeric
@@ -3830,11 +3983,30 @@ def factor_token(value: Any) -> str:
 # Words carrying no information about WHICH level this is (genus/species,
 # fluorophores), so dropping them from an over-long token keeps the distinguishing
 # part. FIXED list — never derived from the levels present — so tokens stay stable.
-_TOKEN_STOPWORDS = frozenset({
-    "e", "coli", "escherichia", "b", "subtilis", "bacillus", "sp", "spp",
-    "gfp", "mcherry", "mch", "tritc", "yfp", "cfp", "rfp", "mneon",
-    "strain", "and", "plus", "the",
-})
+_TOKEN_STOPWORDS = frozenset(
+    {
+        "e",
+        "coli",
+        "escherichia",
+        "b",
+        "subtilis",
+        "bacillus",
+        "sp",
+        "spp",
+        "gfp",
+        "mcherry",
+        "mch",
+        "tritc",
+        "yfp",
+        "cfp",
+        "rfp",
+        "mneon",
+        "strain",
+        "and",
+        "plus",
+        "the",
+    }
+)
 
 
 def _strip_noise(slug: str) -> str:
@@ -3953,26 +4125,21 @@ _GROUP_LABEL_DECIMALS = 3
 
 
 def level_group_label(value: Any) -> str:
-    """The text a level is GROUPED by — and the tick that names that group.
+    """The text a level is grouped by, and the tick that names that group.
 
-    Every significance test groups rows by this string, so it must be
-    INJECTIVE over the levels present: two distinct numeric levels never share
-    a label (0.0001 and 0.0002 once both rendered ``0`` and merged into one
-    group). Hence the rule:
+    Every significance test groups rows by this string, so two distinct numeric levels
+    never share a label:
 
-    * missing (``None`` or a float NaN) → ``NA``;
-    * not convertible to a number (a medium, a strain pairing) → ``str(value)``
-      verbatim, unstripped;
-    * an integral number → its integer digits (``0``, ``20``, ``1234567``; no
-      exponent, and ``-0.0`` is ``0``);
-    * otherwise the 3-decimal form with trailing zeros removed, but ONLY when it
-      reads back as exactly the same number (``2.5``, ``0.125``);
-    * otherwise the shortest round-trip text (``0.0001``, ``0.3333333333333333``).
+    * missing (``None`` or a float NaN): ``NA``;
+    * not a number (a medium, a strain pairing): ``str(value)``, unstripped;
+    * an integral number: its integer digits (``0``, ``20``), with no exponent, and
+      ``-0.0`` is ``0``;
+    * otherwise the 3-decimal form without trailing zeros, when it reads back as exactly
+      the same number (``2.5``, ``0.125``);
+    * otherwise the shortest round-trip text (``0.0001``).
 
-    Not :func:`level_label`, whose ``%g`` is a DISPLAY rule and is not injective
-    (12 and 12.0000001 both read ``12``); the two agree on every integer and
-    every exactly-representable ≤ 3-decimal level, which is every level the
-    corpus uses. Reconciling them is a separate change.
+    :func:`level_label` is for display only: its ``%g`` gives ``12`` for both 12 and
+    12.0000001. The two agree on every integer and every level exact to 3 decimals.
 
     Args:
         value: One level: None, a number of any numeric type, numeric text, or other
@@ -4088,9 +4255,8 @@ def name_axis_columns(df: Any, axis: GroupAxis | None) -> Any:
     table a runner writes.
 
     Args:
-        df: The table about to be written (a pandas DataFrame); its ``level``,
-            ``level_label`` and ``level_numeric`` columns are renamed in a returned
-            copy. ``None`` is returned as is.
+        df: The table to write (a pandas DataFrame); a copy is returned with ``level``,
+            ``level_label`` and ``level_numeric`` renamed. ``None`` is returned as is.
         axis: The bound grouping axis; ``None`` or a ``cm`` axis names the column
             ``cm_concentration``.
     """
@@ -4114,20 +4280,11 @@ def name_axis_columns(df: Any, axis: GroupAxis | None) -> Any:
 def axis_label(axis: GroupAxis | None) -> str:
     """X-axis label for the bound grouping factor.
 
-    The Cm wording (with its µM unit) when the axis IS Cm or nothing is bound, so
-    every existing dose plot is unchanged; the factor's own label otherwise.
-    F4 moved FILENAMES onto the factor slug but left the on-plot text hardcoded,
-    so a Medium-grouped run drew five medium names under an x-axis reading
-    the default Cm label (``CM_AXIS_LABEL``) — the plot contradicting its own data.
+    The default dose label (``CM_AXIS_LABEL``, with its µM unit) when the axis is Cm or
+    nothing is bound; otherwise the factor's own label, ``axis.label``.
 
-    ``axis.label`` ALREADY carries the unit — :attr:`Factor.label` is defined as
-    ``"<quantity> (<unit>)"`` — so appending ``(unit)`` here was appending it a
-    second time: every figure on a ``<Quantity>_<unit>`` factor read
-    ``"Antibiotic (µM) (µM)"``. Invisible on a Cm axis (short-circuited above) and
-    on Medium/Species (no unit), so it hit exactly the current-schema dose
-    experiments, on every figure any runner draws. It was found by LOOKING at a
-    figure a factor rename had just produced; [INV-22] cannot see it,
-    because the label names the right factor, just twice.
+    ``axis.label`` already carries the unit, because :attr:`Factor.label` is
+    ``"<quantity> (<unit>)"``. Do not append the unit again.
 
     Args:
         axis: The bound grouping axis, or ``None`` (the default dose label).
@@ -4189,26 +4346,22 @@ AXIS_FACTOR_COLUMN = "axis_factor"
 
 
 def resolve_pooled_axis(df: Any) -> tuple[GroupAxis, str | None]:
-    """The grouping axis a POOLED, cross-experiment frame varies, and its column.
+    """The grouping axis of a frame pooled from several experiments, and its level
+    column.
 
-    The counterpart of :func:`group_axis`, which needs one experiment directory
-    and so cannot answer for a frame concatenated from several. Precedence:
+    :func:`group_axis` needs one experiment directory, so it cannot answer for such a
+    frame. Two sources, in order:
 
-    1. :data:`AXIS_FACTOR_COLUMN` — recorded per row by ``growth_aggregate``.
-       Authoritative, and the only source that names the FACTOR rather than
-       inferring it from a column spelling.
-    2. the legacy ``chloramphenicol_concentration`` / ``cm_concentration``
-       column via :func:`find_level_column` — every aggregate written before
-       that column existed, all of which are Cm by construction.
+    1. :data:`AXIS_FACTOR_COLUMN`, which ``growth_aggregate`` records on every row. It
+       names the factor itself.
+    2. The legacy ``chloramphenicol_concentration`` / ``cm_concentration`` column
+       (:func:`find_level_column`), in aggregates written before that column existed.
 
-    Raises when the pooled roots disagree about what they varied: two different
-    treatments on one axis is not a comparison, and the failure is otherwise
-    silent (each root contributes its own level column, so every row is blank in
-    the other's and a reader that picks one analyses half the data).
+    Raises when the pooled experiments varied different factors: their levels cannot be
+    compared on one axis.
 
     Returns ``(axis, level_column)``. ``level_column`` is ``None`` when the frame
-    carries no level at all — the caller's cue to skip with a stated reason
-    rather than invent one.
+    carries no level, and the caller then skips with a stated reason.
 
     Args:
         df: A frame concatenated from several experiments (a study aggregate), read for
@@ -4287,7 +4440,7 @@ def resolve_pooled_dose(df: Any) -> tuple[GroupAxis | None, list[str]]:
         )
         raise ValueError(
             "The aggregated experiments bind different dose factors "
-            f"(analysis.factors.dose) — {listing}. One dose-response curve through "
+            f"(analysis.factors.dose): {listing}. One dose-response curve through "
             "two treatments is not a comparison: aggregate the experiments that "
             "bind the same dose apart."
         )
@@ -4355,35 +4508,31 @@ def levels_are_dose(values: Any) -> bool:
 
 
 def axis_from_factor_name(name: str | None, *, numeric: bool = True) -> GroupAxis:
-    """Rebuild the grouping axis from a factor NAME alone.
+    """Rebuild the grouping axis from a factor's name alone.
 
-    :func:`group_axis` reads one experiment directory. A CROSS-EXPERIMENT reader
-    has no single directory to read: ``growth_significance_multi`` is handed a
-    frame pooled from several roots. ``growth_aggregate`` therefore records the
-    bound factor's name on every row it writes (``axis_factor``), and this turns
-    that one string back into the same ``GroupAxis`` every label / slug / title
-    helper already accepts — so a cross-date figure names the factor its inputs
-    actually varied instead of asserting Cm.
+    A reader of several experiments has no single directory for :func:`group_axis`.
+    ``growth_aggregate`` therefore records the bound factor's name on every row
+    (``axis_factor``), and this turns it back into the ``GroupAxis`` that the label,
+    slug and title helpers accept.
 
-    Quantity, unit, slug and label are derived exactly as :class:`Factor` derives
-    them, so an axis rebuilt here is indistinguishable from one ``group_axis``
-    resolved; a Cm (or empty) name returns the plain ``GroupAxis()`` defaults, so
-    every legacy aggregate keeps its existing labels and filenames byte for byte.
+    Quantity, unit, slug and label are derived as :class:`Factor` derives them. A Cm or
+    empty name returns the default ``GroupAxis()``, so older aggregates keep their
+    labels and filenames.
 
-    ``values`` stays EMPTY by construction. A pooled frame is keyed by
-    ``(date, position)``, so a ``position → level`` map would silently collide
-    across dates. Nothing that takes a ``GroupAxis`` for LABELLING reads
-    ``values``; anything that needs the levels must read them from the frame.
+    ``values`` stays empty. A pooled frame is keyed by ``(date, position)``, and a
+    ``position → level`` map would collide across dates. Read the levels from the frame.
 
     Args:
-        name: The factor name a row records (``axis_factor``); ``None``, blank, or a
-            legacy dose name (``cm`` or its long form, any case) gives the default
-            ``GroupAxis()``.
+        name: The factor name a row records (``axis_factor``). ``None``, blank, or a
+            legacy dose name (``cm`` or its long form, any case) gives the default axis.
         numeric: Whether the rebuilt axis is numeric; ignored when the default axis is
             returned.
     """
     clean = str(name or "").strip()
-    if not clean or clean.lower() in {"cm", "chloramphenicol"}:  # lab-term-exempt: the default Cm axis alias
+    if not clean or clean.lower() in {
+        "cm",
+        "chloramphenicol",  # lab-term-exempt: the default Cm axis alias
+    }:
         return GroupAxis()
     pair = _unit_suffix(clean)
     quantity, unit = (pair[0], pair[1]) if pair else (clean, None)
@@ -4448,6 +4597,7 @@ _TROPH_AUXO = "auxotroph"
 # The rest are fallbacks for hand-made sheets.
 _CULTURE_COLUMNS = ("Culture", "Condition", "Treatment", "Sample", "Species")
 
+
 # Process-scoped cache (the sheet is read-only; `load_factors` re-parses and
 # re-logs per call). Keyed on the CHANNEL LIST as well as the path: keyed on the
 # path alone, the first caller's channel-less parse won for every later caller.
@@ -4489,7 +4639,9 @@ def _sheet_stamp(source_dir: Path) -> tuple[tuple[str, int, int], ...]:
 
 _CULTURE_CACHE: dict[
     tuple[
-        str, tuple[str, ...], tuple[tuple[str, int, int], ...],
+        str,
+        tuple[str, ...],
+        tuple[tuple[str, int, int], ...],
         tuple[tuple[str, str], ...],
     ],
     dict[int, tuple[str, ...]],
@@ -4589,36 +4741,26 @@ def declared_channels(
 def experiment_fluor_channels(
     source_dir: Path, config: dict | None = None, *, quiet: bool = False
 ) -> set[str]:
-    """The fluorescence channels this experiment actually holds a strain in.
+    """The fluorescence channels this experiment holds a strain in.
 
-    The ONE door for a two-channel stage's "does this experiment have a partner
-    at all?" gate. The sheet decides when it can: the union of `declared_channels`
-    over every selected position. When the sheet cannot say — no species column,
-    or any selected position it does not name a channel for — the answer is the
-    CONFIGURED fluorescence channels, exactly as before, because absence of a
-    declaration is not a declaration of absence.
+    A two-channel stage asks here whether the experiment has a partner at all. The
+    sample sheet decides when it can: the union of `declared_channels` over every
+    selected position. One config template may serve many experiments, so
+    ``channels.selected`` can name a channel that holds no strain.
 
-    Why the sheet and not the config: one config template may serve many
-    experiments, so `channels.selected` can name all three channels on an
-    experiment whose 20 positions all hold one GFP strain. Segmentation and
-    tracking read the sheet per position for the same reason; a gate
-    reading the config fails the batch.
+    When the sheet has no species column, or does not name a channel for some selected
+    position, the answer is `configured_growth_channels`. That is not a list of known
+    fluorophores, which would be empty on a label-free experiment
+    (``channels.selected = ["Phase"]``) and make the stage fail instead of skip.
 
-    The config fallback is `configured_growth_channels`, not a fluorophore allow-list
-    (`growth_channels` itself narrows by this door). A fluorophore
-    allow-list would answer EMPTY on a label-free experiment
-    (`channels.selected = ["Phase"]`) — and empty is the one answer this gate reads
-    as "cannot tell", so `growth_radius_analysis` failed rc=1 on a perfectly good
-    single-strain experiment instead of skipping. One strain channel is a declared
-    monoculture whatever it is called; an EMPTY selection still declares nothing,
-    and the door returns the pair for it, so that case keeps its rc=1.
+    One strain channel is a monoculture, whatever its name. An empty selection declares
+    nothing, and the default pair is returned for it.
 
     Args:
         source_dir: The experiment's source directory holding the sample sheet.
-        config: The experiment config, or ``None``. It supplies the configured strain
-            channels (the fallback), ``positions.selected``, and the reporter mode
-            (``acquisition.fluorescence_is_expression``), in which the configured
-            channels are returned unread.
+        config: The experiment config, or ``None``: the configured strain channels,
+            ``positions.selected`` and ``acquisition.fluorescence_is_expression``. With
+            that on, the configured channels are returned unread.
         quiet: Passed to `load_factors`: True keeps the sheet's warnings out of the log.
     """
     from .scope import (
@@ -4644,7 +4786,9 @@ def experiment_fluor_channels(
     from .scope import NON_STRAIN_CHANNELS
 
     found = {
-        c for p in positions for c in declared[int(p)]
+        c
+        for p in positions
+        for c in declared[int(p)]
         if c.lower() not in NON_STRAIN_CHANNELS
     }
     return found or configured
@@ -4700,7 +4844,10 @@ def culture_roles(
 #: the lab has, unused so far), "AuxAux" = no prototroph. The ONE place a preset
 #: name is tied to a channel; everything downstream asks `prototroph_channel`.
 PRESET_PROTOTROPH_CHANNEL: dict[str, str] = {"ProtAux": "GFP", "AuxProt": "mCherry"}
-_FLUOROPHORE_CHANNELS: tuple[str, str] = ("GFP", "mCherry")  # identity-door: the door's fallback vocabulary
+_FLUOROPHORE_CHANNELS: tuple[str, str] = (
+    "GFP",
+    "mCherry",
+)  # identity-door: the door's fallback vocabulary
 
 
 def prototroph_channel(expt_config: str | None) -> str | None:
@@ -4731,7 +4878,9 @@ def auxotroph_channel(expt_config: str | None) -> str | None:
 
 _CHANNEL_ROLES_CACHE: dict[
     tuple[
-        str, tuple[str, ...], tuple[tuple[str, int, int], ...],
+        str,
+        tuple[str, ...],
+        tuple[tuple[str, int, int], ...],
         tuple[tuple[str, str], ...],
     ],
     dict[int, dict[str, str]],
@@ -4763,14 +4912,21 @@ def channel_roles(
     channels = tuple(
         str(c) for c in (_section(config or {}, "channels").get("selected") or ())
     )
-    fluoro = tuple(c for c in channels if c in _FLUOROPHORE_CHANNELS) or _FLUOROPHORE_CHANNELS
+    fluoro = (
+        tuple(c for c in channels if c in _FLUOROPHORE_CHANNELS)
+        or _FLUOROPHORE_CHANNELS
+    )
     key = (str(source_dir), fluoro, _sheet_stamp(source_dir), _chamber_stamp(config))
     cached = _CHANNEL_ROLES_CACHE.get(key)
     if cached is not None:
         return cached
     table = load_factors(source_dir, config)
-    species = next((f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None)
-    culture = next((f for n in _CULTURE_COLUMNS if (f := table.get(n)) is not None), None)
+    species = next(
+        (f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None
+    )
+    culture = next(
+        (f for n in _CULTURE_COLUMNS if (f := table.get(n)) is not None), None
+    )
     out: dict[int, dict[str, str]] = {}
     if species is not None and culture is not None:
         for pos, value in species.values.items():
@@ -4787,7 +4943,9 @@ def channel_roles(
 
 _CHANNEL_STRAINS_CACHE: dict[
     tuple[
-        str, tuple[str, ...], tuple[tuple[str, int, int], ...],
+        str,
+        tuple[str, ...],
+        tuple[tuple[str, int, int], ...],
         tuple[tuple[str, str], ...],
     ],
     dict[int, dict[str, str]],
@@ -4797,26 +4955,20 @@ _CHANNEL_STRAINS_CACHE: dict[
 def channel_strains(
     source_dir: Path, config: dict | None = None
 ) -> dict[int, dict[str, str]]:
-    """``{position: {channel: strain label}}`` — which ORGANISM is on which channel.
+    """``{position: {channel: strain label}}``: which strain is on which channel.
 
-    The sibling of `channel_roles`: that one answers "prototroph or auxotroph",
-    this one "which strain". Both read the sheet's species cell, which spells the
-    fluorophore into each strain name
-    (``E. coli StrainA-GFP + E. coli StrainB-mCherry``), so the binding is DECLARED.
-    The alternative — reading it off the pairing folder's ``<GFP>+<mCherry>``
-    name — assumes an order the folder does not promise, and is the same
-    hardcoded role<->fluorophore assumption `channel_roles` refuses; a
-    reversed pair or a folder that is not a pairing then names the wrong organism.
+    `channel_roles` is its counterpart for the trophic role. Both read the sheet's
+    species cell, where each strain name spells its fluorophore
+    (``E. coli StrainA-GFP + E. coli StrainB-mCherry``). The folder name is not used,
+    because it does not promise an order.
 
-    The label is the sheet's text for that strain VERBATIM, for the reason
-    `load_strains` keeps its keys opaque: trimming ``E. coli`` off the front and
-    ``-GFP`` off the back needs vocabularies of binomials and fluorophores, and a
-    mis-trim is a silently wrong organism.
+    The label is the sheet's text for the strain, verbatim. Trimming ``E. coli`` or
+    ``-GFP`` would need lists of species and fluorophores, and a wrong trim names the
+    wrong organism.
 
-    Each packed part is asked which fluorophore it names, rather than pairing by
-    order: a part naming none, or two parts naming the same channel, is left out
-    rather than guessed. Empty when the sheet has no species column — absence of
-    a declaration is not a declaration of absence.
+    Each packed part is asked which fluorophore it names. A part that names none, and
+    two parts that name the same channel, are left out. Without a species column the
+    result is empty.
 
     Args:
         source_dir: The experiment's source directory holding the sample sheet. The
@@ -4828,13 +4980,18 @@ def channel_strains(
     channels = tuple(
         str(c) for c in (_section(config or {}, "channels").get("selected") or ())
     )
-    fluoro = tuple(c for c in channels if c in _FLUOROPHORE_CHANNELS) or _FLUOROPHORE_CHANNELS
+    fluoro = (
+        tuple(c for c in channels if c in _FLUOROPHORE_CHANNELS)
+        or _FLUOROPHORE_CHANNELS
+    )
     key = (str(source_dir), fluoro, _sheet_stamp(source_dir), _chamber_stamp(config))
     cached = _CHANNEL_STRAINS_CACHE.get(key)
     if cached is not None:
         return cached
     table = load_factors(source_dir, config)
-    species = next((f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None)
+    species = next(
+        (f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None
+    )
     out: dict[int, dict[str, str]] = {}
     if species is not None:
         for pos, value in species.values.items():
@@ -4883,7 +5040,9 @@ def channel_naming_inputs(
 
     src = Path(source_dir) if source_dir is not None else source_dir_path(config)
     if src is None:
-        return NamingInputs(declared=tuple(sorted(declared_channel_names(config).items())))
+        return NamingInputs(
+            declared=tuple(sorted(declared_channel_names(config).items()))
+        )
     words: list[tuple[str, str]] = []
     try:
         table = load_factors(src, dict(config))
@@ -4892,7 +5051,7 @@ def channel_naming_inputs(
         )
     except (OSError, ValueError):
         species = None
-    for value in (species.values.values() if species is not None else ()):
+    for value in species.values.values() if species is not None else ():
         for pair in fluorophore_words(str(value or "")):
             if pair not in words:
                 words.append(pair)
@@ -4901,7 +5060,9 @@ def channel_naming_inputs(
     try:
         for pos in root.glob("Pos*"):
             if pos.is_dir():
-                folders.update(p.name for p in pos.iterdir() if p.is_dir() and p.name != "meta")
+                folders.update(
+                    p.name for p in pos.iterdir() if p.is_dir() and p.name != "meta"
+                )
     except OSError:
         pass
     return NamingInputs(
@@ -4916,25 +5077,20 @@ def colour_preset_for_roles(
     by_channel: Mapping[str, str] | None = None,
     strains: Mapping[str, str] | None = None,
 ) -> str | None:
-    """Channel colour/label preset for one position's trophic roles.
+    """Channel colour and label preset for one position's trophic roles.
 
-    COLOUR FOLLOWS IDENTITY (user, 2026-10-24): the preset
-    is chosen from which channel carries which ROLE, never assumed from the
-    fluorophore.
+    Colour follows the role, never the fluorophore. ``by_channel``
+    (`channel_roles`) binds roles to channels:
 
-    ``by_channel`` (from `channel_roles`) binds roles to channels:
-    - a prototroph on GFP → ``ProtAux``, on mCherry → ``AuxProt``;
-    - a lone auxotroph → the table that makes ITS channel yellow (``ProtAux``
-      on mCherry, ``AuxProt`` on GFP) — it used to be ``AuxAux`` whatever the
-      channel, so a GFP auxotroph was indigo;
-    - two auxotrophs → the first by strain name (``strains``, from
-      `channel_strains`) is yellow: ``AuxAux`` when it is on mCherry,
-      ``AuxAuxSwapped`` on GFP (without strain names, ``AuxAux``).
+    * a prototroph on GFP gives ``ProtAux``, on mCherry ``AuxProt``;
+    * a lone auxotroph gives the table that makes its channel yellow: ``ProtAux`` on
+      mCherry, ``AuxProt`` on GFP;
+    * of two auxotrophs, the first by strain name (``strains``, from `channel_strains`)
+      is yellow: ``AuxAux`` when it is on mCherry, ``AuxAuxSwapped`` on GFP.
 
-    No binding → ``None``, the generic table, whose labels say the role is not
-    declared. It never returns ``ProtAux`` there — that would assume the
-    prototroph is on GFP, a guess the colour rule forbids. The preset is a colour
-    choice, not a claim about composition — ask `is_coculture` for that.
+    Without a binding the result is ``None``, the generic table, whose labels say the
+    role is not declared. The preset is a colour choice and says nothing about the
+    composition; ask `is_coculture` for that.
 
     Args:
         roles: The position's trophic roles (`culture_roles`); empty gives None.
@@ -4962,7 +5118,11 @@ def colour_preset_for_roles(
         named = {c: str((strains or {}).get(c) or "") for c in auxo}
         if all(named.values()):
             first = min(auxo, key=lambda c: (named[c].lower(), c))
-            return "AuxAuxSwapped" if first.lower() == "gfp" else "AuxAux"  # identity-door: preset choice
+            return (
+                "AuxAuxSwapped"
+                if first.lower() == "gfp"  # identity-door: preset choice
+                else "AuxAux"
+            )
         return "AuxAux"
     return None
 
@@ -4978,7 +5138,9 @@ def is_coculture(roles: tuple[str, ...]) -> bool:
 
 _CELL_IDENTITY_CACHE: dict[
     tuple[
-        str, tuple[str, ...], tuple[tuple[str, int, int], ...],
+        str,
+        tuple[str, ...],
+        tuple[tuple[str, int, int], ...],
         tuple[tuple[str, str], ...],
     ],
     dict[int, dict[str, dict[str, str]]],
@@ -4988,27 +5150,20 @@ _CELL_IDENTITY_CACHE: dict[
 def cell_identity(
     source_dir: Path, config: dict | None = None, *, quiet: bool = False
 ) -> dict[int, dict[str, dict[str, str]]]:
-    """``{position: {channel: {"strain", "culture", "role"}}}`` — THE identity
-    door.
+    """``{position: {channel: {"strain", "culture", "role"}}}`` from the sample sheet.
 
-    Storage is keyed by channel (what was acquired); meaning is keyed by the
-    cell (what the sample sheet says it is). This joins the two, once, from
-    Metadata.txt alone:
+    This is the one place that joins the channel acquired to the cell type in it.
 
-    - ``Species`` names each strain, ``Culture`` its type, in the SAME order
-      (``E. coli StrainA-GFP + E. coli StrainB-mCherry`` / ``Prototroph +
-      Auxotroph``).
-    - A ``Channel`` column, when the sheet has one, binds the parts to channels
-      in that order; otherwise each strain is bound to the ONE acquired channel
-      its name spells (``…-GFP``). Never by the config's channel order: a sheet
-      that lists the mCherry strain first would bind it to GFP.
-    - ``culture`` is the sheet's word verbatim (any lab's vocabulary);
-      ``role`` folds it to ``prototroph`` / ``auxotroph`` where it names one,
-      else ``""``. ``strain`` is verbatim and never parsed.
+    - ``Species`` names each strain and ``Culture`` its type, in the same order.
+    - A ``Channel`` column, when present, binds them to channels in that order.
+      Otherwise each strain goes to the one acquired channel its name spells
+      (``…-GFP``). The config's channel order is never used.
+    - ``strain`` and ``culture`` are the sheet's words, verbatim. ``role`` is
+      ``prototroph`` or ``auxotroph`` where ``culture`` names one, else ``""``.
 
-    A position the sheet cannot bind (counts disagree, a strain naming no or two
-    acquired channels, two strains on one channel) is LEFT OUT, never guessed —
-    `friendchip validate` names it. Empty when the sheet has no Species/Culture.
+    A position the sheet cannot bind is left out, and `friendchip validate` names it:
+    the counts disagree, a strain names no or two acquired channels, or two strains
+    share one. Empty when the sheet has no Species or Culture.
 
     Args:
         source_dir: The experiment's source directory holding the sample sheet. The
@@ -5016,10 +5171,7 @@ def cell_identity(
         config: The experiment config, or ``None``; ``channels.selected`` (less Phase)
             are the acquired channels strains are bound to, GFP and mCherry when it
             names none.
-        quiet: True reads the sheet without logging its warnings (`load_factors`),
-            for a verifier whose stage logged them. The answer is the
-            same; a quiet read is not cached, so a later read in the process still
-            says what is wrong with the sheet.
+        quiet: True does not log the sheet's warnings, for a verifier whose stage did. It is not cached, so a later read logs them.
     """
     acquired = _identity_channels(config)
     key = (str(source_dir), acquired, _sheet_stamp(source_dir), _chamber_stamp(config))
@@ -5053,7 +5205,9 @@ def position_strains(
             (`load_factors`).
     """
     table = load_factors(source_dir, config)
-    species = next((f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None)
+    species = next(
+        (f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None
+    )
     out: dict[int, list[str]] = {}
     for pos, value in (species.values if species else {}).items():
         if _is_missing(value):
@@ -5096,27 +5250,42 @@ _CHANNEL_COLUMN_FIX = (
 
 def _identity_channels(config: dict | None) -> tuple[str, ...]:
     """The acquired fluorescence channels the door binds strains to."""
-    return tuple(
-        str(c) for c in (_section(config or {}, "channels").get("selected") or ())
-        if str(c).lower() != "phase"
-    ) or _FLUOROPHORE_CHANNELS
+    return (
+        tuple(
+            str(c)
+            for c in (_section(config or {}, "channels").get("selected") or ())
+            if str(c).lower() != "phase"
+        )
+        or _FLUOROPHORE_CHANNELS
+    )
 
 
 def _bind_sheet_positions(
-    source_dir: Path, config: dict | None, acquired: tuple[str, ...],
-    *, quiet: bool = False,
+    source_dir: Path,
+    config: dict | None,
+    acquired: tuple[str, ...],
+    *,
+    quiet: bool = False,
 ) -> dict[int, tuple[dict[str, dict[str, str]] | None, str]]:
     """``{position: (cells, "") or (None, reason)}`` for every position the
     sheet declares cells at — the ONE binding rule behind `cell_identity` and
     `unbound_identity`, so the reason given is the rule that refused. ``quiet``
     reads the sheet without logging its warnings."""
     table = load_factors(source_dir, config, quiet=quiet)
-    species = next((f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None)
-    culture = next(
-        (f for n in _CULTURE_COLUMNS if n not in _SPECIES_COLUMNS
-         and (f := table.get(n)) is not None), None,
+    species = next(
+        (f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None
     )
-    explicit = next((f for n in ("Channel", "Channels") if (f := table.get(n)) is not None), None)
+    culture = next(
+        (
+            f
+            for n in _CULTURE_COLUMNS
+            if n not in _SPECIES_COLUMNS and (f := table.get(n)) is not None
+        ),
+        None,
+    )
+    explicit = next(
+        (f for n in ("Channel", "Channels") if (f := table.get(n)) is not None), None
+    )
     out: dict[int, tuple[dict[str, dict[str, str]] | None, str]] = {}
     positions = sorted(
         set(species.values if species else {}) | set(culture.values if culture else {})
@@ -5132,7 +5301,8 @@ def _bind_sheet_positions(
         if n == 0:
             continue
         out[int(pos)] = _bind_cells(
-            strains, words,
+            strains,
+            words,
             str((explicit.values if explicit else {}).get(pos) or "").strip(),
             acquired,
         )
@@ -5180,11 +5350,14 @@ def _bind_cells(
     else:
         return None, (
             f"Culture declares {n} type(s) but there is no Species column to bind "
-            f"them to {chans_text}; add a Species column, or "
-            + _CHANNEL_COLUMN_FIX
+            f"them to {chans_text}; add a Species column, or " + _CHANNEL_COLUMN_FIX
         )
     if "" in chans or len(set(chans)) != n:
-        return None, f"two strains share one channel ({', '.join(chans)}); " + _CHANNEL_COLUMN_FIX
+        return (
+            None,
+            f"two strains share one channel ({', '.join(chans)}); "
+            + _CHANNEL_COLUMN_FIX,
+        )
     cells: dict[str, dict[str, str]] = {}
     for i, ch in enumerate(chans):
         word = words[i] if len(words) == n else (words[0] if words else "")
@@ -5215,7 +5388,10 @@ def position_styles(source_dir: Path, config: dict | None = None) -> dict[int, A
     )
 
     presets = {
-        name: {ch: (m["color"].upper(), m["label"]) for ch, m in _get_channel_metadata(name).items()}
+        name: {
+            ch: (m["color"].upper(), m["label"])
+            for ch, m in _get_channel_metadata(name).items()
+        }
         for name in COLOUR_PRESETS
     }
     out: dict[int, Any] = {}
@@ -5227,8 +5403,12 @@ def position_styles(source_dir: Path, config: dict | None = None) -> dict[int, A
         tab = identity_table(cells, slots)
         sig = {ch: (m["color"].upper(), m["label"]) for ch, m in tab.items()}
         name = next(
-            (p for p, ref in presets.items()
-             if all(ref.get(ch) == v for ch, v in sig.items()) and set(sig) <= set(ref)),
+            (
+                p
+                for p, ref in presets.items()
+                if all(ref.get(ch) == v for ch, v in sig.items())
+                and set(sig) <= set(ref)
+            ),
             "custom",
         )
         out[pos] = ExperimentStyle(name, tab)
@@ -5302,9 +5482,12 @@ def experiment_colour_preset(
     conflicts = {ch: v for ch, v in per_channel.items() if len(v) > 1}
 
     def _sig(style: Any) -> tuple:
-        return (str(style), tuple(sorted(
-            (ch, m["color"], m["label"]) for ch, m in style.table.items()
-        )))
+        return (
+            str(style),
+            tuple(
+                sorted((ch, m["color"], m["label"]) for ch, m in style.table.items())
+            ),
+        )
 
     presets = {pos: _sig(st) for pos, st in sorted(styles.items())}
     by_sig = {_sig(st): st for st in styles.values()}
@@ -5319,8 +5502,10 @@ def experiment_colour_preset(
                 merged.setdefault(ch, m)
         return base if merged == base.table else ExperimentStyle(str(base), merged)
     best = max(counts.values())
-    chosen = first if counts[first] == best else next(
-        p for p in presets.values() if counts[p] == best
+    chosen = (
+        first
+        if counts[first] == best
+        else next(p for p in presets.values() if counts[p] == best)
     )
     logger.warning(
         "%s: positions disagree about which channel carries which cell type (%s) — "
@@ -5364,27 +5549,20 @@ def experiment_group(
     config: Mapping[str, Any] | None = None,
     strain_condition: str | None = None,
 ) -> str:
-    """The NAMED group an experiment belongs to, for cross-experiment views.
+    """The named group an experiment belongs to, for views across experiments.
 
-    Twelve strain-pair folders and one question folder is what the corpus looks
-    like, and a reader comparing across it needs a level ABOVE the pair: "every
-    Prototroph + Auxotroph pairing", or the question folder's own name (user,
-    2026-09-13). The ONE door, three sources in precedence order:
+    Three sources, in order:
 
-    1. ``general.experiment_group`` in the config — an explicit name wins, verbatim.
-    2. A strain-PAIRING folder (``StrainA+StrainB_Glu_Dose0-20``: the ``A+B``
-       folder convention, the same one ``strain_condition`` already leans on) is one of
-       many asking the same question, so its group is the culture COMPOSITION
-       the sample sheet declares — ``Prototroph + Auxotroph``, ``Auxotroph +
-       Auxotroph``, ``Prototroph + Prototroph``. Co-culture positions decide
-       when there are any: an experiment may mix monoculture and co-culture
-       chambers, and a mono chamber must not rename the experiment. Among those, the most common composition; ties resolve
-       alphabetically so the answer is deterministic.
-    3. Any other folder name IS the question: ``Repeat-study`` →
-       ``Repeat study``.
+    1. ``general.experiment_group`` in the config, verbatim.
+    2. The culture composition the sample sheet declares, when the folder names a strain
+       pairing (``StrainA+StrainB_Glu_Dose0-20``): ``Prototroph + Auxotroph``,
+       ``Auxotroph + Auxotroph`` or ``Prototroph + Prototroph``. Co-culture positions
+       decide when there are any, so a monoculture chamber does not rename the
+       experiment. The most common composition wins, and ties go alphabetically.
+    3. Any other folder name, as text: ``Repeat-study`` gives ``Repeat study``.
 
-    ``""`` when nothing can say — a pairing folder with no sheet. Blank means
-    UNKNOWN, and a consumer must not read it as a group of its own.
+    ``""`` when nothing can say, as for a pairing folder with no sheet. Blank means
+    unknown, and must not be read as a group of its own.
 
     Args:
         source_dir: The experiment's source directory. Its parent folder's name is the
@@ -5397,11 +5575,15 @@ def experiment_group(
     """
     from collections import Counter
 
-    declared = str(_section(config or {}, "general").get("experiment_group") or "").strip()
+    declared = str(
+        _section(config or {}, "general").get("experiment_group") or ""
+    ).strip()
     if declared:
         return declared
     folder = str(
-        strain_condition if strain_condition is not None else Path(source_dir).parent.name
+        strain_condition
+        if strain_condition is not None
+        else Path(source_dir).parent.name
     ).strip()
     if _PAIRING_SEPARATOR not in folder:
         return humanise_folder_name(folder)
@@ -5453,10 +5635,9 @@ def resolve_expt_config(
         section: The stage's config section name (for example ``growth_movies``), also
             the warning's prefix.
     """
-    declared = (
-        _section(config, section).get("expt_config")
-        or _section(config, "general").get("experiment_type")
-    )
+    declared = _section(config, section).get("expt_config") or _section(
+        config, "general"
+    ).get("experiment_type")
     from_sheet = _read_experiment_type_from_metadata(Path(source_dir), config)
     if declared and from_sheet and str(declared) != str(from_sheet):
         # The config wins (it is an explicit override) but a preset that disagrees
@@ -5466,7 +5647,9 @@ def resolve_expt_config(
         logger.warning(
             "%s: experiment type %r from the config contradicts the sample sheet (%r) "
             "— colours, labels and role-dependent outputs follow the config",
-            section, declared, from_sheet,
+            section,
+            declared,
+            from_sheet,
         )
     resolved = declared or from_sheet
     from .scope import ExperimentStyle, figure_colour_overrides
@@ -5484,14 +5667,17 @@ def resolve_expt_config(
         record = None
     mixed = mixed_channels(record)
     groups = {
-        group: look for group, look in cell_group_looks(record).items()
+        group: look
+        for group, look in cell_group_looks(record).items()
         if group not in mixed
     }
     if not overrides and not groups:
         return resolved
     return ExperimentStyle(
-        str(resolved or ""), dict(getattr(resolved, "table", None) or {}),
-        figure_colours=overrides, groups=groups,
+        str(resolved or ""),
+        dict(getattr(resolved, "table", None) or {}),
+        figure_colours=overrides,
+        groups=groups,
     )
 
 
@@ -5540,9 +5726,9 @@ def coverage_message(
     tail = f" {extra.strip()}" if extra else ""
     return (
         f"No {what} for position(s): {names}. "
-        f"Add a value for them in {' or '.join(SAMPLE_SHEET_NAMES)} "
-        "(one row per position) and re-run. Note that cm_concentrations.csv is "
-        f"a file this pipeline WRITES; editing it changes nothing.{tail}"
+        f"Add a value in {' or '.join(SAMPLE_SHEET_NAMES)} "
+        "(one row per position) and re-run. cm_concentrations.csv is "
+        f"written by the pipeline: editing it changes nothing.{tail}"
     )
 
 
@@ -5593,9 +5779,13 @@ class PartialLevelCoverage(ValueError):
         self.missing: tuple[str, ...] = tuple(str(p) for p in missing)
         #: The uncovered positions as ``PosNN`` labels, for a stage's details.
         self.labels: list[str] = [_position_label(p) for p in self.missing]
-        super().__init__(coverage_message(
-            LevelCoverage("partial", self.missing), axis, extra=extra,
-        ))
+        super().__init__(
+            coverage_message(
+                LevelCoverage("partial", self.missing),
+                axis,
+                extra=extra,
+            )
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -5648,9 +5838,9 @@ def sheet_channel_declaration(
     absence, so an experiment with no metadata behaves exactly as it did.
 
     Args:
-        config: The experiment config; its source directory locates the sample sheet and
-            ``channels.selected`` names the channels looked for. No source directory, or
-            a sheet that cannot be read, gives ``{}``.
+        config: The experiment config: its source directory locates the sample sheet,
+            and ``channels.selected`` names the channels. Without a directory or a
+            readable sheet, ``{}``.
     """
     from friendchip.config.adapters import source_directory
 
@@ -5816,10 +6006,9 @@ def resolve_channel_scope(
     verified an empty scope as complete. A loss is reported, never certified.
 
     Args:
-        config: The experiment config; its source directory locates the Tiff tree and
-            the sample sheet. With no source directory every position and channel is a
-            job; with no Tiff tree every channel counts as acquired, except one the
-            sheet declares absent at that position.
+        config: The experiment config. Without a source directory every channel is a
+            job. Without a Tiff tree, every channel the sheet does not exclude is
+            acquired.
         positions: The position directory names (``Pos03``) the stage runs.
         channels: The channel names the stage runs.
     """

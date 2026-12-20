@@ -5,6 +5,7 @@ stage), so where a stage refuses a quoted switch, a sender names it once in the
 log and reads it as off: a quoted ``"false"`` used to be read as on through
 `bool()` and sent where the user had switched it off.
 """
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -31,6 +32,8 @@ def notify_switch(
     from friendchip.runners._helpers import config_switch
 
     return config_switch(
-        {"notifications": notif}, f"notifications.{key}",
-        default=default, invalid=invalid,
+        {"notifications": notif},
+        f"notifications.{key}",
+        default=default,
+        invalid=invalid,
     )

@@ -54,7 +54,9 @@ def _staging_path(output_path: Path) -> Path:
     both pick the container from it).
     """
     output_path = Path(output_path)
-    return output_path.with_name(f"{output_path.stem}.tmp{output_path.suffix}")  # temp-suffix-exempt: ffmpeg/cv2 take the container from the name; *.mp4 readers skip .tmp.mp4
+    return output_path.with_name(
+        f"{output_path.stem}.tmp{output_path.suffix}"
+    )  # temp-suffix-exempt: ffmpeg/cv2 take the container from the name; *.mp4 readers skip .tmp.mp4
 
 
 def _publish(staged: Path, output_path: Path) -> None:
@@ -102,7 +104,10 @@ def nvenc_available() -> bool:
         # worker that spawned it, so `timeout=` cannot fire. `open_video_writer` uses stdin=PIPE.
         listed = subprocess.run(
             [ffmpeg, "-hide_banner", "-encoders"],
-            capture_output=True, text=True, timeout=20, check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
             stdin=subprocess.DEVNULL,
         )
         if NVENC_CODEC not in listed.stdout:
@@ -110,10 +115,26 @@ def nvenc_available() -> bool:
         # 256x256: NVENC rejects frames below its minimum dimension, so a tiny probe
         # frame would give a false negative.
         probe = subprocess.run(
-            [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-             "-f", "lavfi", "-i", "testsrc=size=256x256:rate=5:duration=1",
-             "-c:v", NVENC_CODEC, "-f", "null", "-"],
-            capture_output=True, text=True, timeout=30, check=False,
+            [
+                ffmpeg,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=256x256:rate=5:duration=1",
+                "-c:v",
+                NVENC_CODEC,
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
             stdin=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
@@ -128,10 +149,9 @@ def resolve_gpu_encode(mode: str) -> bool:
     and fall back to CPU (degrade, never hard-fail). ``cpu`` → force software.
 
     Args:
-        mode: ``movies.gpu_encode``: ``"auto"``, ``"gpu"`` or ``"cpu"``
-            (case-insensitive); blank is ``"auto"``, and any other value acts
-            as ``"auto"``. Read it with `_gpu_encode_setting`, which reports an
-            unrecognised value before it reaches here.
+        mode: ``movies.gpu_encode``: ``"auto"``, ``"gpu"`` or ``"cpu"``, in any case.
+            Anything else acts as ``"auto"``; `_gpu_encode_setting` reports an unknown
+            value.
     """
     mode = (mode or "auto").lower()
     if mode == "cpu":
@@ -191,15 +211,34 @@ class FfmpegVideoWriter:
         else:
             enc = ["-c:v", codec, "-preset", "slow", "-crf", cq, "-profile:v", "high"]
         cmd = [
-            ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "rawvideo", "-pix_fmt", "bgr24",
-            "-s", f"{self._out_w}x{self._out_h}", "-r", str(int(fps)),
-            "-i", "pipe:0", "-an", *enc,
-            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            ffmpeg_bin(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-s",
+            f"{self._out_w}x{self._out_h}",
+            "-r",
+            str(int(fps)),
+            "-i",
+            "pipe:0",
+            "-an",
+            *enc,
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
             str(self._staged),
         ]
         self._proc = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._stderr,
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=self._stderr,
         )
 
     def write(self, frame_bgr: np.ndarray) -> None:
@@ -245,7 +284,9 @@ class FfmpegVideoWriter:
 class _Cv2VideoWriter:
     """The cv2 ``mp4v`` floor behind the same atomic surface as ``FfmpegVideoWriter``."""
 
-    def __init__(self, output_path: Path, fps: int, width: int, height: int, quality: int):
+    def __init__(
+        self, output_path: Path, fps: int, width: int, height: int, quality: int
+    ):
         import cv2  # lazy
 
         self._final = Path(output_path)
@@ -274,8 +315,13 @@ class _Cv2VideoWriter:
 
 
 def open_video_writer(
-    output_path: Path, fps: int, width: int, height: int, quality: int,
-    *, gpu_encode: str = "auto",
+    output_path: Path,
+    fps: int,
+    width: int,
+    height: int,
+    quality: int,
+    *,
+    gpu_encode: str = "auto",
 ) -> Any:
     """Open a writer: NVENC → libx264 → cv2 mp4v, first one that opens.
 
@@ -298,7 +344,9 @@ def open_video_writer(
         if min(width, height) < NVENC_MIN_DIM:
             logger.debug(
                 "frame %dx%d below NVENC minimum (%d); using CPU encoder.",
-                width, height, NVENC_MIN_DIM,
+                width,
+                height,
+                NVENC_MIN_DIM,
             )
         else:
             try:
@@ -339,11 +387,8 @@ def encode_pngs_to_mp4(
     fails is not retried and returns False.
 
     Args:
-        png_paths: The frames in movie order. The first sets the movie's size
-            (an unreadable first frame, or an empty list, gives False); a later
-            frame of another size is resized, and an unreadable later frame
-            fails the encode (False, nothing published, no CPU retry): a movie
-            that lost a frame is not written.
+        png_paths: The frames in movie order. Later ones are resized to the first. An
+            unreadable frame, or an empty list, gives False.
         output_path: The ``.mp4`` to publish; its directory is created.
         fps: Frames per second.
         quality: The 0-100 quality knob (`quality_to_cq`).
@@ -357,7 +402,8 @@ def encode_pngs_to_mp4(
         return ok
     logger.warning(
         "encode_pngs_to_mp4: NVENC encode failed for %s; retrying once on the CPU "
-        "encoder", output_path,
+        "encoder",
+        output_path,
     )
     return _encode_pngs_once(
         png_paths, output_path, fps=fps, quality=quality, gpu_encode="cpu"
@@ -379,12 +425,16 @@ def _encode_pngs_once(
 
     first = cv2.imread(str(png_paths[0]))
     if first is None:
-        logger.warning("encode_pngs_to_mp4: could not read first frame %s", png_paths[0])
+        logger.warning(
+            "encode_pngs_to_mp4: could not read first frame %s", png_paths[0]
+        )
         return False, False
     h, w = first.shape[:2]
     output_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        writer = open_video_writer(output_path, fps, w, h, quality, gpu_encode=gpu_encode)
+        writer = open_video_writer(
+            output_path, fps, w, h, quality, gpu_encode=gpu_encode
+        )
     except (RuntimeError, OSError) as exc:
         logger.warning("encode_pngs_to_mp4: no writer for %s (%s)", output_path, exc)
         return False, False
@@ -398,7 +448,8 @@ def _encode_pngs_once(
                 # fault, so (False, False): a CPU retry would read the same file.
                 logger.warning(
                     "encode_pngs_to_mp4: could not read frame %s; %s not written",
-                    p, output_path.name,
+                    p,
+                    output_path.name,
                 )
                 writer.abort()
                 return False, False
@@ -434,39 +485,27 @@ def _gpu_encode_setting(config: Mapping[str, Any] | None) -> str:
 def _encode_frames_to_mp4(
     temp_dir: str, out_file: str, label: str = "", *, gpu_encode: str = "auto"
 ) -> bool:
-    """Encode PNG frames in temp_dir to an MP4 via the shared encoder.
+    """Encode the PNG frames in ``temp_dir`` to an MP4 through `encode_pngs_to_mp4`.
 
-    **Returns whether THIS attempt wrote the file**, which is not the same
-    question as whether a file is there afterwards. `encode_pngs_to_mp4` writes
-    atomically and so deliberately leaves a good previous movie in place when it
-    fails — correct for the artifact, and a trap for the caller that then asks
-    `out.is_file()`, because a failed re-encode of a movie that already existed
-    answers yes. The wrapper used to return `None` on BOTH paths, so no caller
-    could tell the two apart: `single_track_movie` reported "Wrote single-track
-    movie" at rc=0 over last week's file, and
-    `growth_radius_movies` recorded the new fingerprint against the old movie —
-    the half of a stale-movie defect that an existence check structurally cannot
-    detect. Callers gate their success message and their resume record
-    on this, never on existence alone.
+    Returns whether this attempt wrote the file. That is not the same as whether a file
+    is there: a failed encode leaves an earlier movie in place. Callers base their
+    success message and their resume record on the return value, never on the file's
+    existence.
 
-    Was a pair of hand-built ffmpeg command lines (NVENC, then libx264) — the same
-    job `movies` and `optical_flow` each solved differently. `_helpers/video.py` is
-    now the one door: NVENC -> libx264 -> mp4v, each step degrading rather than
-    failing. Frames are ordered by their numeric suffix here rather than handed to
-    ffmpeg's image2 demuxer, which defaults to start_number 0 and stops at the first
-    gap — a movie covering a mid-stack frame range used to come out empty.
+    The frames are ordered here by the number at the end of their names. ffmpeg's own
+    reader starts at 0 and stops at the first gap, so a movie of frames from the middle
+    of a stack came out empty.
 
-    **``gpu_encode`` must be threaded through, not defaulted.** Reaching the one
-    door is not the same as using it: this function called it without the
-    argument, so `movies.gpu_encode` reached nothing and three runners encoded on
-    CPU whatever the config said — this one, plus `growth_radius_movies` and
-    `single_track_movie`, which both import it. The parameter default stays
-    ``auto`` so the helper's own degradation ladder still applies, which is
-    exactly why the omission was invisible: the movies came out, just slowly.
+    Pass ``gpu_encode`` through from the config. Left at its default, ``auto``, the
+    movie is still written, and the user's `movies.gpu_encode` is ignored without a
+    message.
     """
     frames = sorted(
-        (p for p in Path(temp_dir).glob("frame_*.png")
-         if p.stem.split("_")[-1].isdigit()),
+        (
+            p
+            for p in Path(temp_dir).glob("frame_*.png")
+            if p.stem.split("_")[-1].isdigit()
+        ),
         key=lambda p: int(p.stem.split("_")[-1]),
     )
     if not frames:
@@ -480,4 +519,3 @@ def _encode_frames_to_mp4(
         return True
     logger.error("Encoding failed for %s", tag)
     return False
-

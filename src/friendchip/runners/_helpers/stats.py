@@ -12,6 +12,7 @@ builds the statsmodels model, so this module imports without statsmodels, and
 ``dunnett_against_level_zero`` is shared by ``growth_significance`` and
 ``growth_significance_multi`` and imports scipy when it runs.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -147,7 +148,7 @@ def _vif(design: np.ndarray, col: int) -> float:
     except np.linalg.LinAlgError:
         return float("nan")
     resid = target - others @ beta
-    ss_res = float(np.sum(resid ** 2))
+    ss_res = float(np.sum(resid**2))
     ss_tot = float(np.sum((target - target.mean()) ** 2))
     if ss_tot <= 0:
         return float("nan")
@@ -164,7 +165,10 @@ def _group_demean(cols: list[np.ndarray], groups: np.ndarray) -> list[np.ndarray
 
 
 def _cluster_robust_cov(
-    design: np.ndarray, resid: np.ndarray, clusters: np.ndarray, bread: np.ndarray,
+    design: np.ndarray,
+    resid: np.ndarray,
+    clusters: np.ndarray,
+    bread: np.ndarray,
     n_params: int,
 ) -> tuple[np.ndarray, int]:
     """CR1 sandwich covariance clustered by ``clusters``, and the cluster count.
@@ -248,65 +252,22 @@ def partner_effect_adjusted(
 ) -> dict[str, Any]:
     """``growth ~ chamber + b_partner·partner + b_own·own + b_depth·depth``.
 
-    Returns each coefficient with its standard error, plus a 95% CI for the
-    partner term, ``r_squared``, ``n`` and ``vif`` (the partner column's
-    variance-inflation factor). Plain numpy — no new dependency.
+    Call it per split. Returns a dict: each coefficient with its standard error, a 95%
+    CI for the partner term, ``r_squared``, ``n`` and ``vif`` (the partner column's
+    variance inflation factor). Entries are NaN when the fit is not identified; it never
+    raises. Rows with a non-finite value are dropped.
 
-    **All three terms are results, not only adjustments.** ``partner`` is the
-    amount of the other strain nearby, ``own`` the amount of the cell's own
-    strain, ``depth`` its distance from the chamber opening. Report them; do not
-    describe this as "controlling for" density and depth, which invites deleting
-    the terms whose values are the finding.
+    All three terms are results: the other strain nearby, the own strain nearby and the
+    depth.
 
-    **Joint regression, not residualisation.** Regressing growth on own density
-    and then regressing the residual on partner is unbiased only if *both* sides
-    are residualised (Frisch–Waugh–Lovell). Joint is simpler and correct, and it
-    is what makes the standard errors comparable across terms.
+    **Standard errors**. The rows are overlapping windows and not
+    independent. ``position`` gives each chamber its own intercept, so ``b_partner`` is
+    the association within chambers. ``track`` clusters the errors by track (CR1), with
+    t(n_tracks - 1). Without it they are iid and too narrow, and ``se_method`` says so.
+    Mother and daughter tracks count as independent.
 
-    **Within the chamber, clustered by track**. The rows are
-    overlapping sliding windows, ~20 to a track, thousands of tracks to a chamber
-    and a few chambers to a level, so they are not independent: on one experiment the
-    iid SE was 1.2-4.7x too small against track clustering and up to 20x against
-    chamber clustering, and on planted windows the iid interval held a planted
-    b_partner 5-62% of the time. With ``position`` given, each chamber gets its
-    own intercept (fixed effects, fitted as the within-chamber transform), so
-    ``b_partner`` is the WITHIN-chamber association: a chamber whose growth and
-    partner density are both high for another reason (its place on the chip, its
-    loading) cannot make it. With ``track`` given, the SEs are cluster-robust
-    (CR1) by track and the interval uses t(n_tracks - 1). Planted, that held
-    0.93-0.97 on every scenario scored, chamber confounding and chamber-wide
-    frame shocks included; clustering by chamber instead held 0.91-0.97 at 3-10x
-    the width and 0.68 under the confound (planted-data validation).
-    One chamber is the same model:
-    its intercept is the only one. Without ``track`` the SEs are iid (the old,
-    too-narrow interval) and ``se_method`` says so; the runner always passes both.
-    Not covered: a window rate is a 5-frame mean regressed on its middle frame's
-    partner, an errors-in-variables attenuation (~5% where partner wanders within
-    a window; real partner is 0.83-0.98 within-track ICC), and mother/daughter
-    tracks of one lineage are treated as independent clusters.
-
-    **Call this PER SPLIT.** Splits are sequential media switches, not time
-    slices, so a pooled fit mixes conditions and estimates a "partner effect"
-    that belongs to none of them.
-
-    Scaling: ``b_partner``/``b_own`` are per **0.1** density unit and ``b_depth``
-    per **10 µm**, so the reported numbers sit inside the observed range rather
-    than extrapolating across it.
-
-    Rows with a non-finite value in any column are dropped — ``own_density`` and
-    ``partner_density`` are NaN where the proximity table could not measure them
-    (never 0.0, which would be a real measurement), so this is the intended
-    reading of "unmeasurable" and not a convenience.
-
-    ``intercept`` is the average chamber's: mean growth minus the slopes times the
-    mean covariates (with one chamber, its own intercept). ``r_squared`` is the
-    WITHIN-chamber R², the share of the variance around each chamber's mean that
-    partner, own and depth explain (with one chamber, the ordinary R²).
-
-    Returns a dict whose numeric entries are NaN when the fit is not identified
-    (fewer rows than parameters, or a degenerate column). It never raises: a
-    group that cannot be fitted is a row in the output table saying so, not a
-    dead stage.
+    ``b_partner`` and ``b_own`` are per 0.1 density, ``b_depth`` per 10 µm.
+    ``intercept`` is the average chamber's, and ``r_squared`` the within-chamber R².
 
     Args:
         growth: The growth rate per row (one sliding window), in the caller's
@@ -319,32 +280,49 @@ def partner_effect_adjusted(
             10 µm.
         position: Each row's chamber (position) id for the fixed effects;
             ``None`` treats every row as one chamber.
-        track: Each row's track id for the cluster-robust SEs; ``None`` (or
-            fewer than two tracks) gives iid SEs and a 1.96 interval. Every
-            given column must have the same length, else no fit.
+        track: Each row's track id for the cluster-robust errors. ``None``, or fewer
+            than two tracks, gives iid errors and a 1.96 interval.
     """
     nan = float("nan")
     empty = {
-        "n": 0, "b_partner": nan, "b_partner_se": nan,
-        "ci95_lo": nan, "ci95_hi": nan,
-        "b_own": nan, "b_own_se": nan,
-        "b_depth": nan, "b_depth_se": nan,
-        "intercept": nan, "r_squared": nan, "vif": nan,
+        "n": 0,
+        "b_partner": nan,
+        "b_partner_se": nan,
+        "ci95_lo": nan,
+        "ci95_hi": nan,
+        "b_own": nan,
+        "b_own_se": nan,
+        "b_depth": nan,
+        "b_depth_se": nan,
+        "intercept": nan,
+        "r_squared": nan,
+        "vif": nan,
         "partner_significant": 0.0,
-        "n_positions": 0, "n_tracks": 0, "se_method": "",
+        "n_positions": 0,
+        "n_tracks": 0,
+        "se_method": "",
     }
 
-    cols = [np.asarray(a, dtype=float).ravel() for a in
-            (growth, partner_density, own_density, depth_um)]
+    cols = [
+        np.asarray(a, dtype=float).ravel()
+        for a in (growth, partner_density, own_density, depth_um)
+    ]
     n_all = cols[0].size
-    pos = (np.zeros(n_all, dtype=np.int64) if position is None
-           else np.asarray(position).ravel())
+    pos = (
+        np.zeros(n_all, dtype=np.int64)
+        if position is None
+        else np.asarray(position).ravel()
+    )
     trk = None if track is None else np.asarray(track).ravel()
-    sizes = {c.size for c in cols} | {pos.size} | ({trk.size} if trk is not None else set())
+    sizes = (
+        {c.size for c in cols} | {pos.size} | ({trk.size} if trk is not None else set())
+    )
     if len(sizes) != 1:
         logger.warning(
             "partner_effect_adjusted: column lengths differ (%s); returning no fit.",
-            [c.size for c in cols] + [pos.size] + ([trk.size] if trk is not None else []),
+            [c.size for c in cols]
+            + [pos.size]
+            + ([trk.size] if trk is not None else []),
         )
         return dict(empty)
     finite = np.ones(n_all, dtype=bool)
@@ -376,7 +354,8 @@ def partner_effect_adjusted(
     if any(np.ptp(col) == 0 for col in (partner_w, own_w, depth_w)):
         logger.info(
             "partner_effect_adjusted: a predictor does not vary within the chambers "
-            "over %d rows; no fit.", n,
+            "over %d rows; no fit.",
+            n,
         )
         return dict(empty, n=n, n_positions=n_positions)
 
@@ -388,15 +367,18 @@ def partner_effect_adjusted(
     if rank < n_slopes:
         logger.info(
             "partner_effect_adjusted: design is rank-deficient (%d < %d); no fit.",
-            rank, n_slopes,
+            rank,
+            n_slopes,
         )
         return dict(empty, n=n, n_positions=n_positions)
 
     resid = y_w - design @ beta
-    ss_res = float(np.sum(resid ** 2))
-    ss_tot = float(np.sum(y_w ** 2))
+    ss_res = float(np.sum(resid**2))
+    ss_tot = float(np.sum(y_w**2))
     r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else nan
-    intercept = float(y.mean() - beta @ np.array([partner.mean(), own.mean(), depth.mean()]))
+    intercept = float(
+        y.mean() - beta @ np.array([partner.mean(), own.mean(), depth.mean()])
+    )
 
     try:
         bread = np.linalg.inv(design.T @ design)
@@ -493,9 +475,20 @@ def _check_monotonic(x: Any, y: Any) -> tuple[bool, str]:
 
 #: The columns of a Dunnett table, one row per dosed level.
 DUNNETT_COLUMNS: tuple[str, ...] = (
-    "reference", "level_label", "n_reference", "n", "mean_reference", "mean",
-    "mean_diff", "statistic", "p_adj", "ci_low", "ci_high", "reject",
-    "alternative", "seed",
+    "reference",
+    "level_label",
+    "n_reference",
+    "n",
+    "mean_reference",
+    "mean",
+    "mean_diff",
+    "statistic",
+    "p_adj",
+    "ci_low",
+    "ci_high",
+    "reject",
+    "alternative",
+    "seed",
 )
 
 #: scipy's Dunnett p is a multivariate-t integral estimated by randomised
@@ -504,7 +497,10 @@ DUNNETT_SEED = 0
 
 
 def dunnett_against_level_zero(
-    samples: Any, levels: Any, *, alpha: float,
+    samples: Any,
+    levels: Any,
+    *,
+    alpha: float,
 ) -> Any:
     """Dunnett's test of every dosed level against level 0.
 
@@ -523,17 +519,15 @@ def dunnett_against_level_zero(
 
     Args:
         samples: ``{level label: values}``; non-finite values are dropped.
-        levels: ``{level label: numeric dose}`` for the same labels; the first
-            label whose dose is 0 is the reference, and the dosed rows are
-            sorted by dose.
+        levels: ``{level label: numeric dose}`` for the same labels. The first label
+            with dose 0 is the reference, and the rows are sorted by dose.
         alpha: The family-wise significance level; ``reject`` is ``p_adj <
             alpha`` and the intervals are at ``1 - alpha``.
     """
     import pandas as pd
     from scipy.stats import dunnett
 
-    zero = [label for label, level in levels.items()
-            if np.isclose(float(level), 0.0)]
+    zero = [label for label, level in levels.items() if np.isclose(float(level), 0.0)]
     if not zero:
         return "no level 0 to compare against"
     reference = zero[0]
@@ -551,27 +545,30 @@ def dunnett_against_level_zero(
     if control.size == 0 or any(v.size == 0 for _, v in dosed):
         return "a level has no value"
     result = dunnett(
-        *[v for _, v in dosed], control=control,
+        *[v for _, v in dosed],
+        control=control,
         rng=np.random.default_rng(DUNNETT_SEED),
     )
     ci = result.confidence_interval(confidence_level=1.0 - alpha)
     rows = []
     for i, (label, values) in enumerate(dosed):
         p = float(np.atleast_1d(result.pvalue)[i])
-        rows.append({
-            "reference": reference,
-            "level_label": label,
-            "n_reference": int(control.size),
-            "n": int(values.size),
-            "mean_reference": float(control.mean()),
-            "mean": float(values.mean()),
-            "mean_diff": float(values.mean() - control.mean()),
-            "statistic": float(np.atleast_1d(result.statistic)[i]),
-            "p_adj": p,
-            "ci_low": float(np.atleast_1d(ci.low)[i]),
-            "ci_high": float(np.atleast_1d(ci.high)[i]),
-            "reject": bool(p < alpha),
-            "alternative": "two-sided",
-            "seed": DUNNETT_SEED,
-        })
+        rows.append(
+            {
+                "reference": reference,
+                "level_label": label,
+                "n_reference": int(control.size),
+                "n": int(values.size),
+                "mean_reference": float(control.mean()),
+                "mean": float(values.mean()),
+                "mean_diff": float(values.mean() - control.mean()),
+                "statistic": float(np.atleast_1d(result.statistic)[i]),
+                "p_adj": p,
+                "ci_low": float(np.atleast_1d(ci.low)[i]),
+                "ci_high": float(np.atleast_1d(ci.high)[i]),
+                "reject": bool(p < alpha),
+                "alternative": "two-sided",
+                "seed": DUNNETT_SEED,
+            }
+        )
     return pd.DataFrame(rows, columns=list(DUNNETT_COLUMNS))

@@ -5,6 +5,7 @@ once however many observations it holds, and each chamber's median is drawn on i
 as a dot. Every violin of a figure is drawn to the same greatest width: its shape
 is read, never its area. `growth_significance` draws the growth rates with it.
 """
+
 from __future__ import annotations
 
 import math
@@ -85,7 +86,8 @@ def bin_values(values: Any, width: float) -> BinnedValues | None:
     index = np.rint(held / width).astype(np.int64)
     first = int(index.min())
     return BinnedValues(
-        first, np.bincount(index - first), float(np.median(held)), float(held.mean()))
+        first, np.bincount(index - first), float(np.median(held)), float(held.mean())
+    )
 
 
 def drawn_chambers(
@@ -97,14 +99,13 @@ def drawn_chambers(
         chambers: ``{chamber: its values}`` of one group at one level.
     """
     return {
-        key: held for key, held in sorted(chambers.items())
+        key: held
+        for key, held in sorted(chambers.items())
         if held.n >= VIOLIN_MIN_OBSERVATIONS
     }
 
 
-def chamber_violin(
-    chambers: Mapping[int, BinnedValues], width: float
-) -> Violin | None:
+def chamber_violin(chambers: Mapping[int, BinnedValues], width: float) -> Violin | None:
     """The violin of one group at one level, each chamber counting once; None when
     no chamber has enough observations.
 
@@ -123,12 +124,15 @@ def chamber_violin(
     mean = np.zeros(high - low)
     for c in held:
         start = c.first - low
-        mean[start:start + len(c.counts)] += c.counts / c.n / width
-    density = gaussian_filter1d(mean / len(held), VIOLIN_SMOOTHING_BINS, mode="constant")
+        mean[start : start + len(c.counts)] += c.counts / c.n / width
+    density = gaussian_filter1d(
+        mean / len(held), VIOLIN_SMOOTHING_BINS, mode="constant"
+    )
     share = np.cumsum(density) / density.sum()
     tip = (1.0 - VIOLIN_SPAN) / 2.0
     ends = slice(
-        int(np.searchsorted(share, tip)), int(np.searchsorted(share, 1.0 - tip)) + 1)
+        int(np.searchsorted(share, tip)), int(np.searchsorted(share, 1.0 - tip)) + 1
+    )
     return Violin((np.arange(low, high) * width)[ends], density[ends])
 
 
@@ -205,24 +209,39 @@ def draw_violins(
         for x, (level, cells) in enumerate(zip(panel.levels, panel.cells, strict=True)):
             spots = [x + (g - (len(groups) - 1) / 2) * step for g in range(len(groups))]
             dots: dict[int, list[tuple[float, float]]] = {}
-            for spot, (_name, colour), chambers in zip(spots, groups, cells, strict=True):
+            for spot, (_name, colour), chambers in zip(
+                spots, groups, cells, strict=True
+            ):
                 violin = chamber_violin(chambers, width)
                 if violin is None:
                     continue
                 reach = half * violin.density / violin.density.max()
                 ax.fill_betweenx(
-                    violin.at, spot - reach, spot + reach,
-                    facecolor=colour, edgecolor="black", linewidth=0.9, zorder=3)
+                    violin.at,
+                    spot - reach,
+                    spot + reach,
+                    facecolor=colour,
+                    edgecolor="black",
+                    linewidth=0.9,
+                    zorder=3,
+                )
                 for chamber, held in drawn_chambers(chambers).items():
                     dots.setdefault(chamber, []).append((spot, held.median))
             for place, chamber in enumerate(sorted(dots)):
                 shift = (place - (len(dots) - 1) / 2) * _DOT_STEP if alone else 0.0
                 xs, ys = zip(*dots[chamber], strict=True)
                 ax.plot(
-                    [at + shift for at in xs], ys, color=_INK,
-                    linewidth=0 if alone else 0.8, marker="o", markersize=5 if alone else 4.2,
-                    markerfacecolor="white", markeredgecolor=_INK, markeredgewidth=0.9,
-                    zorder=5)
+                    [at + shift for at in xs],
+                    ys,
+                    color=_INK,
+                    linewidth=0 if alone else 0.8,
+                    marker="o",
+                    markersize=5 if alone else 4.2,
+                    markerfacecolor="white",
+                    markeredgecolor=_INK,
+                    markeredgewidth=0.9,
+                    zorder=5,
+                )
             if alone and dots:
                 middles.append((x, float(np.median([d[0][1] for d in dots.values()]))))
             ticks.append(f"{level}\nn={len(dots)}")
@@ -231,23 +250,41 @@ def draw_violins(
         ax.set_xticks(range(len(ticks)), ticks)
         ax.set_xlim(-0.55, n_levels - 0.45)
         _apply_plot_style(
-            ax, xlabel=panel.xlabel, ylabel=ylabel if column == 0 else None,
-            title=panel.title or None, y_from_zero=False)
+            ax,
+            xlabel=panel.xlabel,
+            ylabel=ylabel if column == 0 else None,
+            title=panel.title or None,
+            y_from_zero=False,
+        )
         ax.axhline(0.0, color="#bdbdbd", linewidth=1, zorder=0)
         ax.grid(axis="y", color="#eeeeee", linewidth=0.7)
         ax.set_axisbelow(True)
         ax.set_ylim(*panel.limits)
     fig.suptitle(title, fontsize=15, fontweight="bold")
-    handles: list[Any] = [] if alone else [
-        Patch(facecolor=colour, edgecolor="black", linewidth=0.9, label=name)
-        for name, colour in groups
-    ]
-    handles.append(Line2D(
-        [], [], color=_INK, marker="o", markerfacecolor="white",
-        linewidth=0 if alone else 0.8, label="chamber median"))
+    handles: list[Any] = (
+        []
+        if alone
+        else [
+            Patch(facecolor=colour, edgecolor="black", linewidth=0.9, label=name)
+            for name, colour in groups
+        ]
+    )
+    handles.append(
+        Line2D(
+            [],
+            [],
+            color=_INK,
+            marker="o",
+            markerfacecolor="white",
+            linewidth=0 if alone else 0.8,
+            label="chamber median",
+        )
+    )
     if alone and join_levels:
-        handles.append(Line2D([], [], color=_INK, linewidth=1.4, label="median of chambers"))
+        handles.append(
+            Line2D([], [], color=_INK, linewidth=1.4, label="median of chambers")
+        )
     key.legend(
-        handles=handles, loc="center", ncols=len(handles), frameon=False,
-        fontsize=11)
+        handles=handles, loc="center", ncols=len(handles), frameon=False, fontsize=11
+    )
     _save_figure_atomic(fig, path, dpi=PLOT_DPI)

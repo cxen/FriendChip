@@ -17,6 +17,7 @@ site-specific value (account, partitions, GRES) is a ``slurm`` config key.
 Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): per-position SLURM
 array jobs chained stage by stage. Written for FriendChip; see THIRD_PARTY_NOTICES.
 """
+
 from __future__ import annotations
 
 import os
@@ -107,7 +108,7 @@ def read_generator_revision(script_path: Path) -> int | None:
             # token rather than the rest of the line. Reading the whole tail was
             # the first version and it returned None for every CURRENT script —
             # a staleness check that calls everything stale is worth nothing.
-            tail = line[len(_STAMP_PREFIX):].split()
+            tail = line[len(_STAMP_PREFIX) :].split()
             try:
                 return int(tail[0]) if tail else None
             except ValueError:
@@ -137,7 +138,6 @@ def stale_slurm_scripts(source_dir: Path) -> list[tuple[str, int | None]]:
     return stale
 
 
-
 def default_slurm_settings() -> dict[str, Any]:
     """The ``slurm`` section's defaults: ``default_config()``'s, the one source.
 
@@ -147,7 +147,6 @@ def default_slurm_settings() -> dict[str, Any]:
     return deepcopy(default_config()["slurm"])
 
 
-
 def resolve_hpc_experiment_path(
     config: dict[str, Any], slurm_cfg: dict[str, Any]
 ) -> tuple[str, str]:
@@ -155,26 +154,19 @@ def resolve_hpc_experiment_path(
 
     Three sources, in order:
 
-    1. an explicit ``hpc_experiment_path`` — always wins, nothing is guessed;
-    2. the share-root translation, applied to whichever local path names the
-       experiment on the SHARE. That is ``paths.origin_directory`` when the
-       experiment is staged to a local working copy (the "Work locally" flow
-       records the share path there and blanks it on finish), else
-       ``paths.source_directory``;
-    3. nothing — return ``""`` and let the caller refuse.
+    1. an explicit ``hpc_experiment_path``;
+    2. the experiment's path on the share, with ``share_root_local`` replaced by
+       ``share_root_hpc``;
+    3. none: ``""``, and the caller refuses.
 
-    **Why the translation is only a prefix swap.** One network share mounted on
-    two machines differs only in where it is attached: below the mount point the
-    tree is byte-identical, spaces included. So a rule as small as
-    ``~/share -> /cluster/storage`` converts every experiment, and a
-    batch submission stops needing a hand-edited path per experiment — which was
-    the whole point of running on a cluster.
+    Replacing the start of the path is enough. One share mounted on two machines differs
+    only in where it is mounted, so ``~/share -> /cluster/storage`` converts every
+    experiment.
 
-    The reason for source 2's ordering is easy to get backwards: once an
-    experiment is staged locally, ``source_directory`` is the LOCAL WORKING COPY
-    (`/home/you/<experiment>`), which no cluster can see. ``origin_directory`` is the
-    breadcrumb pointing back at the share, and it is the only value that
-    translates.
+    Source 2 tries ``paths.origin_directory``, then ``paths.source_directory``, and uses
+    the first under ``share_root_local``. An experiment staged with "Work locally" has
+    the local copy as its source directory, which the cluster cannot see. Its origin
+    directory names the share.
 
     Args:
         config: The experiment config; only ``paths.origin_directory`` and
@@ -202,7 +194,7 @@ def resolve_hpc_experiment_path(
         if not candidate:
             continue
         if candidate == local_root or candidate.startswith(local_root + "/"):
-            suffix = candidate[len(local_root):]
+            suffix = candidate[len(local_root) :]
             return hpc_root + suffix, f"translated from paths.{key}"
     return "", (
         "no explicit path, and neither paths.origin_directory nor "
@@ -259,32 +251,25 @@ def generate_array_submit_script(
     s = _slurm(slurm_cfg)
     hpc_path = s["hpc_experiment_path"]
     repo_dir = s["hpc_repo_dir"]
-    account  = s["account"]
-    email    = s["email"]
-    conc     = s["array_concurrency"]
+    account = s["account"]
+    email = s["email"]
+    conc = s["array_concurrency"]
     per_task = max(1, int(s.get("array_positions_per_task", 1) or 1))
-    # Array stages are per-position, so their wall clock scales with the slice
-    # size. The serial setup/final jobs process the whole experiment regardless
-    # and are deliberately left alone.
-    #
-    # The PER-POSITION bases are emitted and the scaling happens in the SHELL,
-    # against the runtime `POSITIONS_PER_TASK`. Computing them here instead meant
-    # a script generated at 1 position/task and submitted with
-    # `POSITIONS_PER_TASK=5` handed five positions to each task while still
-    # asking for the four/eight-hour single-position limits — and its own banner
-    # said "per-stage time limits are scaled x5". The reverse
-    # override over-requested time and wasted queue priority. An explicit
-    # `DENOISE_TIME=` is still an intentional override and is untouched, because
-    # `${VAR:-default}` never evaluates the default when VAR is set.
+    # An array stage's wall clock scales with the positions per task. Only the
+    # per-position limits are written here. The shell scales them by the runtime
+    # `POSITIONS_PER_TASK`, which can differ from the value at generation.
+    # An explicit `DENOISE_TIME=` still overrides the scaled value, because
+    # `${VAR:-default}` never evaluates the default when VAR is set. The serial setup
+    # and final jobs process the whole experiment and are not scaled.
     _t_denoise_base = "04:00:00"
     _t_segment_base = "08:00:00"
-    _t_track_base   = "08:00:00"
+    _t_track_base = "08:00:00"
     _t_lineage_base = "08:00:00"
     _time_cap_s = _PARTITION_MAX_SECONDS
 
     _hpc_path_q = shlex.quote(hpc_path)
     _repo_dir_q = shlex.quote(repo_dir)
-    _account_q  = shlex.quote(account)
+    _account_q = shlex.quote(account)
     _cpu_part_q = shlex.quote(s["cpu_partition"])
     _gpu_part_q = shlex.quote(s["gpu_partition"])
     _gpu_gres_q = shlex.quote(s["gpu_gres"])
@@ -293,12 +278,12 @@ def generate_array_submit_script(
         _email_q = shlex.quote(email)
         mail_block = (
             f"\n_FC_EMAIL={_email_q}"
-            '\n# SLURM mails per array TASK, not per stage. `--mail-type ALL` on a 20-position'
-            '\n# array is 20x(BEGIN+END) per array stage — ~160 messages for a four-stage run,'
-            '\n# which is what a real run on 2026-08-24 produced. Arrays therefore get FAIL only'
-            '\n# (a broken task must still speak up); the serial setup/final jobs get ALL, which'
-            '\n# is exactly one start and one end for the whole run. The per-stage cadence comes'
-            '\n# from the reporter jobs below, which see the array\'s WHOLE outcome — one task'
+            "\n# SLURM mails per array TASK, not per stage. `--mail-type ALL` on a 20-position"
+            "\n# array is 20x(BEGIN+END) per array stage — ~160 messages for a four-stage run,"
+            "\n# which is what a real run on 2026-08-24 produced. Arrays therefore get FAIL only"
+            "\n# (a broken task must still speak up); the serial setup/final jobs get ALL, which"
+            "\n# is exactly one start and one end for the whole run. The per-stage cadence comes"
+            "\n# from the reporter jobs below, which see the array's WHOLE outcome — one task"
             '\n# never can, which is why "let task 1 notify" was rejected.'
             '\nSBATCH_MAIL_ARRAY_OPTS="--mail-user $_FC_EMAIL --mail-type FAIL"'
             '\nSBATCH_MAIL_SERIAL_OPTS="--mail-user $_FC_EMAIL --mail-type ALL"'
@@ -899,6 +884,7 @@ echo "[$STAGE] completed at $(date)"
 # Write scripts to disk
 # ---------------------------------------------------------------------------
 
+
 def write_slurm_scripts(
     source_dir: Path,
     config: dict[str, Any],
@@ -1019,9 +1005,7 @@ def _parse_sacct(raw: str) -> list[ArrayTaskOutcome]:
     return tasks
 
 
-def summarise_array_job(
-    stage: str, job_id: str, *, timeout: int = 60
-) -> ArraySummary:
+def summarise_array_job(stage: str, job_id: str, *, timeout: int = 60) -> ArraySummary:
     """Ask ``sacct`` how array *job_id* ended. Never raises.
 
     A failure to *measure* is reported as ``error`` rather than as an empty
@@ -1035,7 +1019,11 @@ def summarise_array_job(
         timeout: Seconds to wait for ``sacct`` before reporting a timeout error.
     """
     cmd = [
-        "sacct", "-j", str(job_id), "--parsable2", "--noheader",
+        "sacct",
+        "-j",
+        str(job_id),
+        "--parsable2",
+        "--noheader",
         "--format=JobID,State,Elapsed,ExitCode",
     ]
     try:
@@ -1045,19 +1033,23 @@ def summarise_array_job(
     except FileNotFoundError:
         return ArraySummary(stage, str(job_id), error="sacct not found on this host")
     except subprocess.TimeoutExpired:
-        return ArraySummary(stage, str(job_id), error=f"sacct timed out after {timeout}s")
+        return ArraySummary(
+            stage, str(job_id), error=f"sacct timed out after {timeout}s"
+        )
     except OSError as exc:
         return ArraySummary(stage, str(job_id), error=f"sacct failed: {exc}")
     if proc.returncode != 0:
         detail = (proc.stderr or "").strip().splitlines()
         return ArraySummary(
-            stage, str(job_id),
+            stage,
+            str(job_id),
             error=f"sacct exited {proc.returncode}: {detail[-1] if detail else 'no output'}",
         )
     tasks = _parse_sacct(proc.stdout)
     if not tasks:
         return ArraySummary(
-            stage, str(job_id),
+            stage,
+            str(job_id),
             error="sacct returned no rows for this job (accounting may be off)",
         )
     return ArraySummary(stage, str(job_id), tasks=tasks)

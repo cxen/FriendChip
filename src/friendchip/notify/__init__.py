@@ -1,39 +1,22 @@
-"""Pipeline notifications — one door, one contract, several backends.
+"""Pipeline notifications, through one function and several backends.
 
-``notify_stage_result`` is the single door every stage goes through and it
-**never raises**: a notification failure must not change a stage's outcome.
-``ensure_experiment_topic`` pre-creates the per-experiment thread at a calm
-moment (see its docstring for why that matters).
+Every stage calls ``notify_stage_result``. It never raises, because a failed
+notification must not change a stage's outcome. ``ensure_experiment_topic`` creates the
+experiment's thread beforehand.
 
-Which backends run is ``notifications.backend``. It accepts a **single name** —
-``telegram`` (the default, so every config already on disk is unchanged),
-``discord``, ``email``, ``none`` — or a **list**, in which case every named
-backend that is also enabled sends. Each backend still carries its own
-``*_enabled`` flag, so selecting a backend and switching notifications on stay
-separate decisions; the flag decides *whether*, the selection decides *which*.
+``notifications.backend`` is one name (``telegram``, ``discord``, ``email`` or ``none``)
+or a list, in which case each sends. Each backend also has its own ``*_enabled`` switch.
 
-Two rules the fan-out has to keep. **One backend's failure must not suppress the
-others** — each send is attempted independently, so a dead relay cannot silence a
-working chat. And **a selected, enabled backend that is structurally
-unconfigured warns once**, rather than dropping every message at debug level:
-"never raise" protects the stage's OUTCOME from a flaky network, it is not a
-reason to stay quiet about a permanent local fault that will drop every message
-of every stage until a human edits a file.
+Each send is tried on its own, so one failure does not stop the others. A backend that
+is selected and enabled but lacks its settings warns once, since it would otherwise drop
+every message without a word.
 
-The layout:
+* ``_common``: HTTP, config readers and the structured message every backend renders.
+* ``_telegram``, ``_discord`` (a webhook, with a forum thread per experiment) and
+  ``_email`` (SMTP, with threaded messages).
 
-* ``_common``   — HTTP primitives, the three-valued routing enum, config
-                  readers, and the *structured* message every backend renders.
-* ``_telegram`` — the original backend; its rendering is byte-identical to what
-                  this module emitted before the seam went in.
-* ``_discord``  — webhook-only, with per-experiment forum threads.
-* ``_email``    — SMTP, with RFC 5322 threading. The only backend whose payload
-                  never leaves the institution; that is why it exists, and it is
-                  a different argument from Discord's (setup friction).
-
-A new backend implements the same four questions — is it enabled, are its
-credentials present, where does this experiment's message go, and how is it sent
-— and is added to ``_BACKENDS`` plus the ``backend`` valid set below.
+A new backend answers four questions: is it enabled, are its credentials there, where
+does this experiment's message go, and how is it sent.
 """
 
 from __future__ import annotations
@@ -266,32 +249,21 @@ def backends_sending_without_login(config: Mapping[str, Any]) -> frozenset[str]:
 
 
 def ensure_experiment_topic(config: Mapping[str, Any]) -> int | str | None:
-    """Pre-create (and cache) the per-experiment thread at a calm moment.
+    """Create (and remember) the experiment's thread before the heavy work starts.
 
-    Call this at the *start* of a stage, before the heavy compute, so the first
-    stage notification doesn't have to create the thread right as the stage
-    finishes — when the box is saturated and a create request can time out,
-    silently dropping the experiment into the channel root. Once the sidecar is
-    cached, ``notify_stage_result`` reuses it with no network call.
+    Call it at the start of a stage. At the end the computer can be so busy that a
+    request to create the thread times out, and the message would go to the channel
+    itself. Once the thread's id is stored, ``notify_stage_result`` uses it without a
+    network call.
 
-    With several backends selected, EVERY one is pre-created — each keeps its own
-    sidecar, so they do not collide — and the first id is returned for the
-    callers that want a single value. The id is an ``int`` under Telegram, a
-    snowflake ``str`` under Discord and a root ``Message-ID`` under email;
-    callers treat it as opaque.
+    With several backends every one gets its thread, and the first id is returned. Its
+    type depends on the backend, so callers only pass it on.
 
-    Never raises — a failure here just leaves the lazy create path to retry at
-    notify time, so a flaky pre-create never blocks a stage.
+    Never raises. After a failure, the thread is created when the first message is sent.
 
-    **Silent inside a SLURM array task**, for the same reason
-    ``notify_stage_result`` is: ``slurm.py`` launches one registry stage call per
-    array task, and this runs unconditionally before ``runner.run``. On a run that
-    starts directly at an array stage, every task finds the sidecar missing and
-    every task creates a thread — the duplicate-thread outcome the once-per-
-    experiment contract exists to prevent, and suppressing the per-task *result*
-    notification did not touch it. The reporter job
-    (``summarise_array_job``) is a single process, and its ``notify_stage_result``
-    creates the thread lazily, so nothing is lost by not pre-creating here.
+    Does nothing inside a SLURM array task. Each task would otherwise find no stored id
+    and create a thread of its own. The job that reports the array
+    (``summarise_array_job``) creates it.
 
     Args:
         config: The experiment config: its ``notifications`` section picks the
@@ -371,7 +343,9 @@ def _experiment_creation_lock(config: Mapping[str, Any]):
         deadline = time.monotonic() + _CREATE_LOCK_TIMEOUT_S
         while True:
             try:
-                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                fd = os.open(
+                    str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644
+                )
                 os.write(fd, str(os.getpid()).encode())
                 os.close(fd)
                 held = True
@@ -389,13 +363,16 @@ def _experiment_creation_lock(config: Mapping[str, Any]):
                     if time.time() - lock_path.stat().st_mtime > _CREATE_LOCK_STALE_S:
                         # Left by a process that died holding it. Remove and retry
                         # once; if we lose that race the next loop simply waits.
-                        log.debug("Removing a stale notify thread lock at %s", lock_path)
+                        log.debug(
+                            "Removing a stale notify thread lock at %s", lock_path
+                        )
                         lock_path.unlink()
                         continue
                 if time.monotonic() >= deadline:
                     log.debug(
                         "Timed out waiting for the notify thread lock at %s; "
-                        "proceeding without it.", lock_path,
+                        "proceeding without it.",
+                        lock_path,
                     )
                     break
                 time.sleep(0.2)
@@ -555,9 +532,7 @@ def notify_stage_result(
                         exc_info=True,
                     )
     except Exception:
-        log.warning(
-            "Notification failed; stage result is unaffected.", exc_info=True
-        )
+        log.warning("Notification failed; stage result is unaffected.", exc_info=True)
 
 
 #: Backends already warned about in this process, so a run with twenty stages
@@ -586,13 +561,16 @@ def _warn_unconfigured(config: Mapping[str, Any]) -> None:
             log.warning(
                 "%s notifications are sent without a login: %s. "
                 "A relay that requires a login will refuse them.",
-                name.capitalize(), why,
+                name.capitalize(),
+                why,
             )
             continue
         log.warning(
             "%s notifications are enabled but not configured: %s. "
             "Nothing will be sent through %s until that is fixed.",
-            name.capitalize(), why, name,
+            name.capitalize(),
+            why,
+            name,
         )
 
 

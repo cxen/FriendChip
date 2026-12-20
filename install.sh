@@ -263,8 +263,8 @@ if [[ "$LAUNCHER_ONLY" == 1 ]]; then
 fi
 
 # ── prerequisites ──────────────────────────────────────────────────────────────
-command -v git  &>/dev/null || die "git is required but not found — install git and re-run"
-command -v curl &>/dev/null || die "curl is required but not found — install curl and re-run"
+command -v git  &>/dev/null || die "git is required but not found: install git and run this again"
+command -v curl &>/dev/null || die "curl is required but not found: install curl and run this again"
 
 # ── pixi ───────────────────────────────────────────────────────────────────────
 # A shared install uses its own, never the one in the installing account's home, which
@@ -282,7 +282,7 @@ else
     step "Installing pixi..."
     curl -fsSL https://pixi.sh/install.sh | bash
     export PATH="${PIXI_HOME:-$HOME/.pixi}/bin:$PATH"
-    have_pixi || die "pixi installation failed — open a new terminal and re-run"
+    have_pixi || die "pixi installation failed: open a new terminal and run this again"
 fi
 
 # ── updates to what this installer installed ───────────────────────────────────
@@ -409,7 +409,7 @@ else
 fi
 
 # ── install environments ───────────────────────────────────────────────────────
-step "Installing environments (first run downloads several GB; subsequent runs are fast)..."
+step "Installing environments (the first time downloads several GB)..."
 for env in bioio omnipose tracking; do
     info "→ $env"
     pixi install --manifest-path "$INSTALL_DIR/pixi.toml" -e "$env"
@@ -552,7 +552,7 @@ if [[ "$WITH_NOTEBOOKS" == "1" ]]; then
         step "Installing uv (marimo is installed as a uv tool)..."
         curl -LsSf https://astral.sh/uv/install.sh | sh
         export PATH="$HOME/.local/bin:$PATH"
-        command -v uv &>/dev/null || die "uv installation failed — open a new terminal and re-run"
+        command -v uv &>/dev/null || die "uv installation failed: open a new terminal and run this again"
         record_tool uv
     else
         info "uv already installed  ($(uv --version))"

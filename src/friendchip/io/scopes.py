@@ -1,40 +1,26 @@
-"""Analysis SCOPES: which cells a growth analysis describes.
+"""Analysis scopes: which cells a growth analysis describes.
 
 A scope is the top level of ``Growth_rates_analysis/``:
 
-* ``whole_chamber`` — every cell, no proximity selection. Every analysis lives here.
-* ``interface_<R>um`` — the DEFAULT interface view: the auxotroph's
-  cell-frames within R µm of the prototroph (``partner_fraction_<R>um`` ≥ the
-  interface threshold, from the ``proximity`` stage's table) beside the
-  prototroph over the WHOLE chamber, unselected — the prototroph is taken to be
-  unaffected by the auxotroph. One per ``distances_microns`` entry; written only
-  where the experiment declares a prototroph and an auxotroph.
-* ``interface_both_<R>um`` — both strains' cell-frames within R µm of the
-  other (what ``interface_<R>um`` meant in an older tree), written for every
-  two-strain experiment, so it is the only interface view of a pair without
-  a declared prototroph and auxotroph. A monoculture has no interface.
+* ``whole_chamber``: every cell. Every analysis is here.
+* ``interface_<R>um``: the auxotroph's cell-frames within R µm of the prototroph, beside
+  the prototroph over the whole chamber. Written only where both are
+  declared.
+* ``interface_both_<R>um``: both strains' cell-frames within R µm of the other. Written
+  for every two-strain experiment.
 
-Only the analyses that mean something on a subset of cells have interface
-scopes. Which channel an ``interface_<R>um`` scope leaves unselected is
-recorded in ``growth_scopes.json`` (``interface_prototroph``) and read back
-through ``unselected_channel`` — never re-resolved by a downstream stage.
+Never pool scopes. ``growth_scopes.json`` records which channel an ``interface_<R>um``
+scope leaves unselected (``unselected_channel``).
 
-Layout: ``Growth_rates_analysis/<scope>/<analysis>/<split>/<name>_<scope>_<split>.ext``,
-except for each scope's growth table: the per-split ``growth_data_<split>.csv``
-tables sit beside the combined ``growth_data.csv`` in the scope directory, not in
-a ``<split>/`` directory. ``growth_data_csv`` locates the combined table, the one
-every reader's rows come from; ``growth_data_split_csvs`` lists the per-split ones
-(the warehouse reads their names for the split tokens). Scopes are
-never pooled, like splits. Experiment-level tables (``factors.csv``/``.json``,
-``cm_concentrations.csv``, the split provenance) describe the experiment, not a
-scope, and stay at the ``Growth_rates_analysis/`` root.
+Layout: ``<scope>/<analysis>/<split>/<name>_<scope>_<split>.ext``. The growth tables are
+in the scope directory itself: ``growth_data_csv`` gives the combined one, and
+``growth_data_split_csvs`` those per split. Tables about the experiment, such as
+``factors.csv``, stay at the root.
 
-This module is the only place a scope directory is spelled
-(``GrowthDataIsReadThroughTheScopeDoorTests``), and ``growth_data_csv`` is the
-only way to locate a scope's table. The doors answer the scoped layout only: a
-tree analysed before it is re-analysed, never read from its root
-copies (``APreScopeRootLayoutIsNeverReadTests``).
+Only this module spells a scope directory. A tree from before the scopes has to be
+analysed again.
 """
+
 from __future__ import annotations
 
 import math
@@ -66,9 +52,8 @@ def distance_token(radius_um: float) -> str:
     ``proximity`` columns and the interface scope names share it.
 
     Args:
-        radius_um: The distance in µm; must be finite and positive (else
-            ``ValueError``). Rounded to 6 decimals, then spelled with ``:g``, so
-            at most 6 significant digits (7.123456 gives ``7p12346um``).
+        radius_um: The distance in µm, finite and positive (else ``ValueError``). At
+            most 6 significant digits are spelled (7.123456 gives ``7p12346um``).
     """
     value = float(radius_um)
     if not math.isfinite(value) or value <= 0.0:
@@ -188,8 +173,10 @@ def parse_scope(name: str) -> ScopeName | None:
     name = str(name)
     if name == WHOLE_CHAMBER:
         return ScopeName(FAMILY_WHOLE, None)
-    for prefix, family in ((_BOTH_PREFIX, FAMILY_INTERFACE_BOTH),
-                           (_INTERFACE_PREFIX, FAMILY_INTERFACE)):
+    for prefix, family in (
+        (_BOTH_PREFIX, FAMILY_INTERFACE_BOTH),
+        (_INTERFACE_PREFIX, FAMILY_INTERFACE),
+    ):
         if name.startswith(prefix):
             m = _TOKEN.fullmatch(name.removeprefix(prefix))
             if m is None:
@@ -267,7 +254,9 @@ def growth_data_csv(analysis_dir: Path, scope: str = WHOLE_CHAMBER) -> Path:
     return scope_output_dir(analysis_dir, scope) / GROWTH_DATA_NAME
 
 
-def growth_data_split_csvs(analysis_dir: Path, scope: str = WHOLE_CHAMBER) -> list[Path]:
+def growth_data_split_csvs(
+    analysis_dir: Path, scope: str = WHOLE_CHAMBER
+) -> list[Path]:
     """The per-split ``growth_data_<split>.csv`` beside the scope's table.
 
     Args:
@@ -276,7 +265,9 @@ def growth_data_split_csvs(analysis_dir: Path, scope: str = WHOLE_CHAMBER) -> li
         scope: The scope directory searched; default ``whole_chamber``. The list
             is sorted and empty when none exist.
     """
-    return sorted(growth_data_csv(analysis_dir, scope).parent.glob(GROWTH_DATA_SPLIT_GLOB))
+    return sorted(
+        growth_data_csv(analysis_dir, scope).parent.glob(GROWTH_DATA_SPLIT_GLOB)
+    )
 
 
 def table_home(csv_path: Path) -> Path:
@@ -380,10 +371,9 @@ def unselected_channel(
             unreadable record names no prototroph, so it raises ``ValueError``.
         scope: The scope asked about; only the ``interface_<R>um`` family has an
             unselected channel.
-        position: A position number (``3`` for ``Pos03``); ``None`` asks for the
-            channel shared by every paired position. A position missing from the
-            per-position map gives `NOT_IN_SCOPE`; on a record without that map the
-            position is ignored and the shared channel is returned.
+        position: A position number; ``None`` asks for the shared channel. One missing
+            from the per-position map gives `NOT_IN_SCOPE`; a record without that map
+            ignores it.
     """
     parsed = parse_scope(scope)
     if parsed is None or parsed.family != FAMILY_INTERFACE:
@@ -417,10 +407,9 @@ def unselected_by_position(
     :func:`resolve_unselected`.
 
     Args:
-        analysis_dir: The ``Growth_rates_analysis/`` directory holding
-            ``growth_scopes.json``. For an ``interface_<R>um`` scope a record
-            without the per-position map falls back to `unselected_channel`, so a
-            missing or unreadable record raises ``ValueError``.
+        analysis_dir: The ``Growth_rates_analysis/`` directory with
+            ``growth_scopes.json``. For an ``interface_<R>um`` scope, a missing or
+            unreadable record raises ``ValueError``.
         scope: The scope asked about; only the ``interface_<R>um`` family gives
             an answer other than ``None``.
     """
@@ -449,9 +438,7 @@ def resolve_unselected(
     return value
 
 
-def positions_not_recorded(
-    analysis_dir: Path, positions: Iterable[int]
-) -> list[int]:
+def positions_not_recorded(analysis_dir: Path, positions: Iterable[int]) -> list[int]:
     """The positions ``growth_scopes.json`` does not know, sorted.
 
     Such a position is left out of every ``interface_<R>um`` scope, like one
@@ -469,7 +456,9 @@ def positions_not_recorded(
     by_position = _scope_record(analysis_dir).get(INTERFACE_PROTOTROPH_BY_POSITION_KEY)
     if not isinstance(by_position, dict):
         return []
-    families = {p.family for s in scopes_available(analysis_dir) if (p := parse_scope(s))}
+    families = {
+        p.family for s in scopes_available(analysis_dir) if (p := parse_scope(s))
+    }
     if FAMILY_INTERFACE not in families:
         return []
     return sorted({int(p) for p in positions if str(int(p)) not in by_position})
@@ -505,10 +494,9 @@ def unselected_channel_record(
     does not know: the scope's tables lack it until the record names it.
 
     Args:
-        analysis_dir: The ``Growth_rates_analysis/`` directory holding
-            ``growth_scopes.json``. For an ``interface_<R>um`` scope a missing or
-            unreadable record (or one with neither the per-position map nor the
-            shared channel) raises ``ValueError``.
+        analysis_dir: The ``Growth_rates_analysis/`` directory with
+            ``growth_scopes.json``. For an ``interface_<R>um`` scope, a missing or
+            unreadable record raises ``ValueError``.
         scope: The scope asked about; any family other than ``interface_<R>um``
             gives ``None``.
         positions: The position numbers the caller's tables are built from.
@@ -540,12 +528,13 @@ def scopes_available(analysis_dir: Path) -> list[str]:
     """
     try:
         record = _scope_record(analysis_dir)
-        written = [str(s) for s in record.get("scopes_written") or [] if is_scope(str(s))]
+        written = [
+            str(s) for s in record.get("scopes_written") or [] if is_scope(str(s))
+        ]
     except (TypeError, AttributeError):
         written = []
     rest = [s for s in written if s != WHOLE_CHAMBER]
     return [WHOLE_CHAMBER, *rest]
-
 
 
 def analysis_output_dir(analysis_dir: Path, scope: str, name: str) -> Path:
@@ -562,7 +551,9 @@ def analysis_output_dir(analysis_dir: Path, scope: str, name: str) -> Path:
     return scope_output_dir(analysis_dir, scope) / name
 
 
-def find_analysis_dir(analysis_dir: Path, name: str, scope: str = WHOLE_CHAMBER) -> Path:
+def find_analysis_dir(
+    analysis_dir: Path, name: str, scope: str = WHOLE_CHAMBER
+) -> Path:
     """The ``<name>/`` analysis directory of ``scope`` — the reader half.
 
     The scoped path, present or not; a root ``<analysis_dir>/<name>/`` (a

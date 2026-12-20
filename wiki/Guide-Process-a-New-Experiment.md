@@ -3,8 +3,8 @@
 **Commands:** `configure`, `bio2tiff`, `validate`, `run_pipeline.sh`, `status` · **Envs:** all three
 
 This guide takes one experiment from its raw `.lif` or `.nd2` file to growth rates you can read.
-Each step says what to do and how to tell it worked. It assumes FriendChip is installed
-([[Getting Started]]); the commands use the `pixi run -e <env>` form, which also tells you which
+Each step says what to do and how to tell that the step worked. The guide assumes that FriendChip is
+installed ([[Getting Started]]). Its commands use the `pixi run -e <env>` form, which shows the
 environment each step needs.
 
 ## Before you start
@@ -13,8 +13,8 @@ environment each step needs.
   writes goes beside it (the config, the TIFFs, the masks, the tables), and the raw file is never
   changed. Only TIFFs, no raw file? Follow [[Guide Start from TIFF Files]] instead.
 - **A sample sheet.** `Metadata.txt` in that folder, one row per position, says what each position
-  holds: the strain, its role in a co-culture, the dose, the medium. Every analysis groups and
-  compares positions by its columns, and which channel carries which strain is the sheet's to say
+  holds: the strain, its role in a co-culture, the dose, the medium. The sheet also says which channel
+  carries which strain. Every analysis groups and compares positions by the sheet's columns
   ([[Experiment Factors]]).
 - **Your timeline.** Note the frame at which each medium switch happened. Each switch starts a
   **split**, a stretch of the movie analysed on its own and never pooled with another.
@@ -27,11 +27,12 @@ environment each step needs.
 pixi run -e bioio friendchip configure --source-dir <exp>
 ```
 
-This writes `<exp>/friendchip_config.json`, the experiment's one config, and
-`<exp>/run_pipeline.sh`, and prints a link. Open that exact link: it carries an access token, and
-without it the page loads but saves nothing. The webapp's stepper shows the order of the work:
-**Export → Crop / Stab → Settings → Preview** (the optional Movies page), then **Run**; each step
-unlocks the next once its outputs exist.
+The command writes `<exp>/friendchip_config.json`, the experiment's one config, and
+`<exp>/run_pipeline.sh`, and prints a link. Open that exact link. It carries an access token; without the
+token the page loads but saves nothing.
+
+The webapp's stepper shows the order of the work: **Export → Crop / Stab → Settings → Preview** (the
+optional Movies page), then **Run**. Each step unlocks the next once its outputs exist.
 
 ## 2. Export the TIFFs
 
@@ -49,9 +50,9 @@ and named; the rest are exported.
 
 ## 3. Draw the crop and stabilisation rectangles
 
-Two rectangles per position, on the **Crop/Stab** page: a crop around the chamber and a
-stabilisation rectangle over the chip's label band. They decide which cells are measured and how
-deep each one sits, so follow [[Guide Draw Crop and Stabilisation Rectangles]].
+Draw two rectangles per position on the **Crop/Stab** page: a crop around the chamber, and a
+stabilisation rectangle over the chip's label band. They decide which cells are measured and the depth
+recorded for each one. Follow [[Guide Draw Crop and Stabilisation Rectangles]].
 
 ## 4. Settings: splits, positions, grouping
 
@@ -70,18 +71,18 @@ Everything else has a working default. Each setting's icon opens a note on what 
 
 ## 5. Preview one stage with `--test`
 
-Almost every stage takes `--test`: it runs on one position in most stages, the highest-numbered
-(fewer frames, in some stages), and writes under a `Verifications/` folder, leaving the real outputs alone (each stage's counts:
-[[CLI Common Flags]] → *What `--test` reads*). Try segmentation before committing hours to it:
+Almost every stage takes `--test`. In most stages a test run processes one position, the
+highest-numbered, and some stages also read fewer frames. The outputs go to a `Verifications/` folder,
+and the real outputs stay as they were. Each stage's counts: [[CLI Common Flags]] → *What `--test`
+reads*. Try segmentation before committing hours to it:
 
 ```bash
 pixi run -e omnipose friendchip segmentation --config <exp>/friendchip_config.json --test
 ```
 
-It segments the first frame of each channel of one position into
-`Segmentation_masks/Verifications/`. Open those masks beside their TIFFs: one outline per cell,
-with no cells merged and no gaps outlined, is what you want. The segmentation settings are on
-Pipeline Settings.
+The test segments the first frame of each channel of one position into
+`Segmentation_masks/Verifications/`. Open those masks beside their TIFFs. You want one outline per cell,
+with no cells merged and no gaps outlined. The segmentation settings are on Pipeline Settings.
 
 ## 6. Run the pipeline
 
@@ -109,17 +110,17 @@ pixi run -e bioio friendchip status --config <exp>/friendchip_config.json
 
 ## How to interpret
 
-A script that reached its last line has not proved the experiment is done. Three checks follow, in
-order, and each answers what the one before cannot:
+A script that reached its last line does not prove that the experiment is done. Make three checks, in
+this order:
 
 1. `status` says whether every stage finished **and verified its outputs**. A stage can return
    success with gaps in what it wrote (`partial`), or be killed without a word in its log
    (`never finished`).
 2. `data_quality`'s verdict says whether the growth tables agree with the segmentation.
-3. The montage review says whether the segmentation agrees with the cells, which only a person
-   looking at them can say.
+3. The montage review says whether the segmentation agrees with the cells. Only a person who looks at
+   the images can answer this.
 
-Only then are the growth rates worth reading. A setting changed after the run needs only the
+Read the growth rates only after all three. A setting changed after the run needs only the
 analyses again, not segmentation: [[Command reanalyse]] re-runs every analysis in order.
 
 ## Next step

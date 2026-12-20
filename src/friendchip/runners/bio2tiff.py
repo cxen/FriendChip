@@ -215,7 +215,9 @@ def detect_position_groups_from_scene_names(
         groups.setdefault(active_group, []).append(idx)
 
     if groups:
-        return tuple((group_id, tuple(positions)) for group_id, positions in groups.items())
+        return tuple(
+            (group_id, tuple(positions)) for group_id, positions in groups.items()
+        )
     return ((fallback_group_id, tuple(range(1, len(names) + 1))),)
 
 
@@ -267,18 +269,21 @@ def _estimate_frame_bytes(img: Any) -> int:
         if h <= 0 or w <= 0:
             logger.warning(
                 "Could not read image dimensions (got %dx%d); using 8 MiB/frame for RAM budgeting",
-                h, w,
+                h,
+                w,
             )
             return _FRAME_BYTES_FALLBACK
         dtype = getattr(img, "dtype", None)
         itemsize: int = dtype.itemsize if hasattr(dtype, "itemsize") else 2
         return h * w * itemsize
     except Exception as exc:  # noqa: BLE001 - besteffort
-        logger.warning("Could not estimate frame size from metadata (%s); using 8 MiB/frame", exc)
+        logger.warning(
+            "Could not estimate frame size from metadata (%s); using 8 MiB/frame", exc
+        )
         return _FRAME_BYTES_FALLBACK
 
 
-_READER_FIXED = 50 << 20   # 50 MiB per BioIO reader (metadata + fixed state)
+_READER_FIXED = 50 << 20  # 50 MiB per BioIO reader (metadata + fixed state)
 
 
 def _per_position_bytes(
@@ -312,27 +317,21 @@ def _safe_pos_workers(
 ) -> int:
     """Position-worker count that fits the per-position footprint in free RAM.
 
-    Pure budget arithmetic — sizes position concurrency to available RAM, the
-    binding resource for bio2tiff (its positions are threads of one process, so
-    nothing caps a worker's RAM and admission is the only bound). The caller estimates
-    ``per_pos_bytes`` via ``_per_position_bytes`` (bounded because the read path is
-    lazy — see that function) and passes the budget:
+    bio2tiff's positions are threads of one process, so nothing caps a worker's RAM and
+    this admission is the only bound. The caller estimates ``per_pos_bytes`` with
+    ``_per_position_bytes`` and passes the budget:
 
-    * ``available_bytes`` — from ``_host_available_bytes(config)``, the
-      allocation-aware door ([INV-20]). It used to read
-      ``psutil.virtual_memory().available`` HERE, which reports the physical node:
-      inside a 2 GiB cgroup on a box with 64 GiB free, admission was sized on the
-      64. That this runner has no per-worker cap is exactly why
-      admission must be right — there is nothing downstream to catch it.
-    * ``reserve_bytes`` — ``compute.ram_reserve_gb``, the share held back for
-      co-tenants on a shared box. It reached every other stage and not this one.
-    * ``ram_fraction`` — ``compute.ram_headroom_frac``, the share of what is left
-      that this run MAY use.
+    * ``available_bytes``: from ``_host_available_bytes(config)``, the allocation-aware
+      door ([INV-20]). Without it the physical node's free RAM is read, which is wrong
+      inside a cgroup.
+    * ``reserve_bytes``: ``compute.ram_reserve_gb``, the share held back for co-tenants
+      on a shared box.
+    * ``ram_fraction``: ``compute.ram_headroom_frac``, the share of what is left that
+      this run MAY use.
 
-    Sizing floors at one worker, so a tight allocation still exports, just
-    serially. Falls back to ``n_positions`` when the budget is unknowable
-    (no psutil, no allocation signal) or the estimate is unusable — degrade,
-    never guess past the hardware.
+    ``write_pool_bytes`` comes off the result. Sizing floors at one worker, so a tight
+    allocation, or one with nothing left, still exports, just serially. Falls back to
+    ``n_positions`` when the budget is unknown or the estimate is unusable.
     """
     cpu_ceiling = max(1, n_positions)
     if per_pos_bytes <= 0:
@@ -344,8 +343,6 @@ def _safe_pos_workers(
             available_bytes = psutil.virtual_memory().available
         except Exception:  # noqa: BLE001 - besteffort
             return cpu_ceiling
-    if available_bytes <= 0:
-        return cpu_ceiling
     usable = max(
         0.0, (available_bytes - reserve_bytes) * ram_fraction - write_pool_bytes
     )
@@ -361,14 +358,31 @@ def _safe_pos_workers(
 # the safe assumption.
 _NETWORK_FSTYPES = frozenset(
     {
-        "cifs", "smbfs", "smb2", "smb3", "nfs", "nfs4", "ncpfs", "afpfs",
-        "9p", "glusterfs", "fuse.glusterfs", "ceph", "fuse.ceph", "lustre",
-        "beegfs", "davfs", "webdav", "fuse.sshfs", "fuse.rclone", "autofs",
+        "cifs",
+        "smbfs",
+        "smb2",
+        "smb3",
+        "nfs",
+        "nfs4",
+        "ncpfs",
+        "afpfs",
+        "9p",
+        "glusterfs",
+        "fuse.glusterfs",
+        "ceph",
+        "fuse.ceph",
+        "lustre",
+        "beegfs",
+        "davfs",
+        "webdav",
+        "fuse.sshfs",
+        "fuse.rclone",
+        "autofs",
     }
 )
 # I/O ceilings on concurrent position readers (the binding resource for bio2tiff).
 _NETWORK_POS_CEILING = 4  # latency-bound storage: more readers thrash the link
-_LOCAL_POS_CEILING = 8    # SSD/NVMe: concurrency is CPU/RAM-bound, not seek-bound
+_LOCAL_POS_CEILING = 8  # SSD/NVMe: concurrency is CPU/RAM-bound, not seek-bound
 
 
 def _effective_fstype(mounts_text: str, path: str) -> str | None:
@@ -591,7 +605,9 @@ def _plane_defect(
 
 def _spell_runs(runs: Sequence[Sequence[int]]) -> str:
     """``"2-3, 5-6, 8"`` for a message, the first `_REFUSAL_RUNS_SHOWN` runs."""
-    shown = [f"{lo}" if lo == hi else f"{lo}-{hi}" for lo, hi in runs[:_REFUSAL_RUNS_SHOWN]]
+    shown = [
+        f"{lo}" if lo == hi else f"{lo}-{hi}" for lo, hi in runs[:_REFUSAL_RUNS_SHOWN]
+    ]
     extra = len(runs) - len(shown)
     return ", ".join(shown) + (f" and {extra} more run(s)" if extra > 0 else "")
 
@@ -602,9 +618,8 @@ def plane_refusal_message(refusal: Mapping[str, Any]) -> str:
 
     Args:
         refusal: One `refused_positions` entry of the export record: ``file``,
-            ``position``, ``frame_range``, ``last_frame`` (the range's end clamped
-            to the frames the file holds) and ``planes`` (channel -> defect kind
-            -> frame runs).
+            ``position``, ``frame_range``, ``last_frame`` and ``planes`` (channel ->
+            defect kind -> frame runs).
     """
     planes = refusal.get("planes") or {}
     parts = [
@@ -616,13 +631,15 @@ def plane_refusal_message(refusal: Mapping[str, Any]) -> str:
     lo, hi = (list(refusal.get("frame_range") or []) + [None, None])[:2]
     # Only trailing frames bad (an acquisition stopped before its last loop
     # left the slot unfilled): the fix is one number, so say it.
-    bad = sorted({
-        frame
-        for kinds in planes.values()
-        for runs in kinds.values()
-        for first, last in runs
-        for frame in range(int(first), int(last) + 1)
-    })
+    bad = sorted(
+        {
+            frame
+            for kinds in planes.values()
+            for runs in kinds.values()
+            for first, last in runs
+            for frame in range(int(first), int(last) + 1)
+        }
+    )
     last_frame = refusal.get("last_frame")
     trailing = (
         bad
@@ -653,7 +670,9 @@ NOT_ACQUIRED_PLANES_KEY = "not_acquired_planes"
 
 def _ordinal(n: int) -> str:
     """``2nd``, ``3rd``, ``11th``: the step of a cadence, for a message."""
-    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    suffix = (
+        "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    )
     return f"{n}{suffix}"
 
 
@@ -703,10 +722,9 @@ def not_acquired_message(summary: Mapping[str, Any]) -> str:
     return (
         f"{summary.get('file')}:{summary.get('position')}/{summary.get('channel')}: "
         f"{cadence} ({summary.get('acquired')} of {summary.get('of')} frames); "
-        f"frames {_spell_runs(summary.get('frames') or [])} hold no image "
-        "of their own (slots the microscope did not acquire, where a raw file repeats "
-        "the previous plane) and are not exported. Segmentation carries each cell's "
-        "strain onto those Phase frames from the frames that have fluorescence."
+        f"frames {_spell_runs(summary.get('frames') or [])} were not acquired and "
+        "are not exported. Segmentation carries each cell's strain onto those "
+        "Phase frames."
     )
 
 
@@ -787,7 +805,10 @@ def _export_params(digitizer_bits: str, apply_contrast: bool) -> dict[str, Any]:
     both fingerprint every entry. With the source identity, this is what a frame's
     reuse is checked against.
     """
-    return {"digitizer_bits": str(digitizer_bits), "contrast_adjustment": bool(apply_contrast)}
+    return {
+        "digitizer_bits": str(digitizer_bits),
+        "contrast_adjustment": bool(apply_contrast),
+    }
 
 
 def _presence_reuse_refused(
@@ -889,18 +910,22 @@ def _changed_entries(
             invalid.add(key)
             continue
         recorded = entry.get("params")
-        stale = force or (
-            # Presence-only frames are read as stretched; never stamp them raw
-            # (`_presence_reuse_refused`).
-            not isinstance(recorded, Mapping)
-            and params.get("contrast_adjustment") is False
-        ) or (
-            isinstance(recorded, Mapping)
-            and (
-                dict(recorded) != dict(params)
-                or (
-                    isinstance(entry.get("source"), Mapping)
-                    and dict(entry["source"]) != dict(source)
+        stale = (
+            force
+            or (
+                # Presence-only frames are read as stretched; never stamp them raw
+                # (`_presence_reuse_refused`).
+                not isinstance(recorded, Mapping)
+                and params.get("contrast_adjustment") is False
+            )
+            or (
+                isinstance(recorded, Mapping)
+                and (
+                    dict(recorded) != dict(params)
+                    or (
+                        isinstance(entry.get("source"), Mapping)
+                        and dict(entry["source"]) != dict(source)
+                    )
                 )
             )
         )
@@ -992,9 +1017,13 @@ def _export_channels(
         # After the selection, so a declared-absent channel is neither "not
         # found" nor exported: the sheet says it holds no strain HERE.
         lowered = {c.strip().lower() for c in absent_channels}
-        dropped = [name for _i, name in channel_pairs if name.strip().lower() in lowered]
+        dropped = [
+            name for _i, name in channel_pairs if name.strip().lower() in lowered
+        ]
         channel_pairs = [
-            (i, name) for i, name in channel_pairs if name.strip().lower() not in lowered
+            (i, name)
+            for i, name in channel_pairs
+            if name.strip().lower() not in lowered
         ]
     return channel_pairs, [], dropped
 
@@ -1020,7 +1049,9 @@ def _remove_stale_bio2tiff_files(
     channel_dir = output_root / pos_name / channel_name
     if not channel_dir.is_dir():
         return 0
-    current_prefix = f"{base_filename}_{pos_name}_{frame_start}-{frame_end}_{channel_name}_"
+    current_prefix = (
+        f"{base_filename}_{pos_name}_{frame_start}-{frame_end}_{channel_name}_"
+    )
     stale_pattern = _export_family(base_filename, pos_name, channel_name) + ".tif"
     removed = 0
     for path in channel_dir.glob(stale_pattern):
@@ -1066,7 +1097,6 @@ def _drain_to(
     return written
 
 
-
 def inspect_bio2tiff_reference(
     microscopy_path: str | Path,
     *,
@@ -1106,7 +1136,9 @@ def inspect_bio2tiff_reference(
                 try:
                     img.set_scene(int(positions[0]) - 1)
                     # Positions of one TIFF set may end at different frames.
-                    group_frame_count = getattr(img, "last_frame", None) or _frame_count(img)
+                    group_frame_count = getattr(
+                        img, "last_frame", None
+                    ) or _frame_count(img)
                 except Exception as exc:  # noqa: BLE001 - besteffort
                     # A guessed 1 became `frame_range: [1, 1]` in the patch, and the
                     # next export wrote ONE frame per position for this group with
@@ -1137,7 +1169,8 @@ def inspect_bio2tiff_reference(
         # one is said, with how to name it.
         naming_warnings = tuple(
             f"channel {u} — not selected; name it in acquisition.channel_names "
-            "or the Bio2TIFF step" for u in named.unresolved
+            "or the Bio2TIFF step"
+            for u in named.unresolved
         )
         warnings.extend(naming_warnings)
         return Bio2TiffInspection(
@@ -1151,7 +1184,9 @@ def inspect_bio2tiff_reference(
             raw_channels=tuple(raw),
             naming_notes=named.notes,
             unnamed_raw_channels=tuple(
-                r for r, lab in zip(named.raw_names, named.labels, strict=True) if not lab
+                r
+                for r, lab in zip(named.raw_names, named.labels, strict=True)
+                if not lab
             ),
             naming_warnings=naming_warnings,
         )
@@ -1242,14 +1277,18 @@ def discover_bio2tiff_inputs(
     microscopy_files = (
         list(files) if files is not None else list(iter_microscopy_files(image_dir))
     )
-    file_payload = list_microscopy_input_files(image_dir) if files is None else [
-        {
-            "name": path.name,
-            "path": str(path),
-            "sizeBytes": path.stat().st_size if path.exists() else None,
-        }
-        for path in microscopy_files
-    ]
+    file_payload = (
+        list_microscopy_input_files(image_dir)
+        if files is None
+        else [
+            {
+                "name": path.name,
+                "path": str(path),
+                "sizeBytes": path.stat().st_size if path.exists() else None,
+            }
+            for path in microscopy_files
+        ]
+    )
     if not microscopy_files:
         return {
             "sourceDirectory": str(image_dir),
@@ -1299,9 +1338,7 @@ def discover_bio2tiff_inputs(
             "errors": errors,
             # What the page shows above the tables. A channel with no name is left
             # out: its own row in the channel table says so, with the reason.
-            "scanWarnings": [
-                e for e in errors if e not in inspection.naming_warnings
-            ],
+            "scanWarnings": [e for e in errors if e not in inspection.naming_warnings],
         }
 
     return {
@@ -1448,17 +1485,12 @@ def write_export_record(
             kind).
         sources: Source file stem -> its identity (`_source_identity`), stamped on each
             entry whose source is named; `None` or empty stamps none.
-        refused: The positions this run refused for planes that are not
-            acquisitions, one ``{source, file, position, frame_range,
-            planes}`` each. Recorded under ``refused_positions``, keyed by (source
-            stem, position): a refused position's earlier file entries go (its
-            TIFFs were deleted), an earlier refusal goes once the position exports
-            cleanly, and one this run did not touch is kept. The key is written
-            only when it holds something, so a clean export's record is unchanged.
-        not_acquired: The TIFF paths this export did NOT write because the plane was
-            a repeat of the previous one, a slot the microscope did not acquire. Folded like ``expected`` and recorded on the matching
-            entry as ``not_acquired`` runs (an entry with no acquired frame gets
-            empty ``frames``); absent on an entry that has none.
+        refused: The positions this run refused, one ``{source, file, position,
+            frame_range, planes}`` each, recorded under ``refused_positions`` until the
+            position exports cleanly.
+        not_acquired: The TIFF paths not written because the plane repeated the one
+            before it. Recorded as ``not_acquired`` frame runs on the
+            matching entry.
     """
     entries, literal = _export_record_entries(expected, output_root)
     skipped, _ = _export_record_entries(not_acquired, output_root)
@@ -1512,9 +1544,9 @@ def write_export_record(
         and not _superseded(entry)
         and not _refused_here(entry)
     ]
-    merged_literal = sorted(set(literal) | {
-        str(rel) for rel in (previous.get("literal") or [])
-    })
+    merged_literal = sorted(
+        set(literal) | {str(rel) for rel in (previous.get("literal") or [])}
+    )
     exported_keys = {
         (triple[0], triple[1])
         for e in entries
@@ -1568,32 +1600,24 @@ def read_export_record(output_root: Path) -> dict[str, Any] | None:
 
 
 def verify_bio2tiff_outputs(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Verify the configured positions' TIFFs are present, non-empty and readable.
+    """Verify the configured positions' TIFFs are present, not empty and readable.
 
-    Called by ``friendchip verify bio2tiff``.  [INV-11]: the expected set comes
-    from the export's own co-located record (``_bio2tiff_export.json``), which is
-    the only thing that knows which channels and which FRAMES this export was
-    for — a directory listing does not, so requiring "at least one .tif under
-    each selected position" passed a tree holding Phase frame 1 when the config
-    selected Phase+mCherry frames 1-3, and failed on an unrelated corrupt TIFF in
-    a channel nobody selected. The record is filtered to ``positions.selected``,
-    so verification is still scoped to what a re-run would produce.
+    Called by ``friendchip verify bio2tiff``. The expected files come from the export's
+    own record, ``_bio2tiff_export.json``, filtered to ``positions.selected``
+    ([INV-11]). Only the record knows which channels and frames the export was for. A
+    folder listing would pass a position that holds one frame of one channel.
 
-    Without a record — every tree exported before the stage wrote one — it falls
-    back to the previous discovery scan, which can only answer the weaker
-    question. That is stated in the result (``expected_from``) rather than
-    silently passing for a different reason than the caller thinks.
+    Trees exported before the record existed have none. The check then scans the
+    folders, which says less, and ``expected_from`` in the result states which was used.
 
-    Either way each file must be non-empty and readable (``PIL Image.verify()``
-    catches truncated/corrupt files that silently propagate to segmentation), and
-    ``Verifications/`` test output is always excluded.
+    Each file must be readable: ``PIL Image.verify()`` finds truncated and corrupt
+    files, which segmentation would otherwise read. Test output under ``Verifications/``
+    is left out.
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `paths.source_directory`, `paths.tiff_directory` (default `Tiff`) and
-            `positions.selected` are read. The channel selection is not: every
-            channel the export record holds for a position (without a record, every
-            TIFF under it) is checked.
+        config: The experiment config: the source and TIFF directories and
+            `positions.selected`. The channel selection is not read; every channel in
+            the record is checked.
     """
     # source_directory, not the image dir: verify checks the TIFFs bio2tiff WROTE,
     # which live under the working directory even when the raw image does not.
@@ -1601,11 +1625,20 @@ def verify_bio2tiff_outputs(config: Mapping[str, Any]) -> dict[str, Any]:
 
     src_str = source_directory(config)
     if not src_str:
-        return {"ok": False, "verified_files": 0, "missing_files": ["source_directory not configured"]}
+        return {
+            "ok": False,
+            "verified_files": 0,
+            "missing_files": ["source_directory not configured"],
+        }
     try:
         export_settings(config)
     except ValueError as exc:  # run() refuses it too
-        return {"ok": False, "verified_files": 0, "missing_files": [], "error": str(exc)}
+        return {
+            "ok": False,
+            "verified_files": 0,
+            "missing_files": [],
+            "error": str(exc),
+        }
 
     tiff_root = _output_root(config, Path(src_str))
     if not tiff_root.is_dir():
@@ -1613,15 +1646,16 @@ def verify_bio2tiff_outputs(config: Mapping[str, Any]) -> dict[str, Any]:
 
     def _pos_tiffs(root: Path) -> list[Path]:
         return sorted(
-            p for p in root.rglob("*.tif")
+            p
+            for p in root.rglob("*.tif")
             if VERIFICATIONS_DIR_NAME not in p.parts and is_real_data_file(p)
         )
 
     # What bio2tiff exports are the ACQUIRED positions: a chamber's is its source
     # image's, once however many chambers it has.
-    positions = list(dict.fromkeys(
-        source_position(config, p) for p in _resolve_positions(config)
-    ))
+    positions = list(
+        dict.fromkeys(source_position(config, p) for p in _resolve_positions(config))
+    )
     missing: list[str] = []
     expected: list[Path] = []
     record = read_export_record(tiff_root)
@@ -1640,8 +1674,8 @@ def verify_bio2tiff_outputs(config: Mapping[str, Any]) -> dict[str, Any]:
         for pos in wanted:
             pos_expected = recorded.get(pos) or []
             if refusals_by_pos.get(pos):
-                # The run refused it for planes that are not acquisitions
-                #: say why, not just that the directory is empty.
+                # The run refused it for planes that are not acquisitions:
+                # say why, not just that the directory is empty.
                 refused.extend(refusals_by_pos[pos])
                 missing.extend(plane_refusal_message(r) for r in refusals_by_pos[pos])
                 expected.extend(pos_expected)
@@ -1699,7 +1733,9 @@ def verify_bio2tiff_outputs(config: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _declared_channels_by_position(config: Mapping[str, Any]) -> dict[int, tuple[str, ...]]:
+def _declared_channels_by_position(
+    config: Mapping[str, Any],
+) -> dict[int, tuple[str, ...]]:
     """The sheet's ``{position: channels holding a strain}``, or ``{}`` when it cannot say."""
     try:
         return declared_channels(Path(source_directory(config)), dict(config))
@@ -1724,7 +1760,8 @@ def _absent_channels_for(
         return frozenset()
     held = {n.lower() for n in names}
     return frozenset(
-        c for c in selected_channel_names
+        c
+        for c in selected_channel_names
         if _is_fluor_channel(c) and c.strip().lower() not in held
     )
 
@@ -1744,29 +1781,38 @@ def _naming_refusal(
     for note in named.notes:
         _emit(progress_callback, f"  channel {note}")
     # A channel the file names but nobody selected is not exported; say so, or a
-    # declared channel vanishes from every stage after this one without a word
-    # (FITC declared as Green after the scan, rc=0 downstream).
-    # (An empty selection exports every named channel, so nothing is left out.)
+    # declared channel vanishes from every stage after this one without a
+    # word (FITC declared as Green after the scan, rc=0 downstream). (An
+    # empty selection exports every named channel, so nothing is left out.)
     chosen = {c.strip().lower() for c in selected}
     for raw, lab in zip(named.raw_names, named.labels, strict=True):
         if chosen and lab and lab.strip().lower() not in chosen:
             msg = (
-                f"  {file_name}: channel {raw} is named {lab} but {lab} is not in "
-                f"channels.selected, so it is NOT exported — add it there (or re-Scan "
-                f"in the webapp's Bio2TIFF step) if it should be"
+                f"  {file_name}: channel {raw} is named {lab}, but {lab} is not in "
+                f"channels.selected, so it is NOT exported. To export it, add it "
+                f"there or re-Scan in the webapp's Bio2TIFF step"
             )
             logger.warning(msg.strip())
             _emit(progress_callback, msg)
     resolved = {lab.strip().lower() for lab in named.labels if lab}
     absent_everywhere = (
-        set.intersection(*(
-            {c.strip().lower() for c in _absent_channels_for(declared_by_position, p, selected)}
-            for p in positions
-        )) if positions else set()
+        set.intersection(
+            *(
+                {
+                    c.strip().lower()
+                    for c in _absent_channels_for(declared_by_position, p, selected)
+                }
+                for p in positions
+            )
+        )
+        if positions
+        else set()
     )
     missing = [
-        c for c in selected
-        if c.strip().lower() not in resolved and c.strip().lower() not in absent_everywhere
+        c
+        for c in selected
+        if c.strip().lower() not in resolved
+        and c.strip().lower() not in absent_everywhere
     ]
     howto = (
         'declare it in the config: "acquisition": {"channel_names": '
@@ -1777,7 +1823,8 @@ def _naming_refusal(
         _emit(
             progress_callback,
             f"  {file_name}: not exported, nobody named it — "
-            + "; ".join(named.unresolved) + f". To export it, {howto}.",
+            + "; ".join(named.unresolved)
+            + f". To export it, {howto}.",
         )
     if not missing:
         return None
@@ -1812,41 +1859,21 @@ def _process_position_for_export(
 ) -> dict[str, Any]:
     """Process one position: open a dedicated reader, extract all frames, write TIFFs.
 
-    ``absent_channels`` are the channels the sample sheet declares hold NO strain at
-    this position (user, 2026-09-08): they are not exported at all, so no downstream
-    stage ever meets a directory for a strain that is not in the chamber — the raw
-    acquisition still holds the frames, and nothing is lost by not copying them out.
+    Positions of one file run concurrently, so each call opens its own reader. Frame
+    writes go to the caller's ``write_executor``.
 
-    ``force`` re-exports a frame whose TIFF is already there. The per-frame reuse
-    below is an inline existence test rather than one of the named deciders
-    (`job_is_complete` and friends), so it was outside the worklist of the rule
-    that claims "every resume decision honours --force" — and the CLI accepted
-    `--force` on this stage, set `FORCE_KEY`, and nothing here read it. That matters because the pixels a frame's TIFF holds depend on
-    `acquisition.digitizer_bits` and `contrast_adjustment`, and the skip carries
-    no fingerprint of either: changing one and re-exporting left every old pixel
-    in place and reported a resumed success. Since the resume fix the record fingerprints the transform and the source:
-    ``invalidated`` holds the ``(dir, prefix)`` whose entry no longer matches
-    (`_invalidate_changed_entries`), and such a channel is cleared and exported in full.
-    The residual: a tree with NO record (exported before it existed) is reused by
-    presence once, then stamped.
+    * ``absent_channels`` hold NO strain here by the sample sheet and are not exported
+      (user, 2026-09-08).
+    * A TIFF already there is reused, unless ``force`` or its
+      ``(dir, prefix)`` is in ``invalidated``: that channel is cleared and exported in
+      full.
+    * ``known_not_acquired`` names frames a previous run recorded as not acquired;
+      ``force`` or a cleared channel ignores it.
 
-    Every fluorescence plane read is checked before it is written (`_plane_defect`). One BLANK plane refuses the position: no further write, the
-    checked channels read to the end so the refusal names every frame, then every
-    channel's TIFFs of it removed and ``result["refused"]`` returned for the
-    record. A REPEATED plane is a slot the microscope did not acquire (NIS saves a
-    channel acquired every Nth loop by re-saving its last plane on the loops it
-    skips; measured on a real file): it is not written, and its frame
-    goes to ``result["not_acquired_outputs"]`` (the path it would have had) for the
-    record entry, which the next run reads back as ``known_not_acquired``
-    (``(dir, prefix)`` -> frame numbers; ignored under ``force`` or a ``redo``
-    channel) so a resume neither re-reads nor re-counts it. Frames reused rather
-    than read are not re-checked, except the one before a read span, which is read
-    again so its successor has a neighbour; that includes the frame before the
-    range's first, so a range starting on a skipped slot is still caught.
-
-    Called concurrently for multiple positions from the same microscopy file.
-    Each invocation opens its own image reader so BioIO state is not shared.
-    Frame writes are submitted to the caller-owned write_executor.
+    Every fluorescence plane read is checked (`_plane_defect`). One BLANK
+    plane refuses the position: all its TIFFs are removed and ``result["refused"]``
+    names every frame. A REPEATED plane is a slot the microscope did not acquire: it is not written and goes to ``result["not_acquired_outputs"]``.
+    Reused frames are not re-checked, except the one before a read span.
     """
     result: dict[str, Any] = {
         "images_written": 0,
@@ -1874,8 +1901,7 @@ def _process_position_for_export(
         if missing_channels:
             result["failures"].append(
                 f"{microscopy_path.name}:{pos_name}: selected "
-                "channel(s) not found: "
-                + ", ".join(missing_channels)
+                "channel(s) not found: " + ", ".join(missing_channels)
             )
             return result
         if dropped:
@@ -1915,8 +1941,12 @@ def _process_position_for_export(
                     "source — re-exporting every frame",
                 )
             result["files_removed"] += _remove_stale_bio2tiff_files(
-                output_root, pos_name, base_filename,
-                channel_name, group.start_frame, group.end_frame,
+                output_root,
+                pos_name,
+                base_filename,
+                channel_name,
+                group.start_frame,
+                group.end_frame,
                 include_current=channel_name in redo,
             )
         _emit(
@@ -1952,14 +1982,17 @@ def _process_position_for_export(
         # is re-exported in full; a missing frame found to be one is not missing.
         known = known_not_acquired or {}
         not_acq: dict[str, set[int]] = {}
-        unacquired = {name: _unacquired_in_source(img, idx) for idx, name in channel_pairs}
+        unacquired = {
+            name: _unacquired_in_source(img, idx) for idx, name in channel_pairs
+        }
         for _idx, channel_name in channel_pairs:
             prefix = (
                 f"{base_filename}_{pos_name}_{group.start_frame}-{group.end_frame}_"
                 f"{channel_name}_"
             )
             seeded = (
-                set() if force or channel_name in redo
+                set()
+                if force or channel_name in redo
                 else set(known.get((f"{pos_name}/{channel_name}", prefix), ()))
             )
             not_acq[channel_name] = seeded | unacquired[channel_name]
@@ -1974,7 +2007,8 @@ def _process_position_for_export(
                         frame_number - frame_start, frame_end - frame_start + 1
                     )
                     if (
-                        frame_number in (frame_start, frame_end) or frame_number % 10 == 0
+                        frame_number in (frame_start, frame_end)
+                        or frame_number % 10 == 0
                     ):
                         _emit(
                             progress_callback,
@@ -1998,8 +2032,12 @@ def _process_position_for_export(
                             if frame_idx + 1 in not_acq[channel_name]:
                                 continue  # recorded as not acquired: nothing to write
                             output_path = _frame_output_path(
-                                output_root, base_filename, pos_name, group,
-                                channel_name, frame_idx + 1,
+                                output_root,
+                                base_filename,
+                                pos_name,
+                                group,
+                                channel_name,
+                                frame_idx + 1,
                             )
                             result["expected_outputs"].append(output_path)
                             # `force=` is the resume decision, not a filter applied
@@ -2019,17 +2057,13 @@ def _process_position_for_export(
                         span_end = missing[-1][0]
                     if checked[channel_name]:
                         prev = last_digest.get(channel_name)
-                        if span_start > 0 and (
-                            prev is None or prev[0] != span_start
-                        ):
+                        if span_start > 0 and (prev is None or prev[0] != span_start):
                             # Frame n - 1 was reused, not read, or lies before the
                             # range: read it too, so the plane is still compared
                             # with its neighbour (a range may start on a copy).
                             span_start -= 1
                     span_frames = list(range(span_start, span_end + 1))
-                    image = img.get_image_dask_data(
-                        "TYX", T=span_frames, C=channel_idx
-                    )
+                    image = img.get_image_dask_data("TYX", T=span_frames, C=channel_idx)
                     if image is None:
                         continue
                     block = np.asarray(image.compute())
@@ -2088,8 +2122,12 @@ def _process_position_for_export(
             # that is refused, and a Phase-only directory would be segmented.
             for _idx, channel_name in channel_pairs:
                 _remove_stale_bio2tiff_files(
-                    output_root, pos_name, base_filename,
-                    channel_name, group.start_frame, group.end_frame,
+                    output_root,
+                    pos_name,
+                    base_filename,
+                    channel_name,
+                    group.start_frame,
+                    group.end_frame,
                     include_current=True,
                 )
             refusal = {
@@ -2099,7 +2137,9 @@ def _process_position_for_export(
                 "frame_range": [group.start_frame, group.end_frame],
                 "last_frame": frame_end,
                 "planes": {
-                    channel: {kind: frame_runs(frames) for kind, frames in kinds.items()}
+                    channel: {
+                        kind: frame_runs(frames) for kind, frames in kinds.items()
+                    }
                     for channel, kinds in sorted(defects.items())
                 },
             }
@@ -2118,10 +2158,16 @@ def _process_position_for_export(
 
         not_acquired_paths: set[Path] = set()
         for _idx, channel_name in channel_pairs:
-            frames = sorted(f for f in not_acq[channel_name] if frame_start <= f <= frame_end)
+            frames = sorted(
+                f for f in not_acq[channel_name] if frame_start <= f <= frame_end
+            )
             for frame_number in frames:
                 path = _frame_output_path(
-                    output_root, base_filename, pos_name, group, channel_name,
+                    output_root,
+                    base_filename,
+                    pos_name,
+                    group,
+                    channel_name,
                     frame_number,
                 )
                 not_acquired_paths.add(path)
@@ -2132,8 +2178,12 @@ def _process_position_for_export(
                     result["files_removed"] += 1
             if frames:
                 summary = _not_acquired_summary(
-                    microscopy_path.name, pos_name, channel_name, frames,
-                    frame_start, frame_end,
+                    microscopy_path.name,
+                    pos_name,
+                    channel_name,
+                    frames,
+                    frame_start,
+                    frame_end,
                 )
                 result.setdefault("not_acquired", []).append(summary)
                 _emit(progress_callback, not_acquired_message(summary))
@@ -2141,7 +2191,8 @@ def _process_position_for_export(
                 f"bio2tiff {microscopy_path.name}:{pos_name}/{channel_name}",
                 _channel_resume_decision(
                     frame_end - frame_start + 1 - len(frames),
-                    n_missing_by_channel[channel_name] - n_missing_not_acq[channel_name],
+                    n_missing_by_channel[channel_name]
+                    - n_missing_not_acq[channel_name],
                     redo=force or channel_name in redo,
                 ),
             )
@@ -2180,13 +2231,22 @@ def _refused(message: str, details: Mapping[str, Any] | None = None) -> StageRes
     Its details say so (`REFUSED_BEFORE_WRITING`, and ``outputs_changed:
     False``), so the stage report keeps the time the TIFFs last changed and
     ``friendchip status`` does not call the stages that read them built on
-    missing input.
+    missing input. `stages.registry.run_stage` takes both keys out
+    again when the report this refusal replaces is of a run that failed or never
+    finished, whose half-written TIFFs it would hide.
     """
     from friendchip.stages.reports import REFUSED_BEFORE_WRITING
 
-    return StageResult("bio2tiff", 1, message, {
-        **(details or {}), "outputs_changed": False, REFUSED_BEFORE_WRITING: True,
-    })
+    return StageResult(
+        "bio2tiff",
+        1,
+        message,
+        {
+            **(details or {}),
+            "outputs_changed": False,
+            REFUSED_BEFORE_WRITING: True,
+        },
+    )
 
 
 def run_bio2tiff_export(
@@ -2207,13 +2267,11 @@ def run_bio2tiff_export(
     injectable so a test with a fake image factory need not fake a raw file.
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`): the source
-            and image directories, the position groups, channel selection and names,
-            export settings and `--force`. A channel the sample sheet newly names is
-            selected through the stage's config patch.
-        test: Test mode (`--test`): only the first raw file, and in it only the first
-            group's first position and the first frame of its range; writes under `<Tiff
-            root>/Verifications/` instead of the real tree, and proposes no config patch.
+        config: The experiment config: directories, position groups, channels, export
+            settings and `--force`. A channel the sheet newly names is selected through
+            the config patch.
+        test: Test mode (`--test`): the first raw file, its first position and one
+            frame, under `<Tiff root>/Verifications/`. No config patch is proposed.
         files: The raw `.lif` / `.nd2` files to export; `None` lists the image
             directory.
         image_factory: Opens one raw file as an image object (default `bioio.BioImage`);
@@ -2323,7 +2381,9 @@ def run_bio2tiff_export(
     if force:
         # Say it, because a forced export costs the whole read again and the only
         # other evidence is the absence of a "resumed" note in the final message.
-        logger.info("bio2tiff: --force — re-exporting every frame, ignoring existing TIFFs")
+        logger.info(
+            "bio2tiff: --force — re-exporting every frame, ignoring existing TIFFs"
+        )
         _emit(progress_callback, "Force: re-exporting every frame")
 
     files_processed = 0
@@ -2394,7 +2454,11 @@ def run_bio2tiff_export(
                     frame_bytes = _estimate_frame_bytes(img)
                     n_file_channels = max(1, len(_raw_channel_names(img)))
                 except (AttributeError, RuntimeError, ValueError) as exc:
-                    logger.warning("Could not estimate frame size for %s: %s", microscopy_path.name, exc)
+                    logger.warning(
+                        "Could not estimate frame size for %s: %s",
+                        microscopy_path.name,
+                        exc,
+                    )
                 raw_names = _raw_channel_names(img)
                 groups = build_processing_groups(
                     config,
@@ -2419,18 +2483,20 @@ def run_bio2tiff_export(
                         f"{lab} ({raw}) is exported in this test run — {why}. "
                         "A test run saves no config; a full run adds it to "
                         "channels.selected"
-                        if test else
-                        f"channels.selected: added {lab} ({raw}) — {why}"
+                        if test
+                        else f"channels.selected: added {lab} ({raw}) — {why}"
                     )
                     logger.warning(msg)
                     _emit(progress_callback, msg)
                 # Before any position of this file is exported: the positions
                 # it WILL export decide which channels must be named.
                 refusal = _naming_refusal(
-                    named, selected_channel_names,
+                    named,
+                    selected_channel_names,
                     declared_by_position,
                     sorted({p for g in groups for p in g.positions}),
-                    microscopy_path.name, progress_callback,
+                    microscopy_path.name,
+                    progress_callback,
                 )
                 if refusal:
                     failures.append(refusal)
@@ -2477,8 +2543,11 @@ def run_bio2tiff_export(
             sources[base_filename] = _source_identity(microscopy_path)
             invalidated = frozenset(
                 _invalidate_changed_entries(
-                    output_root, base_filename, export_params,
-                    sources[base_filename], force=reuse_force,
+                    output_root,
+                    base_filename,
+                    export_params,
+                    sources[base_filename],
+                    force=reuse_force,
                 )
             )
             known_not_acquired = _known_not_acquired(
@@ -2548,11 +2617,11 @@ def run_bio2tiff_export(
             # read block + write pipeline + reader overhead (not scene length), so a static
             # estimate is accurate. Clamp to free RAM (_safe_pos_workers), then to the
             # I/O ceiling (pos_ceiling): over a share the binding resource is I/O, not RAM.
-            per_pos_bytes = _per_position_bytes(
-                frame_bytes, n_sel_channels, read_batch
-            )
+            per_pos_bytes = _per_position_bytes(frame_bytes, n_sel_channels, read_batch)
             ram_workers = _safe_pos_workers(
-                n_positions, per_pos_bytes, write_pool_bytes,
+                n_positions,
+                per_pos_bytes,
+                write_pool_bytes,
                 ram_fraction=ram_fraction,
                 reserve_bytes=ram_reserve_bytes,
                 available_bytes=allocation_available,
@@ -2561,7 +2630,9 @@ def run_bio2tiff_export(
             # every cap to it, so the line below states the concurrency that runs.
             pos_workers = max(
                 1,
-                min(ram_workers, pos_ceiling, n_positions, _effective_cpu_count(config)),
+                min(
+                    ram_workers, pos_ceiling, n_positions, _effective_cpu_count(config)
+                ),
             )
             _emit(
                 progress_callback,
@@ -2619,8 +2690,12 @@ def run_bio2tiff_export(
     # what this export was FOR, and a partial export is exactly the case standalone
     # verification has to be able to see.
     write_export_record(
-        output_root, expected_outputs, params=export_params, sources=sources,
-        refused=refused_positions, not_acquired=not_acquired_outputs,
+        output_root,
+        expected_outputs,
+        params=export_params,
+        sources=sources,
+        refused=refused_positions,
+        not_acquired=not_acquired_outputs,
     )
     # When each frame was acquired, beside the export record and on
     # every run — a fully resumed export too — so growth fits can use the real
@@ -2646,7 +2721,9 @@ def run_bio2tiff_export(
         )
         clock_changed = _clock_bytes() != clock_before
 
-    _emit(progress_callback, f"Verifying {len(expected_outputs)} expected TIFF image(s)")
+    _emit(
+        progress_callback, f"Verifying {len(expected_outputs)} expected TIFF image(s)"
+    )
     verification: dict[str, Any] = (
         verify_expected_outputs(expected_outputs)
         if verify_outputs
@@ -2669,12 +2746,14 @@ def run_bio2tiff_export(
     # formatted strings would order them lexically and scramble >99 positions.
     all_pos_names = [
         f"Pos{pos:02d}"
-        for pos in sorted({
-            pos
-            for g in groups_seen
-            for pos in g.get("positions", [])
-            if isinstance(pos, int)
-        })
+        for pos in sorted(
+            {
+                pos
+                for g in groups_seen
+                for pos in g.get("positions", [])
+                if isinstance(pos, int)
+            }
+        )
     ]
 
     details = {
@@ -2736,7 +2815,9 @@ def run_bio2tiff_export(
             details,
         )
 
-    resume_note = f", {images_skipped} resumed from previous run" if images_skipped else ""
+    resume_note = (
+        f", {images_skipped} resumed from previous run" if images_skipped else ""
+    )
     _emit(
         progress_callback,
         f"Bio2TIFF complete: verified {verification['verified_images']} image(s){resume_note}.",
@@ -2770,9 +2851,8 @@ def preview_resume(
     is gated behind ``--count-all`` (`PREVIEW_IS_EXPENSIVE`).
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`), read
-            exactly as `run_bio2tiff_export` reads it, except that a channel the sheet
-            newly names is not added to the selection.
+        config: The experiment config, read as `run_bio2tiff_export` reads it, except
+            that a channel the sheet newly names is not selected.
         test: Preview the test-mode run (the first raw file, its first group's first
             position and first frame, under `<Tiff root>/Verifications/`) instead of the
             full one.
@@ -2789,7 +2869,9 @@ def preview_resume(
     source_dir = Path(source_dir_text).expanduser()
     image_dir = Path(image_source_directory(config)).expanduser()
     if not image_dir.exists():
-        return ResumePreview("bio2tiff", note=f"source directory does not exist: {image_dir}")
+        return ResumePreview(
+            "bio2tiff", note=f"source directory does not exist: {image_dir}"
+        )
     try:
         digitizer_bits, apply_contrast = export_settings(config)
     except ValueError as exc:
@@ -2826,8 +2908,12 @@ def preview_resume(
             )
             positions = sorted({p for g in groups for p in g.positions})
             refusal = _naming_refusal(
-                naming.name(_raw_channel_names(img)), selected,
-                declared_by_position, positions, microscopy_path.name, None,
+                naming.name(_raw_channel_names(img)),
+                selected,
+                declared_by_position,
+                positions,
+                microscopy_path.name,
+                None,
             )
             if refusal:
                 unknown += len(positions)
@@ -2836,8 +2922,11 @@ def preview_resume(
             base_filename = microscopy_path.stem
             invalidated = (
                 _changed_entries(
-                    copy.deepcopy(record), base_filename, params,
-                    _source_identity(microscopy_path), force=force,
+                    copy.deepcopy(record),
+                    base_filename,
+                    params,
+                    _source_identity(microscopy_path),
+                    force=force,
                 )[0]
                 if record is not None
                 else set()
@@ -2849,7 +2938,8 @@ def preview_resume(
                     img.set_scene(position_index - 1)
                     all_labels = _channel_labels(img, naming)
                     channel_pairs, missing, _dropped = _export_channels(
-                        all_labels, selected,
+                        all_labels,
+                        selected,
                         _absent_channels_for(
                             declared_by_position, position_index, selected
                         ),
@@ -2875,17 +2965,26 @@ def preview_resume(
                         # The run's seed: recorded not-acquired slots are neither
                         # expected nor missing.
                         gone = _unacquired_in_source(img, _idx) | (
-                            frozenset() if force or is_redo
-                            else known.get((f"{pos_name}/{channel_name}", prefix), frozenset())
+                            frozenset()
+                            if force or is_redo
+                            else known.get(
+                                (f"{pos_name}/{channel_name}", prefix), frozenset()
+                            )
                         )
                         frames = [
-                            f for f in range(frame_start, frame_end + 1) if f not in gone
+                            f
+                            for f in range(frame_start, frame_end + 1)
+                            if f not in gone
                         ]
                         n_missing = sum(
                             not _frame_is_reusable(
                                 _frame_output_path(
-                                    output_root, base_filename, pos_name, group,
-                                    channel_name, frame_number,
+                                    output_root,
+                                    base_filename,
+                                    pos_name,
+                                    group,
+                                    channel_name,
+                                    frame_number,
                                 ),
                                 force=force,
                                 redo=is_redo,
@@ -2893,7 +2992,8 @@ def preview_resume(
                             for frame_number in frames
                         )
                         decision = _channel_resume_decision(
-                            len(frames), n_missing,
+                            len(frames),
+                            n_missing,
                             redo=force or is_redo,
                         )
                         if decision.complete:
@@ -2924,14 +3024,10 @@ def run(
     """Export the raw `.lif` / `.nd2` timelapses to `Tiff/PosNN/<Channel>/` ([INV-04]).
 
     Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `paths.source_directory`, the raw-file location, the position and channel
-            selections, the frame ranges, the channel names and the export settings
-            are read.
-        test: Test mode (`--test`): only the first raw file, the first position of its
-            first group and that group's first frame; reads the raw file and writes
-            under the TIFF root's `Verifications/` (`Tiff/Verifications/`) instead of
-            the TIFF root, and proposes no config patch.
+        config: The experiment config: the source directory, raw-file location, position
+            and channel selections, frame ranges, channel names and export settings.
+        test: Test mode (`--test`): the first raw file, its first position and one
+            frame, under `Tiff/Verifications/`. No config patch is proposed.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """

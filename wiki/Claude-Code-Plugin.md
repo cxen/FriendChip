@@ -1,8 +1,8 @@
 # The Claude Code plugin
 
-FriendChip ships a [Claude Code](https://claude.com/claude-code) plugin, `friendchip`, so that
-Claude can drive the CLI and read the outputs correctly **outside this repository**: in an
-experiment directory, in a paper's repository, on a network share.
+FriendChip ships a [Claude Code](https://claude.com/claude-code) plugin, `friendchip`. With it, Claude can
+run the CLI and read the outputs correctly **outside this repository**: in an experiment directory, in a
+paper's repository, or on a network share.
 
 ## Install
 
@@ -10,10 +10,11 @@ experiment directory, in a paper's repository, on a network share.
 /plugin install friendchip --marketplace cxen/FriendChip
 ```
 
-(Claude Code 2.1.275 or later. On an older one, `/plugin marketplace add cxen/FriendChip`, then
-`/plugin install friendchip@friendchip`.)
-Both fetch the plugin from GitHub, so they need access to the repository there. From a local
-checkout, without installing anything:
+This command needs Claude Code 2.1.275 or later. On an older version, run
+`/plugin marketplace add cxen/FriendChip`, then `/plugin install friendchip@friendchip`. Both fetch the
+plugin from GitHub and need access to the repository there.
+
+To use the plugin from a local checkout without installing it:
 
 ```bash
 claude --plugin-dir <checkout>/plugin
@@ -23,27 +24,25 @@ claude --plugin-dir <checkout>/plugin
 
 | Part | Path | Does |
 |---|---|---|
-| Skill | `plugin/skills/friendchip/SKILL.md` | How to run FriendChip and read its outputs: connect, ask the tool, `status` before exit codes, running stages, the output layout, where interpretation needs the user's own description of their system, the results that look fine and are not, data safety, reporting |
-| References | `plugin/skills/friendchip/references/` | `outputs.md` (the files worth opening and their columns), `workflows.md` (worked recipes), `project-setup.md` (everything a new project needs, in order), `system-description.md` (writing the user's `lab-biology.md`: where, the interview, the template) |
-| Hook | `plugin/hooks/session-start.sh` | At session start, if the working directory is inside an experiment, a study or a project holding a `lab-biology.md`, or directly above one or more experiments or studies, says so, names the skill, and names the system description or says there is none |
-| Gate | `plugin/hooks/gate.sh` → `gate_interpretation.py` | Refuses a Read that opens, or a Bash command that names by path or file name, analysis outputs (growth tables, `Growth_rates_analysis/`, lineage tables, any `.duckdb` warehouse) until a `lab-biology.md` has been read in the session; names the nearest one, or says to write one |
-| Manifests | `plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` | The plugin and the one-plugin marketplace this repository is |
+| Skill | `plugin/skills/friendchip/SKILL.md` | Tells Claude how to run FriendChip and read its outputs: connecting, checking `status` before exit codes, running stages, the output layout, results that look fine and are not, data safety and reporting |
+| References | `plugin/skills/friendchip/references/` | `outputs.md` (the files worth opening and their columns), `workflows.md` (worked recipes), `project-setup.md` (everything a new project needs, in order), `system-description.md` (how to write your `lab-biology.md`) |
+| Hook | `plugin/hooks/session-start.sh` | At the start of a session, tells Claude that the directory belongs to FriendChip (*The session-start hook*, below) |
+| Gate | `plugin/hooks/gate.sh` → `gate_interpretation.py` | Refuses to open analysis outputs until Claude has read your `lab-biology.md` (*The gate*, below) |
+| Manifests | `plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` | Describe the plugin, and the marketplace this repository provides |
 
-The skill is deliberately thin where the tool can speak for itself: it sends Claude to
-[[Command describe]] (`describe --json`) for stages, environments, output roots, commands, flags
-and config keys, and to [[Command status]] (`status --json`) for what happened in one experiment.
-A list copied into the skill would go stale; those two cannot.
+The skill does not copy lists that FriendChip can print. It sends Claude to [[Command describe]]
+(`describe --json`) for the stages, environments, output roots, commands, flags and config keys. For what
+happened in one experiment it uses [[Command status]] (`status --json`).
 
-**It carries no biology, and helps each user write their own.** It cannot say which channel is
-which strain, what a split's medium is or which way an effect should go. That lives in the user's
-**system description**, a plain `lab-biology.md` in the lowest directory above every experiment it
-covers. The skill reads it before any interpretation. Where there is none, it offers to write one
-by interview, from the user's answers only, never from strain, medium, split or folder names.
+**The plugin holds no biology.** It cannot know which channel is which strain, what medium a split is in, or
+which way an effect should go. You write that in your **system description**: a plain text file named
+`lab-biology.md`, in the lowest directory above every experiment it covers. The skill reads the file before
+any interpretation. If there is none, Claude offers to write one by interviewing you. It uses your answers
+only, never the names of strains, media, splits or folders.
 
 ## Setting up a project
 
-The goal is that anyone can use FriendChip on their own project the way its author does. So the
-skill walks a new user through everything a project needs, each with their own content
+The skill walks a new user through everything a project needs, each with the user's own content
 (`references/project-setup.md`):
 
 | What | Where |
@@ -55,70 +54,63 @@ skill walks a new user through everything a project needs, each with their own c
 | Experiment record (lab-book notes, incidents, decisions) | `<experiment>/Experimental details.txt` |
 | Study registries | `friendchip_study.json`, via [[Command study]] |
 
-A plain file at a fixed name, not a Claude skill, because a file is always found, and the hook
-names it.
+## The session-start hook
 
-## Why the hook
+In a session with many skills installed, Claude may not choose the FriendChip skill by itself. The hook
+names the skill at the start of the session. It also names your system description, or says there is none.
 
-The skill's description names the files that mark an experiment, so in a session with few skills
-Claude picks it on the first question. With a couple of hundred skills installed it did not,
-with the description fully visible, on either model: asked "what state is this directory in?",
-it read the report files by hand and missed what only `status` reports, such as the unreviewed
-montage. With the hook, both models invoked the skill first and answered through `status`.
+- **Where it looks:** for an experiment config, a study registry or a `lab-biology.md` in the working
+  directory and every directory above it. Then for experiment configs and study registries one level down.
+  It never searches deeper.
+- **When it is silent:** when nothing matches, and anywhere inside a FriendChip checkout.
 
-The hook only reads. It looks for an experiment config, a study registry or a `lab-biology.md`
-in the working directory and its ancestors, then for experiment configs and study registries one
-level down, never recursively (a session may open at the root of a slow share). It prints
-nothing when nothing matches, and stays quiet anywhere inside a FriendChip checkout, so the demo
-in its `examples/` is not named as an experiment.
+The hook only reads.
 
-## Why the gate
+## The gate
 
-The author's own repository carries the same rule as a hook, because a sentence was not enough: an
-agent holding "read the biology first" in bold skipped it, having filed its task as data
-processing, and wrote a confident conclusion that was backwards. The plugin's gate is the generic
-version, keyed on the user's own `lab-biology.md`:
+What the numbers mean depends on your experimental system. The gate makes Claude read your
+`lab-biology.md` before it opens a result.
 
-- **What it gates:** interpretation-bearing outputs, recognised by name anywhere in a path,
-  not by where they sit: a growth table (`growth_data*.csv`), the aggregate's
-  `unified_growth_data.csv` and `unified_growth_time.parquet`, the lineage tables
-  (`track_output_strack*`) and the `proximity_strack.csv` beside them, the data_quality
-  verdict (`data_quality_verdict.json`), any file ending `.duckdb` (a warehouse takes
-  whatever name `--out` gives it), `Growth_rates_analysis` and the analysis directory names
-  (`time_analysis`, `radius_analysis`, `depth_analysis`, `single_cell`, `lineage_selection`, `interaction_model`,
-  `significance`), so a copy elsewhere under one of those names is gated too. Other names are
-  not matched: the lineage directory's HDF5 files. A Read is matched on its path, and a source
-  or doc file (`.py`, `.md`, `.html`, …) is never gated, even under `Growth_rates_analysis/`. A
-  Bash command is matched on its path-like words only, minus those naming a source or doc file.
-  A word holding a slash is matched like a Read's path. A word without one is matched only
-  against the output file names (the growth, lineage, proximity and aggregate tables, the
-  verdict, a `.duckdb` file), never the directory names, because the stages carry the same
-  names. A word ends at whitespace, a shell operator, a quote, a parenthesis or `=`. So
-  running a stage by name (`friendchip growth_significance`, `batch` / `plan` with it, its
-  `--help`) and a `grep` for an analysis name are not refused. A `cat`, `ls` or `cd` of a path
-  under `Growth_rates_analysis/`, `head growth_data.csv`, a Python one-liner opening such a
-  path, and a launch whose argument names an output (`growth-database --out study.duckdb`,
-  `growth-model --growth-data <path>/growth_data.csv`) are.
-  The working directory counts as well. A relative word that can name a file (it holds a
-  slash, a file extension or a glob character, and is not an option or a URL) is also matched
-  after joining it to the directory the command runs in: the session's working directory, moved
-  by each `cd` or `pushd` that comes before the word in the command. So `cat anova.csv` run from
-  inside an analysis directory and `cd significance && head x.csv` are refused, while
-  `cat ../../friendchip_config.json` from there is not, because it leaves the directory. A `cd`
-  whose target the command does not spell (`~`, a variable, `-`) counts as leaving. Nothing is
-  looked up on disk. From outside an analysis directory a bare name is matched as before.
-  TIFFs, masks and configs are never gated.
-- **What it does not catch:** a command that never spells the path. A directory named without
-  a slash and not entered (`ls Growth_rates_analysis`), a glob, shell variable or spliced quote
-  that hides the name, and, from inside an analysis directory, a bare `ls`, a file name with no
-  extension and a recursive read of `.` all run. The gate is a prompt to
-  read the description at the point of interpretation, not a lock.
-- **What clears it, once per session:** a successful Read (or a whole-file `cat`) of a
-  `lab-biology.md`, or of a `lab-biology` skill's `SKILL.md`, or loading a skill named
-  `lab-biology`. A search or listing that only names the file does not.
-- **With no description:** the refusal says to offer writing one. A user who wants no
-  interpretation help can say so in a `lab-biology.md` of their own.
-- It needs `python3` on the PATH; without one it stays open rather than block every Read.
+**What is refused.** Any file or directory with one of these names in its path, wherever it sits:
+
+| Kind | Names |
+|---|---|
+| Growth tables | `growth_data*.csv`, `unified_growth_data.csv`, `unified_growth_time.parquet` |
+| Lineage tables | `track_output_strack*`, `proximity_strack.csv` |
+| The data-quality verdict | `data_quality_verdict.json` |
+| Databases | any file ending `.duckdb` |
+| Analysis directories | `Growth_rates_analysis`, `time_analysis`, `radius_analysis`, `depth_analysis`, `single_cell`, `lineage_selection`, `interaction_model`, `significance` |
+
+TIFFs, masks, configs and the lineage directory's HDF5 files have none of these names. Source and
+documentation files are not refused either (`.py`, `.md`, `.html`, …), even under `Growth_rates_analysis/`.
+
+**Reading a file** is judged by its path. **A Bash command** is judged by the words in it that look like
+paths:
+
+- A word with a slash is matched like a file's path. A word without one is matched against the file names
+  only, because the stages share the directories' names.
+- A relative path is also joined to the directory the command runs in, after any `cd` or `pushd` before it.
+  A `cd` whose target is not written out (`~`, a variable, `-`) counts as leaving the directory.
+
+| Refused | Not refused |
+|---|---|
+| `cat`, `ls` or `cd` of a path under `Growth_rates_analysis/` | running a stage by name (`friendchip growth_significance`), also with `batch`, `plan` or `--help` |
+| `head growth_data.csv` | a `grep` for an analysis name |
+| `growth-database --out study.duckdb` | `cat ../../friendchip_config.json` from inside an analysis directory |
+| `growth-model --growth-data <path>/growth_data.csv`, or a Python one-liner that opens such a path | |
+| `cat anova.csv` from inside an analysis directory, or `cd significance && head x.csv` | |
+
+**What opens the gate, once per session:** reading the whole of a `lab-biology.md`, reading a `lab-biology`
+skill's `SKILL.md`, or loading a skill named `lab-biology`. A search or a listing that only names the file
+does not open it. When there is no `lab-biology.md`, the refusal tells Claude to offer to write one with
+you. If you want no help with interpretation, say so in a `lab-biology.md` of your own.
+
+**What the gate does not catch:** a command that never writes the path out. Examples are
+`ls Growth_rates_analysis` (no slash), or a glob, a variable or a split quote that hides the name. From
+inside an analysis directory, a bare `ls`, a file name with no extension and a recursive read of `.` also
+run. The gate is a reminder, not a lock.
+
+The gate needs `python3` on the PATH. Without it, nothing is refused.
 
 ## Running the CLI from outside the checkout
 
@@ -128,19 +120,22 @@ Every command goes through Pixi, pointed at the checkout's manifest:
 pixi run --manifest-path <checkout>/pixi.toml -e bioio friendchip status --config <exp>/friendchip_config.json
 ```
 
-Each stage report records the manifest it was written from (`process.manifest`, with `pixi_env`
-and `friendchip_version`), and the session-start hook names every distinct one,
-newest first, saying when a path does not exist on this machine (a staged copy's reports name the
-other machine's disk; it is never offered as runnable) and when it is a linked git worktree (a
-likely development copy: a test run from one would otherwise send the next session there). With
-more than one, or a worktree, the skill asks the user before running a processing stage. Without one, an experiment's `run_pipeline.sh` names the
-manifest on its `MANIFEST=` line. Without either, the skill asks where the checkout is rather than
-searching the disk. Reports from an older FriendChip version that did not record it name no manifest, and the hook says nothing.
+Claude finds the manifest in this order:
+
+1. **The stage reports.** Each report records the manifest it was written from (`process.manifest`, with
+   `pixi_env` and `friendchip_version`). The session-start hook names every distinct one, newest first. It
+   says when a path does not exist on this machine, and when it is a linked git worktree (probably a
+   development copy).
+2. **`run_pipeline.sh`**, on its `MANIFEST=` line.
+3. **You.** Claude asks where the checkout is and does not search the disk.
+
+When the reports name more than one checkout, or a worktree, Claude asks you before it runs a processing
+stage. Reports from an older FriendChip version name no manifest.
 
 ## Keeping it current
 
-Change the skill when a command, a status, a refusal or the output layout changes in a way
-`describe --json` / `status --json` do not already carry. Check before committing:
+Change the skill when a command, a status, a refusal or the output layout changes in a way that
+`describe --json` and `status --json` do not already show. Check before committing:
 
 ```bash
 claude plugin validate .          # the marketplace

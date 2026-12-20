@@ -1005,6 +1005,22 @@ input[type="range"].fc-range:focus-visible {
 .b2t-notice:empty { display: none; }
 .b2t-notice.is-quiet { color: var(--text-muted); }
 .b2t-run { padding-top: var(--space-5); border-top: 1px solid var(--border); }
+.tiff-import-summary { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; list-style: none; }
+.tiff-import-summary::-webkit-details-marker { display: none; }
+.tiff-import-summary .icon { width: 13px; height: 13px; color: var(--text-muted); transition: transform .15s ease; }
+#tiffImportDetails[open] > .tiff-import-summary { margin-bottom: var(--space-3); }
+#tiffImportDetails[open] > .tiff-import-summary .icon { transform: rotate(90deg); }
+#tiffImportFields .grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+#tiffImportFields > .field-help { margin-top: var(--space-2); }
+.tiff-import-actions { margin-top: var(--space-5); justify-content: flex-start; }
+#tiffImportStatus:not(:empty) { margin-top: var(--space-3); }
+#tiffImportSuggestions, #tiffImportMapping { margin-top: var(--space-3); }
+.tiff-import-list { margin: var(--space-2) 0 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--warn); line-height: 1.5; }
+.tiff-import-list.is-problem { color: var(--bad); }
+.tiff-import-list:empty { display: none; }
+/* Sixty positions by three channels would push the Bio2TIFF card off the page. */
+.tiff-import-scroll { max-height: 320px; overflow: auto; margin-top: var(--space-3); }
+.tiff-import-names { margin: var(--space-1) 0 var(--space-3); padding: 0; list-style: none; font-family: var(--font-mono); font-size: var(--fs-sm); }
 #bio2tiffScanSummary:not(:empty) { margin-top: var(--space-1); }
 .range-sep { align-self: center; color: var(--text-muted); font-size: var(--fs-sm); }
 .channel-table th { white-space: nowrap; }

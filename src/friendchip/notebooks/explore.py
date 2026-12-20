@@ -2457,7 +2457,7 @@ def _(
                 f"{s}: " + ", ".join(position_name(n) for n in ps)
                 for s, ps in _groups.items()
             )
-            + f") — coloured by the most common, `{_from_record or 'none'}`; a "
+            + f"), so they take the colour of the most common, `{_from_record or 'none'}`; a "
             "channel's pooled statistics mix strains."
         )
     if _declared:
@@ -2471,7 +2471,7 @@ def _(
         if _declared not in CHANNEL_COLORS:
             _notes.append(
                 f"{_source} is `{_declared}`, not one of "
-                f"{', '.join(k for k in CHANNEL_COLORS if k != 'default')} — no "
+                f"{', '.join(k for k in CHANNEL_COLORS if k != 'default')}: no "
                 "binding, so the fluorophore colours."
             )
         elif _from_record and _from_record != _declared:
@@ -2501,12 +2501,12 @@ def _(
                 "The sample sheet does not bind position(s) "
                 + ", ".join(position_name(n) for n in _record["unbound"])
                 + " (a strain naming no acquired channel, or counts that disagree) "
-                "— fix the sheet, or add a `Channel` column."
+                "Fix the sheet, or add a `Channel` column."
             )
     else:
         colour_preset, _source = "default", ""
         _notes.append(
-            "This analysis predates the identity record — re-run `growth_analysis` "
+            "This analysis predates the identity record. Re-run `growth_analysis` "
             "to write `Growth_rates_analysis/cell_identity.json`, which is where "
             "the cell types come from."
         )
@@ -2517,7 +2517,7 @@ def _(
     colour_binding_note = (
         f"Colours follow the cell type: `{_shown}` from {_source}."
         if colour_preset != "default" and _source else
-        "No cell-type binding declared — channels keep their fluorophore "
+        "No cell-type binding declared: channels keep their fluorophore "
         "colours (green / red), labelled *role not declared*."
     ) + "".join(f"\n\n⚠ {n}" for n in _notes)
 
@@ -3208,9 +3208,8 @@ def _(
                         "analysis root"
                         + (f" (and for split(s) {', '.join(f'`{t}`' for t in held)})"
                            if held else "")
-                        + ", which is not shown under a split, since it pools "
-                        "them. Re-run the stage with the splits declared, or pick "
-                        "`(unsplit)` to see that copy."
+                        + ". It pools the splits. Re-run the stage with the splits "
+                        "declared, or pick `(unsplit)` to see that copy."
                     )
                 elif why == "per_split":
                     text = lead + (
@@ -3230,9 +3229,8 @@ def _(
                     "copy an unsplit run left at the analysis root"
                     + (f" (and split(s) {', '.join(f'`{t}`' for t in held)})"
                        if held else "")
-                    + ", which is not shown under a split, since it pools them. "
-                    "Re-run the stage with the splits declared, or pick "
-                    "`(unsplit)` to see that copy."
+                    + ". It pools the splits. Re-run the stage with the splits "
+                    "declared, or pick `(unsplit)` to see that copy."
                 )
             elif why == "per_split":
                 text = (
@@ -3386,9 +3384,9 @@ def _(
         _details = []
         if _by_reason:
             _details.append(
-                "**Declared exclusions** (`growth_analysis.excluded_positions`) — "
-                "out of every runner's level statistics; the per-position views "
-                "keep them, as the proof.\n\n"
+                "**Declared exclusions** (`growth_analysis.excluded_positions`): "
+                "out of every level statistic. The per-position views keep "
+                "them.\n\n"
                 "| Positions | Reason |\n|---|---|\n"
                 + "\n".join(
                     f"| {_ranges(ns)} | {_cell(why)} |"
@@ -3397,8 +3395,8 @@ def _(
             )
         if _sparse:
             _details.append(
-                f"**Sparse chambers** — {_reason or 'below the threshold'}, as "
-                "every runner's level statistics.\n\n"
+                f"**Sparse chambers**: {_reason or 'below the threshold'}. "
+                "Left out, as in every stage's level statistics.\n\n"
                 "| Split | Chamber · cell type (cells/frame) |\n|---|---|\n"
                 + "\n".join(
                     f"| {s} | " + ", ".join(
@@ -3410,10 +3408,10 @@ def _(
             )
         if _coupled:
             _details.append(
-                "**Partner below the gate** — in a declared dose split "
-                "(`analysis.factors.dose_splits`) a pair whose either strain is "
-                "below the threshold leaves for both, as every runner's level "
-                "statistics; the chamber's own count is fine.\n\n"
+                "**Partner below the gate**: in a declared dose split "
+                "(`analysis.factors.dose_splits`), both strains of a pair leave "
+                "when either is below the threshold. The chamber's own count is "
+                "fine.\n\n"
                 "| Split | Chamber · cell type (own cells/frame) |\n|---|---|\n"
                 + "\n".join(
                     f"| {s} | " + ", ".join(
@@ -3533,7 +3531,7 @@ def _(
     mo.sidebar(
         [
             mo.md("## Experiment Explorer"),
-            mo.md("*One experiment — every table under `Growth_rates_analysis/`.*"),
+            mo.md("*One experiment: every table under `Growth_rates_analysis/`.*"),
             _field("Experiment directory", experiment_path_input),
             status,
             sparse_note,
@@ -3644,9 +3642,9 @@ def _(AXIS_NUMERIC, AXIS_SHORT, alt, axis, dose_view):
     if DOSE_REFUSAL is None:
         DOSE_NA = ""
     elif dose_view["apart"]:
-        DOSE_NA = " (n/a — see the note above the chart)"
+        DOSE_NA = " (n/a: see the note above the chart)"
     else:
-        DOSE_NA = f" (n/a — {DOSE_REFUSAL})"
+        DOSE_NA = f" (n/a: {DOSE_REFUSAL})"
 
     def dose_x(title=None, **kwargs):
         """The x encoding of the dose the tab fits, for every layer it draws
@@ -3746,8 +3744,8 @@ def _(
             + (
                 "Dose-response views (Greulich fit, normalise-to-zero) apply."
                 if axis["numeric"]
-                else "Dose-response views are skipped — a curve through level "
-                     "names is not a weaker fit, it is a meaningless one."
+                else "Dose-response views are skipped, because level names have "
+                     "no order or distance to fit a curve through."
             )
         )
         warnings = (factors_profile or {}).get("warnings") or []
@@ -5447,10 +5445,9 @@ def _(
         d = d.filter(~pl.col("earlier_unsplit"))
         if d.is_empty():
             return d, None, (
-                "_Nothing to stitch: what matches the current selection is only "
-                "the flat files an unsplit run left from before splits were "
-                "declared, and stitching never puts them beside the splits. "
-                "Untick stitching and pick `(unsplit)` to see them._"
+                "_Nothing to stitch: this selection has only the flat files of "
+                "an unsplit run, from before splits were declared. Untick "
+                "stitching and pick `(unsplit)` to see them._"
             )
         return d, (
             "_Not stitched: the flat files an unsplit run left from before "
@@ -5466,9 +5463,9 @@ def _(
         if clock == "split_hours" and stitch:
             clock = "hours"
             notes.append(
-                "_Stitched, every split would start at 0 h on top of the others, "
-                "so the axis keeps the acquisition's own clock. Untick stitching "
-                "to count from each split's first measured frame._"
+                "_While stitched, the axis keeps the acquisition's own clock. "
+                "Untick stitching to count from each split's first measured "
+                "frame._"
             )
         hours = clock != "frame"
         w = float(gtime_bin_select.value)
@@ -5864,34 +5861,13 @@ def _(
     _view = gtime_view_select.value
     gtime_content = mo.vstack([
         mo.md("""
-        The mean growth rate frame by frame, from `growth_time_analysis`'s
-        per-position time course (`all_positions_*.csv`), for the sidebar's
-        scope and metric, with the stage's own spread. **Per level** and **all
-        positions pooled**: each position's frames are averaged within a bin;
-        the bold line is the mean across positions ± 1 SD across positions
-        (the spread of the per-position means, not a confidence interval:
-        positions are technical replicates), and the faint lines are the
-        positions. At the Frame axis with a 1-frame bin it is the stage's
-        curve. **One position**: that position's frame mean ± the SD of that
-        frame's windows, frame by frame as the table holds it, with the windows
-        counted. The cell-number rate carries the whole channel's biomass rate
-        dashed beside it.
+        The mean growth rate frame by frame, from `growth_time_analysis`, in the
+        sidebar's scope and metric. **Per level** and **all positions pooled**:
+        the bold line is the mean across positions ± 1 SD, and the faint lines
+        are the positions. **One position**: the mean ± SD of its windows.
 
-        **Stitched**, every split is placed on one axis in the order it was
-        acquired, each in its shaded band. Splits are sequential medium
-        switches, so each split stays its own trace and its own mean: nothing
-        is averaged across a switch. Unticked, the panel shows the sidebar's
-        split alone. Lines break wherever no growth window covers a stretch
-        (between splits, a split's first frames before its first full window, a
-        frame the export skipped), and the axis keeps that gap at its real
-        size. A transient after a switch is read here, as a trajectory.
-
-        **data_quality's marks** are advisory, read from its verdict as
-        recorded: a line at each medium-switch candidate and at each switch
-        declared when it ran, and a thin bar over the plot, in the cell type's
-        colour, where the growth depth profile was recorded steady. They never
-        move a split, a window or an axis; the line under the chart says what
-        was recorded.
+        Every split keeps its own line, also stitched. **data_quality's marks**
+        are advisory.
         """),
         gtime_view_select,
         mo.hstack([gtime_axis_select, gtime_bin_select, gtime_stitch_toggle],
@@ -5916,8 +5892,8 @@ def _(
 
 
 # ─── Tab — Rate agreement ────────────────────────────────────────────────────
-# growth_analysis's two agreement checks, read off the scope's growth table
-#: every chamber, the sparse ones hollow, as the stage drew them.
+# growth_analysis's two agreement checks, read off the scope's growth
+# table: every chamber, the sparse ones hollow, as the stage drew them.
 @app.cell(hide_code=True)
 def _(
     agreement_font,
@@ -6040,11 +6016,9 @@ def _(
         min_cells = sparse_threshold(config)
         blocks = [mo.md(
             "growth_analysis's agreement checks of this split's growth table, one "
-            "point per chamber (position × cell type). Every chamber is drawn, as "
-            "the stage drew them: one below "
-            f"`growth_analysis.min_cells_per_frame` ({min_cells:g} cells per frame) "
-            "is hollow (its mean is not a replicate, so its gap is shown but is "
-            f"not a finding). The grey band is ±{_BAND:g} h⁻¹."
+            "point per chamber (position × cell type). A hollow chamber is below "
+            f"`growth_analysis.min_cells_per_frame` ({min_cells:g} cells per frame), "
+            f"and its gap is not a finding. The grey band is ±{_BAND:g} h⁻¹."
         )]
 
         gaps = biomass_weighted_agreement(d, min_cells, band=_BAND)
@@ -6119,12 +6093,11 @@ def _(
             figure(chart, figure_name("growth_rate_cell_number_agreement"),
                    cell_number_font),
             mo.md(
-                "_On the identity line the mean cell size held steady; above it "
-                "cells divided faster than they grew (reductive division), below "
+                "_On the identity line the mean cell size held steady. Above it "
+                "cells divided faster than they grew (reductive division). Below "
                 "it they grew without dividing (elongation). The gap is "
-                "−d ln(mean cell area)/dt; one chamber's over a short split is "
-                "noisy, so each cell type's line is the median over its chambers "
-                "that are not sparse._"
+                "−d ln(mean cell area)/dt. Each cell type's line is the median "
+                "over its chambers that are not sparse._"
             ),
         ]
         return mo.vstack(blocks)
@@ -6484,8 +6457,8 @@ def _(
                 f"{_runner_token}*.csv`._"
                 if _runner_token else
                 f"_This notebook's own fit on `{metric}`. **No `growth_model` fit "
-                "exists for this metric** — the runner fits the two reported "
-                "rates and their biomass-weighted twins only — so there is no "
+                "exists for this metric**: the runner fits only the two reported "
+                "rates and their biomass-weighted twins, and there is no "
                 "stored verdict to compare this curve with._"
             )
             #: Which factor each curve is a response to, and within what.
@@ -6503,14 +6476,11 @@ def _(
                 _against,
                 mo.md(
                     "_Read the potency from `half_inhibition_dose`, the dose that "
-                    "halves growth = IC50\\*·(1 + ρ²)/(2ρ), where ρ = `lambda0_star` = "
-                    "λ0\\*/λ0 (dimensionless); blank when the curve never halves "
-                    "within 10× the top dose. `half_inhibition_dose_extrapolated` is "
-                    "**true** when it lies past the highest level tested — an "
-                    "extrapolation of the curve, not a measured dose. `IC50` is "
-                    "Greulich's concentration scale IC50\\*, equal to the half dose "
-                    "only at ρ = 1, so it compares across strains only together "
-                    "with ρ._"
+                    "halves growth. It is blank when the curve never halves within 10× "
+                    "the top dose. `half_inhibition_dose_extrapolated` is **true** "
+                    "when it lies past the highest level tested. `IC50` is the model's "
+                    "concentration scale IC50\\*, equal to the half dose only where "
+                    "`lambda0_star` is 1._"
                 ),
                 mo.ui.table(greulich_results_df.select(disp_cols), selection=None),
             ])
@@ -7121,18 +7091,11 @@ def _(
     )
 
 
-# Split across cells for the same reason Tab 5 below is: a UIElement's `.value`
-# cannot be read in the cell that CREATED it. `mo.lazy` does not exempt the rule —
-# its callback runs inside a function-call execution context that registers the
-# new element against that very cell, so `player.value` raised
-# `RuntimeError: Accessing the value of a UIElement in the cell that created it`
-# and the Spatial tab failed to open at all whenever masks were present.
-# It is also why the player was inert: a widget with no downstream
-# cell gives marimo nothing to re-run when the user drags it, so the frame could
-# never have advanced even had the read been legal.
-#
-# The frame set is resolved here (it depends only on the pickers) and the image
-# is rendered in the next cell, which is the one that reads the player.
+# Split across cells because a UIElement's `.value` cannot be read in the cell that
+# created it. `mo.lazy` does not exempt the rule: its callback registers the element
+# against that same cell. The player also needs a downstream cell, or a
+# drag re-runs nothing. The frame set is resolved here, and the next cell reads the
+# player and renders the image.
 @app.cell(hide_code=True)
 def _(
     PlaySlider,
@@ -7201,7 +7164,7 @@ def _(
             spatial_notice = mo.callout(
                 mo.md(
                     "No per-cell growth rates for "
-                    f"`{_pos}/{_ch}` at split **{split_select.value}** — "
+                    f"`{_pos}/{_ch}` at split **{split_select.value}**: "
                     f"{_where}, or switch the colouring mode back to `mask`."
                 ),
                 kind="warn",
@@ -7722,7 +7685,7 @@ def _(
         table = _pick("dunnett_results", "raw")
         if table is None or table.is_empty():
             return [head, mo.md(
-                "_No Dunnett table for this split and metric — re-run "
+                "_No Dunnett table for this split and metric. Re-run "
                 "`friendchip growth_significance` to get Dunnett._")]
         out = [head, mo.md(
             "_Boxes: one value per chamber (the gated rows the runner tested); "
@@ -7816,7 +7779,7 @@ def _(
 
         sections: list[object] = [
             mo.md(f"*Split `{split_select.value}` · metric `{_token}` · "
-                  f"variant `{_variant}` — split and metric are chosen in the "
+                  f"variant `{_variant}`. Split and metric are chosen in the "
                   "sidebar.*"),
         ]
         if sig_variant_select is not None:
@@ -7948,7 +7911,7 @@ def _(
                    + "\n".join(f"- `{s}` · `{m}` · `{v}`" for s, m, v in _have)
                    if _have else
                    "No table in the significance directory names a split and a "
-                   "metric — re-run `friendchip growth_significance`.")
+                   "metric. Re-run `friendchip growth_significance`.")
             ),
             kind="warn",
         ))
@@ -8198,7 +8161,7 @@ def _(
                 mo.md("#### Growth vs partner fraction"),
                 radius_split_notes["bins"] or mo.callout(mo.md(
                     "No `partner_fraction_bins` table under `radius_analysis/…/distance/`. "
-                    "`growth_radius_analysis` writes it since 2026-09-15 — re-run the stage "
+                    "`growth_radius_analysis` writes it since 2026-09-15. Re-run the stage "
                     "(the sweep is reused, only the condition bundles are redrawn)."
                 ), kind="info"),
             ])
@@ -8289,11 +8252,11 @@ def _(
         return mo.vstack([
             mo.md(
                 "#### Growth vs partner fraction\n\n"
-                "The per-cell density panels, binned in fixed 0.1-wide partner-fraction "
-                "bins at this condition's radius and averaged over chambers. Partner "
-                "fraction in a packed chamber is nearly `1 − own`, so this view carries "
-                "the density confound the partial correlations above remove; read the "
-                "slope, not the level."
+                "Growth in partner-fraction bins of 0.1, at this condition's radius, "
+                "averaged over chambers. **Read the slope, not the height**: in a "
+                "packed chamber the partner fraction is nearly `1 − own`, and this "
+                "view carries the density confound that the partial correlations "
+                "above remove."
             ),
             mo.hstack([partner_cond_sel, partner_min_n], align="start"),
             figure(
@@ -8342,13 +8305,12 @@ def _(
         ]
         return mo.vstack([
             mo.md(
-                "#### Length cross-check — ℓ_s vs peak radius\n\n"
-                "`interaction_model`'s **ℓ_s** is a physical screening length √(D/k); "
-                "A1's **peak radius** is where the annulus correlation is highest. "
-                "They are different quantities: the peak describes the arrangement "
-                "and does not validate ℓ_s. Agreement is scored only where the model "
-                "passed its gate and the group has a peak — a row failing either is "
-                "kept and flagged, never dropped."
+                "#### Length cross-check: ℓ_s and the peak radius\n\n**ℓ_s** of "
+                "`interaction_model` is the physical screening length √(D/k). The "
+                "**peak radius** is where the annulus correlation is highest. It "
+                "describes how the cells are arranged and does not validate ℓ_s. "
+                "Agreement is scored only where the model passed its gate and the "
+                "group has a peak. Other rows are flagged."
             ),
             mo.ui.table(
                 length_cross_check_df.select(keep).rename({"level": AXIS_SHORT})
@@ -8803,9 +8765,9 @@ def _(
            if isinstance(colour_preset, str) else set())
     )
 
-    # A pinned copy of the single-cell stage's division-rate figure note
-    #: the notebook overlays the same two rates, so it says what
-    # the figure says. Held to the stage's text by the maintainers' test suite.
+    # A pinned copy of the single-cell stage's division-rate figure note:
+    # the notebook overlays the same two rates, so it says what the figure says. Held to
+    # the stage's text by the maintainers' test suite.
     _DIVISION_RATE_NOTE = (
         "Split: divisions ÷ tracked cell-hours; "
         "interdivision: 1 ÷ Kaplan-Meier median generation time."
@@ -9111,7 +9073,7 @@ def _(analysis_subdir, pl, read_tables, with_level):
         if status is None:
             return "no verdict recorded (table predates the gate)"
         if status == "single_level":
-            return "only one level — nothing to compare against"
+            return "only one level: nothing to compare against"
         if status == "amplitude_negative":
             return "refused: more field goes with LESS growth, so not cross-feeding"
         if status != "ok":
@@ -9122,9 +9084,9 @@ def _(analysis_subdir, pl, read_tables, with_level):
                 "explains this data as well, so E is not evidence about emission"
             )
         if row.get("is_reference"):
-            return "reference level — E = 1 by construction, not measured"
+            return "reference level: E = 1 by construction, not measured"
         if row.get("emission_scale_pinned"):
-            return "E railed to a bound — no value"
+            return "E railed to a bound: no value"
         if not row.get("emission_differs_from_reference"):
             return "usable, but E is within 2 SE of the reference"
         return "usable: E differs from the reference level"
@@ -9179,16 +9141,11 @@ def _(
         if em is None or em.is_empty():
             return interaction_emission_split_note or mo.md("")
         head = mo.md(
-            "#### Donor emission across levels (joint fit)\n\n"
-            "Every level fitted **at once** with ℓ_s, A and K_m shared and only "
-            "the emission scale `E` and baseline free per level, the lowest level "
-            "pinned to `E = 1`. This is the only view that can see emission change "
-            f"with {AXIS_SHORT} — inside a single-level fit a global emission scale "
-            "is exactly degenerate with K_m.\n\n"
-            "**Read `verdict` first.** A shared A is the assumption `E` rests on, so "
-            "the runner also fits an equal-parameter rival in which emission is "
-            "uniform and the *receiver's* ceiling varies instead; when that rival "
-            "explains the data as well, `E` is not evidence about emission."
+            f"#### Donor emission across levels (joint fit)\n\nEvery {AXIS_SHORT} level "
+            "is fitted at once. ℓ_s, A and K_m are shared. Each level has its own "
+            "baseline and emission scale `E`, with `E = 1` at the lowest.\n\n**Read "
+            "`verdict` first.** If a fit with uniform emission and a varying receiver "
+            "ceiling fits as well, `E` is not evidence about emission."
         )
         rows = [
             {**r, "verdict": emission_verdict(r)}
@@ -9389,9 +9346,9 @@ def _(
             mo.callout(
                 mo.md(
                     f"**{refused.height} of {fitted.height} fits carry no "
-                    "identifiable ℓ_s** — drawn hollow and unconnected. The value "
-                    "is shown for transparency (the optimiser railed it to a "
-                    "bound on a flat or absent signal); it is not a length."
+                    "identifiable ℓ_s**, and are drawn hollow and unconnected. The value "
+                    "is a bound the optimiser reached on a flat or absent signal, "
+                    "not a length."
                 ),
                 kind="warn",
             ) if not refused.is_empty() else mo.md(""),
@@ -9537,9 +9494,8 @@ def _(
             return lineage_selection_split_note or mo.callout(
                 mo.md(
                     "No lineage-selection data found. Run "
-                    "`friendchip lineage_selection` — it contrasts chronological vs "
-                    "retrospective lineage statistics to quantify selection strength "
-                    f"(S_KL) and the fitness landscape per (channel, {AXIS_SHORT})."
+                    "`friendchip lineage_selection` for the selection strength "
+                    f"(S_KL) and fitness landscape per channel and {AXIS_SHORT}."
                 ),
                 kind="info",
             )
@@ -9596,10 +9552,11 @@ def _(
         division_notes = []
         if verdict["refused"]:
             division_notes.append(mo.callout(mo.md(
-                "**Not drawn, division links refused:** `lineage_selection` "
-                "refused these groups' division links "
-                "(`division_metrics_status` = refused), so their selection "
-                "numbers are blank. "
+                "**Not drawn, too few divisions confirmed:** "
+                "`lineage_selection` checks each recorded division against the "
+                "segmentation masks. Too few were confirmed in these groups, or "
+                "at the level they are compared with, so it leaves their "
+                "selection numbers blank (`division_metrics_status` = refused). "
                 + "; ".join(
                     f"**{g}**: {r}" if r else f"**{g}**"
                     for g, r in verdict["refused"]
@@ -9608,9 +9565,10 @@ def _(
             ), kind="warn"))
         if verdict["unvalidated"]:
             division_notes.append(mo.callout(mo.md(
-                "**Division links not checked** (`division_metrics_status` = "
-                "unvalidated): these groups' numbers are drawn, but rest on "
-                "division links validation could not check. "
+                "**Drawn, divisions not checked:** these groups' recorded "
+                "divisions could not be checked against the segmentation masks "
+                "(`division_metrics_status` = unvalidated), so their numbers "
+                "count every one. "
                 + "; ".join(
                     f"**{g}**: {r}" if r else f"**{g}**"
                     for g, r in verdict["unvalidated"]
@@ -9816,7 +9774,7 @@ def _(data_quality_data, mo):
                       else " (OUT of band)")
             )
             _trk_state = (
-                "advisory — does not gate the verdict" if trk.get("advisory")
+                "advisory: does not gate the verdict" if trk.get("advisory")
                 else _state(trk)
             )
             _pop = verdict.get("population") or {}
@@ -10247,18 +10205,13 @@ def _(
         blocks = [
             mo.md(f"""
             Each cell's per-window growth rate against its distance from the
-            chamber opening, from `growth_depth_analysis`, for the sidebar's scope
-            (`{scope_select.value}`) and split. Zero is the opening, onto the
-            medium channel; the deep edge is the closed end. The crop leaves the
-            entrance out, so every depth is anchored on the nominal chamber depth
-            (`chamber.chamber_depth_microns`, {_chamber_um:g} µm), and depths near
-            the opening carry about 2 µm of tolerance.
+            chamber opening, for the sidebar's scope
+            (`{scope_select.value}`) and split. Depth is 0 at the opening
+            and {_chamber_um:g} µm at the closed end, with about 2 µm of
+            tolerance near the opening.
 
-            Neither view is adjusted for anything: distance from the opening is
-            entangled with local cell density and with where the partner sits.
-            The adjusted reading is the `depth_um` term of `partner_effect`
-            (`growth_radius_analysis`). The level is assigned by position, so a
-            difference between levels within one experiment is descriptive.
+            Neither view is adjusted for local density or the partner's
+            place. The `depth_um` term of `partner_effect` is.
             """),
             mo.md("#### Correlation per chamber"),
             depth_method_select,
@@ -10563,7 +10516,7 @@ def _(
         ).resolve_scale(y="independent").properties(title=alt.TitleParams(
             f"Partner-effect fit, {term} per level",
             subtitle=[sub] + (
-                ["y-scales differ per panel — compare sign and trend, not height"]
+                ["y-scales differ per panel: compare sign and trend, not height"]
                 if len(panels) > 1 else []
             ),
         ))
@@ -10624,26 +10577,16 @@ def _(
         d = d.with_columns(pl.col("level").alias("level_shown")) if not d.is_empty() else d
         blocks = [
             mo.md("""
-            The density- and depth-adjusted partner effect from
-            `growth_radius_analysis`, for the sidebar's split, as the stage wrote
-            it in `partner_effect_<R>um_whole_chamber.csv`. Per cell type and
-            level the stage fits, over every sliding window of the whole chamber,
+            The partner's effect on growth, adjusted for own-strain density
+            and depth. `growth_radius_analysis` makes one fit per cell type
+            and level, over every window of the whole chamber:
 
-            `growth = b0[chamber] + b_partner·partner + b_own·own + b_depth·depth`
+            `growth = b0[chamber] + b_partner·partner + b_own·own +
+            b_depth·depth`
 
-            with `partner` and `own` the partner and own-strain fractions within
-            the chosen distance and `depth` the distance from the chamber
-            opening; each chamber has its own intercept, so the slopes are
-            within-chamber associations, and the standard errors are clustered
-            by track. All three terms are read together; none is a nuisance
-            term. The fractions are reported per 0.1 and depth per 10 µm.
-
-            The table is the whole chamber's whatever the sidebar's scope, and
-            each fit pools its level's chambers, so the sidebar's *Positions*
-            do not narrow it (its *Cell types* do). The distances are nested
-            discs (a partner within 5 µm is also within 15 µm), so the tables
-            are read one distance at a time. The level is assigned by position,
-            so a difference between levels within one experiment is descriptive.
+            Standard errors are clustered by track. The distances are
+            nested: read one at a time. The sidebar's scope and *Positions*
+            do not apply.
             """),
             mo.hstack([partner_effect_distance, partner_effect_term],
                       justify="start", align="center", gap=2),

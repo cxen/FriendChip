@@ -26,57 +26,21 @@ PIPELINE_SCRIPT_NAME = "run_pipeline.sh"
 _UNSET = object()
 # Everything below this line is the generated body the digest covers; the header
 # above it holds the volatile timestamp + the digest itself.
-_SCRIPT_BODY_MARKER = "# ── generated stage commands ─────────────────────────────────────────────\n"
+_SCRIPT_BODY_MARKER = (
+    "# ── generated stage commands ─────────────────────────────────────────────\n"
+)
 # DECIDED: never bumps on a key addition — `missing_keys` (structural diff against
 # `default_config()`) is the staleness signal, and nothing reads this number for it.
 # Bump only for a change the diff CANNOT see (rename, move, changed meaning), and
 # only together with the migration branch in `migrate_config`.
 SCHEMA_VERSION = 12
-# v3: `analysis.factors.group_by`/`.dose` `""` -> "auto" (`LEGACY_ROLE_VALUES`).
-# v4: `compute.backend` "ray" -> "native" (`LEGACY_SCALAR_VALUES`).
-# v5: `segmentation.gfp_derivation.ratio_threshold` REMOVED without carry-over —
-#   its meaning changed (raw ratio -> calibrated ratio), so the stored 0.5 must
-#   not become the new `calibrated_ratio_threshold`; its default does (0.85 then, 0.75
-#   since the re-evaluation on random experiments) (`REMOVED_NESTED_KEYS`).
-#   Same release: overlap_threshold / intensity_verify / ratio_verify / mcherry_percentile_threshold
-#   collapse into `identity_rule` ("validated" | "mask_only", via `_legacy_identity_rule`).
-# v6: MEANING changes the diff cannot see — `growth_radius_analysis.radius_range`
-#   / `radius_step` were PIXELS and become `radius_range_um` / `radius_step_um`, converted with
-#   the config's own pixel size; `configs` (px radii) is unioned into `distances_microns`;
-#   `growth_radius_movies.partner_fraction_threshold` moves to
-#   `growth_radius_analysis.interface_threshold` (`CONVERTED_KEYS`). The Applet density filter
-#   and the time-series proximity keys are REMOVED_KEYS (the filter is retired).
-# v7: `growth_radius_analysis.interface_threshold` becomes one cut PER
-#   DISTANCE. A stored scalar equal to the uncalibrated 0.1 is the old default, not a
-#   choice, and is rewritten to the calibrated per-distance default for the config's
-#   own distances (`legacy_interface_threshold`); any other scalar stays (uniform).
-# v8: `movies.colour_preset` is spelled as the renderer spells it — the
-#   Movies tab's own "P+A" / "A+A" / "custom" become "ProtAux" / "AuxAux" / "default"
-#   (`LEGACY_SCALAR_VALUES`; "custom" meant per-channel colours, which the table under
-#   them never affects). Same presets, one vocabulary (user, 2026-10-15).
-# v9: `movies.tiff_source` "lif_crop_stab_denoised" -> "lif". A movie
-#   reads the exported Tiff/ or the raw LIF/ND2 with nothing applied but crop/stab;
-#   denoising is a TIFF-only, explicit mode, and `raw` no longer reads a denoised set
-#   (user, 2026-10-18; `LEGACY_SCALAR_VALUES`).
-# v10: `movies.lif_splits` -> `movies.timelapse_labels` (`SUPERSEDED_KEYS`);
-#   the runner's fallback reader is gone, the value is carried on load. A null
-#   successor counts as absent here, because the default back-fill writes one.
-# v11: `growth_radius_analysis.min_peak_correlation` 0.0 -> 0.05. Since
-#   the signed-peak fix the key gates a SIGNED peak (before that it was read
-#   by nothing), and every real config held an explicit 0.0 only because the back-fill
-#   wrote the old default. Only an exact zero in a config older than schema 11 is
-#   rewritten (`legacy_min_peak_correlation`); any other value is a choice.
-# v12: `growth_analysis.pixel_size_um` is ONE µm/px, never a per-channel map.
-#   The map was keyed by the raw acquisition names Detect wrote, under the default's
-#   DIA/FITC/TRITC placeholders; no runner asks for those names, so every run read the
-#   FIRST value. A map becomes that value (`legacy_pixel_size_um`) — what every run
-#   already used, so nothing on disk changes numerically. Same release:
-#   `acquisition.channel_names` is the user's declaration of each raw channel's name;
-#   a config exported before it gets its current mapping written there from the
-#   raw keys of that same map (`legacy_channel_declarations`, in carry_legacy_values).
-# `LEGACY_SCALAR_VALUES` is ALSO read by `_resolve_backend` (runners/_helpers/parallel.py)
-# to tell a migrated spelling (silent) from a typo (warned). A row here
-# forgives.
+# Migrated by: v3 `LEGACY_ROLE_VALUES`; v4, v8, v9
+# `LEGACY_SCALAR_VALUES`; v5 `REMOVED_NESTED_KEYS`,
+# `_legacy_identity_rule`; v6 `CONVERTED_KEYS`,
+# `REMOVED_KEYS`; v7 `legacy_interface_threshold`; v10
+# `SUPERSEDED_KEYS`; v11 `legacy_min_peak_correlation`;
+# v12 `legacy_pixel_size_um`, `legacy_channel_declarations`.
+# `_resolve_backend` reads `LEGACY_SCALAR_VALUES` too, and warns of any other spelling.
 
 # THE definition of the jump-gate ceiling, derived never typed: the historic per-FRAME
 # constant (0.2·ln2) per HOUR at the reference 5-minute interval. Nothing else restates
@@ -97,104 +61,107 @@ SUPERSEDED_KEYS: dict[tuple[str, str], str] = {
 # Keys superseded by a REMOVAL — no replacement, so not expressible as a rename; same
 # staleness class as SUPERSEDED_KEYS. `fallback_radius_microns` fed the last rung of
 # the auto radius ladder, which now REFUSES instead of inventing a constant.
-REMOVED_KEYS: frozenset[tuple[str, str]] = frozenset({
-    ("growth_radius_analysis", "fallback_radius_microns"),
-    # Both were parsed and never used. `mixing_radius_microns` was
-    # read into the settings object and no line ever asked for it (the retired
-    # mixing index took the MEAN of the two channels' radii at that position). `exclude_self` here is the radius runner's
-    # own copy of the growth_analysis key: it was plumbed down to the
-    # measurement and explicitly ignored (every measurement is cross-channel, so
-    # a focal cell is never among its own candidates) while sitting in the
-    # resume fingerprint, so toggling it forced an expensive re-measurement for
-    # no change. `growth_analysis.exclude_self` is REAL and is untouched.
-    ("growth_radius_analysis", "mixing_radius_microns"),
-    ("growth_radius_analysis", "exclude_self"),
-    # The Applet own<=0.7 proximity filter and its geometry (decision 5):
-    # the headline is the whole chamber, the near-partner cells are the
-    # interface_<R>um scopes, and nothing reads these any more.
-    ("growth_analysis", "use_pixel_density"),
-    ("growth_analysis", "circle_radius"),
-    ("growth_analysis", "gfp_density_threshold"),
-    ("growth_analysis", "gfp_density_max_threshold"),
-    ("growth_analysis", "mch_density_threshold"),
-    ("growth_analysis", "mch_density_max_threshold"),
-    ("growth_analysis", "exclude_self"),
-    # The time series' own `_prox30` filter, replaced by the interface scopes.
-    ("growth_time_analysis", "proximity_threshold"),
-    ("growth_time_analysis", "skip_proximity"),
-    # The radius movies read the proximity table, not the radius sweep's raw table
-    #: no table to find by prefix, no swept radius to snap to.
-    ("growth_radius_movies", "radius_analysis_prefix"),
-    ("growth_radius_movies", "radius_tolerance_microns"),
-    # growth_movies draws movies only: the summary figures it switched off are
-    # growth_analysis's, always drawn. No schema bump (user).
-    ("growth_movies", "skip_plots"),
-    # accessory_masks' own split / frame-range overrides: read by the runner but
-    # never in default_config, the webapp or the wiki, and set by none of the 57
-    # configs on the share. A mask's binary/shadow depends on that frame alone, so
-    # narrowing the scope only left masks without them (user,
-    # 2026-10-15: delete). The experiment's frame range still applies.
-    ("accessory_masks", "selected_splits"),
-    ("accessory_masks", "frame_range"),
-    # The quantile bin count of the radius stage's dose x proximity figure, the
-    # key's only reader; the analysis is retired (user,
-    # 2026-11-22). No schema bump, as for every other removal here.
-    ("growth_radius_analysis", "interaction_partner_bins"),
-    # The R² gate of the exponential correlation length ξ, its only reader; the ξ
-    # fit is retired (user, 2026-11-22). Its pre-split spelling
-    # `lambda_min_r2` was a rename into it and goes with it, so nothing is carried
-    # into a removed key. No schema bump, as for every other removal here.
-    ("growth_radius_analysis", "correlation_length_min_r2"),
-    ("growth_radius_analysis", "lambda_min_r2"),
-    # The frame stride of the strain-mixing index and, beside it, of the other
-    # centroid analyses; the mixing index is retired (user, 2026-11-22)
-    # and the rest sample at the runner's constant, the key's default. No schema
-    # bump, as for every other removal here.
-    ("growth_radius_analysis", "mixing_frame_stride"),
-    # Every per-stage frame narrowing (user, 2026-10-17: "I want
-    # everything unified" / "we don't need per-stage narrowings"). Frames are
-    # the experiment's export window up to tracking, then splits.split_ranges.
-    # denoising/segmentation's never applied (a group range took precedence);
-    # tracking's ignored the group range; none was set in the 57 share configs.
-    ("denoising", "frame_range"),
-    ("segmentation", "frame_range"),
-    ("tracking", "frame_range"),
-    ("optical_flow", "frame_range"),
-    # tracking's own split narrowing and its diagnostic PNGs (user,
-    # 2026-11-02). Tracking runs every split the experiment declares, like every
-    # other stage; the split choice for the analyses is growth_analysis /
-    # growth_radius_analysis.selected_splits. The high-momentum figures were a
-    # diagnostic nothing read, in no default, webapp control or wiki page, and
-    # outside the resume hash. No schema bump: a removal the diff can see.
-    ("tracking", "selected_splits"),
-    ("tracking", "save_high_momentum_visuals"),
-    ("tracking", "high_momentum_threshold"),
-    ("tracking", "high_momentum_max_cells"),
-    ("growth_time_analysis", "frame_range"),
-    ("growth_radius_analysis", "frame_range"),
-    # A one-line echo of the splits as typed (`name:start-end,...`) that the webapp's
-    # splits patch wrote beside `split_ranges` and nothing read: `split_ranges` is
-    # what every stage uses. No schema bump: a removal the diff can see.
-    ("splits", "split_spec"),
-    # A hand-written {PosNN: preset} map that replaced the sample sheet's colours
-    # for EVERY position once it held one entry: in no default, webapp control or
-    # help entry, and a later correction to the sheet never reached the movie. The
-    # sheet is the one source of a position's colours (user,
-    # 2026-11-22). No schema bump: a removal the diff can see.
-    ("movies", "treatment_by_position"),
-    # The Tracking channel folders the interface movies read. The movies draw the
-    # two strains together and match the folders to them by name, so since a list
-    # leaving a strain out stopped being applied no list changed what
-    # was drawn (user, 2026-11-23: retire it and its webapp control). No
-    # schema bump: a removal the diff can see.
-    ("growth_radius_movies", "channels"),
-    # The names of the env vars holding the user's own Telegram api_id / api_hash,
-    # which sent movies over 48 MB full size over MTProto. Movies are
-    # no longer sent at all (user, 2026-12-15: "having videos in a queue
-    # waiting is stupid"). No schema bump: a removal the diff can see.
-    ("notifications", "telegram_api_id_env"),
-    ("notifications", "telegram_api_hash_env"),
-})
+REMOVED_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("growth_radius_analysis", "fallback_radius_microns"),
+        # Both were parsed and never used. `mixing_radius_microns` was
+        # read into the settings object and no line ever asked for it (the retired
+        # mixing index took the MEAN of the two channels' radii at that position). `exclude_self` here is the radius runner's
+        # own copy of the growth_analysis key: it was plumbed down to the
+        # measurement and explicitly ignored (every measurement is cross-channel, so
+        # a focal cell is never among its own candidates) while sitting in the
+        # resume fingerprint, so toggling it forced an expensive re-measurement for
+        # no change. `growth_analysis.exclude_self` is REAL and is untouched.
+        ("growth_radius_analysis", "mixing_radius_microns"),
+        ("growth_radius_analysis", "exclude_self"),
+        # The Applet own<=0.7 proximity filter and its geometry (decision 5):
+        # the headline is the whole chamber, the near-partner cells are the
+        # interface_<R>um scopes, and nothing reads these any more.
+        ("growth_analysis", "use_pixel_density"),
+        ("growth_analysis", "circle_radius"),
+        ("growth_analysis", "gfp_density_threshold"),
+        ("growth_analysis", "gfp_density_max_threshold"),
+        ("growth_analysis", "mch_density_threshold"),
+        ("growth_analysis", "mch_density_max_threshold"),
+        ("growth_analysis", "exclude_self"),
+        # The time series' own `_prox30` filter, replaced by the interface scopes.
+        ("growth_time_analysis", "proximity_threshold"),
+        ("growth_time_analysis", "skip_proximity"),
+        # The radius movies read the proximity table, not the radius sweep's raw
+        # table: no table to find by prefix, no swept radius to snap
+        # to.
+        ("growth_radius_movies", "radius_analysis_prefix"),
+        ("growth_radius_movies", "radius_tolerance_microns"),
+        # growth_movies draws movies only: the summary figures it switched off are
+        # growth_analysis's, always drawn. No schema bump (user).
+        ("growth_movies", "skip_plots"),
+        # accessory_masks' own split / frame-range overrides: read by the runner but
+        # never in default_config, the webapp or the wiki, and set by none of the 57
+        # configs on the share. A mask's binary/shadow depends on that frame alone, so
+        # narrowing the scope only left masks without them (user,
+        # 2026-10-15: delete). The experiment's frame range still applies.
+        ("accessory_masks", "selected_splits"),
+        ("accessory_masks", "frame_range"),
+        # The quantile bin count of the radius stage's dose x proximity figure, the
+        # key's only reader; the analysis is retired (user,
+        # 2026-11-22). No schema bump, as for every other removal here.
+        ("growth_radius_analysis", "interaction_partner_bins"),
+        # The R² gate of the exponential correlation length ξ, its only reader; the ξ
+        # fit is retired (user, 2026-11-22). Its pre-split spelling
+        # `lambda_min_r2` was a rename into it and goes with it, so nothing is carried
+        # into a removed key. No schema bump, as for every other removal here.
+        ("growth_radius_analysis", "correlation_length_min_r2"),
+        ("growth_radius_analysis", "lambda_min_r2"),
+        # The frame stride of the strain-mixing index and, beside it, of the other
+        # centroid analyses; the mixing index is retired (user, 2026-11-22)
+        # and the rest sample at the runner's constant, the key's default. No schema
+        # bump, as for every other removal here.
+        ("growth_radius_analysis", "mixing_frame_stride"),
+        # Every per-stage frame narrowing (user, 2026-10-17: "I want
+        # everything unified" / "we don't need per-stage narrowings"). Frames are
+        # the experiment's export window up to tracking, then splits.split_ranges.
+        # denoising/segmentation's never applied (a group range took precedence);
+        # tracking's ignored the group range; none was set in the 57 share configs.
+        ("denoising", "frame_range"),
+        ("segmentation", "frame_range"),
+        ("tracking", "frame_range"),
+        ("optical_flow", "frame_range"),
+        # tracking's own split narrowing and its diagnostic PNGs (user,
+        # 2026-11-02). Tracking runs every split the experiment declares, like every
+        # other stage; the split choice for the analyses is growth_analysis /
+        # growth_radius_analysis.selected_splits. The high-momentum figures were a
+        # diagnostic nothing read, in no default, webapp control or wiki page, and
+        # outside the resume hash. No schema bump: a removal the diff can see.
+        ("tracking", "selected_splits"),
+        ("tracking", "save_high_momentum_visuals"),
+        ("tracking", "high_momentum_threshold"),
+        ("tracking", "high_momentum_max_cells"),
+        ("growth_time_analysis", "frame_range"),
+        ("growth_radius_analysis", "frame_range"),
+        # A one-line echo of the splits as typed (`name:start-end,...`) that the webapp's
+        # splits patch wrote beside `split_ranges` and nothing read: `split_ranges` is
+        # what every stage uses. No schema bump: a removal the diff can see.
+        ("splits", "split_spec"),
+        # A hand-written {PosNN: preset} map that replaced the sample sheet's colours
+        # for EVERY position once it held one entry: in no default, webapp control or
+        # help entry, and a later correction to the sheet never reached the movie. The
+        # sheet is the one source of a position's colours (user,
+        # 2026-11-22). No schema bump: a removal the diff can see.
+        ("movies", "treatment_by_position"),
+        # The Tracking channel folders the interface movies read. The movies draw the
+        # two strains together and match the folders to them by name, so since a list
+        # leaving a strain out stopped being applied no list changed what
+        # was drawn (user, 2026-11-23: retire it and its webapp control). No
+        # schema bump: a removal the diff can see.
+        ("growth_radius_movies", "channels"),
+        # The names of the env vars holding the user's own Telegram api_id / api_hash,
+        # which sent movies over 48 MB full size over MTProto. Movies are
+        # no longer sent at all (user, 2026-12-15: "having videos in a queue
+        # waiting is stupid"). No schema bump: a removal the diff can see.
+        ("notifications", "telegram_api_id_env"),
+        ("notifications", "telegram_api_hash_env"),
+    }
+)
 
 
 #: µm/px when a config names none: the 100× oil objective (user's calibration).
@@ -234,9 +201,7 @@ def _config_pixel_size_um(config: Mapping[str, Any]) -> float:
     """
     raw = (config.get("growth_analysis") or {}).get("pixel_size_um")
     if isinstance(raw, Mapping):
-        raw = next(
-            (v for v in raw.values() if _pixel_size_value(v) is not None), None
-        )
+        raw = next((v for v in raw.values() if _pixel_size_value(v) is not None), None)
     value = _pixel_size_value(raw)
     return value if value is not None else DEFAULT_PIXEL_SIZE_UM
 
@@ -285,13 +250,17 @@ def _px_to_um(value: Any, pixel_um: float) -> Any:
     return round(float(value) * pixel_um, 4)
 
 
-def _union_px_configs(config: Mapping[str, Any], configs: Any, pixel_um: float) -> list[float]:
+def _union_px_configs(
+    config: Mapping[str, Any], configs: Any, pixel_um: float
+) -> list[float]:
     """`distances_microns` with the legacy px `configs` radii merged in — exactly the
     union `growth_radius_analysis` applied at run time, by whole-micron name, the
     µm distance winning a collision."""
     sec = config.get("growth_radius_analysis") or {}
     current = sec.get("distances_microns")
-    distances = [float(v) for v in (current if isinstance(current, list) else [5.0, 10.0, 15.0])]
+    distances = [
+        float(v) for v in (current if isinstance(current, list) else [5.0, 10.0, 15.0])
+    ]
     names = {int(round(d)) for d in distances}
     for entry in configs or []:
         try:
@@ -310,19 +279,23 @@ def _union_px_configs(config: Mapping[str, Any], configs: Any, pixel_um: float) 
 #: default back-fill, then pruned like a rename.
 CONVERTED_KEYS: dict[tuple[str, str], tuple[str, str, Any]] = {
     ("growth_radius_analysis", "radius_range"): (
-        "growth_radius_analysis", "radius_range_um",
+        "growth_radius_analysis",
+        "radius_range_um",
         lambda cfg, v: _px_to_um(v, _config_pixel_size_um(cfg)),
     ),
     ("growth_radius_analysis", "radius_step"): (
-        "growth_radius_analysis", "radius_step_um",
+        "growth_radius_analysis",
+        "radius_step_um",
         lambda cfg, v: _px_to_um(v, _config_pixel_size_um(cfg)),
     ),
     ("growth_radius_analysis", "configs"): (
-        "growth_radius_analysis", "distances_microns",
+        "growth_radius_analysis",
+        "distances_microns",
         lambda cfg, v: _union_px_configs(cfg, v, _config_pixel_size_um(cfg)),
     ),
     ("growth_radius_movies", "partner_fraction_threshold"): (
-        "growth_radius_analysis", "interface_threshold",
+        "growth_radius_analysis",
+        "interface_threshold",
         lambda _cfg, v: float(v),
     ),
 }
@@ -335,23 +308,25 @@ CONVERTED_KEYS: dict[tuple[str, str], tuple[str, str, Any]] = {
 # re-evaluation on random experiments). Every campaign config
 # carried the explicit 0.5, and honouring it mislabelled 27 of the user's 231 labelled
 # cells — a renamed value that keeps its number is exactly the wrong migration here.
-REMOVED_NESTED_KEYS: frozenset[tuple[str, str, str]] = frozenset({
-    ("segmentation", "gfp_derivation", "ratio_threshold"),
-    # The four derivation toggles collapsed into `identity_rule` (2026-09-03): the
-    # numbers became constants, and two independent booleans described four rules of
-    # which one was validated. `_legacy_identity_rule` reads them BEFORE they go, so a
-    # deliberate both-off (mask coverage alone) survives as "mask_only".
-    ("segmentation", "gfp_derivation", "overlap_threshold"),
-    ("segmentation", "gfp_derivation", "intensity_verify"),
-    ("segmentation", "gfp_derivation", "ratio_verify"),
-    ("segmentation", "gfp_derivation", "mcherry_percentile_threshold"),
-    # Reserved for two-way designs / display order, and read by nothing (
-    # user, 2026-11-03). No schema bump: the default diff sees a removal, and no
-    # successor takes the value. Listing them here also stops `template_patch`
-    # carrying an older template's copy into a new experiment.
-    ("analysis", "factors", "group_by_2"),
-    ("analysis", "factors", "order"),
-})
+REMOVED_NESTED_KEYS: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        ("segmentation", "gfp_derivation", "ratio_threshold"),
+        # The four derivation toggles collapsed into `identity_rule` (2026-09-03): the
+        # numbers became constants, and two independent booleans described four rules of
+        # which one was validated. `_legacy_identity_rule` reads them BEFORE they go, so a
+        # deliberate both-off (mask coverage alone) survives as "mask_only".
+        ("segmentation", "gfp_derivation", "overlap_threshold"),
+        ("segmentation", "gfp_derivation", "intensity_verify"),
+        ("segmentation", "gfp_derivation", "ratio_verify"),
+        ("segmentation", "gfp_derivation", "mcherry_percentile_threshold"),
+        # Reserved for two-way designs / display order, and read by nothing (
+        # user, 2026-11-03). No schema bump: the default diff sees a removal, and no
+        # successor takes the value. Listing them here also stops `template_patch`
+        # carrying an older template's copy into a new experiment.
+        ("analysis", "factors", "group_by_2"),
+        ("analysis", "factors", "order"),
+    }
+)
 
 
 def _legacy_identity_rule(config: dict) -> str | None:
@@ -366,7 +341,9 @@ def _legacy_identity_rule(config: dict) -> str | None:
         return None
     if "intensity_verify" not in deriv and "ratio_verify" not in deriv:
         return None
-    both_off = deriv.get("intensity_verify") is False and deriv.get("ratio_verify") is False
+    both_off = (
+        deriv.get("intensity_verify") is False and deriv.get("ratio_verify") is False
+    )
     return "mask_only" if both_off else "validated"
 
 
@@ -442,11 +419,9 @@ def legacy_interface_threshold(config: Mapping[str, Any]) -> dict[str, float] | 
     to a config not yet migrated, so a CLI stage and a migrated file agree.
 
     Args:
-        config: An experiment config; ``schema_version`` (absent or unreadable =
-            0), ``growth_radius_analysis.interface_threshold`` (else the older
-            ``growth_radius_movies.partner_fraction_threshold``) and
-            ``growth_radius_analysis.distances_microns`` (µm) are read. The
-            returned map is keyed by the distance spelled with ``:g``.
+        config: An experiment config, read for ``schema_version``, the stored threshold
+            (or its older key) and ``growth_radius_analysis.distances_microns``. The
+            map's keys are distances spelled with ``:g``.
     """
     try:
         version = int(config.get("schema_version") or 0)
@@ -462,7 +437,9 @@ def legacy_interface_threshold(config: Mapping[str, Any]) -> dict[str, float] | 
         # where the uncalibrated 0.1 was born — every share config written before
         # 2026-10 looks like this (found by the end-to-end run on 20250612).
         grm = config.get("growth_radius_movies")
-        raw = grm.get("partner_fraction_threshold") if isinstance(grm, Mapping) else None
+        raw = (
+            grm.get("partner_fraction_threshold") if isinstance(grm, Mapping) else None
+        )
     if raw is None or isinstance(raw, Mapping):
         return None
     try:
@@ -479,7 +456,9 @@ def legacy_interface_threshold(config: Mapping[str, Any]) -> dict[str, float] | 
             um = float(d)
         except (TypeError, ValueError):
             continue
-        key = next((k for k in DEFAULT_INTERFACE_THRESHOLDS if abs(k - um) < 1e-6), None)
+        key = next(
+            (k for k in DEFAULT_INTERFACE_THRESHOLDS if abs(k - um) < 1e-6), None
+        )
         if key is None:
             return None
         out[f"{um:g}"] = DEFAULT_INTERFACE_THRESHOLDS[key]
@@ -504,7 +483,11 @@ LEGACY_ROLE_VALUES: dict[tuple[str, str, str], str] = {
 # renderer reads as LIF + crop/stab (`movies._tiff_source`).
 LEGACY_SCALAR_VALUES: dict[tuple[str, str], dict[str, str]] = {
     ("compute", "backend"): {"ray": "native"},
-    ("movies", "colour_preset"): {"p+a": "ProtAux", "a+a": "AuxAux", "custom": "default"},
+    ("movies", "colour_preset"): {
+        "p+a": "ProtAux",
+        "a+a": "AuxAux",
+        "custom": "default",
+    },
     ("movies", "tiff_source"): {"lif_crop_stab_denoised": "lif"},
 }
 
@@ -520,16 +503,22 @@ def legacy_value_paths(config: Mapping[str, Any]) -> list[str]:
             schema-7, -11 and -12 values the ``legacy_*`` helpers reinterpret.
     """
     found = []
-    for (section, sub_key, key) in LEGACY_ROLE_VALUES:
+    for section, sub_key, key in LEGACY_ROLE_VALUES:
         block = config.get(section)
         block = block.get(sub_key) if isinstance(block, Mapping) else None
-        if isinstance(block, Mapping) and isinstance(block.get(key), str) \
-                and not block[key].strip():
+        if (
+            isinstance(block, Mapping)
+            and isinstance(block.get(key), str)
+            and not block[key].strip()
+        ):
             found.append(f"{section}.{sub_key}.{key}")
     for (section, key), renames in LEGACY_SCALAR_VALUES.items():
         block = config.get(section)
-        if isinstance(block, Mapping) and isinstance(block.get(key), str) \
-                and block[key].strip().lower() in renames:
+        if (
+            isinstance(block, Mapping)
+            and isinstance(block.get(key), str)
+            and block[key].strip().lower() in renames
+        ):
             found.append(f"{section}.{key}")
     if legacy_interface_threshold(config) is not None:
         found.append("growth_radius_analysis.interface_threshold")
@@ -550,11 +539,9 @@ def rewrite_legacy_values(config: dict[str, Any]) -> list[str]:
     made.
 
     Args:
-        config: An experiment config, MUTATED in place: every path
-            :func:`legacy_value_paths` would report is rewritten. Unlike the
-            role and scalar rows, the interface-threshold and peak-correlation
-            rewrites change what the stored value means (the resolvers already
-            apply the same rule to an unmigrated config).
+        config: An experiment config, changed in place at every path
+            :func:`legacy_value_paths` would report. The interface-threshold and
+            peak-correlation rewrites change what the value means.
     """
     rewritten: list[str] = []
     for (section, sub_key, key), value in LEGACY_ROLE_VALUES.items():
@@ -609,14 +596,13 @@ def superseded_key_paths(config: Mapping[str, Any]) -> list[str]:
     found = [
         f"{section}.{old}"
         for (section, old) in (*SUPERSEDED_KEYS, *REMOVED_KEYS, *CONVERTED_KEYS)
-        if isinstance(config.get(section), Mapping) and old in config[section]
+        if isinstance(config.get(section), Mapping)
+        and old in config[section]
         # A null legacy value says nothing to carry — the Movies tab saved
         # `lif_splits: null` into every config it touched.
-        and not (
-            (section, old) in SUPERSEDED_KEYS and config[section][old] is None
-        )
+        and not ((section, old) in SUPERSEDED_KEYS and config[section][old] is None)
     ]
-    for (section, sub_key, old) in REMOVED_NESTED_KEYS:
+    for section, sub_key, old in REMOVED_NESTED_KEYS:
         block = config.get(section)
         block = block.get(sub_key) if isinstance(block, Mapping) else None
         if isinstance(block, Mapping) and old in block:
@@ -625,31 +611,23 @@ def superseded_key_paths(config: Mapping[str, Any]) -> list[str]:
 
 
 def carry_legacy_values(config: dict[str, Any]) -> list[str]:
-    """Fill each successor key from its legacy spelling, in place, WITHOUT deleting.
+    """Fill each successor key from its legacy spelling, in place, without deleting.
 
-    The carrying half of :func:`prune_superseded_keys`, split out because it must
-    run **before** ``default_config()`` is merged underneath a stored config while
-    the deleting half must not. Both halves ask "is the successor absent?", and a
-    back-fill answers that question with a default -- so a legacy-only value
-    (``interaction_model.lambda_min_microns: 7`` with no
-    ``screening_length_min_um``; both derivation toggles off with no
-    ``identity_rule``) read as "the user already set the new key", and the old one
-    was then dropped as redundant. Converting first is what keeps the user's
-    intent distinguishable from a default.
+    Run this before ``default_config()`` is merged under a stored config. After the
+    merge, the successor key holds a default, so the user's legacy value would look
+    redundant and be dropped by :func:`prune_superseded_keys`.
 
-    Non-destructive on purpose: the legacy key stays, so ``superseded_key_paths``
-    still reports it and the webapp's staleness banner still offers a migration.
-    Returns the successor paths written.
+    ``acquisition.channel_names`` and ``channels.selected`` may be completed too, with
+    ``bio2tiff.unnamed_raw_channels`` and ``detected_channels`` updated. A legacy
+    ``configs`` list is merged into the distances list and emptied.
+
+    The legacy key stays, so ``superseded_key_paths`` still reports it and the webapp
+    still offers a migration. Returns the successor paths written.
 
     Args:
-        config: An experiment config as stored, MUTATED in place: successor keys
-            are filled, ``acquisition.channel_names`` and ``channels.selected``
-            may be completed (with ``bio2tiff.unnamed_raw_channels`` /
-            ``detected_channels`` updated), and a legacy ``configs`` list is
-            emptied once merged. A renamed key's successor is written when absent
-            or ``null``; a converted key's successor, and ``identity_rule``, only
-            when the key is absent altogether. A legacy ``configs`` list merges
-            into an existing distances list.
+        config: An experiment config as stored, changed in place. A renamed key's
+            successor is filled when absent or ``null``, a converted key's only when
+            absent.
     """
     carried: list[str] = []
     for (section, old_key), new_key in SUPERSEDED_KEYS.items():
@@ -658,7 +636,8 @@ def carry_legacy_values(config: dict[str, Any]) -> list[str]:
         # legacy value must still reach it (the 20260507 archive holds
         # `lif_splits` beside `timelapse_labels: null`).
         if (
-            not isinstance(sec, dict) or sec.get(old_key) is None
+            not isinstance(sec, dict)
+            or sec.get(old_key) is None
             or sec.get(new_key) is not None
         ):
             continue
@@ -726,13 +705,13 @@ def prune_superseded_keys(config: dict[str, Any]) -> list[str]:
     """
     carry_legacy_values(config)
     removed: list[str] = []
-    for (section, old) in SUPERSEDED_KEYS:
+    for section, old in SUPERSEDED_KEYS:
         sec = config.get(section)
         if not isinstance(sec, dict) or old not in sec:
             continue
         sec.pop(old)
         removed.append(f"{section}.{old}")
-    for (section, old) in CONVERTED_KEYS:
+    for section, old in CONVERTED_KEYS:
         sec = config.get(section)
         if not isinstance(sec, dict) or old not in sec:
             continue
@@ -746,7 +725,7 @@ def prune_superseded_keys(config: dict[str, Any]) -> list[str]:
         # No carry-over: the key names a behaviour that no longer exists.
         sec.pop(old)
         removed.append(f"{section}.{old}")
-    for (section, sub_key, old) in REMOVED_NESTED_KEYS:
+    for section, sub_key, old in REMOVED_NESTED_KEYS:
         sec = config.get(section)
         block = sec.get(sub_key) if isinstance(sec, dict) else None
         if not isinstance(block, dict) or old not in block:
@@ -755,6 +734,7 @@ def prune_superseded_keys(config: dict[str, Any]) -> list[str]:
         block.pop(old)
         removed.append(f"{section}.{sub_key}.{old}")
     return sorted(removed)
+
 
 # Analysis stages in dependency order — THE single source of truth for the analysis
 # half of the pipeline: `run_pipeline.sh` (PIPELINE_STAGE_ORDER) and `friendchip
@@ -765,18 +745,10 @@ GROWTH_ANALYSIS_STAGE_ORDER: tuple[tuple[str, str], ...] = (
     # it needs no growth rate, and the scoped analyses select cells by it.
     ("bioio", "proximity"),
     ("bioio", "growth_analysis"),
-    # Ground-truth QC, THIRD — the verdict still lands before the ten stats
-    # that rest on it, and it has to follow growth_analysis because its L3
-    # tracking QC and L4 montage read `track_output_strack_updated.csv`, which
-    # growth_analysis WRITES. Running first, it validated whatever the previous
-    # generation left there — or, on a first run, fell back to the raw STRACK
-    # table, which over-reports faults (every division flagged bad-mass), so
-    # neither order of that read was right. Measured 2026-09-14 on
-    # the 2026-09-10 experiment: the verdict written at 18:51 disagreed with a re-run over
-    # the same tables in every one of 20 positions (rich suspect tracks
-    # 1908 -> 823, n_suspect_tracks 1779 -> 810, mass_conservation_median
-    # 1.102 -> 1.092) because growth_analysis rewrote the table at 18:53 and no
-    # data_quality code had changed in between.
+    # Ground-truth QC, third. It must follow growth_analysis, because its L3 tracking QC
+    # and L4 montage read `track_output_strack_updated.csv`, which growth_analysis
+    # writes. It must precede the statistics stages, which rest on its
+    # verdict.
     ("bioio", "data_quality"),
     ("bioio", "growth_time_analysis"),
     ("bioio", "growth_radius_analysis"),
@@ -804,17 +776,13 @@ GROWTH_ANALYSIS_STAGE_ORDER: tuple[tuple[str, str], ...] = (
     ("bioio", "growth_model"),
 )
 
-# The automated stage sequence run_pipeline.sh runs, in order, as (env, stage).
-# Single source of truth: the script template renders from this and config_health
-# checks an on-disk script against it, so the two cannot drift — a stage added
-# here reaches both the generator and the staleness check.
-# The optical-flow stages, LAST so the growth results land first and a flow
-# failure under `set -e` costs none of them. Each returns at once (rc=0, no
+# The optical-flow stages, the tail of `PIPELINE_STAGE_ORDER`. They run last, so that a
+# flow failure under `set -e` costs no growth result. Each returns at once (rc=0, no
 # notification) unless the config turns it on: `optical_flow.enabled`,
 # `growth_of.enabled`, and for accessory_masks an enabled optical flow whose
-# `mask_types` reads its masks. They were commented lines a user had
-# to uncomment, so enabling optical flow in the config ran nothing. Not in
-# `reanalyse`: they do not read the lineage tables.
+# `mask_types` reads its masks. `reanalyse` leaves them out, because they do
+# not read the lineage tables. `PIPELINE_STAGE_ORDER`, as (env, stage), is the single
+# source for run_pipeline.sh and for config_health's check of a script on disk.
 PIPELINE_FLOW_STAGE_ORDER: tuple[tuple[str, str], ...] = (
     ("omnipose", "accessory_masks"),
     ("bioio", "optical_flow"),
@@ -893,17 +861,13 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             # (`intensity_mean_<channel>` and two `background_*_<channel>`). Overrides
             # contrast_adjustment and both segmentation.derive_* keys.
             "fluorescence_is_expression": False,
-            # [{"position": "Pos10", "reason": "<why>"}]: positions whose REPORTER
-            # readout (each reporter minus either background, and its promoter
-            # activity) is left out of every pooled reporter statistic, level
-            # summary and per-level reporter figure, named there with the reason;
-            # their growth, tracks and every non-reporter output stay, and their
-            # per-position reporter rows stay, flagged `reporter_excluded`. For a
-            # fluorescence-only defect (a glow over one field) that leaves Phase,
-            # and so growth, fine. Read only with
-            # fluorescence_is_expression on; a blank reason, a position named
-            # twice or one not selected is refused either way. A list for the
-            # same reason as growth_analysis.excluded_positions.
+            # [{"position": "Pos10", "reason": "<why>"}]: positions whose reporter
+            # readout leaves every pooled reporter statistic, level summary and
+            # per-level reporter figure, for a defect in fluorescence only.
+            # Their growth, tracks and per-position reporter rows stay, the rows flagged
+            # `reporter_excluded`. Read only with fluorescence_is_expression on. A blank
+            # reason, a position named twice or one not selected is refused either way.
+            # A list for the same reason as growth_analysis.excluded_positions.
             "reporter_excluded_positions": [],
             # The name each raw microscope channel is stored under, declared by
             # the user: [{"raw": "<file's channel name>", "name": "<fluorophore>"}].
@@ -912,18 +876,12 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             # its spectral family (image/channels.name_channels).
             "channel_names": [],
         },
-        # Physical chamber geometry (µm). Nominal, user-declared dimensions.
-        # `chamber_depth_microns` is NOT presentational: besides setting the
-        # depth-axis extent of growth_depth_analysis' profile plots, it is the
-        # closed-end ANCHOR — `depth_offset_um = chamber_depth − crop_height`
-        # shifts every datum and every bin edge, which is what makes depths
-        # comparable across positions with different crops. (The correlations are
-        # shift-invariant and so are unaffected; the profiles and the per-datum
-        # depths are not.) This comment used to claim the section never touched a
-        # datum, bin edge or statistic, which had not been true since the
-        # anchoring landed. Kept as its own section so future
-        # spatial analyses can reuse the chamber dimensions. Square 60×60 today;
-        # width/depth are kept separate so a non-square chamber works.
+        # Nominal chamber size in µm, declared by the user. Width and depth are separate
+        # keys, for a chamber that is not square. `chamber_depth_microns` changes
+        # results: it anchors every depth at the closed end, with `depth_offset_um` =
+        # chamber depth − (crop height − back-wall buffer). That
+        # makes depths comparable across positions with different crops. Changing it
+        # shifts every reported depth and the profiles, but not the correlations.
         "chamber": {
             "chamber_width_microns": 60.0,
             "chamber_depth_microns": 60.0,
@@ -970,15 +928,14 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             "detected_raw_channels": [],
         },
         "crop_stabilisation": {
-            # Per position: cropping_rect, stabilization_rect, and
+            # Per position: `cropping_rect`, `stabilization_rect` and
             # `cropping_rect_frame`, the absolute frame the crop page showed when the
-            # rect was drawn. Runner-internal: written by /api/crop/save,
-            # read by `crop_stab_geometry_refusal` to warn when a re-export no longer
-            # holds that frame. No default, settings patch, control or PARAM_HELP.
-            # A chamber's entry also holds `source`, the exported image
-            # it is cut from ("PosNN"); its name is chamber_name(source, k). Written
-            # and removed only by the Crop/Stab page's Add / Remove chamber
-            # (/api/crop/chamber, help "crop-chamber"); no default or settings patch.
+            # rect was drawn. /api/crop/save writes it; `crop_stab_geometry_refusal`
+            # warns when a re-export no longer holds that frame. A
+            # chamber's entry also holds `source`, the exported image it is cut from
+            # ("PosNN"); its name is chamber_name(source, k). Only Add /
+            # Remove chamber (/api/crop/chamber, help "crop-chamber") writes or removes
+            # it. No default or settings patch for either key.
             "positions": {},
             # Per exported IMAGE ("PosNN" -> degrees, at most 10 either way): the
             # turn every stage applies to its frames before the crop, the rects
@@ -993,39 +950,14 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             "quality": 100,
             "boost_factor": 1.4,
             "layout": "single",
-            # Per-channel render settings, keyed by channel name:
-            #   {"<Channel>": {"enabled": bool, "colour": str, "opacity": float,
-            #                   "natural": bool, "display_min": float | None,
-            #                   "display_max": float | None, "smooth_px": float,
-            #                   "paint": "image" | "cell",
-            #                   "paint_background": "gap" | "outside" | "local" | "band",
-            #                   "range_unit": "counts" | "percentile"}}
-            # `colour` is any CSS form the shared parser reads (`_helpers/colour.py`)
-            # — 3/4/6/8-digit hex, rgb()/rgba(), hsl()/hsla(), hwb(), a colour name —
-            # and `opacity` (0.0-1.0, default 1.0 = the behaviour before it existed)
-            # multiplies whatever alpha the colour itself carries. The two together
-            # are the only PER-CHANNEL intensity control; `boost_factor` is global and
-            # moves every channel at once, which is why a natural, unboosted Phase-only
-            # movie was previously impossible. `natural` (default false) drops
-            # the tint AND the global boost for that channel, leaving its own greyscale
-            # at `opacity` — which `colour`+`opacity` cannot express, because cancelling
-            # a global boost by hand goes stale the moment the boost changes.
-            # `display_min` / `display_max` (raw counts, both null by default = each
-            # frame stretched on its own percentiles) fix one display range for a
-            # fluorescence channel across every frame and position, and `smooth_px`
-            # (default 0) blurs it first; phase ignores both. `paint`
-            # ("image" default; "cell" fills each tracked cell with its reporter mean
-            # minus the `paint_background`, "gap" default, "outside", "local" or "band", from the
-            # lineage table, through the display range in counts above that
-            # background; expression mode only, refused with a reason otherwise)
-            # and `paint_background` are enumerated in `CONFIG_CHOICES` under
-            # `movies.channels.*`. `range_unit` ("counts" when absent;
-            # "percentile") says what `display_min` / `display_max` are in: with
-            # "percentile" they are percentiles (0-100) of the experiment's readings
-            # (every cell reading for a cell paint, a sample of the crop's pixels for
-            # an image paint), resolved to counts once per run. Name-keyed, so like
-            # `splits.rationales` it has no static default to declare here; the Movies
-            # tab rebuilds the whole map on save.
+            # Render settings by channel name: `enabled`; `colour`, any form
+            # `_helpers/colour.py` reads; `opacity` (0-1, default 1), times the colour's
+            # alpha; `natural`, greyscale without tint or `boost_factor`;
+            # `display_min` / `display_max` (null = each frame's own percentiles) in
+            # `range_unit`; `smooth_px`, a blur; `paint` and
+            # `paint_background`. Phase ignores the range and the blur.
+            # Enumerated values: `CONFIG_CHOICES`; details: `movies.ChannelPaint`. Keyed
+            # by name, so no default; the Movies tab rebuilds the map on save.
             "channels": {},
             "colour_preset": "default",
             # Video encoder: "auto" (GPU NVENC when usable, else CPU), "gpu", or "cpu".
@@ -1075,41 +1007,14 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             # nothing. 0 keeps today's behaviour exactly.
             "max_gpu_jobs": 0,
             "omnipose": {
-                # The two Omnipose eval knobs that shape the Phase masks. Both are the
-                # values FriendChip always ran with; they became keys on 2026-09-07
-                # because on an experiment of 2026-09-03, Pos16, this pair dropped a whole patch
-                # of ~200 cells for single frames (f449/455/457, masked area -16%, every
-                # track through it broken) while -4 / no tiling removed every such frame
-                # at +3-5% mask area and +0.3-0.5% merged labels on four other
-                # positions. Set PER EXPERIMENT: the aim is good masks, not identical
-                # settings, and a constant area scale cancels in a log-area growth
-                # slope. mask_threshold: lower admits more of the distance field as
-                # cell; -5 masks the empty chamber, too far. tile: on, Omnipose
-                # normalises each tile separately; off runs the whole frame as one.
-                # channels: the pair applies ONLY to these; every other channel Omnipose
-                # segments (the mCherry pass behind the identity rule) runs at the
-                # defaults. Phase-only because that is what the sweep evaluated — on
-                # `bact_fluor_omni` -4 / untiled masks the whole field on an empty
-                # mCherry frame and flips every Phase cell to mCherry (20260903
-                # Pos05/Pos11). presmooth_sigma (2026-09-25): a
-                # Gaussian blur in pixels on the Omnipose input only (derivation reads
-                # raw intensities). 0 = off, the historic behaviour. Measured with the
-                # runner's own code: on an experiment of 2025-09-11, Pos29, the defaults collapse 7 of
-                # 17 frames (218-234) to 5k-72k px against ~138k, on frames that are
-                # dimmer and grainier than their neighbours; 0.7 holds every frame at
-                # 137-141k, with good frames unchanged (683 vs 677 labels, merges 60.8
-                # vs 62.9, slivers 3.5 vs 7.2). It also closes the dropped-patch hole
-                # on the 2026-09-03 experiment's Pos16 (f449 169.9k vs neighbours 170.1k) where -4 /
-                # untiled still leaves -2.5%. 1.0 is too far there (merges +21%, labels
-                # -4%). Per experiment, like the pair; changing it re-segments.
-                # model_phase / model_fluorescence: the network each
-                # kind of image runs with, "" = Omnipose's bacterial one for it
-                # (bact_phase_omni, bact_fluor_omni); a built-in's name or the path
-                # of a trained model file, a relative one from this file's folder.
-                # min_size (px, an area) and flow_threshold are Omnipose's own, at
-                # the values every run used before they were keys; 0 turns either
-                # off. All four follow `channels` too. flow_threshold 0.4 was measured
-                # on 12 frames: no gain, 80% slower.
+                # Set per experiment; the defaults are what every run used before these
+                # were keys. They apply only to `channels`: -4 / untiled can
+                # mask an empty mCherry field whole. mask_threshold: lower
+                # admits more as cell. tile: off normalises the frame as one.
+                # presmooth_sigma: input blur in px, 0 = off; 1.0 merged cells.
+                # min_size (px area), flow_threshold: 0 = off. model_*: "" =
+                # Omnipose's bacterial model, else a built-in's name or a file path,
+                # relative to this file. A change re-segments.
                 "mask_threshold": -2.0,
                 "tile": True,
                 "presmooth_sigma": 0.0,
@@ -1120,24 +1025,14 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
                 "channels": ["Phase"],
             },
             "gfp_derivation": {
-                # ONE switch for the identity rule. "validated" = mask majority (>= 0.5
-                # coverage) OR calibrated mCherry dominance, refined by the raw-GFP
-                # evidence masks (a veto on the ratio flip, a both-mask cut, a small
-                # unevidenced object unassigned) and the no-evidence band; there is no
-                # restore pass any more. Scored 16 wrong of 498 human-labelled
-                # cells on 2026-11-14, when the GFP evidence was added; the
-                # no-evidence band was scored on held-out sets.
-                # "mask_only" = mask coverage alone (not the Applet's rule, which has its
-                # own coverage threshold and details): kept so the
-                # comparison stays reproducible, never for production. The old four
-                # toggles (overlap_threshold, intensity_verify, ratio_verify,
-                # mcherry_percentile_threshold) described sixteen rules, one validated;
-                # their numbers are constants in runners/segmentation.py now.
-                # "plane" = identity assignment v2: both channels in
-                # absolute terms against per-channel floors, an UNASSIGNED class instead
-                # of a default channel, symmetric, with a per-frame "is this channel
-                # present" corroboration. Selectable so the test protocol can
-                # score it beside "validated"; not the default until that decides.
+                # "validated" = mask majority (>= 0.5 coverage) or calibrated mCherry
+                # dominance, refined by the raw-GFP evidence masks and the
+                # no-evidence band. "mask_only" = mask coverage alone, kept
+                # for comparison, never for production. "plane" = identity assignment
+                # v2: both channels against their own floors, with an
+                # unassigned class. It is selectable so that the test protocol
+                # can score it, and is not the default until that decides. The rules'
+                # numbers are constants in runners/segmentation.py.
                 "identity_rule": "validated",
                 # Plane only. A cell carries a colour when its background-subtracted
                 # signal clears this fraction of the position's bright-cell reference
@@ -1149,15 +1044,12 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
                 # (under "plane" the stragglers are unassigned too; under the other
                 # rules they keep their call).
                 "min_corroborated_cells": 3,
-                # Calibrated mCherry/(mCherry+GFP) above which a Phase cell the mCherry
-                # mask does not cover by half is called mCherry. Shipped at 0.85, the
-                # zero-error gap on 231 interface labels (2026-09-02); moved to 0.75 on
-                # 2026-09-06 after the dim-cell control set (124 cells from two
-                # random co-cultures on one microscope, late starvedDrug): 0.85 left 16 of 19 unmasked
-                # auxotrophs at calibrated 0.75-0.85 in GFP, 0.75 misses 3 bright-in-both
-                # cells, and neither flips a dim deep prototroph (0 of 48).
-                # Replaces `ratio_threshold` (a RAW-ratio bar, 0.5) under a new name so
-                # the old number cannot be inherited.
+                # Calibrated mCherry/(mCherry+GFP) above which a Phase cell is called
+                # mCherry when the mCherry mask covers less than half of it. Set on
+                # labelled dim cells: 0.85 left 16 of 19 unmasked auxotrophs in GFP, and
+                # 0.75 flipped no dim prototroph. It replaces
+                # `ratio_threshold`, a raw-ratio bar, under a new name so that the old
+                # number cannot be inherited.
                 "calibrated_ratio_threshold": 0.75,
             },
         },
@@ -1179,20 +1071,11 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             "use_momentum": True,
             "momentum_weight": 0.5,
             # A mother's second daughter completes a division only when the two
-            # daughters' areas sum to [lo, hi] x the mother's. null = the angle
-            # rule alone (STRACK as shipped in the Applet). Measured 2026-09-03 on
-            # a co-culture experiment of 2026-08-27 (8 positions, 401 frames, both channels) — with the
-            # angle rule alone 43% of the prototroph's "daughters" were >0.8 of the
-            # mother's area, i.e. a neighbour, and every such call ended the
-            # mother's track: [0.7, 1.3] took link recall 87.7 -> 91.6%, births
-            # per frame 19 -> 10%, median track 3 -> 9 frames, cell-frames on a
-            # windowable (>=5-frame) track 75 -> 92%, at -1.7 points precision;
-            # max_angle and momentum moved nothing. Re-run through the whole
-            # pipeline on the 20260827 pair: per-level growth within 1%, ANOVA and
-            # ordering unchanged. DEFAULT ON since 2026-09-04
-            # (user decision): the Applet's rule is a departure with a
-            # measurement. In the resume fingerprint, so an experiment tracked under the
-            # old rule re-tracks.
+            # daughters' areas sum to [lo, hi] x the mother's. null = the angle rule
+            # alone, which also takes neighbours for daughters and so ends the mother's
+            # track. On by default since 2026-09-04 (user decision), a measured
+            # departure from the Applet. The band is in the resume fingerprint, so an
+            # experiment tracked under another rule re-tracks.
             "division_area_band": [0.7, 1.3],
             # Per-stage GPU ceiling; 0 inherits compute.max_gpu_jobs. 12 from the
             # 60-job sweep: 1.36x the shipped 6; x16 is faster still
@@ -1221,7 +1104,7 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
                 # columns like Replicate, and refuses — naming the candidates — when two
                 # treatments vary.
                 "group_by": "auto",
-                "dose": "auto",       # numeric factor name, or "none" to disable
+                "dose": "auto",  # numeric factor name, or "none" to disable
                 # Splits the DOSE is actually applied in (splits are sequential media
                 # switches; the label in `rich`/`poor` is not a dose). EMPTY MEANS
                 # UNKNOWN, not "none". Never inferred from the split name — asked for.
@@ -1232,16 +1115,11 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             "calculate_growth": True,
             # True = keep only the prefix before the first area jump (the Applet's
             # policy). False = split at each jump and keep every segment of at least
-            # min_image_number frames. Flipped False->True 2026-08-31 for Applet
-            # parity, and back to False 2026-09-04: the Applet's author
-            # confirmed truncation existed only because the Applet's split path
-            # broke ITS movies, not for any biology, and the measurement on the
-            # 20260827 pair says split keeps +27-39% of the prototroph's growth rows
-            # (with tracking.division_area_band on) at <1% movement in the per-level
-            # means and no change in ordering or ANOVA; the auxotroph's post-jump
-            # segments read a few % high on 3-5% of its rows, which identity-bound
-            # consumers avoid via segment_index == 0. Existing configs keep their
-            # stored value; only NEW experiments change.
+            # min_image_number frames. The Applet truncated for the sake of its movies,
+            # not for biology; on one experiment pair, splitting kept more growth rows
+            # and moved the level means by under 1%. A consumer bound to a
+            # cell's identity must read segment_index == 0. A config that already holds
+            # this key keeps its value.
             "truncate_at_jump": False,
             # Ceiling on one frame-to-frame apparent growth rate, in h^-1, above which
             # a step is treated as a segmentation artefact. Per HOUR, not per frame, so
@@ -1250,28 +1128,21 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             "max_step_growth_rate_per_hour": DEFAULT_MAX_STEP_GROWTH_RATE_PER_HOUR,
             "rsquared_threshold": 0.0,
             "min_image_number": 5,
-            # A position × channel whose median cells-per-frame is below this does
-            # not enter a level mean, an ANOVA or a dose curve — a chamber holding
-            # a handful of cells of one strain is not a replicate of the co-culture
-            # condition. Measured on a co-culture experiment, 2026-08-27:
-            # one such chamber (2 mCherry cells/frame, against 114-700 in the other
-            # 19 positions) moved its Cm-0 level mean to 0.126 /h, against 0.057 /h
-            # without it. The row stays in growth_data.csv with its
-            # `cells_per_frame_median`; only the level aggregations exclude it, and
-            # they NAME what they excluded. 0 = off.
+            # A position × channel whose median cells per frame is below this does not
+            # enter a level mean, an ANOVA or a dose curve. A chamber with a handful of
+            # cells of one strain is not a replicate of the condition, and one such
+            # chamber has more than doubled a level mean. Its rows stay in
+            # growth_data.csv with `cells_per_frame_median`, and the level statistics
+            # name what they left out. 0 = off.
             "min_cells_per_frame": 20.0,
-            # Positions the USER excludes, each with its reason:
-            # [{"position": "Pos02", "reason": "<why>"}]. Such a position leaves
-            # exactly what a sparse chamber leaves — every pooled / per-level
-            # statistic, fit and summary figure, both strains — and NOTHING else:
-            # its upstream stages, its growth_data.csv rows (flagged
-            # `declared_excluded` + the reason) and its per-position tables,
-            # figures and movies stay, as the proof of the reason. Named with the
-            # reason in every stage's details and log, on each per-level figure,
-            # in the aggregate, the warehouse and `friendchip status`. A list,
-            # not a {position: reason} map: the settings patch deep-merges maps,
-            # so a map could never lose an entry from the UI. A blank reason or a
-            # position the experiment does not select is refused.
+            # Positions the user excludes, each with its reason:
+            # [{"position": "Pos02", "reason": "<why>"}]. Such a position leaves every
+            # pooled or per-level statistic, fit and summary figure, for both strains,
+            # and nothing else. Its growth_data.csv rows stay, flagged
+            # `declared_excluded`, as do its per-position outputs. Every stage's details
+            # and log name it with the reason. A list, because the settings patch
+            # deep-merges maps and a map could never lose an entry. A blank reason or an
+            # unselected position is refused.
             "excluded_positions": [],
             "time_between_images_min": DEFAULT_TIME_BETWEEN_IMAGES_MIN,
             # ONE µm/px for every channel (schema 12); `configure`
@@ -1334,16 +1205,13 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             "movie_smoothing_window": 3,
             "movie_smoothing_method": "moving_average",
             "movie_smoothing_min_obs": 1,
-            # How growth maps to cell brightness (growth_radius_movies reads the
-            # same key). "hybrid" (default): `range` percentiles of each channel's
-            # own growth distribution, clamped into `clamp` (h⁻¹); "percentile":
-            # the same window unclamped; "absolute": `range` read as a fixed
-            # [lo, hi] h⁻¹ window, comparable across movies (the shipped [5, 95]
-            # percentiles are not an h⁻¹ window: while `range` still holds them
-            # the runner draws with growth_movies.ABSOLUTE_DEFAULT_WINDOW and
-            # says so); "legacy": pre-2026-09-01 mean/sd scheme
-            # (its 1.0 ceiling was calibrated for log2 units and rendered ln-unit
-            # movies ~1.44x too dark).
+            # How growth maps to cell brightness; growth_radius_movies reads the same
+            # key. "hybrid" (default): `range` percentiles of each channel's own growth,
+            # clamped into `clamp` (h⁻¹). "percentile": the same, unclamped. "absolute":
+            # `range` is a fixed [lo, hi] in h⁻¹, comparable across movies; while it
+            # still holds the shipped [5, 95], the runner uses
+            # growth_movies.ABSOLUTE_DEFAULT_WINDOW and says so. "legacy": the mean/sd
+            # scheme from before 2026-09-01, which draws movies too dark.
             "brightness_scale": {
                 "mode": "hybrid",
                 "range": [5.0, 95.0],
@@ -1718,9 +1586,8 @@ def anchor_path(raw: str | Path, config_path: str | Path) -> Path:
     Args:
         raw: A directory value as a config spells it (absolute, ``~``-prefixed or
             relative such as ``"."``).
-        config_path: The config FILE the value was read from (or will be written
-            to); a relative ``raw`` is joined to this file's directory, never to
-            the cwd.
+        config_path: The config file the value was read from or will be written to. A
+            relative ``raw`` is joined to its directory, never to the cwd.
     """
     value = Path(raw).expanduser()
     if not value.is_absolute():
@@ -1796,10 +1663,7 @@ def unreadable_config_refusal(exc: ValueError, *, outcome: str, retry: str) -> s
         outcome: What did not happen, e.g. ``"Not opened"`` or ``"Stopped"``.
         retry: What to do once the file is fixed, e.g. ``"run the command again"``.
     """
-    return (
-        f"{outcome}: {exc}. The file is left as it is; fix it by hand, then "
-        f"{retry}."
-    )
+    return f"{outcome}: {exc}. The file is left as it is; fix it by hand, then {retry}."
 
 
 def load_config(path: str | Path, *, create_default: bool = False) -> dict[str, Any]:
@@ -1810,10 +1674,8 @@ def load_config(path: str | Path, *, create_default: bool = False) -> dict[str, 
     resolves it against the process cwd (see :func:`anchor_path`).
 
     Args:
-        path: The config file to read (``~`` expanded), normally
-            ``<source_directory>/friendchip_config.json``. A file that cannot be
-            read, is not JSON, or is not a JSON object raises
-            :class:`UnreadableConfigError` (a ``ValueError``).
+        path: The config file (``~`` expanded). One that cannot be read or is not a JSON
+            object raises :class:`UnreadableConfigError` (a ``ValueError``).
         create_default: When the file is absent, return ``default_config`` for its
             directory instead of ``{}``. Nothing is written either way.
     """
@@ -1845,9 +1707,8 @@ def load_stage_config(path: str | Path) -> dict[str, Any]:
 
     Args:
         path: The experiment's ``friendchip_config.json``, read through
-            :func:`load_config` (so a relative directory is anchored at the file).
-            The file is never rewritten; the legacy carry, the schema-11 peak
-            correlation floor and the schema-12 pixel size are applied in memory.
+            :func:`load_config`. The file is never rewritten: older keys and values are
+            converted in memory.
     """
     data = load_config(path)
     if isinstance(data, dict):
@@ -1867,27 +1728,21 @@ def load_stage_config(path: str | Path) -> dict[str, Any]:
 def order_like_schema(data: Any, schema: Any = _UNSET) -> Any:
     """Return ``data`` with its keys in ``default_config()`` order.
 
-    ``default_config()`` already returns a deliberate, meaningful order — identity
-    (``schema_version`` / ``experiment``), then acquisition, then every stage in the
-    order it RUNS, then infrastructure. ``json.dumps(..., sort_keys=True)`` threw that
-    away, so a saved config came back with 35 alphabetised top-level sections and the
-    four or five keys a human actually reads scattered among ~30 runner blocks — the
-    user's "top level information gets lost after other runners add their parts".
+    That order is meant to be read: identity (``schema_version``, ``experiment``), then
+    acquisition, then every stage in the order it runs, then infrastructure.
+    Alphabetical order would scatter the few keys a person reads among the stages'
+    sections.
 
-    Keys absent from the schema are appended **sorted**, not in insertion order. That
-    matters: ``sort_keys`` was there to make the on-disk bytes a FUNCTION of the
-    content, so a diff shows only real changes. Schema order keeps that property (it
-    is a fixed order, just a better one); insertion order would not, since it varies
-    by code path. Free-form maps (``splits.split_ranges``, position tables,
-    ``notifications.telegram_topics``) have no schema counterpart and so keep exactly
-    today's alphabetical order.
+    Keys that the schema does not have are appended sorted, not in insertion order. The
+    bytes on disk then depend only on the content, and a diff shows only real changes.
+    Maps with free names (``splits.split_ranges``, position tables) are therefore
+    alphabetical.
 
     Args:
         data: The config (or any sub-value) to reorder; lists keep their order and
             only their elements are recursed into. Not mutated.
-        schema: The template whose key order to follow at this level; omitted =
-            ``default_config()``. ``None`` or a non-mapping orders every key
-            alphabetically (used for list elements and free-form maps).
+        schema: The template whose key order to follow; omitted, ``default_config()``.
+            ``None`` or a non-mapping orders every key alphabetically.
     """
     if isinstance(data, list):
         # List ORDER is data, never key order — only recurse into the elements.
@@ -1914,9 +1769,8 @@ def config_json_text(config: Mapping[str, Any]) -> str:
     is the one moment a user actually reads it.
 
     Args:
-        config: The experiment config to serialise (indent 2); not mutated. Keys
-            are written as given, so a caller that wants the file's relative
-            spellings passes it through :func:`with_file_spellings` first.
+        config: The experiment config to serialise; not mutated. To keep the file's
+            relative spellings, pass it through :func:`with_file_spellings` first.
     """
     return json.dumps(order_like_schema(config), indent=2) + "\n"
 
@@ -2103,8 +1957,13 @@ def reconcile_config(
             ``last_updated`` and ``friendchip_version`` are left out of the merge
             (``last_updated`` is set fresh).
     """
+
     def walk(was: Any, mine: Any, theirs: Any) -> Any:
-        if isinstance(was, Mapping) and isinstance(mine, Mapping) and isinstance(theirs, Mapping):
+        if (
+            isinstance(was, Mapping)
+            and isinstance(mine, Mapping)
+            and isinstance(theirs, Mapping)
+        ):
             out: dict[str, Any] = {}
             for raw_key in (*theirs, *(k for k in mine if k not in theirs)):
                 key = str(raw_key)
@@ -2205,7 +2064,8 @@ def config_health(
     # Whatever its provenance, name the automated stages it would not run — that is
     # the question the user actually has ("will this run the current pipeline?").
     active = [
-        ln for ln in text.splitlines()
+        ln
+        for ln in text.splitlines()
         if ln.strip().startswith("pixi run") and "friendchip" in ln
     ]
     # Lazy: the registry imports stages.reports, which imports this module.
@@ -2216,9 +2076,12 @@ def config_health(
     # lacks the three, and only an experiment that enables optical flow needs a
     # new one.
     health["script_missing_stages"] = [
-        stage for _env, stage in PIPELINE_STAGE_ORDER
-        if not any(f"friendchip {stage} " in ln or ln.rstrip().endswith(
-            f"friendchip {stage}") for ln in active)
+        stage
+        for _env, stage in PIPELINE_STAGE_ORDER
+        if not any(
+            f"friendchip {stage} " in ln or ln.rstrip().endswith(f"friendchip {stage}")
+            for ln in active
+        )
         and not stage_switched_off(config, stage)
     ]
     if health["script"] == "current" and health["script_missing_stages"]:
@@ -2229,34 +2092,25 @@ def config_health(
 def migrate_config(
     config_path: str | Path,
 ) -> tuple[list[str], list[str], list[str], Path | None, str]:
-    """Bring an older experiment's config + pipeline script up to date.
+    """Bring an older experiment's config and pipeline script up to date.
 
-    A config written by an older FriendChip simply lacks the keys added since —
-    ``load_config`` returns the raw JSON, so runners fall back to their own inline
-    defaults, which can drift from ``default_config()`` and which the webapp cannot
-    show a control for. This fills every missing key with its current default while
-    preserving *every* existing value (defaults are merged *underneath* the config,
-    so a user's setting always wins), then refreshes ``run_pipeline.sh``.
+    A config written by an older FriendChip lacks the keys added since. This fills each
+    one with its current default and keeps every existing value, then refreshes
+    ``run_pipeline.sh``.
 
-    Returns ``(added_key_paths, removed_key_paths, rewritten_value_paths,
-    script_path_written_or_None, prior_script_state)``, where the last is the
-    ``config_health`` ``script`` value from *before* the migration, so a caller can
-    say whether the script was created, refreshed, or replaced-with-a-backup.
-    Adding nothing and returning None means the experiment was already current.
+    It also removes keys that a rename replaced, and rewrites values whose meaning
+    changed with the schema. The three kinds of change are reported separately.
 
-    Removals are keys superseded by a RENAME, which the ``missing_keys`` diff cannot
-    see because an obsolete key is present, not absent; rewrites are role VALUES
-    superseded by a meaning change (schema v3), which neither diff can see because
-    the key is neither missing nor obsolete. All three are reported separately
-    because calling a deletion an "added key" — or a rewrite a deletion — is exactly
-    the sort of status record this repo keeps banning.
+    Returns a tuple: the added, removed and rewritten key paths, the script path written
+    (or None), and the script's prior state. The last is the ``config_health``
+    ``script`` value from before the migration, so a caller can say whether the script
+    was created, refreshed, or replaced with a backup. No added, removed or rewritten
+    key, and None, mean that the experiment was already current.
 
     Args:
-        config_path: The experiment's ``friendchip_config.json``; the migrated
-            config is saved back to that same file (so the [INV-02] location rule
-            applies), the previous one kept as ``friendchip_config.json.old`` when
-            any key or value changes, and ``run_pipeline.sh`` is regenerated beside
-            it. An empty or absent config raises ``ValueError``.
+        config_path: The experiment's ``friendchip_config.json``, saved in place
+            ([INV-02]). The old file is kept as ``.json.old`` when a value changes. An
+            empty or absent one raises ``ValueError``.
     """
     config_path = Path(config_path).expanduser().resolve()
     existing = load_config(config_path)
@@ -2271,17 +2125,14 @@ def migrate_config(
     # status record that blurs the two is the class this repo keeps banning.
     rewritten = legacy_value_paths(existing)
     if added or superseded or rewritten:
-        # The merge cannot lose a value (defaults go *underneath*: base=defaults,
-        # patch=existing, so a user's setting always wins) — but a config holds
-        # hand-picked crop/stab ROIs, so keep a copy anyway. Written directly, not
-        # via save_config: a `.old` filename would trip the [INV-02] guard.
-        # The backup is a PROMISE, so its failure has to reach the caller. This
-        # used to `suppress(OSError)` and migrate anyway — and the documented
-        # guarantee ("keep a copy", "diff the previous version") was then
-        # best-effort with no warning, in exactly the case that matters: an
-        # existing `.old` that is not writable, or is a directory, while the
-        # config itself is writable. Refusing is the safe direction:
-        # the migration is always re-runnable, an overwritten config is not.
+        # Keep a copy, because a config holds hand-picked crop/stab ROIs. The merge
+        # itself cannot lose a value: defaults go underneath, and the user's setting
+        # wins. Written directly, because a `.old` filename would trip `save_config`'s
+        # [INV-02] guard.
+        #
+        # A failed backup must refuse the migration and never be
+        # suppressed. The migration can always be run again; an overwritten
+        # config is gone.
         backup = config_path.with_name(config_path.name + ".old")
         try:
             # The file's own spelling of a relative directory, not load_config's
@@ -2396,38 +2247,31 @@ def generate_pipeline_script(
     pixi_manifest: Path | None = None,
     replace_edited: bool = False,
 ) -> Path | None:
-    """Write run_pipeline.sh next to the config, refreshing a stale one in place.
+    """Write ``run_pipeline.sh`` next to the config, refreshing an out-of-date one in
+    place.
 
-    The script contains all pipeline stage commands prefilled with the config
-    path and pixi manifest, ready to run once configuration is complete.
+    The script holds every stage's command, filled in with the config path and the pixi
+    manifest.
 
-    An existing script is *regenerated* when FriendChip itself wrote it (its
-    recorded body digest still matches what's on disk) and the current template
-    would produce something different — otherwise adding a stage to the pipeline
-    would never reach experiments configured before the change, which is how
-    ``data_quality`` came to be missing from every pre-2026-07-25 experiment.
+    A script FriendChip wrote (the digest it records matches its text) is regenerated
+    when the current template differs, so a stage added to the pipeline reaches existing
+    experiments.
 
-    A script that has been hand-edited (digest mismatch), or generated before
-    digests existed (no digest at all), is treated as user-owned:
+    A script edited by hand, or one that records no digest, belongs to the user:
 
-    * ``replace_edited=False`` (the default, used on the automatic path when the
-      webapp opens an experiment) leaves it completely alone and returns None.
-      A user edits the script (its manual steps are commented commands to run
-      by hand), so silently replacing an edited one during a routine open would
-      discard those edits without the user having requested anything.
-    * ``replace_edited=True`` (``friendchip migrate``, i.e. the user explicitly
-      asked) moves it aside to ``run_pipeline.sh.old`` and writes the current
-      version at the canonical name, so ``./run_pipeline.sh`` keeps working
-      unchanged and the previous version stays available to diff against.
+    * ``replace_edited=False`` (the default, used when the webapp opens an experiment)
+      leaves it as it is and returns None.
+    * ``replace_edited=True`` (``friendchip migrate``) moves it to
+      ``run_pipeline.sh.old`` and writes the current version under the usual name.
 
     Returns the path written, or None when nothing was written.
 
     Args:
         config_path: The experiment's ``friendchip_config.json``; the script is
             written into the same directory and names this path in its commands.
-        pixi_manifest: The ``pixi.toml`` the commands pass to ``--manifest-path``;
-            ``None`` looks it up (``PIXI_PROJECT_MANIFEST``, else the nearest one
-            above this package) and writes a placeholder if none is found.
+        pixi_manifest: The ``pixi.toml`` the commands use. ``None`` looks it up
+            (``PIXI_PROJECT_MANIFEST``, else the nearest above this package) and writes
+            a placeholder if none is found.
         replace_edited: Replace a hand-edited or undigested script, keeping it as
             ``run_pipeline.sh.old`` (see above); ``False`` leaves such a script
             alone.
@@ -2443,7 +2287,9 @@ def generate_pipeline_script(
 
     if pixi_manifest is None:
         pixi_manifest = _find_pixi_manifest()
-    manifest_str = str(pixi_manifest) if pixi_manifest else "/path/to/FriendChip/pixi.toml"
+    manifest_str = (
+        str(pixi_manifest) if pixi_manifest else "/path/to/FriendChip/pixi.toml"
+    )
     config_str = str(config_path)
     source_dir = str(config_path.parent)
     timestamp = utc_now_iso()
@@ -2454,10 +2300,14 @@ def generate_pipeline_script(
     # pixi it ships: the account may have none of its own. On any other
     # install both are empty and the script is what it always was.
     run_flags = "".join(f"{flag} " for flag in pixi_run_flags(pixi_manifest))
-    prefix = shared_prefix(pixi_manifest.parent) if pixi_manifest and run_flags else None
+    prefix = (
+        shared_prefix(pixi_manifest.parent) if pixi_manifest and run_flags else None
+    )
     shared_path = (
         "\n# A shared FriendChip install: use the pixi it ships.\n"
-        f'PATH={shlex.quote(str(prefix / "bin"))}:"$PATH"\n' if prefix else ""
+        f'PATH={shlex.quote(str(prefix / "bin"))}:"$PATH"\n'
+        if prefix
+        else ""
     )
     script_path_q = shlex.quote(str(script_path))
 

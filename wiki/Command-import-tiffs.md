@@ -22,6 +22,11 @@ pixi run -e bioio friendchip import-tiffs --config <exp>/friendchip_config.json 
 2. Add `--pattern`, a `--channel` for each name it cannot tell, and `--dry-run`. Read the mapping.
 3. Run it again without `--dry-run`.
 
+Or in the webapp: open **Import TIFFs** on the Bio2TIFF page, fill in the folder and press **Preview
+mapping**. With no pattern it lists the ones that fit, each a button. The mapping is the one
+`--dry-run` prints, and nothing is written. **Import and export** then writes that mapping and runs
+the export.
+
 ## Next step
 
 Draw the crop and stabilisation rectangles ([[Guide Draw Crop and Stabilisation Rectangles]]), then
@@ -45,6 +50,16 @@ follow [[Guide Start from TIFF Files]] from step 4.
 | `--dry-run` | flag | off | Print the mapping and write nothing. Exit code 1 when something would be refused. |
 | `--json` | flag | off | With `--dry-run`: the whole mapping as JSON on standard output. |
 | `--force` | flag | off | Export every image again. Use it after changing an image without changing its name. |
+
+### The form in the webapp
+
+Each box is labelled with the flag it stands for, because the messages are the command's own and
+name the flags. `--name` and `--force` have no box: run the command for those.
+
+- **Import and export** works only for the mapping on screen. Change a box and you preview again.
+  If the folder no longer gives that mapping, the import is refused and shows the new one.
+- While a TIFF extraction started from the page is running, you can preview but not import.
+- If the settings cannot be saved, the `.tiffset` is not left behind either.
 
 ### How a name is read
 

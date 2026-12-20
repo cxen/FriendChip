@@ -217,11 +217,11 @@
             <button id="stagingPrepare">Use working directory</button>
           </div>
         </div>
-        <p class="field-help">Run the pipeline on a faster disk. The raw <code>.lif</code>/<code>.nd2</code> stays put; only what FriendChip writes (TIFFs, masks, tables) moves.</p>
+        <p class="field-help">Run the pipeline on a faster disk. The raw <code>.lif</code>/<code>.nd2</code> stays where it is.</p>
         <div class="bar">
           <input id="stagingWorkDir" type="text" placeholder="/local/disk/scratch">
         </div>
-        <p class="field-help" style="margin-top:6px;">Give the <em>parent</em> folder; the experiment gets its own folder inside it. <em>Check</em> shows the exact path.</p>
+        <p class="field-help" style="margin-top:6px;">The experiment gets its own folder inside this one. <em>Check</em> shows the path.</p>
         <div class="hint" id="stagingStatus"
              style="margin-top:8px;line-height:1.7;font-size:var(--fs-sm);"></div>
 
@@ -241,12 +241,71 @@
             <button id="stagingPush">Copy results back</button>
             <button id="stagingFinish">Finish working locally</button>
           </div>
-          <p class="field-help" style="margin-top:6px;"><strong>Copy results back</strong>: copy now, keep working here. <strong>Finish</strong>: move the selected outputs and the settings back, then point FriendChip at the original. Unselected outputs stay here.</p>
+          <p class="field-help" style="margin-top:6px;"><strong>Copy results back</strong>: copy, and keep working here. <strong>Finish</strong>: move the selected outputs and settings to the original, and work there. Unselected outputs stay here.</p>
           <div class="progress-row" id="stagingProgressRow" style="display:none;">
             <div class="progress-track"><div class="progress-fill" id="stagingProgressFill"></div></div>
             <span class="hint" id="stagingProgressLabel"></span>
           </div>
         </div>
+      </div>
+
+      <div class="section-card" id="section-tiff-import">
+        <details id="tiffImportDetails">
+          <summary class="tiff-import-summary"><svg class="icon" aria-hidden="true"><use href="/static/icons/ui-icons.svg#chevron-right"></use></svg><h2 class="section-title">Import TIFFs <span class="label-hint">&#8212; only when the raw file is gone</span></h2></summary>
+          <p class="field-help">For a recording whose <code>.lif</code>/<code>.nd2</code> is gone. Your TIFFs are copied, never changed.</p>
+          <div id="tiffImportFields">
+            <div class="grid">
+              <div class="field">
+                <label for="tiffImportFolder">Folder of TIFFs <span class="label-hint"><code>--from</code>, subfolders included</span></label>
+                <input id="tiffImportFolder" type="text" placeholder="/path/to/tiffs">
+              </div>
+              <div class="field">
+                <label for="tiffImportPattern">How the files are named <span class="label-hint"><code>--pattern</code>, blank = suggest one, or the last import&#8217;s</span></label>
+                <input id="tiffImportPattern" type="text" placeholder="{pos}/{channel}/t{frame}.tif">
+              </div>
+            </div>
+            <p class="field-help">Mark what varies: <code>{pos}</code>, <code>{channel}</code>, <code>{frame}</code>, <code>{z}</code>, <code>{any}</code> (ignored text). No <code>{frame}</code> = whole timelapses.</p>
+            <div class="grid">
+              <div class="field">
+                <label for="tiffImportPixelSize">Pixel size (&#181;m) <span class="label-hint"><code>--pixel-size-um</code>, blank = from the files</span></label>
+                <input id="tiffImportPixelSize" type="number" min="0" step="any">
+              </div>
+              <div class="field">
+                <label for="tiffImportInterval">Minutes between frames <span class="label-hint"><code>--interval-min</code>, blank = from the files</span></label>
+                <input id="tiffImportInterval" type="number" min="0" step="any">
+              </div>
+              <div class="field">
+                <label for="tiffImportLeaveOut">Leave out <span class="label-hint"><code>--leave-out</code>, commas between</span></label>
+                <input id="tiffImportLeaveOut" type="text" placeholder="Pos03, w4">
+              </div>
+            </div>
+            <div class="b2t-part" id="tiffImportChannelPart" style="display:none;">
+              <div class="b2t-part-head"><h3 class="b2t-part-title">Channel names <span class="label-hint"><code>--channel</code></span></h3></div>
+              <table class="range-table channel-table">
+                <thead><tr><th>In the file names</th><th>Stored as</th></tr></thead>
+                <tbody id="tiffImportChannelRows"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="section-actions tiff-import-actions">
+            <button type="button" id="tiffImportPreview">Preview mapping</button>
+            <button type="button" id="tiffImportRun" disabled>Import and export</button>
+          </div>
+          <div class="hint" id="tiffImportStatus" role="status"></div>
+          <p class="field-error" id="tiffImportError"></p>
+          <div id="tiffImportSuggestions" style="display:none;"></div>
+          <div id="tiffImportMapping" style="display:none;">
+            <div class="hint" id="tiffImportSummary"></div>
+            <ul class="tiff-import-list is-problem" id="tiffImportProblems"></ul>
+            <ul class="tiff-import-list" id="tiffImportNotes"></ul>
+            <div class="tiff-import-scroll">
+              <table class="range-table">
+                <thead><tr><th>Position</th><th>Channel</th><th>Frames</th><th>Images</th><th>First file</th></tr></thead>
+                <tbody id="tiffImportRows"></tbody>
+              </table>
+            </div>
+          </div>
+        </details>
       </div>
 
       <div class="section-card" id="section-bio2tiff">
@@ -316,7 +375,7 @@
             Fluorescence is expression<button type="button" class="param-icon" data-param-help="bio-fluorescence-is-expression" data-config-key="acquisition.fluorescence_is_expression" aria-label="About Fluorescence is expression"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-brightness"></use></svg></button>
           </label>
           </div>
-          <p class="field-help" id="acquisitionContrastNote" style="display:none;">Contrast adjustment does not apply: with fluorescence as expression, every channel, Phase included, is exported unstretched. The digitizer scaling still applies, so the TIFFs hold the camera&#8217;s counts only at 16 bits.</p>
+          <p class="field-help" id="acquisitionContrastNote" style="display:none;">Contrast adjustment does not apply: with fluorescence as expression, every channel is exported unstretched.</p>
         </div>
 
         <div class="b2t-part b2t-run">
@@ -501,7 +560,7 @@
             <label>Denoising channels<button type="button" class="param-icon" data-param-help="denoise-channels" data-config-key="denoising.channels" aria-label="About Denoising channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
             <div id="denoisingChannels" class="check-group"></div>
             <p class="field-help">Untick every channel to skip denoising.</p>
-            <p class="field-help field-warn" id="denoiseQuantWarning">Denoised fluorescence is not quantitative: every method stretches each frame on its own, so frames no longer compare, and wavelet adds CLAHE, so a cell&#8217;s brightness also depends on its neighbours. Use it for segmentation only.</p>
+            <p class="field-help field-warn" id="denoiseQuantWarning">Denoised fluorescence is not quantitative: each frame is stretched on its own. Use it for segmentation only.</p>
           </div>
           <div class="field" id="denoisingMethodField">
             <label>Denoising method</label>
@@ -561,8 +620,8 @@
                 <input type="checkbox" id="segDeriveMCherry" checked> Derive mCherry masks from Phase<button type="button" class="param-icon" data-param-help="seg-derive-mcherry" data-config-key="segmentation.derive_mcherry_from_phase" aria-label="About Derive mCherry masks"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-gfp-derive"></use></svg></button>
               </label>
             </div>
-            <p class="field-help">Phase is segmented and each cell assigned GFP or mCherry (or, for an object it cannot call, neither) by the identity rule. Keep both on for a co-culture.</p>
-            <p class="field-help field-warn" id="segUseDenoisedWarning" style="display:none">Use denoised images is on: the identity rule reads its red/green ratio from denoised fluorescence, so strain calls and assignment confidence stop being fluorescence measurements. Reporter readouts still read the raw TIFFs.</p>
+            <p class="field-help">Phase is segmented, then the identity rule colours each cell. Keep both on for a co-culture.</p>
+            <p class="field-help field-warn" id="segUseDenoisedWarning" style="display:none">Use denoised images is on: strain calls then rest on denoised fluorescence, which is not quantitative.</p>
           </div>
           <div class="field" id="segMaxGpuJobsField">
             <label for="segMaxGpuJobs">Max GPU jobs<button type="button" class="param-icon" data-param-help="seg-max-gpu-jobs" data-config-key="segmentation.max_gpu_jobs" aria-label="About Segmentation max GPU jobs"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
@@ -617,7 +676,7 @@
               <label>Applies to<button type="button" class="param-icon" data-param-help="seg-omni-channels" data-config-key="segmentation.omnipose.channels" aria-label="About Omnipose knob channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
               <div id="segOmniChannels" class="check-group"></div>
             </div>
-            <p class="field-help">Set per experiment. Patches of cells vanish for single frames → try <strong>-4 / untiled</strong>. Whole frames collapse → try <strong>pre-smooth σ 0.7</strong>.</p>
+            <p class="field-help">Cells vanish for single frames → <strong>-4 / untiled</strong>. Whole frames collapse → <strong>pre-smooth σ 0.7</strong>.</p>
           </div>
           <div class="field" id="gfpDerivationField">
             <label>GFP derivation</label>
@@ -659,7 +718,7 @@
             <div class="field">
               <label>Channels <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="track-channels" data-config-key="tracking.channels" aria-label="About Tracking channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
               <div id="trackChannels" class="check-group"></div>
-              <p class="field-help">Empty = the strain channels (Phase only when it is the only one). Tick Phase to track it too.</p>
+              <p class="field-help">Empty = the strain channels. Tick Phase to track it too.</p>
             </div>
             <div class="field-row">
               <div class="field">
@@ -695,21 +754,21 @@
                 <input type="number" id="trackMaxGpuJobs" class="w-sm" value="" min="0" max="64" step="1">
               </div>
             </div>
-            <p class="field-help">Defaults: distance 50 px, angle 30°, momentum weight 0.5, area band 0.7–1.3. 0 GPU jobs = the Compute ceiling.</p>
+            <p class="field-help">Defaults: 50 px, 30°, momentum 0.5, area band 0.7–1.3. 0 GPU jobs = the Compute ceiling.</p>
           </div>
           <div class="field" id="lineageOptionsField">
             <label>Lineage options</label>
             <div class="field">
               <label>Channels <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="lineage-channels" data-config-key="lineage.channels" aria-label="About Lineage channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
               <div id="lineageChannels" class="check-group"></div>
-              <p class="field-help">Empty = the strain channels, as for tracking (Phase only when it is the only one).</p>
+              <p class="field-help">Empty = the strain channels, as for tracking.</p>
             </div>
             <div class="check-group">
               <label class="check-option">
                 <input type="checkbox" id="linSkipCellProps"> Skip cell properties<button type="button" class="param-icon" data-param-help="lin-skip-cellprops" data-config-key="lineage.skip_cell_props" aria-label="About Skip cell properties"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button>
               </label>
             </div>
-            <p class="field-help">Skipping them is for inspecting tracks only: the growth analyses need the cell properties and refuse tables built without them.</p>
+            <p class="field-help">Skip only to inspect tracks: the growth analyses refuse tables built without cell properties.</p>
             <p class="field-help">Mother/daughter links written as HDF5 (MIDAP format).</p>
           </div>
         </div>
@@ -986,7 +1045,7 @@
                 <input type="number" id="chamberDepthMicrons" class="w-sm" value="" min="0.1" max="100000" step="1">
               </div>
             </div>
-            <p class="field-help">Growth vs depth from the chamber opening. Depth is the closed-end anchor of every depth; width and depth also size the crop box a Crop/Stab click seeds. Width moves no analysis or figure.</p>
+            <p class="field-help">Growth vs depth from the chamber opening. Width only sizes the crop box a click seeds.</p>
           </div>
           <div class="field">
             <label>Lineage selection <span class="label-hint">&#8212; Nozoe–Kussell–Wakamoto</span></label>
@@ -1053,7 +1112,7 @@
                 <input type="number" id="dataQualityAreaRatioMax" class="w-sm" value="" min="1" max="1000" step="0.5">
               </div>
             </div>
-            <p class="field-help">Checks per-cell columns against the masks and images. <strong>QC positions</strong>: 0 (default) = all; a small number samples.</p>
+            <p class="field-help">Checks per-cell columns against masks and images. <strong>QC positions</strong>: 0 (default) = all.</p>
           </div>
         </div>
           </div>
@@ -1146,7 +1205,7 @@
                 <input type="number" id="interactionLambdaMax" class="w-sm" value="" min="0.01" max="10000" step="1">
               </div>
             </div>
-            <p class="field-help">Fits the screening length ℓ<sub>s</sub> per strain × dose. ℓ<sub>s</sub> range is the search window.</p>
+            <p class="field-help">Fits the screening length ℓ<sub>s</sub> per strain × dose, within the ℓ<sub>s</sub> range.</p>
           </div>
         </div>
           </div>
@@ -1193,7 +1252,7 @@
             <div class="field">
               <label for="computeGpuMemPerJobMb">GPU memory per job <span class="label-hint">MiB &#8212; 0 = auto</span><button type="button" class="param-icon" data-param-help="compute-gpu-mem-per-job" data-config-key="compute.gpu_mem_per_job_mb" aria-label="About GPU memory per job"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
               <input type="number" id="computeGpuMemPerJobMb" class="w-sm" value="" min="0" max="131072" step="500">
-              <p class="field-help">Lower to pack more jobs on a big card; raise if jobs run out of memory.</p>
+              <p class="field-help">Lower packs more jobs on a card. Raise it if they run out of memory.</p>
             </div>
           </div>
           <div class="field-row">
@@ -1564,7 +1623,7 @@
               <option value="smtp">SMTP (connect to a relay)</option>
               <option value="sendmail">sendmail (local MTA binary)</option>
             </select>
-            <span class="hint"><strong>sendmail</strong> uses this machine's mailer: no host or login. Use it if the relay refuses you.</span>
+            <span class="hint"><strong>sendmail</strong> uses this machine's mailer. Use it if the relay refuses you.</span>
           </div>
           <div class="bar" style="gap:var(--space-5);padding:var(--space-2) 0;">
             <label class="check-option"><input type="checkbox" id="notifEmailEnabled"> Enable email notifications<button type="button" class="param-icon" data-param-help="notif-email-enabled" data-config-key="notifications.email_enabled" aria-label="About Enable email"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-toggle"></use></svg></button></label>
@@ -1682,7 +1741,7 @@
           <div class="field" style="flex:2;min-width:260px;">
             <label for="slurmExpPath">HPC experiment path <span style="color:var(--accent)">*</span><button type="button" class="param-icon" data-param-help="slurm-exp-path" data-config-key="slurm.hpc_experiment_path" aria-label="About HPC experiment path"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
             <input id="slurmExpPath" type="text" placeholder="/cluster/storage/you/20250101" style="width:100%;">
-            <span class="hint">The experiment's path <strong>on the cluster</strong>. Where the share is mounted on the compute nodes, run in place.</span>
+            <span class="hint">The experiment's path <strong>on the cluster</strong>, as the compute nodes see it.</span>
           </div>
           <div class="field" style="flex:2;min-width:260px;">
             <label for="slurmRepoDir">HPC repo parent dir <span style="color:var(--accent)">*</span> <button type="button" class="param-icon" data-param-help="slurm-repo-dir" data-config-key="slurm.hpc_repo_dir" aria-label="About the repo parent dir"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>

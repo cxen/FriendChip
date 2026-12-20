@@ -212,7 +212,7 @@ def missing_credentials_reason(notif: Mapping[str, Any]) -> str:
         return (
             f"no MTA binary at {_sendmail_path(notif)} (this machine cannot send "
             "mail locally — set notifications.sendmail_path, switch "
-            "notifications.email_transport to \"smtp\", or select a different "
+            'notifications.email_transport to "smtp", or select a different '
             "backend for runs on this machine)"
         )
     if not str(notif.get("email_from") or "").strip():
@@ -416,8 +416,8 @@ def _encoded_size(raw_bytes: int) -> int:
     and a 25 MB relay rejected it — taking the stage summary with it, which is
     the one thing the budget exists to protect.
     """
-    b64 = -(-raw_bytes // 3) * 4          # ceil(n/3) * 4
-    newlines = -(-b64 // 76)              # one break per 76-char line
+    b64 = -(-raw_bytes // 3) * 4  # ceil(n/3) * 4
+    newlines = -(-b64 // 76)  # one break per 76-char line
     return b64 + newlines + _PART_HEADER_BYTES
 
 
@@ -611,8 +611,12 @@ def send(
     """
     fits, skipped = _split_by_budget(plots, target.max_attachment_bytes)
     message = _build_message(
-        target, text=text, fits=fits, skipped=skipped,
-        subject=subject, root_message_id=root_message_id,
+        target,
+        text=text,
+        fits=fits,
+        skipped=skipped,
+        subject=subject,
+        root_message_id=root_message_id,
     )
     # The estimate can still be beaten by headers, a long body or a part header
     # wider than the reserve, so the composed size is what binds. Largest first:
@@ -621,8 +625,12 @@ def send(
         biggest = max(range(len(fits)), key=lambda i: len(fits[i][1]))
         skipped.append(fits.pop(biggest)[0])
         message = _build_message(
-            target, text=text, fits=fits, skipped=skipped,
-            subject=subject, root_message_id=root_message_id,
+            target,
+            text=text,
+            fits=fits,
+            skipped=skipped,
+            subject=subject,
+            root_message_id=root_message_id,
         )
     _deliver(target, message)
 
@@ -656,11 +664,14 @@ def probe(config: Mapping[str, Any], notif: Mapping[str, Any]) -> LiveProbe:
         # A local pipe has no conversation to have. The binary's presence is the
         # whole of what is checkable, and `credentials()` already refuses when it
         # is absent — so reaching here means it is there.
-        checks.append(ProbeCheck(
-            "sendmail binary present", True,
-            f"{target.sendmail_path} (submission is local; the MTA queues "
-            "asynchronously, so acceptance here is not delivery either)",
-        ))
+        checks.append(
+            ProbeCheck(
+                "sendmail binary present",
+                True,
+                f"{target.sendmail_path} (submission is local; the MTA queues "
+                "asynchronously, so acceptance here is not delivery either)",
+            )
+        )
         return LiveProbe(NAME, checks)
 
     try:
@@ -670,56 +681,92 @@ def probe(config: Mapping[str, Any], notif: Mapping[str, Any]) -> LiveProbe:
         # relay and has a different remedy: the relay answered, its certificate
         # did not check out. Naming it "unreachable" would send a reader looking
         # at firewalls for a trust-store problem.
-        return LiveProbe(NAME, [ProbeCheck(
-            "relay certificate trusted", False,
-            f"{target.host}:{target.port} — {exc}. The relay's certificate is not "
-            "signed by a trusted root or does not name this host. An institutional "
-            "CA goes in notifications.smtp_ca_bundle; there is deliberately no "
-            "switch to skip the check.",
-        )])
+        return LiveProbe(
+            NAME,
+            [
+                ProbeCheck(
+                    "relay certificate trusted",
+                    False,
+                    f"{target.host}:{target.port}: {exc}. The relay's certificate is "
+                    "not signed by a trusted root, or does not name this host. Put an "
+                    "institution's CA in notifications.smtp_ca_bundle; the check "
+                    "cannot be turned off.",
+                )
+            ],
+        )
     except Exception as exc:  # noqa: BLE001 - probe
-        return LiveProbe(NAME, [ProbeCheck(
-            "relay reachable", False,
-            f"{target.host}:{target.port} — {type(exc).__name__}: {exc}. "
-            "Note a TCP handshake is not a service: a port that opens and never "
-            "speaks SMTP looks identical to one that is closed at the app layer.",
-        )])
+        return LiveProbe(
+            NAME,
+            [
+                ProbeCheck(
+                    "relay reachable",
+                    False,
+                    f"{target.host}:{target.port}: {type(exc).__name__}: {exc}. "
+                    "An open port that never speaks SMTP looks the same as a closed "
+                    "service.",
+                )
+            ],
+        )
     try:
-        checks.append(ProbeCheck("relay reachable", True,
-                                 f"{target.host}:{target.port}"))
+        checks.append(
+            ProbeCheck("relay reachable", True, f"{target.host}:{target.port}")
+        )
         try:
             _start_session(target, client)
-            checks.append(ProbeCheck("session established", True,
-                                     "STARTTLS/auth as configured"))
+            checks.append(
+                ProbeCheck("session established", True, "STARTTLS/auth as configured")
+            )
         except ssl.SSLCertVerificationError as exc:
-            checks.append(ProbeCheck(
-                "relay certificate trusted", False,
-                f"{exc}. The STARTTLS certificate is not signed by a trusted root "
-                "or does not name this host; an institutional CA goes in "
-                "notifications.smtp_ca_bundle.",
-            ))
+            checks.append(
+                ProbeCheck(
+                    "relay certificate trusted",
+                    False,
+                    f"{exc}. The STARTTLS certificate is not signed by a trusted root "
+                    "or does not name this host; an institutional CA goes in "
+                    "notifications.smtp_ca_bundle.",
+                )
+            )
             return LiveProbe(NAME, checks)
         except Exception as exc:  # noqa: BLE001 - probe
-            checks.append(ProbeCheck("session established", False,
-                                     f"{type(exc).__name__}: {exc}"))
+            checks.append(
+                ProbeCheck("session established", False, f"{type(exc).__name__}: {exc}")
+            )
             return LiveProbe(NAME, checks)
 
         # The envelope, without DATA — the relay commits to an answer and nothing
         # is delivered.
         try:
             client.mail(target.sender)
-            code, detail = client.rcpt(target.recipients[0] if target.recipients else "")
-            text = detail.decode(errors="replace").strip() if isinstance(detail, bytes) else str(detail)
+            code, detail = client.rcpt(
+                target.recipients[0] if target.recipients else ""
+            )
+            text = (
+                detail.decode(errors="replace").strip()
+                if isinstance(detail, bytes)
+                else str(detail)
+            )
             ok = 200 <= code < 300
-            checks.append(ProbeCheck(
-                "relay accepts this sender and recipient", ok,
-                f"{code} {text}" + ("" if ok else
-                    " — this is the answer a stage would get. A 454/550 here names "
-                    "the fault now rather than at 03:00."),
-            ))
+            checks.append(
+                ProbeCheck(
+                    "relay accepts this sender and recipient",
+                    ok,
+                    f"{code} {text}"
+                    + (
+                        ""
+                        if ok
+                        else " — this is the answer a stage would get. A 454/550 here names "
+                        "the fault now rather than at 03:00."
+                    ),
+                )
+            )
         except Exception as exc:  # noqa: BLE001 - probe
-            checks.append(ProbeCheck("relay accepts this sender and recipient",
-                                     False, f"{type(exc).__name__}: {exc}"))
+            checks.append(
+                ProbeCheck(
+                    "relay accepts this sender and recipient",
+                    False,
+                    f"{type(exc).__name__}: {exc}",
+                )
+            )
         finally:
             with contextlib.suppress(Exception):
                 client.rset()

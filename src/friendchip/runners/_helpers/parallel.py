@@ -8,6 +8,7 @@ the job that caused it. See the section comment above ``_run_jobs_native``.
 ``process`` (``ProcessPoolExecutor``) is kept as a second opinion and for the
 callers that want the stdlib's semantics; ``thread`` is for genuinely I/O-bound
 work; ``serial`` is in-process and is what tests pin when they need to patch."""
+
 from __future__ import annotations
 
 import contextlib
@@ -75,11 +76,6 @@ _LEGACY_BACKENDS = frozenset(LEGACY_SCALAR_VALUES[("compute", "backend")])
 _DEFAULT_CAP = 4
 
 
-
-
-
-
-
 def _resolve_backend(explicit: str | None, compute: Mapping[str, Any]) -> str:
     """Backend precedence: explicit arg -> env -> ``compute.backend`` -> the default.
 
@@ -111,27 +107,13 @@ def _resolve_backend(explicit: str | None, compute: Mapping[str, Any]) -> str:
 def _in_job_order(indexed: list[tuple[int, Any]]) -> list:
     """Strip the job index off ``(idx, value)`` pairs, in ascending index order.
 
-    **Results are returned in JOB order, not completion order**, and that is part
-    of the contract rather than a convenience. Three analysis stages did not
-    reproduce themselves run to run — measured 2026-09-19 on a co-culture
-    experiment of 2026-09-10, twice from the same commit on the same inputs:
-    ``interaction_model`` 27 of 30 output files differed, ``single_cell_analysis`` 34 of
-    87, ``growth_significance`` 27 of 198. None of
-    them seeds anything and ``interaction_model`` has no RNG at all; the
-    differences started in the last one or two significant digits
-    (``0.2626833020212536`` → ``…37``), which is a float reduction summing in
-    whichever order the workers happened to finish. Each of the three then
-    ``pd.concat``s these results and fits a nonlinear model to the concatenation,
-    which amplifies that into a different local optimum
-    (``starveddrug/mCherry`` Cm 0: ℓ_s 37.307 → 0.500 between two identical runs).
+    Results are returned in job order, not completion order, and callers rely on it.
+    Three analysis stages once gave different numbers from the same inputs. A sum over floats in completion order differed in its last digits,
+    and a nonlinear fit to those values then ended in another local optimum.
 
-    Fixing it here rather than in the three runners is the one-door form: every
-    caller's reduction becomes order-stable at once, and a fourth runner cannot
-    acquire the defect by writing a perfectly ordinary ``concat``. It costs one
-    sort of a list the driver already holds.
+    Sorting here keeps every caller's result the same from run to run.
 
-    ``failures`` is ordered the same way, so the log names failed jobs in job
-    order too.
+    ``failures`` is ordered the same way, so the log names failed jobs in job order too.
     """
     return [value for _idx, value in sorted(indexed, key=lambda pair: pair[0])]
 
@@ -157,6 +139,7 @@ def _run_jobs_serial(
             failures.append((job, exc))
             _emit(progress_callback, f"[parallel] job {job!r} failed: {exc}")
     return results, failures
+
 
 # --------------------------------------------------------------------------- #
 # ``native`` backend ([INV-25]): one job per worker on its own queue, so a death
@@ -383,7 +366,10 @@ def _run_jobs_native(
                             )
                             logger.warning(
                                 "[parallel] job %r died (%s); retry %d/%d",
-                                jobs[idx], why, attempts[idx], max_retries,
+                                jobs[idx],
+                                why,
+                                attempts[idx],
+                                max_retries,
                             )
                             if backoff_s > 0:
                                 time.sleep(backoff_s)
@@ -445,32 +431,6 @@ def _run_jobs_native(
     return _in_job_order(results), _in_job_order(failures)
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def _run_jobs_pool(
     jobs: list,
     fn: Callable[[Any], Any],
@@ -511,19 +471,13 @@ def _run_jobs_pool(
 
         extra_kwargs["mp_context"] = multiprocessing.get_context("spawn")
         if output_sink:
-            # The worker stdout/stderr sink, which this backend allocated and then
-            # never installed. `native` redirects fd 1/2 inside
-            # `_native_worker`; a pool worker has no such entry point, so the
-            # redirect goes in the executor's `initializer` — the one hook that
-            # runs in the child before any job does. Without it a process-backend
-            # stage still let a C library write at fd 1/2 straight through the
-            # live region (14/15/10 orphaned panel frames measured), and
-            # `own_sink` was created, drained empty and removed, which looks exactly
-            # like "no worker wrote anything".
+            # The worker stdout/stderr sink. A pool worker has no entry
+            # point of ours, so the redirect of fd 1/2 goes in the executor's
+            # `initializer`, the one hook that runs in the child before any job. Without
+            # it a C library writes straight through the live region.
             #
-            # The thread backend is deliberately excluded: its workers ARE the
-            # driver process, so redirecting fd 1/2 there would take the
-            # driver's own terminal with them.
+            # Not for the thread backend: its workers are the driver process, and the
+            # redirect would take the driver's own terminal.
             extra_kwargs["initializer"] = worker_output_sink
             extra_kwargs["initargs"] = (output_sink,)
     n = len(jobs)
@@ -587,7 +541,7 @@ def _run_jobs_pool(
                     fut_to_idx = {executor.submit(fn, jobs[i]): i for i in remaining}
                     for fut in as_completed(fut_to_idx):
                         idx = fut_to_idx[fut]
-                        if relay is not None:   # see the drain note in _run_jobs_ray
+                        if relay is not None:  # see the drain note in _run_jobs_ray
                             relay.drain()
                         try:
                             res = fut.result()
@@ -619,7 +573,9 @@ def _run_jobs_pool(
                     )
                     logger.warning(
                         "[parallel] pool broke %d time(s) (%s); isolating %d remaining job(s)",
-                        attempts, type(exc).__name__, len(still),
+                        attempts,
+                        type(exc).__name__,
+                        len(still),
                     )
                     continue
                 _emit(
@@ -631,32 +587,23 @@ def _run_jobs_pool(
                     time.sleep(backoff_s)
     return _in_job_order(results), _in_job_order(failures)
 
+
 @contextmanager
 def _child_thread_env(n: int) -> Generator[None, None, None]:
-    """Hold the thread-cap env vars at ``n`` while worker processes are spawned.
+    """Hold the thread-cap environment variables at ``n`` while worker processes are
+    spawned.
 
-    ``_cap_worker_cpu_threads`` sets these vars *inside* the worker, which is too
-    late for the one library that matters most: a spawned child unpickles ``fn``,
-    that import chain pulls in ``friendchip`` and therefore **numpy**, and OpenBLAS
-    reads ``OPENBLAS_NUM_THREADS`` when it loads. By the time the worker body runs,
-    its BLAS pool already exists at ``cpu_count()`` threads and the env var it then
-    sets is inert.
+    ``_cap_worker_cpu_threads`` sets the same variables inside the worker, which is too
+    late for OpenBLAS. A spawned child imports ``friendchip``, and with it numpy, before
+    the worker's code runs, and OpenBLAS reads ``OPENBLAS_NUM_THREADS`` when it loads.
+    Its pool would then have one thread per core in every worker, which made a batch of
+    matrix products eight times slower on a 24-core machine ([INV-19]).
 
-    Measured 2026-08-20 on this 24-core box, one 1400x1400 matmul:
+    A spawned child inherits the parent's environment, so the variables are set here
+    around the spawn and restored afterwards.
 
-        no cap                       14 ms   406 GFLOPS
-        env set BEFORE interpreter   25 ms   216 GFLOPS   <- capped, as intended
-        env set AFTER numpy import   13 ms   407 GFLOPS   <- NOT capped
-
-    So [INV-19] was pinning torch/cv2/numba and silently missing BLAS, and 8 workers
-    each ran a 24-thread BLAS pool: 192 threads on 24 cores. End to end, 48 BLAS
-    jobs at cap 8 took **5.2 s** unpinned against **0.62 s** pinned — the
-    oversubscription cost 8x, and on a shared box it is other people's cores too.
-
-    A spawned child inherits the parent's environment, so setting the vars HERE —
-    around the spawn, restored afterwards — is what makes the cap bind. The
-    worker-side call stays: it still catches torch/cv2/numba, and it is the only
-    lever on the GPU path where the worker sizes itself.
+    The call inside the worker stays. It caps torch, OpenCV and numba, and it is the
+    only cap on the GPU path, where the worker sizes itself.
     """
     n = max(1, int(n))
     prior = {var: os.environ.get(var) for var in THREAD_ENV_VARS}
@@ -688,7 +635,10 @@ def _pinned_call(job: Any, *, _fn: Callable[[Any], Any], _cpu_threads: int) -> A
     _cap_worker_cpu_threads(_cpu_threads)
     return _fn(job)
 
-def _reporting_call(job: Any, *, _fn: Callable[[Any], Any], _paths: dict[str, str]) -> Any:
+
+def _reporting_call(
+    job: Any, *, _fn: Callable[[Any], Any], _paths: dict[str, str]
+) -> Any:
     """Bind the worker's ``report_job_progress`` calls to this job's counter file.
 
     The intra-job analogue of ``_pinned_call``: wraps every job so a runner deep
@@ -719,68 +669,43 @@ def run_jobs_parallel(
 ) -> tuple[list, list]:
     """Run ``fn`` over ``jobs`` in parallel; return ``(results, failures)``.
 
-    ``results`` is the list of successful return values **in job order** —
-    not completion order, which is what it used to be and what made three
-    analysis stages irreproducible run to run (see :func:`_in_job_order`).
-    ``failures`` is a list of ``(job, exception)`` tuples, ordered the same way.
-    See the module-section comment above for backend semantics and the
-    purity/picklability contract.
+    ``results`` holds the successful return values in job order (:func:`_in_job_order`).
+    ``failures`` holds ``(job, exception)`` tuples in the same order. The comment at the
+    top of this section describes the backends and what ``fn`` must satisfy.
 
-    ``ram_per_job_bytes`` opts a stage into RAM-adaptive concurrency (the host-RAM
-    analogue of the GPU ``_auto_gpu_jobs`` path): the effective concurrency is
-    sized to ``available_RAM × compute.ram_headroom_frac ÷ ram_per_job_bytes``,
-    which tightens ``cap``. This is how a CPU-path stage scales to the box instead
-    of a fixed worker count; ``None`` keeps the legacy ``cap`` sizing.
+    ``ram_per_job_bytes`` sizes the concurrency to the free RAM:
+    ``available_RAM × compute.ram_headroom_frac ÷ ram_per_job_bytes``, never above
+    ``cap``. Without it, only ``cap`` and the allocation's cores limit the workers.
 
-    ``cap`` is the concurrency: the number of worker processes/threads. Every
-    backend honours it, and it is the ONLY admission lever — there is no separate
-    scheduler to re-derive it from a memory or CPU request.
+    ``num_gpus`` declares that the jobs run on the GPU. The worker then applies its own
+    caps (``_apply_worker_caps``, [INV-14], [INV-17]).
 
-    ``num_gpus`` no longer requests a resource from a scheduler; it declares that
-    this dispatch runs on the GPU, so the worker owns its own caps
-    (``_apply_worker_caps``, [INV-14]/[INV-17]) and the CPU-path pinning below
-    stands aside.
-
-    ``accumulate_results=False`` discards return values instead of retaining them on
-    the driver — for a caller that binds ``_, failures = …`` or collects through
-    ``on_result``.
-
-    ``result_failure`` is for a job that RETURNS its failure rather than raising
-    (bio2tiff's position: one bad channel must not re-run the whole position): given
-    a result, it answers a message when that result is a failure, and the dashboard
-    marks the job failed with it instead of done. Cosmetic only — the result is
-    still a result, and the caller still owns what it means.
+    ``result_failure`` is for a job that returns its failure and does not raise it, as
+    bio2tiff does for a position with one bad channel. It changes the dashboard only:
+    the result is still in ``results``.
 
     Args:
         jobs: The work items, one call of ``fn`` each; each must pickle for the
             multi-process backends. Empty returns ``([], [])`` at once.
-        fn: The job callable, ``fn(job) -> result``; module-level (or a
-            ``functools.partial`` of one) so it pickles, and idempotent, since a
-            job whose worker died is run again.
-        config: The experiment config; the ``compute`` section is read
-            (``backend``, ``max_retries``, ``retry_backoff_s``,
-            ``ram_headroom_frac``, ``ram_reserve_gb``, ``max_cpus``,
-            ``max_ram_gb``). ``None`` or a missing key takes this function's own
-            fallback, not ``default_config()``'s: in particular no RAM reserve
-            (0 GB, where the config default is 8).
-        num_gpus: Non-zero declares a GPU dispatch: the worker applies its own
-            caps (``_apply_worker_caps``) and the driver's per-job CPU pinning
-            wrap is skipped; the spawn-time thread env vars (cores divided by
-            workers) still apply on ``native`` and ``process``.
+        fn: The job callable, ``fn(job) -> result``. It must be module-level (or a
+            ``functools.partial`` of one) and idempotent: a job whose worker died runs
+            again.
+        config: The experiment config; its ``compute`` section is read. ``None`` or a
+            missing key takes this function's fallback, not ``default_config()``'s: for
+            example, no RAM reserve.
+        num_gpus: Non-zero declares a GPU dispatch: the worker applies its own caps. The
+            thread variables set at the spawn still apply.
         ram_per_job_bytes: The estimated peak host RAM of one job, in bytes;
             sizes concurrency to the free RAM. ``None`` or ``<= 0`` sizes by
             ``cap`` alone.
-        max_retries: How many times a job whose worker died is re-run before it
-            counts as failed (on ``process``, how many times a broken pool is
-            retried before the remaining jobs run one per pool); ``None`` reads
-            ``compute.max_retries`` (default 1).
+        max_retries: How often a job whose worker died runs again; on ``process``, how
+            often a broken pool is retried. ``None`` reads ``compute.max_retries``.
         backend: ``"native"`` (default), ``"process"``, ``"thread"`` or
             ``"serial"``; ``None`` or blank falls back to the
             ``FRIENDCHIP_PARALLEL_BACKEND`` environment variable, then
             ``compute.backend``. An unknown value warns and runs ``"native"``.
-        cap: The most workers to run at once, always clamped to the cores the
-            allocation allows; ``None`` is 4, or the RAM-derived count when
-            ``ram_per_job_bytes`` is given and free RAM can be probed.
+        cap: The most workers at once, clamped to the allocation's cores. ``None`` is 4,
+            or the RAM-derived count when ``ram_per_job_bytes`` is given.
         on_result: ``on_result(job, result)``, called on the driver's main
             thread as each job succeeds.
         progress_callback: Receives the dispatcher's progress lines; never
@@ -825,16 +750,11 @@ def run_jobs_parallel(
     explicit_cap = cap is not None
     cap = _DEFAULT_CAP if cap is None else int(cap)
 
-    # The config core ceiling binds BEFORE anything else sizes the dispatch
-    # ([INV-20]). `_n_workers` clamps by `_effective_cpu_count()` with NO config,
-    # so it sees the allocation but not `compute.max_cpus` — and the two backends
-    # call it again themselves, from `cap` alone. An explicit `cap=8` beside
-    # `max_cpus=2` therefore spawned eight workers, each pinned to one thread: the
-    # ceiling was applied to each worker's thread budget and to nothing
-    # else.
-    # A cap is an upper bound on concurrency, never permission to
-    # exceed the configured core ceiling, so clamping `cap` here — the one value
-    # every backend is handed — is what makes the single resolved concurrency real.
+    # Clamp `cap` to the config's core ceiling before anything else sizes the
+    # dispatch ([INV-20]). `_n_workers` takes no config, so it sees the allocation but
+    # not `compute.max_cpus`, and the backends size themselves from `cap` alone. Without
+    # this clamp an explicit `cap` above `max_cpus` would spawn that many
+    # workers.
     cores = _effective_cpu_count(config)
     cap = max(1, min(cap, cores))
 
@@ -845,9 +765,7 @@ def run_jobs_parallel(
             headroom, reserve = _ram_admission(config)
             # Let the RAM estimate bind when no call site named a ceiling: bound by
             # the job count and the allocation's cores ([INV-20]), not by 4.
-            ram_ceiling = cap if explicit_cap else max(
-                1, min(len(jobs), cores)
-            )
+            ram_ceiling = cap if explicit_cap else max(1, min(len(jobs), cores))
             ram_cap = _auto_ram_jobs(
                 ram_per_job_bytes,
                 ceiling=ram_ceiling,
@@ -866,8 +784,12 @@ def run_jobs_parallel(
             logger.info(
                 "[parallel] RAM-adaptive: backend=%s jobs=%d avail=%.1fGiB "
                 "budget=%.0fMiB headroom=%.2f → effective cap=%d",
-                backend, len(jobs), avail / 2**30,
-                int(ram_per_job_bytes) / 2**20, headroom, cap,
+                backend,
+                len(jobs),
+                avail / 2**30,
+                int(ram_per_job_bytes) / 2**20,
+                headroom,
+                cap,
             )
 
     # Concurrency is now a single number on every backend: the worker count.
@@ -1029,6 +951,7 @@ def _run_dispatch(
         return _dispatch(on_result, progress_callback)
 
     with dashboard:
+
         def _dash_on_result(job: Any, res: Any) -> None:
             if on_result is not None:
                 on_result(job, res)

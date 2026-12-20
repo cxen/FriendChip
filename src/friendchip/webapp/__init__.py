@@ -1,29 +1,19 @@
 """The Flask config webapp.
 
-**The re-exports below are resolved LAZILY, and that is load-bearing.**
-`webapp.server` imports `runners._helpers`, which imports `imaging`, which
-imports numpy, cv2 and skimage. `cli/main.py` imports this package at module
-scope for `is_ssh_session`, so an eager re-export put the whole imaging stack on
-the import path of *every* CLI command — including `status`, `validate`,
-`generate-slurm` and `plan`, none of which need an array library to read JSON and
-write two shell scripts.
+The names below are imported only when they are first used (`__getattr__`, PEP 562). Do
+not replace this with a top-level ``from .server import ...``; a test holds it.
 
-That is not merely wasteful. On a cluster login node with an older CPU
-`import numpy` RAISES:
+`webapp.server` imports the runners, and with them numpy, OpenCV and skimage.
+`cli/main.py` imports this package for `is_ssh_session`, so every command would load
+them, also `status`, `validate`, `generate-slurm` and `plan`, which need none of them.
 
-    RuntimeError: NumPy was built with baseline optimizations: (X86_V2) but your
-    machine doesn't support: (X86_V2)
+On some machines they cannot be loaded at all. The login node of a cluster can have a
+CPU older than the one numpy is built for, and `import numpy` then raises. Those
+commands have to run there.
 
-— the frontend's CPU predates the x86-64-v2 baseline conda-forge builds against,
-while the compute nodes do not. So the read-only half of the CLI was unrunnable
-on exactly the machine a person would naturally run it from, and the workaround
-was to submit a batch job to ask what a config said.
-
-`__getattr__` (PEP 562) keeps the import surface identical — `from
-friendchip.webapp import run_config_webapp` still works, and still starts the
-server — while deferring the cost to the first *use*. Do not "tidy" this back
-into a top-level `from .server import ...`; there is a test.
+`from friendchip.webapp import run_config_webapp` works as usual.
 """
+
 # The login node was on the lab's cluster.
 from __future__ import annotations
 

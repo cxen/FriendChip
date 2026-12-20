@@ -1,26 +1,19 @@
-"""The "Work locally" staging service behind the webapp's Experiment Directory tab.
+""" "Work locally": copy an experiment to a local disk and its results back.
 
-The problem it solves is per-file latency, not bandwidth. The share reads at
-~110 MB/s sequentially (near gigabit line rate), but lineage crawls at ~28 MB/s
-because it opens thousands of small frames. So the derived trees belong on local
-disk while the one big sequential read stays on the network.
+A network share reads one large file fast and thousands of small ones slowly. The trees
+of small files that the stages write therefore belong on a local disk, while the raw
+recording stays on the share.
 
-Two operations, in the order a user meets them:
+``prepare`` points the experiment at a local working directory. It copies only the small
+files needed to start (sample sheet, config, dose table), and sets
+``paths.source_directory`` to the working directory and ``paths.origin_directory`` to
+the share. The raw ``.lif`` / ``.nd2`` stays where it is.
 
-``prepare``  Point the experiment at a local working directory. Copies only the
-             SMALL descriptors an experiment needs to start (sample sheet, an
-             existing config, dose table), sets ``paths.source_directory`` to the
-             working directory and ``paths.origin_directory`` to where it came
-             from. The raw ``.lif``/``.nd2`` is deliberately left where it is —
-             see ``friendchip.rclone`` for the measurements.
+``push_back`` copies results back to the origin: by default the analysis outputs, which
+are small. The large derived trees can be selected too, and can also be made again.
 
-``push_back`` Copy results from the working directory back to the origin. Default
-             selection is the analysis outputs, which are megabytes; the heavy
-             derived trees are opt-in because they are regenerable and large
-             (102 GB of ``Tiff/`` on the measured experiment).
-
-Never ``sync``, only ``copy`` — the destination is the directory holding the
-irreplaceable raw acquisition. ``friendchip.rclone`` enforces that.
+It only ever copies and never syncs, because the destination holds the raw recording.
+``friendchip.rclone`` enforces this.
 """
 
 from __future__ import annotations
@@ -44,7 +37,10 @@ from friendchip.ui.console import log_info, log_warning
 # Small per-experiment descriptors copied to the working directory by `prepare`.
 # Everything else is either huge (the raw image) or produced by the pipeline.
 _DESCRIPTOR_PATTERNS = (
-    "Metadata.txt", "samples.csv", "strains.csv", "cm_concentrations.csv",
+    "Metadata.txt",
+    "samples.csv",
+    "strains.csv",
+    "cm_concentrations.csv",
 )
 
 # The config is a descriptor too, but it is the ONE the working directory may
@@ -185,9 +181,9 @@ def _reject_foreign_working_config(work: Path, orig: Path) -> str | None:
     if not path.exists():
         return None
     try:
-        recorded = str(((load_config(path) or {}).get("paths") or {}).get(
-            "origin_directory"
-        ) or "").strip()
+        recorded = str(
+            ((load_config(path) or {}).get("paths") or {}).get("origin_directory") or ""
+        ).strip()
     except (OSError, ValueError) as exc:
         return f"{path} exists but cannot be read ({exc}); choose another directory."
     if not recorded:
@@ -333,10 +329,9 @@ def prepare(work_dir: Path, origin: Path, *, breadcrumb: bool = True) -> dict[st
             with ``resolve_working_directory`` either way); created if absent.
         origin: The experiment's origin directory, copied from and given a
             breadcrumb naming the working directory.
-        breadcrumb: Write the origin's breadcrumb after the copy. The webapp
-            passes False and writes it with :func:`record_working_directory`
-            only once the working config is saved, so a refused move leaves
-            the origin naming no working directory.
+        breadcrumb: Write the working directory into the origin's config. The webapp
+            passes False and does it after saving the working config
+            (:func:`record_working_directory`).
     """
     # Idempotent, so this is a no-op when the caller already resolved (the
     # blueprint does, to guard the real destination) and a safety net when it
@@ -372,10 +367,12 @@ def prepare(work_dir: Path, origin: Path, *, breadcrumb: bool = True) -> dict[st
             f"Working directory ready. The raw image stays at {origin} and is read "
             "from there; everything FriendChip writes now goes to the working directory."
         ),
-        "patch": {"paths": {
-            "source_directory": str(work_dir),
-            "origin_directory": str(origin),
-        }},
+        "patch": {
+            "paths": {
+                "source_directory": str(work_dir),
+                "origin_directory": str(origin),
+            }
+        },
         "filesCopied": result.files_transferred,
     }
 
@@ -395,10 +392,10 @@ class TreeProgress:
     number that only ever grows.
     """
 
-    index: int          # 1-based, over the trees that actually exist
+    index: int  # 1-based, over the trees that actually exist
     count: int
-    path: str           # the tree, relative to the working directory
-    bytes_done: int     # transferred by the trees before this one
+    path: str  # the tree, relative to the working directory
+    bytes_done: int  # transferred by the trees before this one
 
 
 TreeCallback = Callable[[TreeProgress], None]
@@ -429,29 +426,22 @@ def push_back(
 ) -> dict[str, Any]:
     """Copy the selected result trees from the working directory to the origin.
 
-    ``clear_source`` additionally REMOVES each tree from the working directory
-    once it has copied — the scratch disk is the point of staging, and "Finish
-    working locally" used to end by telling the user to clear ~169 GB by hand.
+    ``clear_source`` also removes each tree from the working directory once it has been
+    copied. Only "Finish working locally" passes True. "Copy results back" can be used
+    while the pipeline runs, and removing the trees then would destroy what the next
+    stage reads.
 
-    It defaults to False and must stay that way: plain "Copy results back" is the
-    MID-RUN action, and deleting the local trees under a running pipeline would
-    destroy the very data the next stage reads. Only the finish path passes True.
+    Only trees that were selected and copied are removed. An unselected tree was copied
+    nowhere, so removing it would lose data. ``remaining`` lists what is still there.
 
-    Only trees that actually copied are cleared, and only the SELECTED ones — an
-    unselected tree was never copied anywhere, so removing it would be data loss
-    with no destination. What survives is reported in ``remaining``.
-
-    ``tree_cb`` is called once per tree, before its transfer starts, with a
-    :class:`TreeProgress`. See that class for why a byte counter alone cannot
-    describe this operation.
+    ``tree_cb`` is called once per tree, before its transfer, with a
+    :class:`TreeProgress`.
 
     Args:
         work_dir: The working directory holding the results.
         origin: The experiment's origin directory, copied into.
-        selected: Keys of ``PUSH_BACK_SETS`` (``analysis``, ``tracking``,
-            ``masks``, ``tiff``, ``movies``, ``logs``, ``reports``); an unknown
-            key or an empty list is refused. A tree that is absent locally is
-            skipped.
+        selected: Keys of ``PUSH_BACK_SETS``. An unknown key or an empty list is
+            refused; a tree that does not exist locally is skipped.
         progress_cb: Passed to each rclone transfer (see ``copy_tree``).
         tree_cb: Called with a ``TreeProgress`` before each tree's transfer.
         dry_run: Run rclone with ``--dry-run``; nothing is copied or cleared.
@@ -484,8 +474,11 @@ def push_back(
     for index, rel in enumerate(plan, start=1):
         src, dst = work_dir / rel, origin / rel
         if tree_cb is not None:
-            tree_cb(TreeProgress(index=index, count=len(plan), path=rel,
-                                 bytes_done=total_bytes))
+            tree_cb(
+                TreeProgress(
+                    index=index, count=len(plan), path=rel, bytes_done=total_bytes
+                )
+            )
         verb = "Moving" if clear_source else "Copying"
         log_info("staging", f"{verb} {rel} ({index} of {len(plan)}) -> {origin}")
         transfer = rclone.move_tree if clear_source else rclone.copy_tree
@@ -510,12 +503,14 @@ def push_back(
 
     # Everything still occupying the working directory, so the message can name it
     # instead of leaving the user to discover a 100 GB Tiff/ tree themselves.
-    remaining = sorted({
-        rel
-        for key in PUSH_BACK_SETS
-        for rel in _tree_paths(key, work_dir, config, warn=False)
-        if _holds_files(work_dir / rel)
-    })
+    remaining = sorted(
+        {
+            rel
+            for key in PUSH_BACK_SETS
+            for rel in _tree_paths(key, work_dir, config, warn=False)
+            if _holds_files(work_dir / rel)
+        }
+    )
     moved = " and cleared from the working directory" if clear_source else ""
     return {
         "ok": ok,
@@ -527,7 +522,8 @@ def push_back(
         "message": (
             f"Copied {total_files} file(s), {rclone._human(total_bytes)} "
             f"back to {origin}{moved}"
-            if ok else f"{len(failures)} tree(s) failed to copy"
+            if ok
+            else f"{len(failures)} tree(s) failed to copy"
         ),
     }
 
@@ -598,7 +594,9 @@ def record_working_directory(origin: Path, work_dir: Path) -> None:
     try:
         write_origin_breadcrumb(origin, work_dir)
     except OSError as exc:
-        log_warning("staging", f"could not record the working directory at {origin}: {exc}")
+        log_warning(
+            "staging", f"could not record the working directory at {origin}: {exc}"
+        )
 
 
 def return_config_to_origin(
@@ -639,7 +637,10 @@ def return_config_to_origin(
     )
     path = config_path_for(origin)
     save_config(path, config)
-    log_info("staging", f"Returned the experiment config to {origin} (was staged in {work_dir}).")
+    log_info(
+        "staging",
+        f"Returned the experiment config to {origin} (was staged in {work_dir}).",
+    )
     return path
 
 
@@ -660,4 +661,5 @@ def staged_elsewhere(config: Mapping[str, Any]) -> str:
 
 def is_staged(config: Mapping[str, Any]) -> bool:
     from friendchip.config.adapters import origin_directory
+
     return bool(origin_directory(config))

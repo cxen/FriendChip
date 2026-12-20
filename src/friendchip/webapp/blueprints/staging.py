@@ -31,9 +31,18 @@ _push_lock = threading.Lock()
 # `staging.TreeProgress` for why one rclone process per tree makes a lone byte
 # counter read as a stall.
 _push_status: dict[str, Any] = {
-    "state": "idle", "message": "", "bytes": 0, "totalBytes": 0, "detail": "",
-    "copied": [], "failures": [], "mode": "push",
-    "tree": "", "treeIndex": 0, "treeCount": 0, "bytesDone": 0,
+    "state": "idle",
+    "message": "",
+    "bytes": 0,
+    "totalBytes": 0,
+    "detail": "",
+    "copied": [],
+    "failures": [],
+    "mode": "push",
+    "tree": "",
+    "treeIndex": 0,
+    "treeCount": 0,
+    "bytesDone": 0,
 }
 
 
@@ -45,9 +54,18 @@ def _begin_push(mode: str, message: str) -> None:
     position at all.
     """
     _push_status.update(
-        state="running", message=message, bytes=0, totalBytes=0, detail="",
-        copied=[], failures=[], mode=mode,
-        tree="", treeIndex=0, treeCount=0, bytesDone=0,
+        state="running",
+        message=message,
+        bytes=0,
+        totalBytes=0,
+        detail="",
+        copied=[],
+        failures=[],
+        mode=mode,
+        tree="",
+        treeIndex=0,
+        treeCount=0,
+        bytesDone=0,
     )
 
 
@@ -59,27 +77,34 @@ def _on_tree(tree: staging.TreeProgress) -> None:
     the new tree's name and briefly read as 100% of the wrong thing.
     """
     _push_status.update(
-        tree=tree.path, treeIndex=tree.index, treeCount=tree.count,
-        bytesDone=tree.bytes_done, bytes=0, totalBytes=0, detail="",
+        tree=tree.path,
+        treeIndex=tree.index,
+        treeCount=tree.count,
+        bytesDone=tree.bytes_done,
+        bytes=0,
+        totalBytes=0,
+        detail="",
     )
 
 
 @bp.route("/api/staging/status")
 def api_staging_status() -> ResponseReturnValue:
     config = current_state().config
-    return jsonify({
-        "rcloneAvailable": bool(staging.rclone.available()),
-        "rcloneVersion": staging.rclone.version(),
-        "staged": staging.is_staged(config),
-        "workingDirectory": source_directory(config),
-        "originDirectory": origin_directory(config),
-        # Set only on an ORIGIN config, and only while it is staged: "you are
-        # looking at the shell, the work is over there". Without it the origin is
-        # indistinguishable from an experiment that was never started.
-        "stagedElsewhere": staging.staged_elsewhere(config),
-        "pushBackOptions": staging.push_back_options(),
-        "push": dict(_push_status),
-    })
+    return jsonify(
+        {
+            "rcloneAvailable": bool(staging.rclone.available()),
+            "rcloneVersion": staging.rclone.version(),
+            "staged": staging.is_staged(config),
+            "workingDirectory": source_directory(config),
+            "originDirectory": origin_directory(config),
+            # Set only on an ORIGIN config, and only while it is staged: "you are
+            # looking at the shell, the work is over there". Without it the origin is
+            # indistinguishable from an experiment that was never started.
+            "stagedElsewhere": staging.staged_elsewhere(config),
+            "pushBackOptions": staging.push_back_options(),
+            "push": dict(_push_status),
+        }
+    )
 
 
 @bp.route("/api/staging/preflight", methods=["POST"])
@@ -96,8 +121,12 @@ def api_staging_preflight() -> ResponseReturnValue:
     # must keep naming the true origin, not the working directory.
     origin = origin_directory(config) or source_directory(config)
     if not origin:
-        return jsonify({"ok": False, "problems": ["Select an experiment directory first."]}), 400
-    return jsonify(staging.preflight(Path(origin).expanduser(), Path(work_dir).expanduser()))
+        return jsonify(
+            {"ok": False, "problems": ["Select an experiment directory first."]}
+        ), 400
+    return jsonify(
+        staging.preflight(Path(origin).expanduser(), Path(work_dir).expanduser())
+    )
 
 
 @bp.route("/api/staging/prepare", methods=["POST"])
@@ -113,7 +142,9 @@ def api_staging_prepare() -> ResponseReturnValue:
     state = current_state()
     origin_text = origin_directory(state.config) or source_directory(state.config)
     if not origin_text:
-        return jsonify({"ok": False, "message": "Select an experiment directory first."}), 400
+        return jsonify(
+            {"ok": False, "message": "Select an experiment directory first."}
+        ), 400
     origin = Path(origin_text).expanduser().resolve()
     # What the user types is a PARENT — the experiment gets its own directory
     # under it, named after the origin. Resolve before guarding so the refusals
@@ -147,15 +178,13 @@ def api_staging_prepare() -> ResponseReturnValue:
     if not prepared["ok"]:
         return jsonify(prepared), 500
 
-    # Re-point the webapp at the working directory through the SAME guarded door
-    # the directory picker uses, so [INV-02]/[INV-03] are satisfied by
-    # construction: the config lands at <working dir>/friendchip_config.json and
-    # state.config_path moves with it. Doing this by hand would trip the guard in
-    # _save_active_config, which is exactly what the guard is for.
-    # The move and its save are one step: when either is refused (the working
-    # config's `.json.old` copy cannot be written, its file cannot be read) the
-    # webapp stays on the origin exactly as it was, so the page and the server
-    # agree on the folder open.
+    # Re-point the webapp through the SAME guarded door the directory picker uses, so
+    # [INV-02]/[INV-03] hold: the config lands at <working dir>/friendchip_config.json
+    # and state.config_path moves with it. Doing this by hand would trip the guard in
+    # _save_active_config. The move and its save are one step. Either can be refused:
+    # the `.json.old` copy cannot be written, or the file cannot be read. The webapp
+    # then stays on the origin, so the page and the server agree on the folder
+    # open.
     with state.config_lock:
         held = srv._held_open(state)
         path = None
@@ -170,7 +199,12 @@ def api_staging_prepare() -> ResponseReturnValue:
                     # breadcrumb here rather than relying on `prepare` having
                     # written it after the copy — an invariant enforced beats an
                     # ordering remembered.
-                    {"paths": {"origin_directory": str(origin), "working_directory": ""}},
+                    {
+                        "paths": {
+                            "origin_directory": str(origin),
+                            "working_directory": "",
+                        }
+                    },
                 )
         except BaseException:
             srv._restore_open(state, held)
@@ -179,28 +213,32 @@ def api_staging_prepare() -> ResponseReturnValue:
             srv._restore_open(state, held)
             for leftover in seeded:
                 leftover.unlink(missing_ok=True)
-            return jsonify({
-                "ok": False,
-                "message": (
-                    f"Still working in {origin}: the move to the working directory "
-                    f"was refused; press Use working directory again once this is "
-                    f"fixed. {error}"
-                ),
-            }), 400
+            return jsonify(
+                {
+                    "ok": False,
+                    "message": (
+                        f"Still working in {origin}: the move to the working directory "
+                        f"was refused; press Use working directory again once this is "
+                        f"fixed. {error}"
+                    ),
+                }
+            ), 400
         config_snapshot = deepcopy(state.config)
 
     # AFTER the working config names the origin, so a refused move never leaves
     # the origin naming a working directory that does not name it back.
     staging.record_working_directory(origin, work_dir)
 
-    return jsonify({
-        "ok": True,
-        "message": prepared["message"],
-        "workingDirectory": str(work_dir),
-        "originDirectory": str(origin),
-        "configPath": str(path),
-        "config": config_snapshot,
-    })
+    return jsonify(
+        {
+            "ok": True,
+            "message": prepared["message"],
+            "workingDirectory": str(work_dir),
+            "originDirectory": str(origin),
+            "configPath": str(path),
+            "config": config_snapshot,
+        }
+    )
 
 
 def _payload_selection(payload: dict[str, Any]) -> list[str]:
@@ -249,10 +287,12 @@ def api_staging_push_back() -> ResponseReturnValue:
     work = source_directory(state.config)
     origin = origin_directory(state.config)
     if not origin:
-        return jsonify({
-            "ok": False,
-            "message": "This experiment is not staged — there is nowhere to copy back to.",
-        }), 400
+        return jsonify(
+            {
+                "ok": False,
+                "message": "This experiment is not staged — there is nowhere to copy back to.",
+            }
+        ), 400
 
     if not _push_lock.acquire(blocking=False):
         return jsonify({"ok": False, "message": "A copy-back is already running."}), 409
@@ -265,8 +305,12 @@ def api_staging_push_back() -> ResponseReturnValue:
                 _push_status.update(bytes=done, totalBytes=total, detail=detail)
 
             result = staging.push_back(
-                Path(work).expanduser(), Path(origin).expanduser(), selected,
-                progress_cb=_progress, tree_cb=_on_tree, dry_run=dry_run,
+                Path(work).expanduser(),
+                Path(origin).expanduser(),
+                selected,
+                progress_cb=_progress,
+                tree_cb=_on_tree,
+                dry_run=dry_run,
                 config=state.config,
             )
             _push_status.update(
@@ -286,7 +330,9 @@ def api_staging_push_back() -> ResponseReturnValue:
             _push_lock.release()
 
     threading.Thread(target=_worker, name="staging-push-back", daemon=True).start()
-    return jsonify({"ok": True, "message": "Copy-back started.", "push": dict(_push_status)}), 202
+    return jsonify(
+        {"ok": True, "message": "Copy-back started.", "push": dict(_push_status)}
+    ), 202
 
 
 @bp.route("/api/staging/finish", methods=["POST"])
@@ -312,12 +358,16 @@ def api_staging_finish() -> ResponseReturnValue:
     work = source_directory(state.config)
     origin = origin_directory(state.config)
     if not origin:
-        return jsonify({
-            "ok": False,
-            "message": "This experiment is not staged — there is nothing to finish.",
-        }), 400
+        return jsonify(
+            {
+                "ok": False,
+                "message": "This experiment is not staged — there is nothing to finish.",
+            }
+        ), 400
     if not selected:
-        return jsonify({"ok": False, "message": "Select at least one thing to copy back."}), 400
+        return jsonify(
+            {"ok": False, "message": "Select at least one thing to copy back."}
+        ), 400
 
     if not _push_lock.acquire(blocking=False):
         return jsonify({"ok": False, "message": "A copy-back is already running."}), 409
@@ -336,8 +386,13 @@ def api_staging_finish() -> ResponseReturnValue:
             # been checked at the destination. Plain copy-back is mid-run and must
             # never delete; that path leaves clear_source at its False default.
             result = staging.push_back(
-                work_path, origin_path, selected, progress_cb=_progress,
-                tree_cb=_on_tree, clear_source=True, config=state.config,
+                work_path,
+                origin_path,
+                selected,
+                progress_cb=_progress,
+                tree_cb=_on_tree,
+                clear_source=True,
+                config=state.config,
             )
             if not result["ok"]:
                 # Never unstage on a failed copy: the results would be stranded on
@@ -345,7 +400,8 @@ def api_staging_finish() -> ResponseReturnValue:
                 _push_status.update(
                     state="failed",
                     message=f"{result['message']} — the experiment is still staged.",
-                    copied=result.get("copied", []), failures=result.get("failures", []),
+                    copied=result.get("copied", []),
+                    failures=result.get("failures", []),
                 )
                 return
             # The config that goes home is THIS experiment's: the live one if the
@@ -377,7 +433,8 @@ def api_staging_finish() -> ResponseReturnValue:
                 _push_status.update(
                     state="failed",
                     message=f"{owed} The experiment is still staged.",
-                    copied=result.get("copied", []), failures=[],
+                    copied=result.get("copied", []),
+                    failures=[],
                 )
                 return
             if still_here:
@@ -394,8 +451,8 @@ def api_staging_finish() -> ResponseReturnValue:
             tail = (
                 f" Still in the working directory (not selected, so never copied): "
                 f"{', '.join(remaining)} — delete by hand if you want the space."
-                if remaining else
-                f" Every copy-back tree has left the working directory {work_path};"
+                if remaining
+                else f" Every copy-back tree has left the working directory {work_path};"
                 " its config and the small descriptor files stay there."
             )
             _push_status.update(
@@ -404,7 +461,8 @@ def api_staging_finish() -> ResponseReturnValue:
                     f"Moved {result['files']} file(s) back and returned the experiment "
                     f"to {origin_path}.{tail}"
                 ),
-                copied=result.get("copied", []), failures=[],
+                copied=result.get("copied", []),
+                failures=[],
             )
         except Exception as exc:  # noqa: BLE001 - boundary: a thread has no caller
             # The dangerous half of the pair: this worker copies back and then
@@ -416,12 +474,12 @@ def api_staging_finish() -> ResponseReturnValue:
             # is the whole point.
             _push_status.update(
                 state="failed",
-                message=(
-                    f"Finishing failed: {exc} — the experiment is still staged."
-                ),
+                message=(f"Finishing failed: {exc} — the experiment is still staged."),
             )
         finally:
             _push_lock.release()
 
     threading.Thread(target=_worker, name="staging-finish", daemon=True).start()
-    return jsonify({"ok": True, "message": "Finishing…", "push": dict(_push_status)}), 202
+    return jsonify(
+        {"ok": True, "message": "Finishing…", "push": dict(_push_status)}
+    ), 202

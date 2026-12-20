@@ -16,6 +16,7 @@ from friendchip.webapp.channel_table import (
     channel_rows,
     channel_scan_patch,
 )
+from friendchip.webapp.tiff_import import preview_tiff_import, run_tiff_import
 
 bp = Blueprint("bio2tiff", __name__)
 
@@ -24,6 +25,7 @@ bp = Blueprint("bio2tiff", __name__)
 def api_bio2tiff_files() -> ResponseReturnValue:
     from friendchip.config.adapters import image_source_directory
     from friendchip.io.discovery import list_microscopy_input_files
+
     state = current_state()
     # The raw images, so the IMAGE directory — under "Work locally" staging they
     # stay at the origin and this listed the (empty) working directory instead,
@@ -47,6 +49,7 @@ def api_bio2tiff_run_status() -> ResponseReturnValue:
 @bp.route("/api/bio2tiff/discover", methods=["POST"])
 def api_bio2tiff_discover() -> ResponseReturnValue:
     from friendchip.runners.bio2tiff import discover_bio2tiff_inputs
+
     return jsonify(discover_bio2tiff_inputs(current_state().config))
 
 
@@ -68,10 +71,12 @@ def api_bio2tiff_selection() -> ResponseReturnValue:
     )
     if save_error:
         return jsonify({"error": save_error}), 400
-    return jsonify({
-        "message": f"Saved Bio2TIFF ranges to {saved_path}",
-        "config": state.config,
-    })
+    return jsonify(
+        {
+            "message": f"Saved Bio2TIFF ranges to {saved_path}",
+            "config": state.config,
+        }
+    )
 
 
 @bp.route("/api/bio2tiff/channels", methods=["GET"])
@@ -91,11 +96,13 @@ def api_bio2tiff_channels_edit() -> ResponseReturnValue:
     saved_path, save_error = srv.save_config_patch(state, patch)
     if save_error:
         return jsonify({"error": save_error}), 400
-    return jsonify({
-        "message": f"Saved channels to {saved_path}",
-        "config": state.config,
-        "channels": channel_rows(state.config),
-    })
+    return jsonify(
+        {
+            "message": f"Saved channels to {saved_path}",
+            "config": state.config,
+            "channels": channel_rows(state.config),
+        }
+    )
 
 
 @bp.route("/api/bio2tiff/test", methods=["POST"])
@@ -114,9 +121,30 @@ def api_bio2tiff_run() -> ResponseReturnValue:
     return jsonify(result), status
 
 
+@bp.route("/api/bio2tiff/import/preview", methods=["POST"])
+def api_bio2tiff_import_preview() -> ResponseReturnValue:
+    """Map the form's folder of TIFFs and answer the mapping; nothing is written."""
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
+    status, result = preview_tiff_import(current_state(), payload)
+    return jsonify(result), status
+
+
+@bp.route("/api/bio2tiff/import", methods=["POST"])
+def api_bio2tiff_import() -> ResponseReturnValue:
+    """Import the mapping that was previewed and start the export."""
+    payload, refused = json_object()
+    if refused:
+        return jsonify({"error": refused}), 400
+    status, result = run_tiff_import(current_state(), payload)
+    return jsonify(result), status
+
+
 @bp.route("/api/bio2tiff/apply-defaults", methods=["POST"])
 def api_bio2tiff_apply_defaults() -> ResponseReturnValue:
     from friendchip.runners.bio2tiff import discover_bio2tiff_inputs
+
     state = current_state()
     discovery = discover_bio2tiff_inputs(state.config)
     patch = discovery.get("patch")
@@ -125,8 +153,10 @@ def api_bio2tiff_apply_defaults() -> ResponseReturnValue:
     saved_path, error = srv.save_config_patch(state, patch)
     if error:
         return jsonify({"error": error, "discovery": discovery}), 400
-    return jsonify({
-        "message": f"Saved Bio2TIFF defaults to {saved_path}",
-        "discovery": discovery,
-        "config": state.config,
-    })
+    return jsonify(
+        {
+            "message": f"Saved Bio2TIFF defaults to {saved_path}",
+            "discovery": discovery,
+            "config": state.config,
+        }
+    )

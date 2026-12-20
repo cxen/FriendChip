@@ -12,6 +12,7 @@ Pure numpy: the matrix here is the one ``cv2.warpAffine`` is given
 so the pixels a stage reads and the region a save accepts cannot disagree about
 sign or centre.
 """
+
 from __future__ import annotations
 
 import math
@@ -124,7 +125,9 @@ def rect_leaves_source(
     )
 
 
-def _imaged_columns(y: float, angle_deg: float, shape: Sequence[int]) -> tuple[float, float]:
+def _imaged_columns(
+    y: float, angle_deg: float, shape: Sequence[int]
+) -> tuple[float, float]:
     """The x-interval of turned-frame row ``y`` the source frame covers (may be empty).
 
     Each source bound is linear in x along the row, so the interval is their

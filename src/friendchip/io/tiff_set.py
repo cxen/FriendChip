@@ -70,7 +70,9 @@ _PLANE_DTYPES = ("uint8", "uint16")
 
 def _shown(items: Sequence[object]) -> str:
     extra = len(items) - _SHOWN
-    return ", ".join(map(str, items[:_SHOWN])) + (f" and {extra} more" if extra > 0 else "")
+    return ", ".join(map(str, items[:_SHOWN])) + (
+        f" and {extra} more" if extra > 0 else ""
+    )
 
 
 def _natural(text: str) -> list[tuple[int, int, str]]:
@@ -85,15 +87,17 @@ def _natural(text: str) -> list[tuple[int, int, str]]:
 
 
 def compile_name_pattern(pattern: str) -> re.Pattern[str]:
-    """The regular expression a name pattern stands for, over a path without its extension.
+    """The regular expression a name pattern stands for, over a path without its
+    extension.
+
+    Raises ``ValueError`` on an unknown part, an unmatched brace, two parts with nothing
+    between them (unless one is ``{any}``), or no ``{pos}``, ``{channel}`` or
+    ``{frame}``. A part used twice must hold the same text both times.
 
     Args:
-        pattern: The path of one TIFF relative to its folder, with ``{pos}``,
-            ``{channel}``, ``{frame}``, ``{z}`` and ``{any}`` where a name varies
-            (``{pos}/{channel}/t{frame}.tif``). A trailing ``.tif`` / ``.tiff`` is
-            optional; a part used twice must hold the same text both times. Raises
-            ``ValueError`` on an unknown part, or two parts with nothing between
-            them that a name could not be split on.
+        pattern: One TIFF's path relative to its folder, with ``{pos}``, ``{channel}``,
+            ``{frame}``, ``{z}`` and ``{any}``, such as
+            ``{pos}/{channel}/t{frame}.tif``. A trailing ``.tif`` is optional.
     """
     text = _TIFF_EXT.sub("", pattern.strip().replace("\\", "/")).removeprefix("./")
     out: list[str] = []
@@ -126,7 +130,9 @@ def compile_name_pattern(pattern: str) -> re.Pattern[str]:
             seen.add(name)
         previous = name
     if not seen & {"pos", "channel", "frame"}:
-        raise ValueError(f"the pattern names no {{pos}}, {{channel}} or {{frame}}: {pattern}")
+        raise ValueError(
+            f"the pattern names no {{pos}}, {{channel}} or {{frame}}: {pattern}"
+        )
     return re.compile("".join(out))
 
 
@@ -194,8 +200,16 @@ class TiffLayout:
     times: tuple[str, ...] = ()
 
 
-_LENGTH_UM = {"µm": 1.0, "μm": 1.0, "um": 1.0, "micron": 1.0, "microns": 1.0,
-              "\\u00B5m": 1.0, "nm": 1e-3, "mm": 1e3}
+_LENGTH_UM = {
+    "µm": 1.0,
+    "μm": 1.0,
+    "um": 1.0,
+    "micron": 1.0,
+    "microns": 1.0,
+    "\\u00B5m": 1.0,
+    "nm": 1e-3,
+    "mm": 1e3,
+}
 _TIME_MIN = {"s": 1 / 60, "sec": 1 / 60, "ms": 1 / 60000, "min": 1.0, "h": 60.0}
 
 
@@ -293,7 +307,9 @@ def read_tiff_layout(path: Path) -> TiffLayout:
         if "S" in named and named["S"] > 1:
             raise ValueError(f"{path.name} is a colour image, not one channel's counts")
         if named.get("Z", 1) > 1:
-            raise ValueError(f"{path.name} is a z-stack of {named['Z']} slices; give one slice")
+            raise ValueError(
+                f"{path.name} is a z-stack of {named['Z']} slices; give one slice"
+            )
         if "Y" not in named or "X" not in named:
             raise ValueError(f"{path.name} holds no 2D image (axes {series.axes})")
         dtype = np.dtype(series.dtype).newbyteorder("=").name
@@ -310,7 +326,9 @@ def read_tiff_layout(path: Path) -> TiffLayout:
             elif tif.is_imagej:
                 facts = _imagej_facts(tif)
         return TiffLayout(
-            height=named["Y"], width=named["X"], dtype=dtype,
+            height=named["Y"],
+            width=named["X"],
+            dtype=dtype,
             leading=tuple((a, n) for a, n in sizes if a not in "YX" and n > 1),
             **facts,
         )
@@ -323,8 +341,8 @@ def read_tiff_planes(path: Path, planes: Sequence[Mapping[str, int]]) -> np.ndar
 
     Args:
         path: The TIFF.
-        planes: For each plane, the index along every axis longer than 1 but Y and X
-            (``{"T": 4, "C": 0}``); ``{}`` is a one-image file's only plane.
+        planes: For each plane, its index along every axis longer than 1 except Y and X
+            (``{"T": 4, "C": 0}``); ``{}`` for a one-image file.
     """
     tif, series = _open_series(path)
     try:
@@ -338,8 +356,11 @@ def read_tiff_planes(path: Path, planes: Sequence[Mapping[str, int]]) -> np.ndar
             # One uncompressed block (an ImageJ stack may have a single page header
             # for thousands of planes): map it, so a plane costs its own bytes.
             whole = np.memmap(
-                path, mode="r", dtype=np.dtype(tif.byteorder + series.dtype.char),
-                offset=series.dataoffset, shape=tuple(n for _a, n in axes),
+                path,
+                mode="r",
+                dtype=np.dtype(tif.byteorder + series.dtype.char),
+                offset=series.dataoffset,
+                shape=tuple(n for _a, n in axes),
             )
         elif not in_order or len(pages) != n_planes:
             whole = series.asarray()
@@ -353,7 +374,11 @@ def read_tiff_planes(path: Path, planes: Sequence[Mapping[str, int]]) -> np.ndar
                 if [a for a, _n in axes if a in "YX"] == ["X", "Y"]:
                     plane = plane.T
             else:
-                flat = int(np.ravel_multi_index(index, [n for _a, n in lead])) if lead else 0
+                flat = (
+                    int(np.ravel_multi_index(index, [n for _a, n in lead]))
+                    if lead
+                    else 0
+                )
                 plane = pages[flat].asarray()
             out.append(plane.reshape(plane.shape[-2:]) if plane.ndim > 2 else plane)
         stacked = np.stack(out)
@@ -413,7 +438,9 @@ class TiffSetPlan:
 
     @property
     def first_frame(self) -> int:
-        return min((min(p.frames(c)) for p in self.positions for c in p.files), default=1)
+        return min(
+            (min(p.frames(c)) for p in self.positions for c in p.files), default=1
+        )
 
     @property
     def last_frame(self) -> int:
@@ -442,9 +469,13 @@ def _frame_rule(numbers: set[int]) -> tuple[int, int, str]:
     lo, hi = min(numbers), max(numbers)
     step = math.gcd(*(n - lo for n in numbers)) or 1
     if step > 1:
-        return lo - step, step, (
-            f"the numbers step by {step} ({lo}, {lo + step}, … {hi}); they become frames "
-            f"1 to {(hi - lo) // step + 1}"
+        return (
+            lo - step,
+            step,
+            (
+                f"the numbers step by {step} ({lo}, {lo + step}, … {hi}); they become frames "
+                f"1 to {(hi - lo) // step + 1}"
+            ),
         )
     if lo == 0:
         return -1, 1, f"the numbers start at 0; they become frames 1 to {hi + 1}"
@@ -469,24 +500,32 @@ def _layout_axes(
         elif time is None:
             time = (letter, n)  # a plain stack names no axis: its images are the frames
         else:
-            raise ValueError(f"{name} holds {n} images along an axis nothing names ({letter})")
+            raise ValueError(
+                f"{name} holds {n} images along an axis nothing names ({letter})"
+            )
     if has_frame and time is not None:
         raise ValueError(
             f"{name} holds {time[1]} images, but the pattern takes the frame from the "
             "name: leave {frame} out if each file is a whole timelapse"
         )
     if not has_frame and time is None:
-        raise ValueError(f"{name} holds one image, so its name must say which {{frame}} it is")
+        raise ValueError(
+            f"{name} holds one image, so its name must say which {{frame}} it is"
+        )
     return time, n_channels
 
 
-def _one_value(values: Iterable[float | None], what: str, notes: list[str]) -> float | None:
+def _one_value(
+    values: Iterable[float | None], what: str, notes: list[str]
+) -> float | None:
     """The one value the files agree on (to 0.1%), or None and a note when they differ."""
     known = [v for v in values if v]
     if not known:
         return None
     if max(known) > min(known) * 1.001:
-        notes.append(f"the files disagree on the {what} ({min(known):g} to {max(known):g})")
+        notes.append(
+            f"the files disagree on the {what} ({min(known):g} to {max(known):g})"
+        )
         return None
     return round(known[0], 6)
 
@@ -527,10 +566,14 @@ def plan_tiff_set(
         else:
             unmatched.append(name)
     if not matched:
-        plan.problems.append(f"no file matches {pattern}; the first names are {_shown(names)}")
+        plan.problems.append(
+            f"no file matches {pattern}; the first names are {_shown(names)}"
+        )
         return plan
     if unmatched:
-        plan.notes.append(f"{len(unmatched)} file(s) do not match and are left out: {_shown(unmatched)}")
+        plan.notes.append(
+            f"{len(unmatched)} file(s) do not match and are left out: {_shown(unmatched)}"
+        )
     has_frame, has_channel = "frame" in regex.groupindex, "channel" in regex.groupindex
     slices = {int(parts["z"]) for _n, parts in matched if "z" in parts}
     if len(slices) > 1:
@@ -542,17 +585,26 @@ def plan_tiff_set(
 
     numbers = _number_positions(parts.get("pos", "") for _n, parts in matched)
     dropped = {t.strip() for t in leave_out}
-    unused = dropped - {p.get("channel", "") for _n, p in matched} - set(numbers) - {
-        position_name(n) for n in numbers.values()
-    }
+    unused = (
+        dropped
+        - {p.get("channel", "") for _n, p in matched}
+        - set(numbers)
+        - {position_name(n) for n in numbers.values()}
+    )
     by_place: dict[str, dict[str, list[tuple[int | None, str]]]] = defaultdict(
         lambda: defaultdict(list)
     )
     for name, parts in matched:
         token, channel = parts.get("pos", ""), parts.get("channel", "")
-        if token in dropped or position_name(numbers[token]) in dropped or channel in dropped:
+        if (
+            token in dropped
+            or position_name(numbers[token]) in dropped
+            or channel in dropped
+        ):
             continue
-        by_place[token][channel].append((int(parts["frame"]) if has_frame else None, name))
+        by_place[token][channel].append(
+            (int(parts["frame"]) if has_frame else None, name)
+        )
         plan.n_files += 1
     if max(numbers.values()) >= CHAMBER_NUMBER_OFFSET:
         plan.problems.append(
@@ -562,7 +614,13 @@ def plan_tiff_set(
     digest = hashlib.sha256(json.dumps(names).encode())
     subtract, step = 0, 1
     if has_frame:
-        counted = {f for p in by_place.values() for c in p.values() for f, _n in c if f is not None}
+        counted = {
+            f
+            for p in by_place.values()
+            for c in p.values()
+            for f, _n in c
+            if f is not None
+        }
         if counted:
             subtract, step, plan.frame_note = _frame_rule(counted)
 
@@ -570,25 +628,34 @@ def plan_tiff_set(
     for token in sorted(by_place, key=lambda t: numbers[t]):
         here = PlannedPosition(number=numbers[token], token=token)
         shapes: dict[tuple[int, int, str], str] = {}
-        for channel, entries in sorted(by_place[token].items(), key=lambda kv: _natural(kv[0])):
+        for channel, entries in sorted(
+            by_place[token].items(), key=lambda kv: _natural(kv[0])
+        ):
             entries.sort(key=lambda e: (e[0] or 0, e[1]))
             doubled = [
-                f"{a[1]} and {b[1]}" for a, b in zip(entries, entries[1:], strict=False)
+                f"{a[1]} and {b[1]}"
+                for a, b in zip(entries, entries[1:], strict=False)
                 if a[0] == b[0]
             ]
             if doubled:
                 plan.problems.append(
                     f"{position_name(here.number)}: two files for one "
-                    + ("frame" if has_frame else "channel") + f": {_shown(doubled)}"
+                    + ("frame" if has_frame else "channel")
+                    + f": {_shown(doubled)}"
                 )
                 continue
-            opened = {entries[0][1]: None, entries[-1][1]: None} if has_frame else {
-                name: None for _f, name in entries}
+            opened = (
+                {entries[0][1]: None, entries[-1][1]: None}
+                if has_frame
+                else {name: None for _f, name in entries}
+            )
             try:
                 for name in opened:
                     path = folder / name
                     stat = path.stat()
-                    digest.update(f"{name}:{stat.st_size}:{int(stat.st_mtime)}".encode())
+                    digest.update(
+                        f"{name}:{stat.st_size}:{int(stat.st_mtime)}".encode()
+                    )
                     layout = read_tiff_layout(path)
                     time, n_channels = _layout_axes(
                         name, layout, has_frame=has_frame, has_channel=has_channel
@@ -598,8 +665,11 @@ def plan_tiff_set(
             except (OSError, ValueError) as exc:
                 plan.problems.append(f"{position_name(here.number)}: {exc}")
                 continue
-            inside = list(layout.channel_names) if len(layout.channel_names) == n_channels else [
-                f"Channel{i}" for i in range(1, n_channels + 1)]
+            inside = (
+                list(layout.channel_names)
+                if len(layout.channel_names) == n_channels
+                else [f"Channel{i}" for i in range(1, n_channels + 1)]
+            )
             for c, raw in enumerate([channel] if has_channel else inside):
                 if raw in dropped:
                     unused.discard(raw)
@@ -607,16 +677,24 @@ def plan_tiff_set(
                 axis = time[0] if time else None
                 at = c if n_channels > 1 else None
                 here.files[raw] = [
-                    [1, time[1], name, at, axis] if time
+                    [1, time[1], name, at, axis]
+                    if time
                     else [((f or 0) - subtract) // step, 1, name, at, axis]
                     for f, name in entries
                 ]
-            if time and layout.times and len(layout.times) == time[1] and not here.times:
+            if (
+                time
+                and layout.times
+                and len(layout.times) == time[1]
+                and not here.times
+            ):
                 here.times = list(layout.times)
         if len(shapes) > 1:
             plan.problems.append(
                 f"{position_name(here.number)}: images of different sizes or bit depths: "
-                + "; ".join(f"{name} is {h} x {w}, {d}" for (h, w, d), name in shapes.items())
+                + "; ".join(
+                    f"{name} is {h} x {w}, {d}" for (h, w, d), name in shapes.items()
+                )
             )
         if here.files and shapes:
             here.height, here.width, here.dtype = next(iter(shapes))
@@ -630,8 +708,12 @@ def plan_tiff_set(
         plan.problems.append(f"nothing to leave out is called {_shown(sorted(unused))}")
     _check_channels(plan, named.unresolved)
     _check_frames(plan)
-    plan.pixel_size_um = _one_value((s.pixel_size_um for s in sizes), "pixel size", plan.notes)
-    plan.interval_min = _one_value((s.interval_min for s in sizes), "frame interval", plan.notes)
+    plan.pixel_size_um = _one_value(
+        (s.pixel_size_um for s in sizes), "pixel size", plan.notes
+    )
+    plan.interval_min = _one_value(
+        (s.interval_min for s in sizes), "frame interval", plan.notes
+    )
     if any(s.dtype == "uint8" for s in sizes):
         plan.notes.append(
             "the images are 8-bit: fine for finding cells, but most cameras count in "
@@ -644,18 +726,25 @@ def _check_channels(plan: TiffSetPlan, unresolved: Sequence[str]) -> None:
     """Refuse a channel nobody named or two sharing a name; name what is uneven."""
     if unresolved:
         plan.problems.append(
-            "no name for channel " + "; ".join(unresolved)
+            "no name for channel "
+            + "; ".join(unresolved)
             + ". Say what each one is, --channel <as in the file names>=<name>, or "
             "--leave-out it"
         )
     labels = [n for n in plan.channels.values() if n]
-    if plan.positions and not unresolved and not any(is_phase_channel(n) for n in labels):
+    if (
+        plan.positions
+        and not unresolved
+        and not any(is_phase_channel(n) for n in labels)
+    ):
         plan.notes.append(
             "no channel is phase contrast: cells are outlined on phase, and the drift of "
             "the image is measured on it"
         )
     for raw in plan.channels:
-        lacking = [position_name(p.number) for p in plan.positions if raw not in p.files]
+        lacking = [
+            position_name(p.number) for p in plan.positions if raw not in p.files
+        ]
         if lacking:
             plan.notes.append(
                 f"{plan.channels[raw] or raw} has no image at {_shown(lacking)}: the export "
@@ -675,12 +764,19 @@ def _check_frames(plan: TiffSetPlan) -> None:
     for pos in plan.positions:
         main = max(
             pos.files,
-            key=lambda c: (is_phase_channel(plan.channels.get(c) or ""), len(pos.frames(c))),
+            key=lambda c: (
+                is_phase_channel(plan.channels.get(c) or ""),
+                len(pos.frames(c)),
+            ),
         )
         have = pos.frames(main)
         pos.last_frame = max(have)
         missing = sorted(set(range(first, pos.last_frame + 1)) - have)
-        where = f"{position_name(pos.number)} ({pos.token})" if pos.token else position_name(pos.number)
+        where = (
+            f"{position_name(pos.number)} ({pos.token})"
+            if pos.token
+            else position_name(pos.number)
+        )
         if missing:
             plan.problems.append(
                 f"{where}: {plan.channels.get(main) or main} has no image for frame "
@@ -706,14 +802,16 @@ def tiff_set_record(plan: TiffSetPlan, home: Path) -> dict[str, Any]:
 
     Args:
         plan: A plan with no problem left, its pixel size and interval settled.
-        home: The folder the file is written in: a TIFF folder inside it is named
-            relative to it, so the experiment can be moved with its TIFFs.
+        home: The folder the file is written in. A TIFF folder inside it is named
+            relative to it, so both can be moved together.
     """
     folder = plan.folder.resolve()
     home = home.resolve()
     return {
         "schema": TIFF_SET_SCHEMA,
-        "folder": folder.relative_to(home).as_posix() if folder.is_relative_to(home) else str(folder),
+        "folder": folder.relative_to(home).as_posix()
+        if folder.is_relative_to(home)
+        else str(folder),
         "pattern": plan.pattern,
         "pixel_size_um": plan.pixel_size_um,
         "interval_min": plan.interval_min,
@@ -723,8 +821,12 @@ def tiff_set_record(plan: TiffSetPlan, home: Path) -> dict[str, Any]:
         "content": plan.content,
         "positions": [
             {
-                "number": p.number, "token": p.token, "shape": [p.height, p.width],
-                "dtype": p.dtype, "last_frame": p.last_frame, "files": p.files,
+                "number": p.number,
+                "token": p.token,
+                "shape": [p.height, p.width],
+                "dtype": p.dtype,
+                "last_frame": p.last_frame,
+                "files": p.files,
                 **({"times": p.times} if p.times else {}),
             }
             for p in plan.positions
@@ -786,7 +888,9 @@ class TiffSetImage:
         self.first_frame = int(self.record["first_frame"])
         self.last_frame = int(self.record["last_frame"])
         self.channel_names = [str(c) for c in self.record["channels"]]
-        self.scenes = tuple(position_name(n) for n in range(1, max(self.position_numbers) + 1))
+        self.scenes = tuple(
+            position_name(n) for n in range(1, max(self.position_numbers) + 1)
+        )
         size = self.record.get("pixel_size_um")
         self.physical_pixel_sizes = SimpleNamespace(X=size, Y=size, Z=None)
         self.reader = SimpleNamespace(close=lambda: None)
@@ -830,7 +934,11 @@ class TiffSetImage:
         """
         if self._here is None or self.channel_names[channel] not in self._here["files"]:
             return frozenset()
-        have = {f for first, n, *_r in self._segments(channel) for f in range(first, first + n)}
+        have = {
+            f
+            for first, n, *_r in self._segments(channel)
+            for f in range(first, first + n)
+        }
         return frozenset(range(1, self.dims.T + 1)) - have
 
     def _read(self, frames: Sequence[int], channel: int) -> np.ndarray:
@@ -841,7 +949,9 @@ class TiffSetImage:
             for first, n, name, c, axis in segments:
                 if first <= index + 1 < first + n:
                     plane = {axis: index + 1 - first} if axis else {}
-                    wanted[name].append((at, plane | ({"C": c} if c is not None else {})))
+                    wanted[name].append(
+                        (at, plane | ({"C": c} if c is not None else {}))
+                    )
                     break
         out = np.zeros((len(frames), self.dims.Y, self.dims.X), dtype=self.dtype)
         for name, planes in wanted.items():
@@ -854,7 +964,9 @@ class TiffSetImage:
             out[[at for at, _p in planes]] = got
         return out
 
-    def get_image_dask_data(self, _order: str, *, T: Sequence[int], C: int) -> _Deferred:
+    def get_image_dask_data(
+        self, _order: str, *, T: Sequence[int], C: int
+    ) -> _Deferred:
         """Frames of one channel, read when ``compute()`` is called.
 
         Args:

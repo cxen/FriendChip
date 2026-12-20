@@ -186,7 +186,9 @@ def _print_init_report(report: Any) -> None:
     for note in report.channel_naming:
         print_info(f"  channel  : {note}")
     if report.pixel_size_um is not None:
-        print_info(f"  detect   : pixel size {report.pixel_size_um:g} µm/px (from the file)")
+        print_info(
+            f"  detect   : pixel size {report.pixel_size_um:g} µm/px (from the file)"
+        )
     if report.interval_min is not None:
         print_info(
             f"  interval : {report.interval_min:g} min between frames ({report.interval_source})"
@@ -216,8 +218,12 @@ def configure(args: argparse.Namespace) -> int:
         _print_init_report(report)
         if init_only:
             return 0
-    path = _config_path(args.config, source_dir) if (args.config or source_dir) else None
-    config = _load_or_default(path, source_dir) if path is not None else default_config()
+    path = (
+        _config_path(args.config, source_dir) if (args.config or source_dir) else None
+    )
+    config = (
+        _load_or_default(path, source_dir) if path is not None else default_config()
+    )
     if source_dir is None and path is not None and path.exists():
         source_dir = _source_dir_from_config(config)
 
@@ -371,18 +377,18 @@ def _status_verdicts(config: dict[str, Any]) -> dict[str, Any]:
         # lineage is built: nothing reads them, `friendchip cleanup`
         # removes them. Not a problem for the exit code: disk, not a verdict.
         "superseded_tracking_folders": _superseded_tracking_folders(config),
-        # Stale split cuts of splits growth_analysis.selected_splits leaves out
-        #: every stage refuses them and none cuts them again;
-        # `friendchip cleanup` removes them. Not a problem for the exit code:
-        # the refusing stage's own report says so.
+        # Stale split cuts of splits growth_analysis.selected_splits leaves
+        # out: every stage refuses them and none cuts them again;
+        # `friendchip cleanup` removes them. Not a problem for the exit code: the
+        # refusing stage's own report says so.
         "left_out_stale_cuts": _left_out_stale_cuts(config),
         # Splits a stage keeps by their record whose outputs another FriendChip
         # version wrote, or a record from before records named the code, as
         # `--force` would redo. Not a problem for the exit code: the
         # outputs are what that code made.
         "splits_from_other_code": splits_from_other_code(config),
-        # An image cut into chambers still holding outputs under its own name
-        #: named, never deleted. Advisory, not a problem for the exit
+        # An image cut into chambers still holding outputs under its own
+        # name: named, never deleted. Advisory, not a problem for the exit
         # code: nothing reads them once the image has chambers.
         "chambered_image_outputs": _chambered_image_outputs(config),
         # Configured distances sharing one radius bundle name, read
@@ -443,7 +449,8 @@ def _chambered_image_outputs(config: Mapping[str, Any]) -> list[dict[str, Any]]:
         found = [source]
         for part in filter(None, head.split("/")):
             found = [
-                q for p in found
+                q
+                for p in found
                 for q in (sorted(p.glob("*")) if "<" in part else [p / part])
                 if q.is_dir()
             ]
@@ -452,13 +459,15 @@ def _chambered_image_outputs(config: Mapping[str, Any]) -> list[dict[str, Any]]:
     # One walk of the analysis tree for every image: (dir, file names).
     analysis_files = (
         [(here, files) for here, _dirs, files in os.walk(analysis)]
-        if analysis.is_dir() else []
+        if analysis.is_dir()
+        else []
     )
     out: list[dict[str, Any]] = []
     for image, chambers in images.items():
         held = [
             (root / image).relative_to(source).as_posix()
-            for root in roots if (root / image).is_dir()
+            for root in roots
+            if (root / image).is_dir()
         ]
         prefix = f"{image}_"
         for here, files in analysis_files:
@@ -467,11 +476,13 @@ def _chambered_image_outputs(config: Mapping[str, Any]) -> list[dict[str, Any]]:
                 rel = Path(here).relative_to(source).as_posix()
                 held.append(f"{rel}/{prefix}* ({n} file{'s' if n != 1 else ''})")
         if held:
-            out.append({
-                "image": image,
-                "chambers": [display_position(config, c) for c in chambers],
-                "outputs": held,
-            })
+            out.append(
+                {
+                    "image": image,
+                    "chambers": [display_position(config, c) for c in chambers],
+                    "outputs": held,
+                }
+            )
     return out
 
 
@@ -553,8 +564,10 @@ def _superseded_tracking_folders(config: Mapping[str, Any]) -> list[dict[str, An
     tracking_root = source / "Tracking"
     found = find_superseded_tracking(tracking_root)
     return [
-        {"folder": path.relative_to(tracking_root).as_posix(),
-         "bytes": found.sizes[path]}
+        {
+            "folder": path.relative_to(tracking_root).as_posix(),
+            "bytes": found.sizes[path],
+        }
         for path in found.found
     ]
 
@@ -575,8 +588,11 @@ def _left_out_stale_cuts(config: Mapping[str, Any]) -> list[dict[str, Any]]:
     tracking_root = source / "Tracking"
     found = find_left_out_stale_cuts(config, tracking_root)
     return [
-        {"folder": path.relative_to(tracking_root).as_posix(),
-         "bytes": found.sizes[path], "reason": found.reasons[path]}
+        {
+            "folder": path.relative_to(tracking_root).as_posix(),
+            "bytes": found.sizes[path],
+            "reason": found.reasons[path],
+        }
         for path in found.found
     ]
 
@@ -588,19 +604,32 @@ STATUS_JSON_SCHEMA = "friendchip.status/2"
 #: The per-stage fields `status --json` carries, in this order. `message` is the
 #: report's own prose; every verdict is a structured field beside it.
 _STATUS_JSON_ROW_FIELDS = (
-    "stage", "status", "return_code", "checkpoint", "updated_at",
+    "stage",
+    "status",
+    "return_code",
+    "checkpoint",
+    "updated_at",
     # When it last ran over its outputs: its own side of `stale`; a `verify`
     # keeps the run's time.
     "ran_at",
     # When its outputs last changed: what `stale` is judged on.
-    "outputs_changed_at", "message",
-    "pid", "host", "hosts", "shards",
+    "outputs_changed_at",
+    "message",
+    "pid",
+    "host",
+    "hosts",
+    "shards",
     # The checkout (Pixi manifest) and env that wrote it; "" on a report written
     # before stage reports recorded the checkout.
-    "manifest", "pixi_env", "friendchip_version",
-    "positions_ok", "positions_not_ok", "positions_silent",
+    "manifest",
+    "pixi_env",
+    "friendchip_version",
+    "positions_ok",
+    "positions_not_ok",
+    "positions_silent",
     # A task-keyed array's tasks that never reported: named, else counted.
-    "tasks_silent", "tasks_silent_unnamed",
+    "tasks_silent",
+    "tasks_silent_unnamed",
 )
 
 
@@ -628,9 +657,7 @@ def _status_json(path: Path, verdicts: dict[str, Any]) -> dict[str, Any]:
             {"stage": s, "reads": b} for s, b in verdicts["suspect"]
         ],
         # Reports success but last ran BEFORE a stage it reads ran again.
-        "stale_generation": [
-            {"stage": s, "reads": b} for s, b in verdicts["stale"]
-        ],
+        "stale_generation": [{"stage": s, "reads": b} for s, b in verdicts["stale"]],
         "hosts": hosts,
         # More than one machine wrote these reports: they do not all describe
         # the same run.
@@ -640,8 +667,11 @@ def _status_json(path: Path, verdicts: dict[str, Any]) -> dict[str, Any]:
         "checkouts": verdicts["checkouts"],
         "multiple_checkouts": len(verdicts["checkouts"]) > 1,
         "stale_slurm_scripts": [
-            {"script": name, "revision": rev,
-             "generator_revision": verdicts["generator_revision"]}
+            {
+                "script": name,
+                "revision": rev,
+                "generator_revision": verdicts["generator_revision"],
+            }
             for name, rev in verdicts["stale_slurm_scripts"]
         ],
         # `growth_analysis.excluded_positions`: left out of every
@@ -698,8 +728,8 @@ def _status_json(path: Path, verdicts: dict[str, Any]) -> dict[str, Any]:
         # whose record names none: `{stage, this_version, n, other_versions,
         # unrecorded, sample}`.
         "splits_from_other_code": verdicts.get("splits_from_other_code", []),
-        # Images cut into chambers that still hold outputs under their own name
-        #: from before the cut, read by nothing, never deleted.
+        # Images cut into chambers that still hold outputs under their own
+        # name: from before the cut, read by nothing, never deleted.
         "chambered_image_outputs": verdicts.get("chambered_image_outputs", []),
         # Configured distances that shared one `manual_<R>um` bundle in the radius
         # stage's last successful run: the first got it, the others none.
@@ -723,18 +753,23 @@ def _print_splits_from_other_code(entries: list[dict[str, Any]]) -> None:
     A reminder, not an order to re-run: only the version is compared, so the
     line names every kept result after an upgrade whether or not the stage's
     code changed. ``--force`` is worth it only when the release notes say the
-    stage's outputs changed. Advisory: never the exit code.
+    stage's outputs changed. A movie folder holds every position's movie, and a
+    run renders only those of the positions it covers, so a movie stage's line
+    says which ``--force`` reaches. Advisory: never the exit code.
 
     Args:
         entries: The ``splits_from_other_code`` verdicts, one per stage.
     """
     for entry in entries:
         stage = entry["stage"]
-        unit = "movie(s)" if stage in ("growth_movies", "growth_radius_movies") else (
-            "split result(s)")
-        parts = [
-            f"{n} by {version}" for version, n in entry["other_versions"].items()
-        ]
+        movies = stage in ("growth_movies", "growth_radius_movies")
+        unit = "movie(s)" if movies else "split result(s)"
+        redo = (
+            "re-renders those of the positions the run covers"
+            if movies
+            else "re-runs them"
+        )
+        parts = [f"{n} by {version}" for version, n in entry["other_versions"].items()]
         if entry["unrecorded"]:
             parts.append(f"{entry['unrecorded']} with no version recorded")
         more = entry["n"] - len(entry["sample"])
@@ -742,9 +777,9 @@ def _print_splits_from_other_code(entries: list[dict[str, Any]]) -> None:
         print_info("")
         print_info(
             f"· {stage} keeps {entry['n']} {unit} made by a FriendChip version "
-            f"other than {entry['this_version']} ({', '.join(parts)}); `--force` "
-            "re-runs them, worth it only if the release notes' Upgrading section "
-            f"says this stage's outputs changed. Sample: {sample}."
+            f"other than {entry['this_version']} ({', '.join(parts)}). `--force` "
+            f"{redo}: needed only if the release notes' Upgrading section "
+            f"names this stage. Sample: {sample}."
         )
 
 
@@ -757,27 +792,34 @@ def _print_checkouts(checkouts: list[dict[str, Any]]) -> None:
         entry = checkouts[0]
         version = ", ".join(entry["versions"]) or "unknown version"
         print_info("")
-        print_info(f"· Written by the FriendChip checkout {entry['manifest']} "
-                   f"({version}).")
+        print_info(
+            f"· Written by the FriendChip checkout {entry['manifest']} ({version})."
+        )
         return
     print_warning("")
     if len(checkouts) > 1:
-        print_warning("These reports were written by more than one FriendChip "
-                      "checkout, so not all by the same code:")
+        print_warning(
+            "These reports were written by more than one FriendChip "
+            "checkout, so not all by the same code:"
+        )
     for entry in checkouts:
         version = ", ".join(entry["versions"]) or "unknown version"
         where = "" if entry["exists_here"] else " — NOT on this machine"
-        print_warning(f"! {entry['manifest']} ({version}): "
-                      f"{len(entry['stages'])} stage(s){where}")
+        print_warning(
+            f"! {entry['manifest']} ({version}): {len(entry['stages'])} stage(s){where}"
+        )
     if not all(entry["exists_here"] for entry in checkouts):
-        print_warning("  A checkout absent here came with a copy of the "
-                      "experiment; it is not one this machine can run.")
+        print_warning(
+            "  A checkout absent here came with a copy of the "
+            "experiment; it is not one this machine can run."
+        )
 
 
 def _print_data_quality_verdict_status(dq: dict[str, Any] | None) -> None:
     """data_quality's verdict when it needs a look: REVIEW NEEDED,
     or a trustworthy verdict that predates the gaps gating it; and its advisory
-    medium-switch, followed-cells, steady-state and shared-disturbance lines whatever it says."""
+    medium-switch, followed-cells, steady-state, shared-disturbance and
+    unread-table lines whatever it says."""
     if not dq:
         return
     timeline = dq.get("timeline") or []
@@ -788,14 +830,17 @@ def _print_data_quality_verdict_status(dq: dict[str, Any] | None) -> None:
     lost = dq.get("jobs_without_result") or {}
     names = [
         f"{job}{'' if sp == 'root' else f' ({sp})'}"
-        for sp, jobs in lost.items() for job in jobs
+        for sp, jobs in lost.items()
+        for job in jobs
     ]
     splits = dq.get("splits_without_result") or []
     gaps: list[str] = []
     if splits:
         gaps.append(f"no result in split(s) {', '.join(splits)}")
     if names:
-        head = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+        head = ", ".join(names[:6]) + (
+            f" and {len(names) - 6} more" if len(names) > 6 else ""
+        )
         gaps.append(f"{len(names)} QC job(s) with no result: {head}")
     detail = f" ({'; '.join(gaps)})" if gaps else ""
     if dq.get("predates_gate"):
@@ -836,10 +881,11 @@ def _print_montage_review(review: dict[str, Any] | None, path: Path) -> None:
         print_warning(hint)
     elif state == mr.STATE_REVIEWED:
         counts = ", ".join(f"{n} {v}" for v, n in review["counts"].items())
-        print_info(f"· Montage reviewed by {review.get('reviewer')} on {when}: {counts}.")
+        print_info(
+            f"· Montage reviewed by {review.get('reviewer')} on {when}: {counts}."
+        )
     elif state == mr.STATE_CHECKED:
         print_info("· Montage checked (drawn before the review record existed).")
-
 
 
 #: The stream a machine-readable command's JSON goes to: the real stdout, held
@@ -875,7 +921,9 @@ def _write_json_text(text: str) -> None:
 
 def _stdout_is_json(
     when: Callable[[argparse.Namespace], bool],
-) -> Callable[[Callable[[argparse.Namespace], int]], Callable[[argparse.Namespace], int]]:
+) -> Callable[
+    [Callable[[argparse.Namespace], int]], Callable[[argparse.Namespace], int]
+]:
     """Run a command with stdout kept for its JSON whenever ``when(args)`` holds.
 
     The one door for every machine-readable mode (`--print-plan`, `--dry-run`,
@@ -902,9 +950,11 @@ def _stdout_is_json(
 
 
 @_stdout_is_json(
-    lambda args: bool(getattr(args, "json", False))
-    and not getattr(args, "record", False)
-    and not getattr(args, "sheet", False)
+    lambda args: (
+        bool(getattr(args, "json", False))
+        and not getattr(args, "record", False)
+        and not getattr(args, "sheet", False)
+    )
 )
 def montage_review_command(args: argparse.Namespace) -> int:
     """List data_quality's montage strips, write the verdict sheet, or record it.
@@ -914,12 +964,9 @@ def montage_review_command(args: argparse.Namespace) -> int:
     was skipped before.
 
     Args:
-        args: The parsed ``montage-review`` arguments: ``config`` (the experiment's
-            ``friendchip_config.json``), ``record`` with ``reviewer`` (``None`` =
-            the login name) and ``from_sheet`` (the filled sheet to record),
-            ``sheet`` with ``overwrite`` (write the blank verdict sheet), and
-            ``json`` (print the strip list as JSON). ``record`` wins over
-            ``sheet``; neither lists the strips.
+        args: The parsed ``montage-review`` arguments. ``record`` (with ``reviewer`` and
+            ``from_sheet``) wins over ``sheet``; neither lists the strips, with ``json``
+            as JSON.
     """
     import getpass
 
@@ -967,9 +1014,12 @@ def montage_review_command(args: argparse.Namespace) -> int:
     state = mr.review_state(source)
     strips = mr.montage_strips(dq_dir)
     if args.json:
-        _print_json({**state, "strips": [
-            {**s, "path": str(dq_dir / s["file"])} for s in strips
-        ]})
+        _print_json(
+            {
+                **state,
+                "strips": [{**s, "path": str(dq_dir / s["file"])} for s in strips],
+            }
+        )
         return 0
     print_info(f"Montage review: {state['state']}  ({dq_dir})")
     if strips:
@@ -995,8 +1045,10 @@ def montage_review_command(args: argparse.Namespace) -> int:
             print_info(f"      look for: {hint}")
     if state["state"] in mr.NEEDS_LOOK:
         print_info("")
-        print_info(f"  Next: friendchip montage-review --config {path} --sheet, open each "
-                   "strip, write its verdict in the sheet, then --record")
+        print_info(
+            f"  Next: friendchip montage-review --config {path} --sheet, open each "
+            "strip, write its verdict in the sheet, then --record"
+        )
     return 0
 
 
@@ -1031,11 +1083,9 @@ def status(args: argparse.Namespace) -> int:
     cached for this user; it reads that cache and asks nothing.
 
     Args:
-        args: The parsed ``status`` arguments: ``config`` (the experiment's
-            ``friendchip_config.json``, whose location is checked against its
-            ``source_directory``), ``all`` (also list stages with no report) and
-            ``json`` (print the ``friendchip.status/2`` document instead of the
-            table, with the same exit code).
+        args: The parsed ``status`` arguments: ``config``, ``all`` (also list stages
+            with no report) and ``json`` (print the ``friendchip.status/2`` document,
+            with the same exit code).
     """
     code = _status_report(args)
     if not getattr(args, "json", False):
@@ -1057,8 +1107,9 @@ def _status_report(args: argparse.Namespace) -> int:
 
     def _fail(message: str) -> int:
         if as_json:
-            _print_json({"schema": STATUS_JSON_SCHEMA, "error": message,
-                         "exit_code": 1})
+            _print_json(
+                {"schema": STATUS_JSON_SCHEMA, "error": message, "exit_code": 1}
+            )
         else:
             print_error(message)
         return 1
@@ -1138,7 +1189,8 @@ def _status_report(args: argparse.Namespace) -> int:
         print_warning("")
         for name, revision in stale_scripts:
             seen = (
-                "unstamped (predates every fix)" if revision is None
+                "unstamped (predates every fix)"
+                if revision is None
                 else f"revision {revision}"
             )
             print_warning(
@@ -1196,18 +1248,16 @@ def _status_report(args: argparse.Namespace) -> int:
         # The coupled partner gate.
         print_warning("")
         print_warning(
-            "! The coupled replicate gate is armed here (a prototroph + auxotroph "
-            "pair and a declared dose split: a chamber whose either strain is "
-            "below growth_analysis.min_cells_per_frame leaves every level "
-            "statistic for BOTH), and these stages ran before it "
-            "existed — re-run them: " + ", ".join(declaration["coupled_stale"])
+            "! In a declared dose split, a prototroph + auxotroph pair with either "
+            "strain below growth_analysis.min_cells_per_frame leaves every level "
+            "statistic. These stages ran before that rule. "
+            "Re-run them: " + ", ".join(declaration["coupled_stale"])
         )
     if declaration.get("details_lost"):
         print_warning("")
         print_warning(
-            "! These stages' reports hold only a verification, not their run's "
-            "details (a verification failed after the run), so which exclusions "
-            "and gates they applied cannot be read — re-run them: "
+            "! These stages' reports hold only a failed verification, so the "
+            "exclusions and gates of their run cannot be read. Re-run them: "
             + ", ".join(declaration["details_lost"])
         )
     if verdicts["suspect"]:
@@ -1215,7 +1265,14 @@ def _status_report(args: argparse.Namespace) -> int:
         for stage, blocker in verdicts["suspect"]:
             print_warning(
                 f"! {stage} reports success but READS {blocker}, which did not "
-                "complete — its output is built on missing input"
+                "complete — its output may be built on missing input"
+            )
+        # Once per input, however many stages read it: the reports say only that
+        # its run did not complete, a verify what it left.
+        for blocker in dict.fromkeys(up for _stage, up in verdicts["suspect"]):
+            print_warning(
+                f"  Check what {blocker} left on disk: friendchip verify {blocker} "
+                f"--config {path}"
             )
     if verdicts["stale"]:
         print_warning("")
@@ -1228,18 +1285,17 @@ def _status_report(args: argparse.Namespace) -> int:
     for entry in verdicts.get("chambered_image_outputs", []):
         print_warning(
             f"! {entry['image']} is cut into chambers "
-            f"({', '.join(entry['chambers'])}) but still holds its own outputs from "
+            f"({', '.join(entry['chambers'])}) but still holds outputs from "
             f"before the cut, which nothing reads: {'; '.join(entry['outputs'])}. "
-            "Delete them by hand when you no longer need them."
+            "Delete them by hand."
         )
     unsigned = verdicts.get("tracking_folders_without_sign", [])
     if unsigned:
         print_warning("")
         print_warning(
-            f"! {len(unsigned)} tracking split folder(s) were written by an older "
-            "tracking that dropped a '+' from the split name; lineage and the "
-            "analyses leave them unread. Rename each to read it as that split, "
-            f"or delete it and {RETRACK_ADVICE}:"
+            f"! {len(unsigned)} tracking split folder(s) lost a '+' from the "
+            "split name in an older version, and are not read. Rename each to its "
+            f"split, or delete it and {RETRACK_ADVICE}:"
         )
         for entry in unsigned:
             print_warning(
@@ -1251,8 +1307,14 @@ def _status_report(args: argparse.Namespace) -> int:
     per_split = layout.get(PER_SPLIT_LAYOUT, [])
     if whole or per_split:
         print_info("")
-        parts = [f"whole movie at {len(whole)} channel(s), each split cut out of "
-                 "it by growth_analysis"] if whole else []
+        parts = (
+            [
+                f"whole movie at {len(whole)} channel(s), each split cut out of "
+                "it by growth_analysis"
+            ]
+            if whole
+            else []
+        )
         parts += [f"per split at {len(per_split)} channel(s)"] if per_split else []
         print_info(f"· Tracking layout: {'; '.join(parts)}")
     if per_split:
@@ -1264,16 +1326,14 @@ def _status_report(args: argparse.Namespace) -> int:
     if superseded:
         shown = 5
         names = ", ".join(entry["folder"] for entry in superseded[:shown])
-        more = (
-            f" and {len(superseded) - shown} more" if len(superseded) > shown else ""
-        )
+        more = f" and {len(superseded) - shown} more" if len(superseded) > shown else ""
         size = sum(entry["bytes"] for entry in superseded) / 2**30
         print_info("")
         print_info(
             f"· {len(superseded)} per-split tracking folder(s), {size:.1f} GiB, are "
-            "superseded by their channel's whole-movie tracking and lineage, and "
-            f"nothing reads them: {names}{more}. `friendchip cleanup --config "
-            f"{path}` lists them; add --apply to remove them."
+            "replaced by the whole-movie tracking and are not read: "
+            f"{names}{more}. `friendchip cleanup --config "
+            f"{path}` lists them; --apply removes them."
         )
     left_out_cuts = verdicts.get("left_out_stale_cuts", [])
     if left_out_cuts:
@@ -1281,21 +1341,24 @@ def _status_report(args: argparse.Namespace) -> int:
         names = ", ".join(entry["folder"] for entry in left_out_cuts[:shown])
         more = (
             f" and {len(left_out_cuts) - shown} more"
-            if len(left_out_cuts) > shown else ""
+            if len(left_out_cuts) > shown
+            else ""
         )
         print_warning("")
         print_warning(
-            f"! {len(left_out_cuts)} stale split cut(s) of split(s) "
-            "growth_analysis.selected_splits leaves out, which every stage that "
-            f"reads them refuses and no stage cuts again: {names}{more}. "
-            f"`friendchip cleanup --config {path}` lists them; add --apply to "
-            "remove them, so the splits are skipped."
+            f"! {len(left_out_cuts)} stale split cut(s) of split(s) that "
+            "growth_analysis.selected_splits leaves out: "
+            f"{names}{more}. Every stage that reads them refuses. "
+            f"`friendchip cleanup --config {path}` lists them; --apply "
+            "removes them."
         )
     _print_splits_from_other_code(verdicts.get("splits_from_other_code", []))
-    collision_note = radius_bundle_collision_note({
-        entry["bundle"]: [entry["measured_um"], *entry["unmeasured_um"]]
-        for entry in verdicts.get("distance_name_collisions", [])
-    })
+    collision_note = radius_bundle_collision_note(
+        {
+            entry["bundle"]: [entry["measured_um"], *entry["unmeasured_um"]]
+            for entry in verdicts.get("distance_name_collisions", [])
+        }
+    )
     if collision_note:
         print_warning("")
         print_warning(
@@ -1513,7 +1576,8 @@ def _warn_stale_config_for_stage(
     try:
         health = config_health(config, None)
         relevant = [
-            key for key in health["missing_keys"]
+            key
+            for key in health["missing_keys"]
             if key == stage_name
             or key.startswith((f"{stage_name}.", "compute.", "compute"))
         ]
@@ -1543,8 +1607,12 @@ def _print_config_health(config: dict[str, Any], path: Path) -> None:
     if not missing and script in ("current", "unknown") and not stages_missing:
         return
     print_warning("Config health:")
-    written = health["written_version"] or f"unknown (pre-{health['installed_version']})"
-    print_info(f"  written by     : {written}  (installed {health['installed_version']})")
+    written = (
+        health["written_version"] or f"unknown (pre-{health['installed_version']})"
+    )
+    print_info(
+        f"  written by     : {written}  (installed {health['installed_version']})"
+    )
     if missing:
         shown = ", ".join(missing[:6]) + (", …" if len(missing) > 6 else "")
         print_info(f"  missing keys   : {len(missing)}  ({shown})")
@@ -1572,10 +1640,9 @@ def migrate(args: argparse.Namespace) -> int:
     pipeline script. Idempotent; safe to re-run.
 
     Args:
-        args: The parsed ``migrate`` arguments; only ``config`` is read (the
-            experiment's ``friendchip_config.json``, refused unless it sits at its
-            own ``source_directory``). The previous file is kept as ``.json.old``
-            when a key or value changes (a key-order-only re-save keeps none).
+        args: The parsed ``migrate`` arguments; only ``config`` is read, at its own
+            ``source_directory``. The old file is kept as ``.json.old`` when a value
+            changes.
     """
     path = _config_path(args.config)
     if not path.exists():
@@ -1633,7 +1700,7 @@ def migrate(args: argparse.Namespace) -> int:
     return 0
 
 
-RE_ANALYSE_HINT = 'friendchip reanalyse --config <config>'
+RE_ANALYSE_HINT = "friendchip reanalyse --config <config>"
 
 
 def _resume_payload(plan: StagePlan) -> dict[str, Any]:
@@ -1703,7 +1770,9 @@ def print_plan(args: argparse.Namespace) -> int:
     for stage_name in stages:
         payload_plans.append(
             plan_stage(
-                config, stage_name, count=count,
+                config,
+                stage_name,
+                count=count,
                 count_expensive=bool(getattr(args, "count_all", False)),
             )
         )
@@ -1713,7 +1782,9 @@ def print_plan(args: argparse.Namespace) -> int:
             {
                 "stage": plan.stage,
                 "title": plan.title,
-                "source_directory": str(plan.source_directory) if plan.source_directory else None,
+                "source_directory": str(plan.source_directory)
+                if plan.source_directory
+                else None,
                 "runner_module": plan.runner_module,
                 "checks": list(plan.checks),
                 "command": list(plan.command),
@@ -1751,7 +1822,9 @@ def print_plan(args: argparse.Namespace) -> int:
                     # from this list as if it had nothing to say.
                     print(f"    {name}: {preview.note}", file=sys.stderr)
                     continue
-                extra = f", {preview.unknown} not yet answerable" if preview.unknown else ""
+                extra = (
+                    f", {preview.unknown} not yet answerable" if preview.unknown else ""
+                )
                 print(
                     f"    {name}: {preview.skip} job(s) would be SKIPPED, "
                     f"{preview.redo} REDONE{extra}",
@@ -1847,17 +1920,18 @@ def _positions_flag_refusal(stage: Any, args: argparse.Namespace) -> str | None:
     if not selector or not _positions_flag(args):
         return None
     return (
-        f"Refusing --positions on {stage.name}: it exports the positions of the "
-        f"selected Mark-and-Find groups ({selector}), not --positions, so this run "
-        "would export every selected position. Choose the groups and their position "
-        f"ranges in the webapp's Bio2TIFF tab (or set {selector}), then run "
+        f"Refusing --positions on {stage.name}: it exports every position of the "
+        f"selected Mark-and-Find groups ({selector}). Choose the groups and their "
+        "position ranges in the webapp's Bio2TIFF tab, then run "
         f"`friendchip {stage.name}` without --positions."
     )
 
 
-@_stdout_is_json(lambda args: bool(
+@_stdout_is_json(
+    lambda args: bool(
         getattr(args, "print_plan", False) or getattr(args, "dry_run", False)
-    ))
+    )
+)
 def run_stage_command(args: argparse.Namespace) -> int:
     _apply_progress_flag(args)
     stage = get_stage(args.stage)
@@ -1964,24 +2038,31 @@ def _run_stage_in_scope(
         # No resume count: this entry has no `resume` block, and counting walks the
         # stage's input tree (minutes over SMB) only to be discarded.
         plan = plan_stage(config, stage.name, count=False)
-        _write_json_text(json.dumps(
-            {
-                "stage": plan.stage,
-                "title": plan.title,
-                "runner_module": plan.runner_module,
-                "checks": list(plan.checks),
-                "command": list(plan.command),
-            },
-            indent=2,
-        ) + "\n")
+        _write_json_text(
+            json.dumps(
+                {
+                    "stage": plan.stage,
+                    "title": plan.title,
+                    "runner_module": plan.runner_module,
+                    "checks": list(plan.checks),
+                    "command": list(plan.command),
+                },
+                indent=2,
+            )
+            + "\n"
+        )
         return 1 if issues else 0
     if issues:
         for issue in issues:
             print_error(f"{issue.stage}: {issue.message}")
-        print_info("Run with --interactive or run `friendchip configure` to complete the config.")
+        print_info(
+            "Run with --interactive or run `friendchip configure` to complete the config."
+        )
         return 1
     test_suffix = " (test mode)" if args.test else ""
-    console.rule(f"[friendchip.stage]{stage.title}{test_suffix}", style="friendchip.stage")
+    console.rule(
+        f"[friendchip.stage]{stage.title}{test_suffix}", style="friendchip.stage"
+    )
     callback, progress = make_runner_callbacks(stage.name)
     _log_source_dir = _source_dir_from_config(config)
     _fh = (
@@ -2039,7 +2120,9 @@ def run_movies_command(args: argparse.Namespace) -> int:
     path = _config_path(args.config, source_dir)
     if not path.exists():
         print_error(f"Config not found: {path}")
-        print_info("Run `friendchip configure` to create a config, then use the Movies tab to customise settings.")
+        print_info(
+            "Run `friendchip configure` to create a config, then use the Movies tab to customise settings."
+        )
         return 1
     config = load_stage_config(path)
     if source_dir is not None:
@@ -2161,10 +2244,9 @@ def generate_slurm_command(args: argparse.Namespace) -> int:
         return 1
     if not slurm_cfg.get("hpc_repo_dir"):
         print_error(
-            "HPC repo dir is required. Pass --hpc-repo-dir or set "
-            "slurm.hpc_repo_dir in config. It is the directory CONTAINING the "
-            "FriendChip checkout, not the checkout itself — the script builds "
-            "$HPC_REPO_DIR/FriendChip/pixi.toml from it."
+            "The cluster repo directory is required: pass --hpc-repo-dir or set "
+            "slurm.hpc_repo_dir. It is the directory that CONTAINS the FriendChip "
+            "checkout: the script uses $HPC_REPO_DIR/FriendChip/pixi.toml."
         )
         return 1
     from friendchip.slurm import hpc_repo_dir_warning
@@ -2232,6 +2314,7 @@ def _reanalyse_pre_flight(config: dict, source_dir: Path | None) -> str | None:
         return None
     try:
         from friendchip.runners._helpers import POOLED, ROLE_NONE_MEANS, load_factors
+
         table = load_factors(source_dir, config)
     except Exception as exc:  # noqa: BLE001 - besteffort: a preflight may not abort a run
         logging.getLogger("friendchip.cli").debug("pre-flight skipped: %s", exc)
@@ -2241,20 +2324,29 @@ def _reanalyse_pre_flight(config: dict, source_dir: Path | None) -> str | None:
     refused = [r for r in _PRE_FLIGHT_ROLE_WORDS if r in table.unresolved]
     names = [_PRE_FLIGHT_ROLE_WORDS[r][0] for r in refused]
     effects = [_PRE_FLIGHT_ROLE_WORDS[r][1] for r in refused]
-    return "\n".join([
-        f"Refusing to run: this experiment's {' and '.join(names)} "
-        f"{'are' if len(names) > 1 else 'is'} unresolved. Running on, "
-        f"{', '.join(effects)}, and the run would still report success.",
-        *(f"  analysis.factors.{role}: {reason}" for role, reason in
-          sorted(table.unresolved.items())),
-        # Every warning naming a refused role, not only the ambiguous ones: an
-        # unknown explicit name is refused the same way and carries the factor list.
-        *(f"  {w}" for w in table.warnings
-          if any(f"{role!r}" in w for role in table.unresolved)),
-        *(f"{_PRE_FLIGHT_ROLE_WORDS[role][2]} (or in the webapp's Pipeline "
-          f"Settings), or set it to '{POOLED}' {ROLE_NONE_MEANS[role]}."
-          for role in refused),
-    ])
+    return "\n".join(
+        [
+            f"Refusing to run: this experiment's {' and '.join(names)} "
+            f"{'are' if len(names) > 1 else 'is'} unresolved. Running on, "
+            f"{', '.join(effects)}, and the run would still report success.",
+            *(
+                f"  analysis.factors.{role}: {reason}"
+                for role, reason in sorted(table.unresolved.items())
+            ),
+            # Every warning naming a refused role, not only the ambiguous ones: an
+            # unknown explicit name is refused the same way and carries the factor list.
+            *(
+                f"  {w}"
+                for w in table.warnings
+                if any(f"{role!r}" in w for role in table.unresolved)
+            ),
+            *(
+                f"{_PRE_FLIGHT_ROLE_WORDS[role][2]} (or in the webapp's Pipeline "
+                f"Settings), or set it to '{POOLED}' {ROLE_NONE_MEANS[role]}."
+                for role in refused
+            ),
+        ]
+    )
 
 
 def _reanalyse_post_flight(config: dict) -> None:
@@ -2343,7 +2435,9 @@ def run_reanalyse_command(args: argparse.Namespace) -> int:
     for stage_name in GROWTH_ANALYSIS_STAGES:
         stage = get_stage(stage_name)
         test_suffix = " (test mode)" if args.test else ""
-        console.rule(f"[friendchip.stage]{stage.title}{test_suffix}", style="friendchip.stage")
+        console.rule(
+            f"[friendchip.stage]{stage.title}{test_suffix}", style="friendchip.stage"
+        )
         callback, progress = make_runner_callbacks(stage_name)
         fh = (
             open_file_log(source_dir, stage_name)
@@ -2352,7 +2446,9 @@ def run_reanalyse_command(args: argparse.Namespace) -> int:
         )
         try:
             with progress:
-                result = run_stage(config, stage_name, test=args.test, progress_callback=callback)
+                result = run_stage(
+                    config, stage_name, test=args.test, progress_callback=callback
+                )
         finally:
             if fh:
                 close_file_log(fh)
@@ -2383,41 +2479,30 @@ def run_reanalyse_command(args: argparse.Namespace) -> int:
 
 
 def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) -> int:
-    """Reap the temp directories a SIGKILLed run left behind.
+    """Remove the temporary files a killed run left behind.
 
-    Directories only, and that is the design: the ``native`` backend's workers watch
-    for their driver disappearing and retire themselves within seconds, so a killed
-    run strands no fleet the way Ray's detached raylet did — and nothing can tell a
-    spawned ``multiprocessing`` child of ours from a co-tenant's on a shared box.
-    The legacy Ray sweep was removed in 2026-08 once every machine
-    that could still hold such debris had been checked clear.
+    Files and directories only: ``native`` workers stop by themselves when their driver
+    is gone, and nothing can tell one of them from another user's process.
 
-    With ``--config`` it also sweeps that experiment for mask, TIFF and denoised
-    directories belonging to a channel the sheet declares holds no strain — a monoculture position should not
-    have the missing channel's directory at all, and 44 positions carried 27,656 such
-    files from before segmentation refused to write them. Those positions are
-    complete, so no batch will re-segment them; this is the door that clears them.
-    It also takes the per-split tracking folders a re-track over the whole movie left
-    beside the new tree, once that tree's lineage is built: about 11 GB on
-    one experiment, and nothing reads them. And the stale split cuts
-    (``lineage/splits/<split>/``) of splits ``growth_analysis.selected_splits``
-    leaves out, which every stage refuses and none cuts again.
+    With ``--config`` it also sweeps that experiment for:
 
-    Dry-run by default; ``--apply`` deletes.
+    * mask, TIFF and denoised folders of a channel the sheet says holds no strain;
+    * macOS junk, orphaned temps and staging directories;
+    * the per-split tracking folders that a whole-movie tracking replaced;
+    * stale cuts (``lineage/splits/<split>/``) of splits that
+      ``growth_analysis.selected_splits`` leaves out.
 
-    Returns 1 when ``--apply`` left something behind: removal is confirmed against
-    disk, and a directory still there means the caller did not get the space back. A dry run always returns 0.
+    With a config, the temps are listed but never removed while a live run holds the
+    config. The tracking folders and the cuts are held back too.
+
+    A dry run unless ``--apply``. Returns 1 when ``--apply`` left something behind,
+    checked on disk. A dry run returns 0.
 
     Args:
         apply: Delete what is found (``--apply``); ``False`` lists it only.
-        config_path: Path to one experiment's ``friendchip_config.json``
-            (``--config``); ``None`` sweeps the temp frame directories only. With
-            one, that experiment's no-strain channel directories, macOS junk,
-            orphaned writer temps, a killed run's staging directories, the
-            superseded per-split tracking folders and the stale cuts of splits
-            growth_analysis leaves out are swept too; the temps are listed but
-            never removed while a live run holds the config, and the tracking
-            folders and the cuts are held back the same way.
+        config_path: Path to one experiment's ``friendchip_config.json`` (``--config``),
+            to sweep it as listed above. ``None`` sweeps the temporary frame directories
+            only.
     """
     from friendchip.runners._helpers.cleanup import (
         cleanup,
@@ -2459,7 +2544,8 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
             # A live run may be growth_analysis cutting them, or a stage
             # refusing them: listed, none removed.
             left_out_cuts = sweep_left_out_stale_cuts(
-                config, experiment_root / "Tracking",
+                config,
+                experiment_root / "Tracking",
                 apply=apply and live_pid is None,
             )
 
@@ -2529,7 +2615,9 @@ def _print_absent_channels(absent: Any, *, apply: bool) -> None:
         (print_warning if absent.failures else print_success)(line)
     else:
         total = sum(n for _, n in absent.found)
-        print_success(f"Would remove: {len(absent.found)} dir(s) {what}, {total} file(s)")
+        print_success(
+            f"Would remove: {len(absent.found)} dir(s) {what}, {total} file(s)"
+        )
     for d, reason in absent.failures:
         print_error(f"  could not remove: {d}  ({reason})")
 
@@ -2569,7 +2657,9 @@ def _print_orphan_temps(temps: Any, *, apply: bool, live_pid: int | None) -> Non
         print_error(f"  could not remove: {shown_as(path)}  ({reason})")
 
 
-def _print_superseded_tracking(found: Any, *, apply: bool, live_pid: int | None) -> None:
+def _print_superseded_tracking(
+    found: Any, *, apply: bool, live_pid: int | None
+) -> None:
     """Per-split tracking folders a whole-movie tracking replaced: a capped list,
     the total size, what was held back and why."""
     shown = 20
@@ -2707,10 +2797,16 @@ def _log_refused_verify(config: dict[str, Any], stage_name: str, message: str) -
         print_warning(f"No log file written: {exc}")
         return
     try:
-        handler.handle(logging.makeLogRecord({
-            "name": "friendchip.verify", "levelno": logging.WARNING,
-            "levelname": "WARNING", "msg": message,
-        }))
+        handler.handle(
+            logging.makeLogRecord(
+                {
+                    "name": "friendchip.verify",
+                    "levelno": logging.WARNING,
+                    "levelname": "WARNING",
+                    "msg": message,
+                }
+            )
+        )
     finally:
         close_file_log(handler)
 
@@ -2862,10 +2958,9 @@ def run_growth_model_command(args: argparse.Namespace) -> int:
         # The command never writes there.
         if is_scope(out_root.name):
             print_error(
-                f"--output-dir is named like a scope ('{out_root.name}'): in an "
-                "experiment, that directory's growth_model/ belongs to the "
-                "growth_model stage. Give the experiment's analysis directory or "
-                "a directory not named like a scope."
+                f"--output-dir is named like a scope ('{out_root.name}'), and that "
+                "directory's growth_model/ belongs to the growth_model stage. Give "
+                "the experiment's analysis directory, or one not named like a scope."
             )
             return 1
     # A table with no scope, fitted into an experiment's analysis directory, would
@@ -2935,6 +3030,7 @@ def run_growth_model_command(args: argparse.Namespace) -> int:
             print_info(f"Using experiment type '{expt_config}' from the aggregate")
 
     from friendchip.runners._helpers import resolve_growth_metrics
+
     metrics = resolve_growth_metrics(args.metric)
 
     console.rule("[friendchip.stage]Growth Model[/]", style="friendchip.stage")
@@ -3016,7 +3112,9 @@ def run_growth_model_command(args: argparse.Namespace) -> int:
             dq_seen.setdefault(None, set()).update(stats["dq_untrustworthy_excluded"])
 
         if stats.get("skipped"):
-            reason = str(stats.get("skipped_reason") or "the dose factor does not apply")
+            reason = str(
+                stats.get("skipped_reason") or "the dose factor does not apply"
+            )
             print_info(f"[{metric}] not applicable — {reason}")
             not_applicable.append((metric, reason))
             continue
@@ -3044,7 +3142,9 @@ def run_growth_model_command(args: argparse.Namespace) -> int:
                 f"{', '.join(fit_provisional)}"
             )
         if fit_skip:
-            print_warning(f"[{metric}] Greulich fit skipped/failed: {', '.join(fit_skip)}")
+            print_warning(
+                f"[{metric}] Greulich fit skipped/failed: {', '.join(fit_skip)}"
+            )
         mic = stats.get("mic", {})
         if mic:
             thr = stats.get("mic_threshold", 0.01)
@@ -3078,7 +3178,8 @@ def run_growth_model_command(args: argparse.Namespace) -> int:
                     f"{entry.get('skipped_reason') or 'skipped'}"
                 )
         fitted_scopes = [
-            name for name, entry in scope_stats.items()
+            name
+            for name, entry in scope_stats.items()
             if not (isinstance(entry, dict) and entry.get("skipped"))
         ]
         print_success(
@@ -3086,7 +3187,8 @@ def run_growth_model_command(args: argparse.Namespace) -> int:
             + (
                 f"{metric_out.parent}/<scope>/{metric_out.name} for "
                 f"{', '.join(fitted_scopes)}"
-                if scope_stats else str(metric_out)
+                if scope_stats
+                else str(metric_out)
             )
         )
         if summary_files:
@@ -3128,9 +3230,7 @@ def run_growth_model_command(args: argparse.Namespace) -> int:
             # gate not applied: ..."), so it is printed as it is. "root" is the
             # notes' key for a table without splits.
             where = "Unsplit table" if split_key == "root" else f"Split {split_key}"
-            print_warning(
-                f"{where}{f' [{scope_name}]' if scope_name else ''}: {note}"
-            )
+            print_warning(f"{where}{f' [{scope_name}]' if scope_name else ''}: {note}")
     if failures:
         print_warning(f"Skipped metric(s): {', '.join(failures)}")
     if total_outputs:
@@ -3193,8 +3293,7 @@ def run_growth_significance_multi_command(args: argparse.Namespace) -> int:
         # scope would file a scope's result inside another scope's.
         if is_scope(out_root.name):
             print_error(
-                f"--output-dir is named like a scope ('{out_root.name}'): each scope "
-                "is written to <dir>/<scope>/growth_significance_multi/, so this "
+                f"--output-dir is named like a scope ('{out_root.name}'), which "
                 "would file one scope inside another. Give the study or experiment "
                 "analysis directory, or a directory not named like a scope."
             )
@@ -3221,14 +3320,18 @@ def run_growth_significance_multi_command(args: argparse.Namespace) -> int:
             f"{out_root / dir_scope / OUTPUT_DIR_NAME}, its name in every file name"
         )
 
-    console.rule("[friendchip.stage]Growth Significance (Multi-Replicate)[/]", style="friendchip.stage")
+    console.rule(
+        "[friendchip.stage]Growth Significance (Multi-Replicate)[/]",
+        style="friendchip.stage",
+    )
 
     def _cb(msg: str) -> None:
         print_info(msg)
 
     try:
         stats = run_from_paths(
-            data_path, out_dir=out_dir,
+            data_path,
+            out_dir=out_dir,
             # Same fallback as `growth-model`: this command only ever reads a
             # study/base-dir aggregate, so it had no source for the type at all
             # and every one of its figures used the generic palette.
@@ -3262,7 +3365,8 @@ def run_growth_significance_multi_command(args: argparse.Namespace) -> int:
             + (
                 f"{Path(out_dir).parent}/<scope>/{Path(out_dir).name} for "
                 f"{', '.join(stats['scopes'])}"
-                if stats.get("scopes") else str(out_dir)
+                if stats.get("scopes")
+                else str(out_dir)
             )
         )
     # A member's declared exclusion, with its reason: left out of
@@ -3296,7 +3400,9 @@ def run_aggregate_command(args: argparse.Namespace) -> int:
     from friendchip.runners.growth_aggregate import aggregate
 
     base_dir = args.base_dir.expanduser().resolve() if args.base_dir else None
-    study_dir = args.study.expanduser().resolve() if getattr(args, "study", None) else None
+    study_dir = (
+        args.study.expanduser().resolve() if getattr(args, "study", None) else None
+    )
     roots = list(getattr(args, "roots", None) or [])
     if base_dir is None and study_dir is None and not roots:
         print_error("Pass one of --base-dir, --study or --roots.")
@@ -3369,9 +3475,14 @@ def run_aggregate_command(args: argparse.Namespace) -> int:
             continue
         print_warning(
             f"{where}: growth rows of split(s) splits.split_ranges does not declare "
-            "left out (an earlier run's): " + ", ".join(labels)
+            "left out (an earlier run's): "
+            + ", ".join(labels)
             + "; re-run growth_analysis there to rewrite the table without them."
         )
+
+    for where, refused in sorted((stats.get("time_course_refused") or {}).items()):
+        for folder, why in sorted(refused.items()):
+            print_warning(f"{where}: {folder} not in the time course: {why} there.")
 
     members = stats.get("split_members") or {}
     for split, lacking in sorted((stats.get("splits_partial") or {}).items()):
@@ -3505,7 +3616,9 @@ def _study_status_command(args: argparse.Namespace) -> int:
     from friendchip.study import study_status
 
     study_dir = args.study_dir.expanduser().resolve()
-    console.rule(f"[friendchip.stage]Study {study_dir.name}[/]", style="friendchip.stage")
+    console.rule(
+        f"[friendchip.stage]Study {study_dir.name}[/]", style="friendchip.stage"
+    )
     try:
         status = study_status(study_dir)
     except FileNotFoundError as exc:
@@ -3515,8 +3628,11 @@ def _study_status_command(args: argparse.Namespace) -> int:
     print_info(f"{status.name}: {len(status.members)} member(s)")
     for m in status.members:
         tag = (
-            f"EXCLUDED — {m.excluded_reason}" if m.excluded_reason is not None
-            else "analysed" if m.analysis_root else "not analysed"
+            f"EXCLUDED — {m.excluded_reason}"
+            if m.excluded_reason is not None
+            else "analysed"
+            if m.analysis_root
+            else "not analysed"
         )
         line = f"  {m.date:<12} {m.microscope or '?':<18} {m.axis or '?':<8} {tag}"
         (print_warning if tag == "not analysed" else print_info)(line)
@@ -3524,13 +3640,17 @@ def _study_status_command(args: argparse.Namespace) -> int:
         detail = "; ".join(
             f"{ax}: {len(ds)}" for ax, ds in sorted(status.axis_disagreement.items())
         )
-        print_warning(f"Members bind different grouping factors ({detail}) — aggregate will refuse")
+        print_warning(
+            f"Members bind different grouping factors ({detail}) — aggregate will refuse"
+        )
 
     rc = 0
     unanalysed = {m.experiment_dir for m in status.not_analysed}
     for o in status.outputs:
         verdict = o.verdict
-        line = f"{o.output}: {verdict.upper()}" + (f" (written {o.written[:19]})" if o.written else "")
+        line = f"{o.output}: {verdict.upper()}" + (
+            f" (written {o.written[:19]})" if o.written else ""
+        )
         if verdict == "current":
             print_success(line)
         elif verdict == "absent":
@@ -3548,7 +3668,10 @@ def _study_status_command(args: argparse.Namespace) -> int:
                     "in the study directory"
                 )
             else:
-                print_warning(line + " — exists but no manifest records what it was built from; rebuild via --study")
+                print_warning(
+                    line
+                    + " — exists but no manifest records what it was built from; rebuild via --study"
+                )
             rc = 1
         else:
             print_warning(line)
@@ -3570,6 +3693,25 @@ def _study_status_command(args: argparse.Namespace) -> int:
             for d in o.new:
                 print_warning(f"    analysed member not in the output: {d}")
             print_info(f"    {len(o.current)} member(s) unchanged")
+    for a in status.analyses:
+        line = f"{a.analysis}: {a.verdict.upper()}"
+        if a.verdict == "current":
+            print_success(line + " (made from the aggregate on disk)")
+            continue
+        rc = 1
+        if a.verdict == "unregistered":
+            print_warning(
+                line + " — exists but no manifest records which aggregate it was "
+                "made from; re-run `friendchip growth-significance-multi`"
+            )
+            continue
+        print_warning(line + " — re-run `friendchip growth-significance-multi`")
+        for metric in a.stale:
+            print_warning(
+                f"    made from another aggregate than the one here: {metric}"
+            )
+        for metric in a.unrecorded:
+            print_warning(f"    no record of the aggregate it was made from: {metric}")
     if status.not_analysed:
         print_warning(
             f"{len(status.not_analysed)} member(s) not yet analysed — every output "
@@ -3594,7 +3736,9 @@ def run_growth_database_command(args: argparse.Namespace) -> int:
             registry=args.registry,
             progress_callback=_cb,
             study_dir=(
-                args.study.expanduser().resolve() if getattr(args, "study", None) else None
+                args.study.expanduser().resolve()
+                if getattr(args, "study", None)
+                else None
             ),
         )
     except ImportError as exc:
@@ -3612,6 +3756,12 @@ def run_growth_database_command(args: argparse.Namespace) -> int:
             f"Skipped {stats['duplicates_skipped']} duplicate experiment(s) "
             "(same physical path)."
         )
+    # Said again here: as info lines among the ingesting ones a loss scrolls past.
+    for where, why in sorted((stats.get("members_refused") or {}).items()):
+        print_warning(f"{where} left out: {why} there.")
+    for where, refused in sorted((stats.get("time_course_refused") or {}).items()):
+        for folder, why in sorted(refused.items()):
+            print_warning(f"{where}: {folder} not ingested: {why} there.")
     tables = ", ".join(f"{k}={v}" for k, v in sorted(stats["tables"].items()))
     print_info(f"Tables: {tables}")
 
@@ -3632,8 +3782,7 @@ def run_growth_database_command(args: argparse.Namespace) -> int:
     if failed:
         print_warning(
             f"{len(failed)} view(s) FAILED to build and are absent from the "
-            "database: "
-            + "; ".join(f"{n} ({r})" for n, r in sorted(failed.items()))
+            "database: " + "; ".join(f"{n} ({r})" for n, r in sorted(failed.items()))
         )
 
     # The reader for what was just written. The warehouse held every analysis the
@@ -3734,7 +3883,8 @@ def _array_summary_result(summary: Any) -> StageResult:
         # A failure to MEASURE is not a stage verdict. Saying "0 tasks, all fine"
         # would be the status-record lie; say the measurement did not happen.
         return StageResult(
-            stage, 1,
+            stage,
+            1,
             f"Could not read the outcome of array {summary.job_id}: {summary.error}. "
             "The stage's own logs are the only record; nothing here is a verdict "
             "on whether it worked.",
@@ -3747,9 +3897,7 @@ def _array_summary_result(summary: Any) -> StageResult:
         message = f"{summary.stage}: {summary.n_ok}/{summary.n_total} task(s) OK."
         code = 0
     else:
-        named = ", ".join(
-            f"task {t.task_id} {t.state}" for t in losses[:10]
-        )
+        named = ", ".join(f"task {t.task_id} {t.state}" for t in losses[:10])
         if len(losses) > 10:
             named += f", and {len(losses) - 10} more"
         message = (
@@ -3758,7 +3906,9 @@ def _array_summary_result(summary: Any) -> StageResult:
         )
         code = 1
     return StageResult(
-        stage, code, message,
+        stage,
+        code,
+        message,
         {
             "array_job": summary.job_id,
             "measured": True,
@@ -3767,8 +3917,12 @@ def _array_summary_result(summary: Any) -> StageResult:
             "states": states,
             "states_summary": detail,
             "failed_tasks": [
-                {"task": t.task_id, "state": t.state, "elapsed": t.elapsed,
-                 "exit_code": t.exit_code}
+                {
+                    "task": t.task_id,
+                    "state": t.state,
+                    "elapsed": t.elapsed,
+                    "exit_code": t.exit_code,
+                }
                 for t in losses
             ],
         },
@@ -3827,11 +3981,10 @@ def run_notify_command(args: argparse.Namespace) -> int:
             )
             if backend == "discord":
                 print_info(
-                    "Discord needs no discovery step: the webhook URL is the "
-                    "destination. Create one with right-click a channel → "
-                    "Integrations → New Webhook → Copy Webhook URL, then set "
-                    "FRIENDCHIP_DISCORD_WEBHOOK. Use a FORUM channel if you want "
-                    "one thread per experiment."
+                    "Discord needs no discovery. Create a webhook (right-click a "
+                    "channel → Integrations → New Webhook → Copy Webhook URL) and set "
+                    "FRIENDCHIP_DISCORD_WEBHOOK. A FORUM channel gives one thread per "
+                    "experiment."
                 )
             if backend == "email":
                 print_info(
@@ -3892,7 +4045,9 @@ def run_notify_command(args: argparse.Namespace) -> int:
             print_error(f"Config not found: {path}")
             return 1
         config = load_config(path)
-        result = StageResult("test", 0, "FriendChip notification test — pipeline is ready.")
+        result = StageResult(
+            "test", 0, "FriendChip notification test — pipeline is ready."
+        )
         notify_stage_result(config, result)
         active = active_backends(config)
         if not active:
@@ -3908,15 +4063,13 @@ def run_notify_command(args: argparse.Namespace) -> int:
                     f"Set notifications.{backend}_enabled=true in config to enable."
                 )
             return 0
-        # Enabled but unconfigured sends nothing at all, and notify_stage_result
-        # never raises — so without this the command would print "sent" for a
-        # message that was silently dropped. Reported PER BACKEND: with several
-        # selected, "it worked" and "it did nothing" can both be true at once.
-        # The one reason that does not stop the send (an SMTP username with no
-        # password) says what happened instead: the mail went without a login.
-        # It does not decide the exit code either: the live check below asks
-        # the relay whether it takes the recipient without a login, and the
-        # command exits on that answer (user decision 2026-11-23).
+        # A backend that is enabled but not configured sends nothing, and
+        # notify_stage_result never raises. Report the missing credentials per backend,
+        # or the command would print "sent" for a dropped message. An SMTP username with
+        # no password does not stop the send: the mail goes without a login, and the
+        # line says so. That case does not set the exit code. The live check below asks
+        # the relay, and the command exits on its answer
+        # (user decision 2026-11-23).
         reasons = missing_credentials_reasons(config)
         without_login = backends_sending_without_login(config)
         cannot_send = any(name not in without_login for name in reasons)
@@ -3925,8 +4078,11 @@ def run_notify_command(args: argparse.Namespace) -> int:
                 print_warning(
                     f"Test notification sent via {name} without a login: "
                     f"{reasons[name]}. A relay that requires a login refuses it"
-                    + ("." if cannot_send else
-                       "; the live check below is this relay's answer.")
+                    + (
+                        "."
+                        if cannot_send
+                        else "; the live check below is this relay's answer."
+                    )
                 )
             elif name in reasons:
                 print_warning(
@@ -3972,10 +4128,9 @@ def run_notify_command(args: argparse.Namespace) -> int:
             # applied at the receiving end, silently, with no bounce. Saying
             # "sent" and stopping is how that failure stays invisible for weeks.
             print_warning(
-                "The relay accepted the message — that is not proof of delivery. "
-                "Check the mailbox, including its spam folder, and if it is not "
-                "there the From address is failing SPF/DMARC: use one the relay "
-                "is willing to originate."
+                "The relay accepted the message, which is not proof of delivery. "
+                "Check the mailbox and its spam folder. If it is not there, use a "
+                "From address that the relay may send for (SPF/DMARC)."
             )
         return 1 if probe_failed else 0
 
@@ -4009,7 +4164,10 @@ def run_notify_command(args: argparse.Namespace) -> int:
 
 
 def _add_config_arg(
-    parser: argparse.ArgumentParser, *, default: Path | None = None, help: str | None = None
+    parser: argparse.ArgumentParser,
+    *,
+    default: Path | None = None,
+    help: str = "The experiment's friendchip_config.json.",
 ) -> None:
     """Add the standard ``--config`` argument shared by most subparsers.
 
@@ -4022,13 +4180,10 @@ def _add_config_arg(
 #: One string for every command that takes --force, so they cannot drift. Every
 #: stage that resumes honours it (the eight that did not were fixed).
 _FORCE_HELP = (
-    "Recompute from scratch, ignoring any output a stage would otherwise reuse: "
-    "every resumable stage (bio2tiff, segmentation, tracking, lineage, "
-    "optical_flow, data_quality, growth_analysis, growth_time_analysis, "
-    "growth_radius_analysis, growth_significance, single_cell_analysis, "
-    "interaction_model, growth_movies, growth_radius_movies) "
-    "re-runs each job whatever its resume record says, and logs it as forced. "
-    "Use after changing how those files are produced."
+    "Redo every job, ignoring existing output. Resumable stages: bio2tiff, "
+    "segmentation, tracking, lineage, optical_flow, data_quality, growth_analysis, "
+    "growth_time_analysis, growth_radius_analysis, growth_significance, "
+    "single_cell_analysis, interaction_model, growth_movies, growth_radius_movies."
 )
 
 
@@ -4097,38 +4252,50 @@ STAGE_SUMMARIES: dict[str, str] = {
 #: is listed exactly once; an alias (``segment``, ``track``) is not
 #: (``TopLevelHelpListsEveryCommandTests``).
 OTHER_COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
-    ("Set up and check an experiment", (
-        ("configure", "open the webapp to set up an experiment's config"),
-        ("import-tiffs", "start from TIFFs when the .lif or .nd2 file is gone"),
-        ("status", "what each stage did, and what looks wrong"),
-        ("plan", "print the stages a run would execute"),
-        ("validate", "check a config"),
-        ("migrate", "add config keys introduced since the experiment was set up"),
-        ("montage-review", "look at data_quality's montage and record it"),
-        ("cleanup", "remove what a killed run left behind"),
-    )),
-    ("Run many stages or experiments", (
-        ("reanalyse", "rerun every analysis stage after lineage"),
-        ("batch", "one stage, or the whole pipeline, over many experiments"),
-        ("verify", "re-check a stage's outputs without rerunning it"),
-        ("generate-slurm", "scripts to run the pipeline on a SLURM cluster"),
-    )),
-    ("Across experiments", (
-        ("study", "the experiments that belong together"),
-        ("aggregate", "pool growth rates across experiments"),
-        ("growth-database", "a DuckDB database of many experiments"),
-        ("growth-significance-multi", "statistics across replicates"),
-        ("growth-model", "dose-response fit across replicates"),
-        ("explore", "install the marimo notebooks that read the results"),
-    )),
-    ("Movies, notifications and this install", (
-        ("movies", "timelapse movies of the raw channels"),
-        ("single-track-movie", "a movie of one tracked cell"),
-        ("notify", "send queued notifications"),
-        ("describe", "stages, commands and settings, as text or JSON"),
-        ("completion", "a shell completion script"),
-        ("self-update", "move this install to the latest release"),
-    )),
+    (
+        "Set up and check an experiment",
+        (
+            ("configure", "open the webapp to set up an experiment's config"),
+            ("import-tiffs", "start from TIFFs when the .lif or .nd2 file is gone"),
+            ("status", "what each stage did, and what looks wrong"),
+            ("plan", "print the stages a run would execute"),
+            ("validate", "check a config"),
+            ("migrate", "add config keys introduced since the experiment was set up"),
+            ("montage-review", "look at data_quality's montage and record it"),
+            ("cleanup", "remove what a killed run left behind"),
+        ),
+    ),
+    (
+        "Run many stages or experiments",
+        (
+            ("reanalyse", "rerun every analysis stage after lineage"),
+            ("batch", "one stage, or the whole pipeline, over many experiments"),
+            ("verify", "re-check a stage's outputs without rerunning it"),
+            ("generate-slurm", "scripts to run the pipeline on a SLURM cluster"),
+        ),
+    ),
+    (
+        "Across experiments",
+        (
+            ("study", "the experiments that belong together"),
+            ("aggregate", "pool growth rates across experiments"),
+            ("growth-database", "a DuckDB database of many experiments"),
+            ("growth-significance-multi", "statistics across replicates"),
+            ("growth-model", "dose-response fit across replicates"),
+            ("explore", "install the marimo notebooks that read the results"),
+        ),
+    ),
+    (
+        "Movies, notifications and this install",
+        (
+            ("movies", "timelapse movies of the raw channels"),
+            ("single-track-movie", "a movie of one tracked cell"),
+            ("notify", "set up and test notifications"),
+            ("describe", "stages, commands and settings, as text or JSON"),
+            ("completion", "a shell completion script"),
+            ("self-update", "move this install to the latest release"),
+        ),
+    ),
 )
 
 
@@ -4168,6 +4335,8 @@ def _top_level_help() -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from friendchip.io.splits import VERIFICATIONS_DIR_NAME
+
     parser = argparse.ArgumentParser(
         prog="friendchip",
         usage="friendchip [-h] [--version] <command> [<args>]",
@@ -4188,24 +4357,32 @@ def build_parser() -> argparse.ArgumentParser:
         dest="command", required=True, metavar="<command>", help=argparse.SUPPRESS
     )
 
-    p_configure = sub.add_parser("configure", help="Open the unified config webapp")
+    p_configure = sub.add_parser(
+        "configure", help=("Open the webapp to set up an experiment's config")
+    )
     _add_config_arg(p_configure)
-    p_configure.add_argument("--source-dir", type=Path, default=None)
+    p_configure.add_argument(
+        "--source-dir",
+        type=Path,
+        default=None,
+        help="The experiment directory. Its friendchip_config.json is created if it has none.",
+    )
     p_configure.add_argument(
         "--template",
         type=Path,
         default=None,
         help=(
-            "Initialise a NEW config from another experiment's friendchip_config.json: "
-            "its analysis settings transfer, the file's own facts (positions, frames, "
-            "channels, pixel size, frame interval) are read fresh. Needs --source-dir; "
-            "refuses if a config already exists."
+            "Start a new config with another experiment's settings; positions, "
+            "channels and pixel size come from this experiment's file. Needs "
+            "--source-dir, with no config there."
         ),
     )
     p_configure.add_argument(
         "--init-only",
         action="store_true",
-        help="Write the config (with --template or from defaults) and exit without opening the webapp.",
+        help=(
+            "Write the config and exit without opening the webapp. Needs --source-dir."
+        ),
     )
     p_configure.set_defaults(func=configure)
 
@@ -4213,44 +4390,62 @@ def build_parser() -> argparse.ArgumentParser:
         "import-tiffs",
         help="Bring a folder of TIFFs into an experiment, then export them like a raw recording.",
         description=(
-            "Map every TIFF in a folder to a position, a channel and a frame by its name, "
-            "set the experiment up from them and run the bio2tiff export. The TIFFs are "
-            "copied, never changed. Start with --dry-run: it prints the mapping and writes "
-            "nothing. Without --pattern it prints the names it found and the patterns that fit."
+            "Set an experiment up from a folder of TIFFs and run the bio2tiff export. "
+            "The TIFFs are copied, never changed. Start with --dry-run. Without "
+            "--pattern it prints the patterns that fit."
         ),
     )
     _add_config_arg(p_import)
-    p_import.add_argument("--source-dir", type=Path, default=None)
     p_import.add_argument(
-        "--from", dest="folder", type=Path, required=True, metavar="FOLDER",
+        "--source-dir",
+        type=Path,
+        default=None,
+        help="The experiment directory to set up.",
+    )
+    p_import.add_argument(
+        "--from",
+        dest="folder",
+        type=Path,
+        required=True,
+        metavar="FOLDER",
         help="The folder holding the TIFFs, subfolders included.",
     )
     p_import.add_argument(
-        "--pattern", default=None,
+        "--pattern",
+        default=None,
         help=(
-            'How a file is named inside the folder, e.g. "{pos}/{channel}/t{frame}.tif". '
-            "Parts: {pos}, {channel}, {frame}, {z}, and {any} for text that does not matter. "
-            "Leave {frame} out when each file is a whole timelapse."
+            'File name pattern, e.g. "{pos}/{channel}/t{frame}.tif". Parts: '
+            "{pos}, {channel}, {frame}, {z}, {any} (ignored text). Leave "
+            "{frame} out for whole-timelapse files."
         ),
     )
     p_import.add_argument(
-        "--channel", action="append", metavar="RAW=NAME",
+        "--channel",
+        action="append",
+        metavar="RAW=NAME",
         help="What a channel in the names is, e.g. --channel w1=Phase. Repeat per channel.",
     )
     p_import.add_argument(
-        "--leave-out", action="append", metavar="NAME",
+        "--leave-out",
+        action="append",
+        metavar="NAME",
         help="A position (Pos03) or a channel (as in the names) to leave out. Repeat, or separate with commas.",
     )
     p_import.add_argument(
-        "--pixel-size-um", type=float, default=None,
+        "--pixel-size-um",
+        type=float,
+        default=None,
         help="Micrometres per pixel. Needed unless the files say it.",
     )
     p_import.add_argument(
-        "--interval-min", type=float, default=None,
+        "--interval-min",
+        type=float,
+        default=None,
         help="Minutes between two frames. Needed unless the files say it.",
     )
     p_import.add_argument(
-        "--name", default=None,
+        "--name",
+        default=None,
         help="What the exported files are called after; default: the folder's name.",
     )
     p_import.add_argument(
@@ -4264,97 +4459,115 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_cleanup = sub.add_parser(
         "cleanup",
-        help="Reap the temp dirs a killed run left behind (never a process)",
+        help=("Remove the temporary files a killed run left behind (never a process)"),
     )
     p_cleanup.add_argument(
-        "--apply", action="store_true",
-        help="Actually delete (default: report only)",
+        "--apply",
+        action="store_true",
+        help=(
+            "Delete what is found (default: list only). With --config, temp files "
+            "and tracking folders are listed, never removed, while a live run "
+            "holds this config."
+        ),
     )
     p_cleanup.add_argument(
-        "--config", dest="config",
-        help=("Also sweep this experiment for the mask, exported-TIFF and denoised "
-              "directories of a channel the sheet declares holds no strain, for "
-              "macOS junk files (.DS_Store, AppleDouble ._*), for the orphaned "
-              "temp files of a killed write (*.partial, tmp*.tmp, .tmp.mp4; listed, "
-              "never removed, while a live run holds this config), and for the "
-              "per-split tracking folders superseded by a whole-movie tracking "
-              "whose lineage is built, and for the stale split cuts of splits "
-              "growth_analysis.selected_splits leaves out (both listed the same "
-              "way during a live run)"),
+        "--config",
+        dest="config",
+        help=(
+            "Also sweep this experiment: mask, TIFF and denoised folders of "
+            "no-strain channels, macOS junk, orphaned temp files, "
+            "superseded tracking folders and stale split cuts."
+        ),
     )
-    p_cleanup.set_defaults(func=lambda a: run_cleanup_command(
-        apply=bool(a.apply), config_path=getattr(a, "config", None)))
+    p_cleanup.set_defaults(
+        func=lambda a: run_cleanup_command(
+            apply=bool(a.apply), config_path=getattr(a, "config", None)
+        )
+    )
 
     p_batch = sub.add_parser(
         "batch",
         help=(
-            "Run one stage (or the whole pipeline) over a list of experiments, one at a "
-            "time; a stage is done when its report, read with its --positions runs as "
-            "`friendchip status` reads it, says ok for every position (or partial for a "
-            "whole run), never on the exit code alone; "
-            "refuses to start inside a SLURM array task"
+            "Run one stage, or the whole pipeline, over a list of "
+            "experiments, one at a time. Refuses to start inside a SLURM "
+            "array task."
         ),
     )
     p_batch.add_argument(
         "what",
         help=(
-            "A stage name (bio2tiff, movies, segmentation, …), a stage alias (segment, "
-            "track) or `pipeline` (the run_pipeline.sh order)."
+            "A stage name or alias, `movies`, or `pipeline` (the "
+            "run_pipeline.sh order)."
         ),
     )
     p_batch.add_argument(
-        "--list", required=True, type=Path,
+        "--list",
+        required=True,
+        type=Path,
         help="Text file: one experiment directory per line, or `<label>\\t<path>`; # comments.",
     )
-    p_batch.add_argument("--log", type=Path, default=None, help="Append the batch log to this file.")
     p_batch.add_argument(
-        "--retries", type=int, default=1,
-        help="Re-run a stage that did not end ok/partial this many times before giving up (default 1).",
+        "--log", type=Path, default=None, help="Append the batch log to this file."
     )
     p_batch.add_argument(
-        "--continue-on-error", action="store_true",
+        "--retries",
+        type=int,
+        default=1,
+        help=("Times to re-run a stage that did not end ok or partial (default 1)."),
+    )
+    p_batch.add_argument(
+        "--continue-on-error",
+        action="store_true",
         help="Go on to the next experiment after a failure instead of stopping (default: stop).",
     )
     p_batch.add_argument(
-        "--dry-run", action="store_true",
+        "--dry-run",
+        action="store_true",
         help=(
-            "Run no stage: print the command each would run (WOULD lines). Every config "
-            "and stage report is still read, so a stage already ok is still a SKIP; a "
-            "live run is not waited on. The commands carry --manifest-path only when "
-            "--manifest is given. With --study-sync, the sync runs without writing and "
-            "every rebuild is printed, current or not."
+            "Run nothing: print the command each stage would run, and what "
+            "would be skipped."
         ),
     )
     p_batch.add_argument(
-        "--rerun-ok", action="store_true",
+        "--rerun-ok",
+        action="store_true",
         help="Re-run stages whose report already says ok (default: skip them).",
     )
     p_batch.add_argument(
-        "--manifest", type=Path, default=None,
+        "--manifest",
+        type=Path,
+        default=None,
         help="pixi.toml to run stages through (default: this checkout's).",
     )
     p_batch.add_argument(
-        "--skip-movies", action="store_true",
+        "--skip-movies",
+        action="store_true",
         help=(
-            "`pipeline` only: leave out growth_movies and growth_radius_movies, the last "
-            "and slowest stages, so every experiment's tables land first; render later with "
-            "`batch growth_movies` / `batch growth_radius_movies`."
+            "`pipeline` only: leave out growth_movies and "
+            "growth_radius_movies, the slowest stages. Render them later "
+            "with `batch growth_movies` and `batch growth_radius_movies`."
         ),
     )
     p_batch.add_argument(
-        "--study-sync", type=Path, default=None, metavar="STUDIES_ROOT",
+        "--study-sync",
+        type=Path,
+        default=None,
+        metavar="STUDIES_ROOT",
         help=(
-            "After the last experiment: `study sync --apply` under this root, then rebuild "
-            "`aggregate --study` / `growth-database --study` for every study holding an "
-            "experiment that finished — only outputs `study status` does not call current."
+            "After the last experiment, run `study sync --apply` under this "
+            "root and rebuild the out-of-date outputs of every study that "
+            "holds a finished experiment."
         ),
     )
     p_batch.add_argument(
-        "--study-instruments", type=str, nargs="+", action="extend", default=None,
+        "--study-instruments",
+        type=str,
+        nargs="+",
+        action="extend",
+        default=None,
         help=(
-            "Instrument roots for that sync (globs allowed; a repeated flag adds "
-            "to the list). Default: the roots the registries under --study-sync "
-            "already name."
+            "Instrument roots for that sync (globs allowed, repeatable). "
+            "Default: those the registries under --study-sync name."
         ),
     )
     p_batch.set_defaults(func=_batch_command)
@@ -4365,15 +4578,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_config_arg(p_status, default=Path(DEFAULT_CONFIG_FILENAME))
     p_status.add_argument(
-        "--all", action="store_true",
+        "--all",
+        action="store_true",
         help="Include stages that have never run (hidden by default)",
     )
     p_status.add_argument(
-        "--json", action="store_true",
-        help=(
-            "Print the verdicts as JSON (every stage, warnings as structured "
-            "fields) instead of the table; same exit code"
-        ),
+        "--json",
+        action="store_true",
+        help=("Print the verdicts of every stage as JSON; same exit code."),
     )
     p_status.set_defaults(func=status)
 
@@ -4382,14 +4594,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_montage_review = sub.add_parser(
         "montage-review",
         help=(
-            "List data_quality's montage strips, write the verdict sheet, or record "
-            "the look friendchip status asks for ([INV-26])"
+            "List data_quality's montage strips, write the verdict sheet, "
+            "or record your verdicts"
         ),
         description=(
             "Look at the cells with the most extreme growth rates and say whether "
-            "each is real.\n\n" + REVIEW_GUIDE + "\n\nVerdicts:\n" + "\n".join(
-                f"  {v:<9} {m}" for v, m in VERDICT_MEANINGS.items()
-            ) + "\n\nSteps: list the strips (no flag), --sheet, open each strip and "
+            "each is real.\n\n"
+            + REVIEW_GUIDE
+            + "\n\nVerdicts:\n"
+            + "\n".join(f"  {v:<9} {m}" for v, m in VERDICT_MEANINGS.items())
+            + "\n\nSteps: list the strips (no flag), --sheet, open each strip and "
             "fill the sheet's verdict column, --record."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -4397,30 +4611,38 @@ def build_parser() -> argparse.ArgumentParser:
     _add_config_arg(p_montage_review, default=Path(DEFAULT_CONFIG_FILENAME))
     review_mode = p_montage_review.add_mutually_exclusive_group()
     review_mode.add_argument(
-        "--sheet", action="store_true",
+        "--sheet",
+        action="store_true",
         help="Write montage_review.csv beside the montage: one row per strip, verdict blank",
     )
     review_mode.add_argument(
-        "--record", action="store_true",
+        "--record",
+        action="store_true",
         help=(
             "Record the filled sheet (every strip: artefact / real / unsure) as "
             "_montage_review.json"
         ),
     )
     p_montage_review.add_argument(
-        "--from", dest="from_sheet", type=Path, default=None,
+        "--from",
+        dest="from_sheet",
+        type=Path,
+        default=None,
         help="With --record: the sheet to read (default: montage_review.csv beside the montage)",
     )
     p_montage_review.add_argument(
-        "--reviewer", default=None,
+        "--reviewer",
+        default=None,
         help="With --record: who looked (default: your login name)",
     )
     p_montage_review.add_argument(
-        "--overwrite", action="store_true",
+        "--overwrite",
+        action="store_true",
         help="With --sheet: replace a sheet that already holds verdicts",
     )
     p_montage_review.add_argument(
-        "--json", action="store_true",
+        "--json",
+        action="store_true",
         help="Print the review state and the strips as JSON",
     )
     p_montage_review.set_defaults(func=montage_review_command)
@@ -4428,12 +4650,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_describe = sub.add_parser(
         "describe",
         help=(
-            "Describe this FriendChip: stages, commands, config keys and their "
-            "defaults, parameter help, output layout"
+            "List the stages, commands, config keys with their defaults, "
+            "and output folders"
         ),
     )
     p_describe.add_argument(
-        "--json", action="store_true",
+        "--json",
+        action="store_true",
         help="Print the description as JSON (the only format today)",
     )
     p_describe.set_defaults(func=describe_command)
@@ -4445,14 +4668,20 @@ def build_parser() -> argparse.ArgumentParser:
     from friendchip.cli.completion import SHELLS
 
     p_completion.add_argument(
-        "shell", choices=SHELLS,
+        "shell",
+        choices=SHELLS,
         help="The shell to complete in: source the output from ~/.zshrc or ~/.bashrc",
     )
     p_completion.set_defaults(func=completion_command)
 
-    p_validate = sub.add_parser("validate", help="Validate unified config")
+    p_validate = sub.add_parser("validate", help=("Check a config"))
     _add_config_arg(p_validate, default=Path(DEFAULT_CONFIG_FILENAME))
-    p_validate.add_argument("--stage", **_STAGE_CHOICE, default=None)
+    p_validate.add_argument(
+        "--stage",
+        **_STAGE_CHOICE,
+        default=None,
+        help="Check only this stage's settings (default: every stage).",
+    )
     p_validate.set_defaults(func=validate)
 
     p_migrate = sub.add_parser(
@@ -4463,66 +4692,105 @@ def build_parser() -> argparse.ArgumentParser:
     _add_config_arg(p_migrate, default=Path(DEFAULT_CONFIG_FILENAME))
     p_migrate.set_defaults(func=migrate)
 
-    p_plan = sub.add_parser("plan", help="Print generated stage execution plan")
+    p_plan = sub.add_parser(
+        "plan",
+        help=("Print the stages a run would execute, and what a re-run would redo"),
+    )
     _add_config_arg(p_plan, default=Path(DEFAULT_CONFIG_FILENAME))
-    p_plan.add_argument("--stage", **_STAGE_CHOICE, default=None)
     p_plan.add_argument(
-        "--force", action="store_true",
-        help="Preview the run `--force` would make: every resumable job counts as REDO.",
+        "--stage",
+        **_STAGE_CHOICE,
+        default=None,
+        help="Plan only this stage (default: every stage).",
     )
     p_plan.add_argument(
-        "--no-count", action="store_true",
+        "--force",
+        action="store_true",
+        help=("Count as `--force` would run: every resumable job is REDO."),
+    )
+    p_plan.add_argument(
+        "--no-count",
+        action="store_true",
         help=(
-            "Skip the resume SKIP/REDO counts. They are the slow part: counting "
-            "asks each stage's own resume decision about every job it would "
-            "dispatch, which stats that stage's input tree — over SMB, minutes. "
-            "Use this when you only want the plan and the per-stage yes/no."
+            "Leave out the SKIP/REDO counts, which can take minutes on a network share."
         ),
     )
     p_plan.add_argument(
-        "--count-all", action="store_true",
+        "--count-all",
+        action="store_true",
         help=(
-            "Also count the stages whose preview costs a DATA read rather than a "
-            "directory walk (bio2tiff, which opens each raw file's header: 78 s "
-            "on a 20-position experiment; growth_analysis on an experiment with "
-            "no Tiff/_frame_times.json, which reads the raw files' acquisition "
-            "times). Without it those report why they were not counted, never a "
-            "silent zero."
+            "Also count the stages that must read the raw files for it "
+            "(bio2tiff, and growth_analysis without "
+            "Tiff/_frame_times.json). This can take a minute or more."
         ),
     )
     p_plan.set_defaults(func=print_plan)
 
-    def _add_stage_flags(stage_parser: argparse.ArgumentParser, stage_name: str) -> None:
+    def _add_stage_flags(
+        stage_parser: argparse.ArgumentParser, stage_name: str
+    ) -> None:
         # One flag set for a stage command and its alias (the aliases had
         # lost --positions and --progress, which the shared-flags page promises).
         _add_config_arg(stage_parser)
-        stage_parser.add_argument("--source-dir", type=Path, default=None)
-        stage_parser.add_argument("--interactive", action="store_true")
-        stage_parser.add_argument("--dry-run", action="store_true")
-        stage_parser.add_argument("--print-plan", action="store_true")
-        stage_parser.add_argument("--test", action="store_true")
+        stage_parser.add_argument(
+            "--source-dir",
+            type=Path,
+            default=None,
+            help="The experiment directory, in place of --config.",
+        )
+        stage_parser.add_argument(
+            "--interactive",
+            action="store_true",
+            help="Open the webapp when the config is incomplete, then run.",
+        )
+        stage_parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Print the stage's plan as JSON and run nothing.",
+        )
+        stage_parser.add_argument(
+            "--print-plan", action="store_true", help="The same as --dry-run."
+        )
+        stage_parser.add_argument(
+            "--test",
+            action="store_true",
+            help=(
+                "Reduced run: a few positions and frames, written "
+                + (
+                    "in place beside the masks."
+                    if stage_name == "accessory_masks"
+                    else f"under {VERIFICATIONS_DIR_NAME}/."
+                )
+            ),
+        )
         stage_parser.add_argument("--force", action="store_true", help=_FORCE_HELP)
         selector = STAGES[stage_name].positions_selected_by
         stage_parser.add_argument(
-            "--positions", default=None,
+            "--positions",
+            default=None,
             help=(
                 f"Refused: this stage processes the positions {selector} selects "
                 "(the webapp's Bio2TIFF tab)."
-                if selector else
-                "Comma-separated position names to process, e.g. Pos01,Pos02. "
+                if selector
+                else "Comma-separated position names to process, e.g. Pos01,Pos02. "
                 "Overrides config for this run only (not saved)."
             ),
         )
         stage_parser.add_argument(
-            "--progress", choices=("auto", "on", "off"), default=None,
-            help="Live per-job progress dashboard: auto (default; only on a real "
-                 "terminal), on (force), off. Also settable via FRIENDCHIP_PROGRESS.",
+            "--progress",
+            choices=("auto", "on", "off"),
+            default=None,
+            help=(
+                "Live progress display: auto (only on a real terminal; the "
+                "default), on or off. Also FRIENDCHIP_PROGRESS."
+            ),
         )
         stage_parser.set_defaults(func=run_stage_command, stage=stage_name)
 
     for stage_name in STAGES:
         _add_stage_flags(
-            sub.add_parser(stage_name, help=f"Run stage: {stage_name}"), stage_name
+            sub.add_parser(stage_name, help=f"Stage: {STAGE_SUMMARIES[stage_name]}"),
+            stage_name,
         )
 
     for alias, stage_name in ALIASES.items():
@@ -4533,52 +4801,78 @@ def build_parser() -> argparse.ArgumentParser:
     p_reanalyse = sub.add_parser(
         "reanalyse",
         help=(
-            "Rerun all per-experiment analysis stages downstream of lineage "
-            f"({' → '.join(GROWTH_ANALYSIS_STAGES)})"
+            "Rerun every analysis stage after lineage: "
+            + ", ".join(GROWTH_ANALYSIS_STAGES)
         ),
     )
     _add_config_arg(p_reanalyse)
-    p_reanalyse.add_argument("--test", action="store_true")
+    p_reanalyse.add_argument(
+        "--test",
+        action="store_true",
+        help=f"Reduced run of every stage, written under {VERIFICATIONS_DIR_NAME}/.",
+    )
     p_reanalyse.add_argument("--force", action="store_true", help=_FORCE_HELP)
     p_reanalyse.add_argument(
         "--skip-movies",
         action="store_true",
         help=(
-            "Skip MP4 rendering in growth_movies and growth_radius_movies; both "
-            "render movies only, and every figure is drawn by the stage that "
-            "computes it. They dominate the wall-clock, so use this when you want "
-            "the tables and figures refreshed. Runtime-only: the experiment's "
-            "config is not modified."
+            "Skip growth_movies and growth_radius_movies, the slowest "
+            "stages. Tables and figures are still redone."
         ),
     )
     p_reanalyse.add_argument(
-        "--progress", choices=("auto", "on", "off"), default=None,
-        help="Live per-job progress dashboard (auto/on/off); also FRIENDCHIP_PROGRESS.",
+        "--progress",
+        choices=("auto", "on", "off"),
+        default=None,
+        help=(
+            "Live progress display: auto (only on a real terminal; the "
+            "default), on or off. Also FRIENDCHIP_PROGRESS."
+        ),
     )
     p_reanalyse.add_argument(
-        "--keep-going", "-k", action="store_true",
-        help="Continue running remaining stages even if one fails",
+        "--keep-going",
+        "-k",
+        action="store_true",
+        help=("Run the remaining stages even if one fails"),
     )
     p_reanalyse.set_defaults(func=run_reanalyse_command)
 
     p_verify = sub.add_parser(
         "verify",
         help=(
-            "Re-check stage output files and restore the checkpoint without re-running "
-            "(useful after an accidental restart reset the checkpoint)"
+            "Check a stage's output files again without re-running it, and "
+            "update its report"
         ),
     )
     p_verify.add_argument("stage", **_STAGE_CHOICE, help="Stage to verify")
     _add_config_arg(p_verify)
-    p_verify.add_argument("--test", action="store_true")
+    p_verify.add_argument(
+        "--test",
+        action="store_true",
+        help="Check what a --test run of the stage writes.",
+    )
     p_verify.set_defaults(func=run_verify_command)
 
     # Movies is a side tool (rendered from the config's movies settings), not a pipeline stage.
     # It is not in STAGES and does not participate in validate/plan.
-    p_movies = sub.add_parser("movies", help="Render timelapse movies from the config's movies settings")
+    p_movies = sub.add_parser(
+        "movies", help="Render timelapse movies from the config's movies settings"
+    )
     _add_config_arg(p_movies)
-    p_movies.add_argument("--source-dir", type=Path, default=None)
-    p_movies.add_argument("--test", action="store_true")
+    p_movies.add_argument(
+        "--source-dir",
+        type=Path,
+        default=None,
+        help="The experiment directory, in place of --config.",
+    )
+    p_movies.add_argument(
+        "--test",
+        action="store_true",
+        help=(
+            "Short movie of the first position, written to "
+            f"Movies/{VERIFICATIONS_DIR_NAME}/."
+        ),
+    )
     p_movies.set_defaults(func=run_movies_command)
 
     # Single-track diagnostic movie — a CLI-driven side tool, not a pipeline stage.
@@ -4587,41 +4881,102 @@ def build_parser() -> argparse.ArgumentParser:
         help="Render a log2(area) movie for one tracked cell (highest-growth by default)",
     )
     _add_config_arg(p_stm)
-    p_stm.add_argument("--source-dir", type=Path, default=None)
-    p_stm.add_argument("--channel", type=str, default="mCherry",
-                       help="Tracking channel folder (default: mCherry)")
-    p_stm.add_argument("--pos", type=str, default=None,
-                       help='Restrict to one position, e.g. "Pos20" or "20"')
-    p_stm.add_argument("--split", type=str, default=None,
-                       help="Restrict to one split, e.g. \"starvedDrug\" (default: every "
-                            "split is scanned; a trackID is only unique within one)")
-    p_stm.add_argument("--track-id", type=int, default=None,
-                       help="Render a specific trackID (must still pass the frame thresholds)")
-    p_stm.add_argument("--min-frames", type=int, default=None,
-                       help="Minimum finite-area frames in the track (default: 10; "
-                            "with --multi-track: --min-shared-frames)")
-    p_stm.add_argument("--max-frames", type=int, default=None,
-                       help="Maximum finite-area frames in the track (default: 20; "
-                            "with --multi-track: no limit)")
-    p_stm.add_argument("--min-growth-rate", type=float, default=None,
-                       help="Require the selected growth score to be >= this value")
-    p_stm.add_argument("--max-growth-rate", type=float, default=None,
-                       help="Require the selected growth score to be <= this value")
-    p_stm.add_argument("--time-between-images-min", type=float, default=None,
-                       help="Minutes between frames "
-                            "(default: growth_analysis.time_between_images_min)")
-    p_stm.add_argument("--multi-track", action="store_true",
-                       help="No movie: one log2(area) figure of three contrasting "
-                            "tracks (slow, middle, fast growers) of one position and "
-                            "split that coexist, plus two frame images")
-    p_stm.add_argument("--min-shared-frames", type=int, default=20,
-                       help="--multi-track: frames all three tracks must share "
-                            "(default: 20)")
-    p_stm.add_argument("--length-weight", type=float, default=0.3,
-                       help="--multi-track: weight W of track length against growth "
-                            "contrast in the triple score (1-W)*spread + W*length, "
-                            "0 to 1 (default: 0.3)")
-    p_stm.add_argument("--test", action="store_true")
+    p_stm.add_argument(
+        "--source-dir",
+        type=Path,
+        default=None,
+        help="The experiment directory, in place of --config.",
+    )
+    p_stm.add_argument(
+        "--channel",
+        type=str,
+        default="mCherry",
+        help="Tracking channel folder (default: mCherry)",
+    )
+    p_stm.add_argument(
+        "--pos",
+        type=str,
+        default=None,
+        help='Restrict to one position, e.g. "Pos20" or "20"',
+    )
+    p_stm.add_argument(
+        "--split",
+        type=str,
+        default=None,
+        help='Restrict to one split, e.g. "starvedDrug" (default: every '
+        "split is scanned; a trackID is only unique within one)",
+    )
+    p_stm.add_argument(
+        "--track-id",
+        type=int,
+        default=None,
+        help="Render a specific trackID (must still pass the frame thresholds)",
+    )
+    p_stm.add_argument(
+        "--min-frames",
+        type=int,
+        default=None,
+        help="Minimum finite-area frames in the track (default: 10; "
+        "with --multi-track: --min-shared-frames)",
+    )
+    p_stm.add_argument(
+        "--max-frames",
+        type=int,
+        default=None,
+        help="Maximum finite-area frames in the track (default: 20; "
+        "with --multi-track: no limit)",
+    )
+    p_stm.add_argument(
+        "--min-growth-rate",
+        type=float,
+        default=None,
+        help="Require the selected growth score to be >= this value",
+    )
+    p_stm.add_argument(
+        "--max-growth-rate",
+        type=float,
+        default=None,
+        help="Require the selected growth score to be <= this value",
+    )
+    p_stm.add_argument(
+        "--time-between-images-min",
+        type=float,
+        default=None,
+        help="Minutes between frames "
+        "(default: growth_analysis.time_between_images_min)",
+    )
+    p_stm.add_argument(
+        "--multi-track",
+        action="store_true",
+        help=(
+            "No movie: one log2(area) figure of three tracks of one "
+            "position and split (slow, middle and fast growers), plus two "
+            "frame images"
+        ),
+    )
+    p_stm.add_argument(
+        "--min-shared-frames",
+        type=int,
+        default=20,
+        help="--multi-track: frames all three tracks must share (default: 20)",
+    )
+    p_stm.add_argument(
+        "--length-weight",
+        type=float,
+        default=0.3,
+        help=(
+            "--multi-track: weight of track length against growth contrast "
+            "when choosing the three tracks, 0 to 1 (default: 0.3)"
+        ),
+    )
+    p_stm.add_argument(
+        "--test",
+        action="store_true",
+        help=(
+            "One position only, written to "
+            f"Movies/single_track/{VERIFICATIONS_DIR_NAME}/."
+        ),
+    )
     p_stm.set_defaults(func=run_single_track_movie_command)
 
     p_slurm = sub.add_parser(
@@ -4630,173 +4985,204 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_config_arg(p_slurm, default=Path(DEFAULT_CONFIG_FILENAME))
     p_slurm.add_argument(
-        "--hpc-experiment-path", default=None,
+        "--hpc-experiment-path",
+        default=None,
         help="Path to the experiment directory on the cluster",
     )
     p_slurm.add_argument(
-        "--hpc-repo-dir", default=None,
-        help="Path to the FriendChip repo on the cluster",
+        "--hpc-repo-dir",
+        default=None,
+        help=(
+            "Directory on the cluster that CONTAINS the FriendChip "
+            "checkout, not the checkout itself"
+        ),
     )
     p_slurm.add_argument(
-        "--account", default=None,
+        "--account",
+        default=None,
         help="SLURM account (default: slurm.account; blank submits without --account)",
     )
     p_slurm.add_argument("--email", default=None, help="Email for job notifications")
-    p_slurm.add_argument("--array-concurrency", type=int, default=None,
-                         help="Max simultaneous array tasks (default: 2)")
-    p_slurm.add_argument("--array-positions-per-task", type=int, default=None,
-                         help="Positions each array task processes (default: 1). "
-                              "Raise it when array width is capped by a QoS GPU "
-                              "limit, so one task can pack the card instead.")
-    p_slurm.add_argument("--cuda-module", default=None,
-                         help="CUDA module the GPU stages load, e.g. cuda/12.2")
+    p_slurm.add_argument(
+        "--array-concurrency",
+        type=int,
+        default=None,
+        help="Max simultaneous array tasks (default: 2)",
+    )
+    p_slurm.add_argument(
+        "--array-positions-per-task",
+        type=int,
+        default=None,
+        help=(
+            "Positions each array task processes (default: 1). Raise it "
+            "when a GPU limit caps the array's width."
+        ),
+    )
+    p_slurm.add_argument(
+        "--cuda-module",
+        default=None,
+        help="CUDA module the GPU stages load, e.g. cuda/12.2",
+    )
     p_slurm.set_defaults(func=generate_slurm_command)
 
     p_gsm = sub.add_parser(
         "growth-significance-multi",
-        help="Two-way ANOVA + significance plots across biological replicates",
+        help=("Two-way ANOVA and figures across biological replicates"),
     )
     _gsm_input = p_gsm.add_mutually_exclusive_group(required=True)
     _gsm_input.add_argument(
-        "--base-dir", type=Path, default=None,
+        "--base-dir",
+        type=Path,
+        default=None,
         help="Study root directory containing unified_growth_data.csv",
     )
     _gsm_input.add_argument(
-        "--growth-data", type=Path, default=None,
-        help="Path to unified_growth_data.csv or growth_data.csv; a table in a "
-             "scope directory (<analysis>/<scope>/growth_data.csv) is analysed as "
-             "that scope, into <analysis>/<scope>/growth_significance_multi/; a "
-             "table with no scope (no scope column, not in a scope directory) is "
-             "refused when it would be written into an experiment's analysis "
-             "directory (by default, one sitting there; give --output-dir "
-             "elsewhere), and so is a table with a scope column whose "
-             "<scope>/growth_significance_multi/ would be an experiment's",
+        "--growth-data",
+        type=Path,
+        default=None,
+        help=(
+            "unified_growth_data.csv, or one scope's growth_data.csv. A "
+            "table with no scope is refused if its output would land in an "
+            "experiment's analysis directory."
+        ),
     )
     p_gsm.add_argument(
-        "--expt-config", default=None,
+        "--expt-config",
+        default=None,
         # A literal (the CLI does not import the runner helpers at startup), held
         # to `_helpers.scope.COLOUR_PRESETS` by `ColourPresetsAreListedOnceTests`.
         choices=["ProtAux", "AuxProt", "AuxAux", "AuxAuxSwapped"],
-        help="Fallback colour preset for a cell type whose rows carry no "
-             "identity_colour; cell types, labels and statistics always come "
-             "from the aggregate's identity columns "
-             "(default: the aggregate's expt_config column)",
+        help=(
+            "Colour preset for a cell type whose rows carry no "
+            "identity_colour (default: the aggregate's expt_config column)."
+        ),
     )
     p_gsm.add_argument(
-        "--metric", default="both",
+        "--metric",
+        default="both",
         choices=[
-            "both", "growth_rate", "growth_rate_all_windows",
+            "both",
+            "growth_rate",
+            "growth_rate_all_windows",
             "growth_rate_cell_number_all_windows",
         ],
         help=(
-            "Growth trajectory to analyse. 'both' (default) runs the positive-only "
-            "(growth_rate) and signed (growth_rate_all_windows) metrics side-by-side "
-            "into one dir ({metric}_-tokened files); a specific column restricts to one. "
-            "growth_rate_cell_number_all_windows (d ln N/dt, no division calls) is opt-in: "
-            "'both' never includes it, and it is tested on the whole-chamber scope only."
+            "Growth rate to analyse: 'both' (default: growth_rate and "
+            "growth_rate_all_windows) or one column. "
+            "growth_rate_cell_number_all_windows is tested on the whole "
+            "chamber only."
         ),
     )
-    p_gsm.add_argument("--alpha", type=float, default=0.05)
     p_gsm.add_argument(
-        "--output-dir", type=Path, default=None,
+        "--alpha", type=float, default=0.05, help="Significance level (default: 0.05)"
+    )
+    p_gsm.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
         help=(
-            "Write under this directory instead of the study/experiment directory: "
-            "each scope to <dir>/<scope>/growth_significance_multi/ (default: "
-            "--base-dir, or the growth table's analysis directory); a directory "
-            "named like a scope is refused, and so is an experiment's analysis "
-            "directory, for a table with no scope (its whole chamber's results "
-            "are there) or with a scope column (each "
-            "<scope>/growth_significance_multi/ is the experiment's); a table "
-            "sitting in an analysis directory is run here"
+            "Write under this directory instead. One named like a scope is "
+            "refused, as is an analysis directory for a table with no scope or "
+            "several."
         ),
     )
     p_gsm.set_defaults(func=run_growth_significance_multi_command)
 
     p_growth_model = sub.add_parser(
         "growth-model",
-        help="Fit Greulich model + multi-experiment growth-rate plots",
+        help=(
+            "Fit the Greulich dose-response model to one experiment or a "
+            "study, with its figures"
+        ),
     )
     _gm_input = p_growth_model.add_mutually_exclusive_group(required=True)
     _gm_input.add_argument(
-        "--base-dir", type=Path, default=None,
+        "--base-dir",
+        type=Path,
+        default=None,
         help="Study root directory containing unified_growth_data.csv",
     )
     _gm_input.add_argument(
-        "--growth-data", type=Path, default=None,
-        help="Path to growth_data.csv or unified_growth_data.csv; a table in a "
-             "scope directory (<analysis>/<scope>/growth_data.csv) puts that scope "
-             "in every file name; a table with no scope (no scope column, not in a "
-             "scope directory) is refused when its fit would be written into an "
-             "experiment's analysis directory (by default, one sitting there; "
-             "give --output-dir elsewhere), and so is a table with a scope column "
-             "whose <scope>/growth_model/ would be an experiment's",
+        "--growth-data",
+        type=Path,
+        default=None,
+        help=(
+            "One scope's growth_data.csv, or unified_growth_data.csv. A "
+            "table with no scope is refused if its output would land in an "
+            "experiment's analysis directory."
+        ),
     )
     p_growth_model.add_argument(
-        "--cm-csv", type=Path, default=None,
+        "--cm-csv",
+        type=Path,
+        default=None,
         help="cm_concentrations.csv (only needed when --growth-data carries no dose "
-             "column)",
+        "column)",
     )
     p_growth_model.add_argument(
-        "--expt-config", default=None,
+        "--expt-config",
+        default=None,
         choices=["ProtAux", "AuxProt", "AuxAux", "AuxAuxSwapped"],  # = COLOUR_PRESETS
-        help="Colour/label preset: which channel carries which cell type; on an "
-             "aggregate with identity columns those name the cell types and the "
-             "preset only fills in colours and markers they leave unset (default: "
-             "the experiment's growth_significance.expt_config, then "
-             "general.experiment_type, then its sample sheet; on a study, the "
-             "aggregate's expt_config column; green/red 'role not declared' "
-             "without one)",
+        help=(
+            "Preset naming the cell type and colour of each channel, where "
+            "the table does not (default: the experiment's setting or "
+            "sample sheet)."
+        ),
     )
     p_growth_model.add_argument(
-        "--metric", default="both",
+        "--metric",
+        default="both",
         choices=["both", "growth_rate", "growth_rate_all_windows"],
         help=(
-            "Growth trajectory to fit. 'both' (default) fits the positive-only "
-            "(growth_rate) and signed (growth_rate_all_windows) metrics into one "
-            "directory, told apart by a positive_only / all_windows filename "
-            "token; a specific column restricts to one."
+            "Growth rate to fit: 'both' (default: growth_rate and "
+            "growth_rate_all_windows) or one column."
         ),
     )
     p_growth_model.add_argument(
-        "--mic-threshold", type=float, default=0.01,
+        "--mic-threshold",
+        type=float,
+        default=0.01,
         help=(
-            "MIC inhibition threshold as a fraction of the drug-free growth rate "
-            "(default: 0.01 = 99%% inhibition)"
+            "Growth left at the MIC, as a fraction of the drug-free rate "
+            "(default: 0.01, 99%% inhibition)"
         ),
     )
     p_growth_model.add_argument(
-        "--output-dir", type=Path, default=None,
+        "--output-dir",
+        type=Path,
+        default=None,
         help=(
-            "Write under this directory instead of the study/experiment directory: "
-            "fits and their summary figures to <dir>/[<scope>/]growth_model/ "
-            "(default: --base-dir, or the growth table's analysis directory); a "
-            "directory named like a scope is refused (the stage's tree), and so is "
-            "an experiment's analysis directory or any directory inside it, for a "
-            "table with no scope (its growth_model/ is shared) or with a scope "
-            "column (each <scope>/growth_model/ is the stage's); a table with no "
-            "scope sitting in an analysis directory is fitted here"
+            "Write under this directory instead. One named like a scope is "
+            "refused, as is an analysis directory for a table with no scope or "
+            "several."
         ),
     )
     p_growth_model.set_defaults(func=run_growth_model_command)
 
     p_aggregate = sub.add_parser(
         "aggregate",
-        help="Aggregate growth data across biological replicates into unified_growth_data.csv",
+        help=(
+            "Pool the growth data of a study's experiments into unified_growth_data.csv"
+        ),
     )
     p_aggregate.add_argument(
         "--base-dir",
         type=Path,
         default=None,
-        help="One tree of per-date experiment subdirectories "
-             "(e.g. one strain pairing's folder on one microscope)",
+        help=(
+            "A folder of per-date experiment directories, e.g. one strain "
+            "pair on one microscope"
+        ),
     )
     p_aggregate.add_argument(
         "--study",
         type=Path,
         default=None,
-        help="A study directory holding friendchip_study.json (see `friendchip study sync`): "
-             "its include globs span every microscope the pair was imaged on. Output lands "
-             "beside the registry and _study_manifest.json records what it was built from.",
+        help=(
+            "A study directory (friendchip_study.json, see `friendchip "
+            "study sync`). The output lands beside it, with a "
+            "_study_manifest.json."
+        ),
     )
     p_aggregate.add_argument(
         "--roots",
@@ -4804,22 +5190,20 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         action="extend",
         default=None,
-        help="Experiment directories (globs allowed; a repeated --roots adds to "
-             "the list); needs --output. The cwd is never auto-globbed.",
+        help=("Experiment directories (globs allowed, repeatable). Needs --output."),
     )
     p_aggregate.add_argument(
         "--output",
         type=Path,
         default=None,
         help="Output CSV path (default: <base-dir>/unified_growth_data.csv, else "
-             "beside the --study registry)",
+        "beside the --study registry)",
     )
     p_aggregate.set_defaults(func=run_aggregate_command)
 
     p_growth_db = sub.add_parser(
         "growth-database",
-        help="Build a cross-experiment DuckDB database from many analysis roots "
-             "(duckdb is a bioio dep: pixi run -e bioio friendchip growth-database)",
+        help=("Build a DuckDB database of many experiments"),
     )
     p_growth_db.add_argument(
         "--roots",
@@ -4827,9 +5211,10 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         action="extend",
         default=None,
-        help="Experiment or Growth_rates_analysis directories (globs allowed, e.g. "
-             "'/data/*/Growth_rates_analysis'); a repeated --roots adds to the "
-             "list. The cwd is never auto-globbed.",
+        help=(
+            "Experiment or Growth_rates_analysis directories (globs "
+            "allowed, repeatable)."
+        ),
     )
     p_growth_db.add_argument(
         "--registry",
@@ -4841,75 +5226,102 @@ def build_parser() -> argparse.ArgumentParser:
         "--study",
         type=Path,
         default=None,
-        help="A study directory (friendchip_study.json): roots from its include globs minus "
-             "its exclusions; the DB lands beside the registry with a _study_manifest.json.",
+        help=(
+            "A study directory (friendchip_study.json). The database lands "
+            "beside it, with a _study_manifest.json."
+        ),
     )
     p_growth_db.add_argument(
         "--out",
         type=Path,
         default=None,
-        help="Output .duckdb path; .duckdb is appended when it has no suffix (default: "
-             "growth_database.duckdb in the directory the experiments share, or in the "
-             "study directory with --study)",
+        help=(
+            "Output .duckdb path (default: growth_database.duckdb in the "
+            "directory the experiments share, or in the study directory)."
+        ),
     )
     p_growth_db.set_defaults(func=run_growth_database_command)
 
     p_study = sub.add_parser(
         "study",
-        help="Studies: the experiments that belong together across microscopes "
-             "(a directory with friendchip_study.json)",
+        help=("The experiments that belong together across microscopes"),
     )
     study_sub = p_study.add_subparsers(dest="study_subcommand", required=True)
     p_study_sync = study_sub.add_parser(
         "sync",
-        help="Create/refresh one study per strain pair from the instrument trees; "
-             "reports what is new or gone. Dry run unless --apply.",
+        help=(
+            "Create or refresh one study per strain pair, and report what "
+            "is new or gone. Writes nothing without --apply."
+        ),
     )
     p_study_sync.add_argument(
-        "--studies-root", required=True, type=Path,
+        "--studies-root",
+        required=True,
+        type=Path,
         help="Where study directories live, e.g. <share>/Studies",
     )
     p_study_sync.add_argument(
-        "--instruments", required=True, type=str, nargs="+", action="extend",
-        help="Instrument roots whose children are pair folders, globs allowed, e.g. "
-             "'<share>/scope*' for <share>/<instrument>/<pair>/<date>; a repeated "
-             "--instruments adds to the list",
+        "--instruments",
+        required=True,
+        type=str,
+        nargs="+",
+        action="extend",
+        help=(
+            "Instrument roots whose children are pair folders (globs "
+            "allowed, repeatable), e.g. '<share>/scope*' for "
+            "<share>/<instrument>/<pair>/<date>"
+        ),
     )
-    p_study_sync.add_argument("--apply", action="store_true", help="Write the registries.")
+    p_study_sync.add_argument(
+        "--apply", action="store_true", help="Write the registries."
+    )
     p_study_sync.set_defaults(func=_study_sync_command)
     p_study_status = study_sub.add_parser(
         "status",
-        help="Members of one study and whether its aggregate / database are still "
-             "built from what is on disk (content + parameter fingerprints).",
+        help=(
+            "A study's members, and whether its outputs are still built "
+            "from what is on disk"
+        ),
     )
-    p_study_status.add_argument("study_dir", type=Path)
+    p_study_status.add_argument(
+        "study_dir",
+        type=Path,
+        help="The study directory, which holds friendchip_study.json.",
+    )
     p_study_status.set_defaults(func=_study_status_command)
 
     p_explore = sub.add_parser(
         "explore",
-        help="Install the per-experiment marimo notebook and print the launch command",
+        help=(
+            "Install the notebook that reads an experiment's results, and "
+            "print how to open it"
+        ),
     )
     _add_config_arg(
         p_explore,
-        help="Experiment config; the notebook goes into its source_directory. "
-             "Without --config or --source-dir, friendchip_config.json in the "
-             "working directory (under `pixi run`, the FriendChip checkout).",
+        help=(
+            "The experiment's config; the notebook goes into its "
+            "source_directory. Without either flag: friendchip_config.json "
+            "in the working directory."
+        ),
     )
     p_explore.add_argument(
-        "--source-dir", type=Path, default=None,
+        "--source-dir",
+        type=Path,
+        default=None,
         help="Experiment directory to install the notebook in; wins over the "
-             "config's source_directory.",
+        "config's source_directory.",
     )
     p_explore.set_defaults(func=run_explore_command)
 
-    p_notify = sub.add_parser("notify", help="Manage pipeline notifications")
+    p_notify = sub.add_parser("notify", help=("Set up and test notifications"))
     notify_sub = p_notify.add_subparsers(dest="notify_subcommand", required=True)
 
     p_notify_discover = notify_sub.add_parser(
         "discover",
         help=(
-            "Print Telegram chat IDs from recent bot updates. "
-            "Telegram backend only; requires FRIENDCHIP_TELEGRAM_TOKEN env var."
+            "Print Telegram chat IDs from recent messages to the bot. Needs "
+            "FRIENDCHIP_TELEGRAM_TOKEN."
         ),
     )
     _add_config_arg(p_notify_discover, default=Path(DEFAULT_CONFIG_FILENAME))
@@ -4923,9 +5335,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_notify_array = notify_sub.add_parser(
         "array-summary",
         help=(
-            "Send ONE notification summarising a finished SLURM array stage. "
-            "Run by the reporter job the generated submit script queues with "
-            "--dependency=afterany; not normally invoked by hand."
+            "Send one notification summarising a finished SLURM array. The "
+            "generated submit script runs it; you rarely need to."
         ),
     )
     _add_config_arg(p_notify_array, default=Path(DEFAULT_CONFIG_FILENAME))
@@ -4940,17 +5351,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_self_update = sub.add_parser(
         "self-update",
-        help="Move this git install to its latest release (a release tag, never a "
-             "branch's newest commit), then reinstall and verify its environments. "
-             "Says 'up to date' at or past the latest release; refuses changed files, "
-             "unreleased commits of your own, a live run or a SLURM job, and says why. "
-             "First asks to update pixi, and uv and marimo when the installer "
-             "installed them (recommended; Enter means yes).",
+        help=(
+            "Move this install to its latest release, then reinstall and "
+            "check its environments. Refuses changed files, unreleased "
+            "commits, a live run or a SLURM job."
+        ),
     )
     p_self_update.add_argument(
-        "--dry-run", action="store_true",
-        help="Fetch the release tags and say which latest release it would move to "
-             "and what it would run; change nothing else.",
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Say which release it would move to and what it would run. "
+            "Changes nothing but the fetched tags."
+        ),
     )
     p_self_update.set_defaults(func=self_update_command)
 

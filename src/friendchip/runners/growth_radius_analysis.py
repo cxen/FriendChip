@@ -1,96 +1,32 @@
-"""Growth rate vs partner-proximity radius correlation runner.
+"""Growth against the partner's share of a disk around each cell, over many radii.
 
-For each position sweeps a configurable range of circular radii and for every
-(position, channel, radius, frame) computes the fraction of partner-channel pixels
-in the neighbourhood of each tracked cell, then correlates that fraction with the
-cell's sliding-window growth rate (both Spearman and Pearson).
+Writes ``Growth_rates_analysis/whole_chamber/radius_analysis/[<split>/]``:
 
-Reads each position's track_output_strack_updated.csv and tracking_strack.h5,
-written by the lineage stage. Outputs go under
-Growth_rates_analysis/whole_chamber/radius_analysis/[<split>/], and every name
-ends ``_whole_chamber[_<split>]`` before its extension (written ``…`` below):
+* the correlation of growth with the partner fraction at each radius, for the disk, the
+  ring at that radius (annulus) and within frames;
+* the interaction range: the ring's peak radius. It describes the arrangement and does
+  not confirm `interaction_model`'s ℓ_s;
+* growth against the distance to the nearest donor;
+* ``distance/manual_<R>um/`` for each of ``distances_microns``: density figures and
+  partner-fraction bins.
 
-  <prefix>_raw….csv, <prefix>_correlations….csv
-  <prefix>_<channel>_{spearman,pearson}_{correlation,annulus,within_frame}_radius….png
-  <prefix>_interaction_range….csv (A1)
-  <prefix>_{nearest_donor,nearest_donor_curve}….csv, <prefix>_<channel>_nearest_donor….png (A2)
-  interaction_index….parquet (a CSV only when Parquet cannot be written)
-  distance/manual_<R>um/manifest.json
-  distance/manual_<R>um/partner_growth_density_<channel>_<level>_radius<R>….png
-  distance/manual_<R>um/<prefix>_partner_fraction_bins….csv
+``partner_effect_<R>um_whole_chamber.csv``, at the root, has growth on partner density,
+adjusted for own density and depth. The wiki lists every file.
 
-and, at the radius_analysis/ root, partner_effect_<R>um_whole_chamber.csv with
-partner_effect_<channel>_<R>um_whole_chamber.png.
+A channel with too few cells at a position leaves every statistic per level, by name.
 
-The correlation-vs-radius sweep (above) runs once — its X-axis spans every radius.
+A split whose sweep is current is not measured again, and keeps its donor tables.
 
-The distance-dependent bundles under `distance/` are the analysis's actual question:
-"what is the growth of each partner at R µm from the interface". One
-`manual_<R>um/` per entry in `distances_microns` (default 5/10/15 µm). The derived
-per-(channel, level) `auto/` condition is retired: a run removes
-one an older version left, and the peak radius stays a result in the A1 table.
-
-Phase A2 adds a point-pattern neighbourhood analytic from both channels' centroids
-(computed once per position, over every `NEIGHBOURHOOD_FRAME_STRIDE`-th frame): growth
-vs nearest opposite-channel (donor) distance. The A3 interaction matrix, the A4
-growth mark correlation g(r) and the A5 time lag are retired. Best-effort —
-computed only on the recompute path (a reuse run leaves existing A2 outputs
-untouched).
-
-Phase A1 adds an *annulus*-resolved interaction profile alongside the cumulative one:
-the raw CSV carries annulus_partner_fraction (partner occupancy in the shell *at*
-radius r, derived by differencing consecutive disk convolutions — no extra compute);
-the correlations CSV adds spearman/pearson_annulus; and an interaction-range table
-reads the peak and intensity-weighted-mean radii off the annulus profile —
-model-free lengths; interaction_model sets the peak beside its screened-diffusion ℓ_s.
-They describe the arrangement and do not validate ℓ_s. The exponential
-correlation length ξ once fitted to |corr|(r) is retired: a run removes the
-ξ figure an earlier run left. All best-effort: an older reused raw CSV without the annulus column degrades
-the profile/range outputs to skipped, leaving the cumulative outputs unchanged.
-
-The raw CSV also carries a self/total local-density covariate (self_fraction,
-local_density); the correlations CSV adds crowding-controlled
-(spearman_partial_self — the meaningful one, since same-channel and partner occupancy
-are complementary in a packed chamber; spearman_partial_density kept for continuity but
-near-inert, measured by the applicability review) and within-frame time-controlled
-(spearman/pearson_within_frame) variants. The strain mixing (assortment) index once
-computed per bundle is retired; a run removes its files.
-
-If the raw and correlation CSVs already exist, the heavy computation is skipped and
-those CSVs are reused for plotting (test mode always recomputes).
-
-THE SPARSE-CHANNEL GATE: every LEVEL statistic here pools positions,
-so a position × channel below ``growth_analysis.min_cells_per_frame`` tracked cells
-per frame (``drop_sparse_channels`` over the whole chamber's ``growth_data.csv``,
-through ``sparse_channel_pairs``, once per split) is left out of them: the per-level
-radius-profile curves and the interaction-range table drawn from them, the A2
-level figure, each condition's density panels, and partner_effect's per-level
-fit. The per-position tables (correlations, nearest donor, partner-fraction bins)
-keep every row. Exclusions are named in the log, the stage message and
-``details["sparse_excluded"]``; the threshold is in the partner_effect and
-per-level views records.
-Measured on one experiment's drug split, where a 2-cell mCherry chamber was the one
-sparse pair: its own ρ of −0.63…−0.70 put the dose-0 mCherry level curve at
-−0.10…−0.13 over 1.3–15 µm where the other four chambers read +0.005…+0.010, and
-that curve peaked at 3.9 µm with the chamber and at 9.1 µm without it; from 0.4% of
-the rows it moved partner_effect's 5 µm dose-0 slope 0.0006 → 0.0015 and its r² ×15.
-
-Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan): the partner-fraction
-radius sweep, the share of partner-channel pixels in a disc around each cell correlated
-with its growth rate across radii. Written for FriendChip from a behaviour
-specification; see THIRD_PARTY_NOTICES.
+Builds on ideas of the Image Analysis Applet (A. Vaidyanathan), written for FriendChip
+from a behaviour specification; see THIRD_PARTY_NOTICES.
 """
-# The sparse-gate measurement above: a co-culture experiment, 2026-08-27,
-# drug split, Pos02 mCherry.
-# Partner proximity is defined between two strains, so every structure here is keyed
-# on a PAIR — but on the RESOLVED pair (`channel_pair(config)`, `_helpers/scope.py`),
-# not the literal GFP/mCherry it used to spell. `pair[0]`/`pair[1]` are
-# `growth_channels`' order and nothing else; `chan_a_*`/`chan_b_*` name that position
-# rather than a fluorophore, because a variable called `gfp_df` holding another
-# channel's frame is the misleading-name half of the same defect. ROLES still come
-# from the sheet (`channel_roles`) — which strain is the donor is a fact about the
-# experiment, not about the order two directories are listed in. On one strain
-# channel the stage skips at rc=0 with a stated reason: a monoculture has no partner.
+# Every structure here is keyed on the RESOLVED pair (`channel_pair(config)`,
+# `_helpers/scope.py`), never on literal channel names.
+# `pair[0]`/`pair[1]` are `growth_channels`' order and nothing else, and
+# `chan_a_*`/`chan_b_*` name that position, not a fluorophore. ROLES come from the sheet
+# (`channel_roles`): which strain is the donor is a fact about the experiment. On one
+# strain channel the stage skips at rc=0 with a stated reason. The sparse gate was
+# measured on a co-culture experiment, 2026-08-27.
 
 from __future__ import annotations
 
@@ -259,13 +195,13 @@ logger = logging.getLogger("friendchip.growth_radius_analysis")
 # flat 2 GiB, which was ~2x low on a long split and swapped a shared box. Calibration:
 # 197 MiB of lineage CSV -> 3.9-4.4 GB RSS, so ~20x the CSV bytes on top of a fixed
 # interpreter + libs floor; 24x carries headroom.
-_RAM_BASE_BYTES = 512 * 2**20         # interpreter + libs, measured floor
+_RAM_BASE_BYTES = 512 * 2**20  # interpreter + libs, measured floor
 _RAM_BYTES_PER_CSV_BYTE = 24
 # Same calibration expressed per ROW, for the exact path: 979,207 rows against
 # ~3.9 GB of data-dependent RSS is ~4.0 KiB/row; 5 KiB carries the same headroom
 # as the 24x above (197 MiB / 979,207 rows = 211 B/row, x24 = 5.1 KiB).
 _RAM_BYTES_PER_ROW = 5000
-_RAM_FALLBACK_PER_JOB_BYTES = 2048 * 2**20   # unstatable inputs: the old constant
+_RAM_FALLBACK_PER_JOB_BYTES = 2048 * 2**20  # unstatable inputs: the old constant
 
 
 #: Does a re-run of this stage SKIP work that is already complete? Read by
@@ -342,25 +278,19 @@ def _stream_spilled_to_csv(
 ) -> pd.DataFrame:
     """Write the raw measurement CSV a position at a time; return the correlations.
 
-    The combined table is NOT materialised. Measured 2026-08-06 on the 2026-04-23 experiment's
-    `starvedDrug` split (795 frames), it is **142,289,308 rows x 14 columns**: loading
-    the parts costs 17.9 GB, `pd.concat` 29.5 GB, and the global `sort_values` a
-    further full copy at 35.7 GB — which is the 37.8 GB the kernel killed. Row
-    count is linear in frames, so the ordinary 200-600 frame range was already
-    near the edge; this split only crossed it.
+    The combined table is never held in memory, because its row count grows with the
+    frames and a long split does not fit in RAM. The per-part pass gives
+    EXACTLY the whole table's result, and it depends on two properties:
 
-    Two properties make the per-part pass EXACT rather than an approximation:
+    * Each part holds one position and ``_OUTPUT_SORT_PRIORITY`` leads with position.
+      Applying ``sort_for_output`` per part and writing the parts in position order
+      therefore equals one global sort.
+    * ``_correlation_profile`` groups by ``(position, channel, circle_radius)``, so a
+      per-position summary is the same summary. Only those small rows are accumulated
+      here.
 
-    * The parts are one-per-position and ``_OUTPUT_SORT_PRIORITY`` leads with
-      position, so applying ``sort_for_output`` per part and writing the parts in
-      position order is identical to sorting the whole table. The global sort —
-      and its copy — is unnecessary.
-    * ``_correlation_profile`` groups by ``(position, channel, circle_radius)``
-      with position leading, so a per-position summary is the same summary. Only
-      those small per-group rows are accumulated here.
-
-    ``_annotate_radius_table`` is row-wise (and copies), so it too costs one part
-    rather than the whole table.
+    ``_annotate_radius_table`` is row-wise, so it runs per part too. Returns an empty
+    frame when no part holds a row.
     """
     corr_parts: list[pd.DataFrame] = []
     with stream_csv_atomic(raw_path) as tmp_path:
@@ -404,8 +334,10 @@ def _append_parts(
         # `stream_csv_atomic` renames once after the last part: same
         # peak disk, and a kill leaves the previous raw.csv, never a truncated one.
         part.to_csv(  # atomic-exempt: appends to stream_csv_atomic's temp
-            out_path, mode="w" if not header_written else "a",
-            header=not header_written, index=False,
+            out_path,
+            mode="w" if not header_written else "a",
+            header=not header_written,
+            index=False,
         )
         header_written = True
         del part, corr
@@ -445,6 +377,7 @@ def _estimate_ram_per_job(
         return _RAM_FALLBACK_PER_JOB_BYTES
     return _RAM_BASE_BYTES + largest
 
+
 _DEFAULT_PIXEL_TO_MICRON = DEFAULT_PIXEL_SIZE_UM
 MARKER_STYLE_CYCLE = ["o", "s", "D", "^", "v", "P", "X", "+", "x"]
 #: The sweep in MICRONS (`radius_range_um` / `radius_step_um`).
@@ -478,12 +411,13 @@ INTERACTION_INDEX_STEM = "interaction_index"
 #: The grid spans the swept radius range, which is the physical scale this whole
 #: analysis probes; distances beyond it get one open `[max, ∞)` bin, counted but
 #: with no defined centre, so they are neither dropped nor drawn at a made-up x.
-_A2_DISTANCE_BINS = 8           # fixed bins for the growth-vs-donor-distance curve
+_A2_DISTANCE_BINS = 8  # fixed bins for the growth-vs-donor-distance curve
 
 
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class _RadiusSettings:
@@ -521,6 +455,7 @@ def _build_settings(
     # ``quiet`` is the verifier's and the preview's: the run prints the gate's notes on the
     # declared exclusions, so the check does not repeat them.
     from friendchip.config.adapters import source_directory as get_source_dir
+
     src = Path(get_source_dir(config)).expanduser().resolve()
     section = _section(config, "growth_radius_analysis")
     positions = _resolve_positions_int(config)
@@ -562,7 +497,9 @@ def _build_settings(
         # table and every figure falls to the generic GFP/mCherry one.
         # `""`, never None, when nothing resolves: the field is recorded, and a
         # falsy style keeps its figure colours.
-        expt_config=style_or_blank(resolve_expt_config(config, src, "growth_radius_analysis")),
+        expt_config=style_or_blank(
+            resolve_expt_config(config, src, "growth_radius_analysis")
+        ),
         radius_range=(r_min, r_max),
         radius_step=max(round(r_step, 6), 0.1),
         start_frame=start_frame,
@@ -592,6 +529,7 @@ def _build_settings(
 # ---------------------------------------------------------------------------
 # Path helpers
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class _ChannelResources:
@@ -765,7 +703,9 @@ def _resolve_split_scope(
     for pos_entry in positions:
         try:
             resources = _build_channel_resources(
-                pos_entry, split_token=split_filter[0] if split_filter else "", pair=pair
+                pos_entry,
+                split_token=split_filter[0] if split_filter else "",
+                pair=pair,
             )
         except FileNotFoundError as exc:
             # No lineage resources for this position/split → no data, a skip
@@ -824,8 +764,11 @@ class _SweepReuse:
     @property
     def reusable(self) -> bool:
         return (
-            self.measurement.complete and self.csvs_present
-            and self.views is not None and self.views.complete and not self.moved
+            self.measurement.complete
+            and self.csvs_present
+            and self.views is not None
+            and self.views.complete
+            and not self.moved
         )
 
     @property
@@ -909,9 +852,7 @@ def _split_order(
     )
 
 
-def preview_resume(
-    config: Mapping[str, Any], *, test: bool = False
-) -> ResumePreview:
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
     """How many splits a re-run would REUSE, and how many it would recompute.
 
     Read by ``friendchip plan``. The unit here is the SPLIT,
@@ -950,7 +891,9 @@ def preview_resume(
         return ResumePreview(
             "growth_radius_analysis", note="no tracking output to analyse yet"
         )
-    positions = _discover_positions(tracking_root, settings.positions or None, config=config)
+    positions = _discover_positions(
+        tracking_root, settings.positions or None, config=config
+    )
     if not positions:
         return ResumePreview("growth_radius_analysis", note="no positions available")
 
@@ -966,8 +909,10 @@ def preview_resume(
     # shared; the enumeration feeding it was not.
     try:
         split_order, _stale = _split_order(
-            config, tracking_root,
-            selected_splits=settings.selected_splits, positions=settings.positions,
+            config,
+            tracking_root,
+            selected_splits=settings.selected_splits,
+            positions=settings.positions,
         )
     except ValueError as exc:
         return ResumePreview("growth_radius_analysis", note=str(exc))
@@ -981,8 +926,11 @@ def preview_resume(
     for split_token in split_order:
         split_text = split_log_phrase(split_token)
         scope = _resolve_split_scope(
-            positions, [split_token] if split_token else None,
-            split_text=split_text, pair=channel_pair(config), split_token=split_token,
+            positions,
+            [split_token] if split_token else None,
+            split_text=split_text,
+            pair=channel_pair(config),
+            split_token=split_token,
         )
         if not scope.valid_positions:
             unknown += 1
@@ -998,7 +946,9 @@ def preview_resume(
         # both CSVs, the per-level views and a moved grouping map.
         try:
             reuse = _sweep_reuse_decision(
-                base_dir, raw_path, corr_path,
+                base_dir,
+                raw_path,
+                corr_path,
                 inputs=_measurement_inputs(
                     scope.valid_positions, scope.resources_by_pos
                 ),
@@ -1023,7 +973,10 @@ def preview_resume(
 
     return ResumePreview(
         "growth_radius_analysis",
-        skip=skip, redo=redo, unknown=unknown, reasons=tuple(reasons),
+        skip=skip,
+        redo=redo,
+        unknown=unknown,
+        reasons=tuple(reasons),
     )
 
 
@@ -1053,7 +1006,9 @@ def _cell_props_refusal(
     # A stale split cut is among them, to be named.
     handles = [
         lin
-        for pos_dir in pos_dirs for token in split_order for ch in pair
+        for pos_dir in pos_dirs
+        for token in split_order
+        for ch in pair
         if (lin := split_lineage(pos_dir, ch, token, unfinished=True)) is not None
     ]
     return skipped_cell_props_refusal(
@@ -1077,10 +1032,14 @@ def _build_channel_resources(
     for channel in pair:
         channel_dir = pos_entry.path / channel
         if not channel_dir.is_dir():
-            raise FileNotFoundError(f"Missing {channel} directory under {pos_entry.path}")
+            raise FileNotFoundError(
+                f"Missing {channel} directory under {pos_entry.path}"
+            )
         files = split_lineage(pos_entry.path, channel, split_token, log=logger)
         if files is None:
-            raise FileNotFoundError(f"No lineage directory for {channel} under {channel_dir}")
+            raise FileNotFoundError(
+                f"No lineage directory for {channel} under {channel_dir}"
+            )
         # The table with rates when there is one, else the one lineage wrote.
         csv_path = files.updated_or_raw()
         if not csv_path.is_file():
@@ -1091,7 +1050,9 @@ def _build_channel_resources(
         if not h5_path.is_file():
             raise FileNotFoundError(f"Missing {h5_path.name} under {files.lineage_dir}")
         resources[channel] = _ChannelResources(
-            csv_path=csv_path, h5_path=h5_path, split_label=files.split,
+            csv_path=csv_path,
+            h5_path=h5_path,
+            split_label=files.split,
         )
     return resources
 
@@ -1099,6 +1060,7 @@ def _build_channel_resources(
 # ---------------------------------------------------------------------------
 # Data loading
 # ---------------------------------------------------------------------------
+
 
 def _running_sums(start: float, step: float, ceiling: float):
     """``start, start+step, start+2·step, …`` while ≤ ``ceiling``, ACCUMULATED.
@@ -1177,33 +1139,34 @@ _GROWTH_PROVENANCE = "segment_index"
 def _read_cell_table(csv_path: Path) -> pd.DataFrame:
     """One channel's lineage table, every column kept, keys typed.
 
-    Rows missing any of ``trackID``/``frame``/``x``/``y`` are dropped (a missing
-    growth value is not a reason to drop a row here); those four are then cast
-    to int64/int64/float64/float64 and the index pandas left is kept. ``trackID``
-    stays the jump gate's per-SEGMENT id; ``source_trackID`` is only for what
-    leaves the runner.
+    Rows missing any of ``trackID``/``frame``/``x``/``y`` are dropped, but never for a
+    missing growth value. Those four are cast to int64/int64/float64/float64, and the
+    index pandas left is kept. ``trackID`` stays the jump gate's per-SEGMENT id;
+    ``source_trackID`` is only for what leaves the runner.
 
-    A populated table missing a key column, or every growth spelling, raises
-    ``KeyError`` (the worker's failure path). An EMPTY table never gets here —
-    the worker's ``_table_is_empty`` check skips it first. The one exception: a
-    table ``growth_analysis`` processed (its provenance column
-    ``segment_index`` is there) but where no track reached the fit window has no
-    growth column BY DESIGN (``_recompute_growth_table``'s nothing-to-fit
-    branch). Its cells are real, so they are read with no growth rate: they
-    still count as partners and as own-strain neighbours. Met on a declared
-    failed-inoculation chamber (an experiment of 2026-08-04, Pos10) whose GFP channel held 1-2
-    misassigned cells per frame, every track under the window.
+    Raises ``KeyError``, the worker's failure path, when a key column or every growth
+    spelling is missing. A legacy growth column is read with a warning. An EMPTY table
+    never gets here (``_table_is_empty``).
+
+    One exception: ``growth_analysis`` writes no growth column BY DESIGN when no track
+    reached the fit window (``_recompute_growth_table``); its provenance column
+    ``segment_index`` marks such a table. Those cells are real, so they are read with no
+    growth rate and still count as partners and own-strain neighbours.
     """
     table = pd.read_csv(csv_path)
     absent = sorted(set(_CELL_TABLE_KEYS).difference(table.columns))
     if absent:
         raise KeyError(f"{csv_path}: missing required column(s) {', '.join(absent)}")
-    if _GROWTH_COLUMN not in table.columns and _GROWTH_PROVENANCE in table.columns \
-            and not any(c in table.columns for c in _LEGACY_GROWTH_COLUMNS):
+    if (
+        _GROWTH_COLUMN not in table.columns
+        and _GROWTH_PROVENANCE in table.columns
+        and not any(c in table.columns for c in _LEGACY_GROWTH_COLUMNS)
+    ):
         logger.warning(
             "%s: no track reached the growth-fit window, so its %d cell-frame(s) "
             "carry no growth rate; they are read as partners only",
-            csv_path, len(table),
+            csv_path,
+            len(table),
         )
         table[_GROWTH_COLUMN] = np.nan
     if _GROWTH_COLUMN not in table.columns:
@@ -1213,14 +1176,15 @@ def _read_cell_table(csv_path: Path) -> pd.DataFrame:
             raise KeyError(f"{csv_path}: no growth-rate column (looked for {names})")
         logger.warning(
             "%s: no %s column; reading the legacy %s in its place",
-            csv_path, _GROWTH_COLUMN, legacy,
+            csv_path,
+            _GROWTH_COLUMN,
+            legacy,
         )
         table = table.rename(columns={legacy: _GROWTH_COLUMN})
     table = table.dropna(subset=list(_CELL_TABLE_KEYS))
     return table.astype(
         {"trackID": np.int64, "frame": np.int64, "x": np.float64, "y": np.float64}
     )
-
 
 
 def _position_level_map(
@@ -1317,6 +1281,7 @@ def _level_at_position_or_none(
 # Core computation
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class _CellMeasurement:
     position: str
@@ -1355,13 +1320,14 @@ def _measurements_to_df(measurements: list[Any]) -> pd.DataFrame:
     """
     if not measurements:
         return pd.DataFrame(columns=_MEASUREMENT_COLUMNS)
-    if not isinstance(measurements[0], dict):   # per-row dataclasses (tests, callers)
+    if not isinstance(measurements[0], dict):  # per-row dataclasses (tests, callers)
         return pd.DataFrame([m.__dict__ for m in measurements])
     cols: dict[str, Any] = {}
     for name in _MEASUREMENT_COLUMNS:
         parts = [m[name] for m in measurements]
         cols[name] = (
-            np.concatenate(parts) if isinstance(parts[0], np.ndarray)
+            np.concatenate(parts)
+            if isinstance(parts[0], np.ndarray)
             else [v for part in parts for v in part]
         )
     return pd.DataFrame(cols, columns=_MEASUREMENT_COLUMNS)
@@ -1372,22 +1338,20 @@ def _measurable_cells_by_frame(
 ) -> dict[int, pd.DataFrame]:
     """One channel's measurable cells, keyed by frame number (a Python ``int``).
 
-    A row is measurable when (1) its ``frame`` is one of ``frames`` (equality, so
-    a float ``3.0`` matches ``3``), (2) its ``growth_rate_sliding_window``, read
-    as a number with anything unparseable taken as missing, is finite, and (3)
-    ``trackID``, ``frame``, ``x`` and ``y`` are all present. Nothing else filters:
-    negative and zero rates stay, rows are never deduplicated or clipped.
+    A row is measurable when its ``frame`` equals one of ``frames`` (``3.0`` matches
+    ``3``), its ``growth_rate_sliding_window`` reads as a finite number, and
+    ``trackID``, ``frame``, ``x`` and ``y`` are present. Nothing else filters: negative
+    and zero rates stay, and rows are never deduplicated or clipped.
 
-    Each frame's table carries every input column (``source_trackID`` included:
-    ``label_stack_ids`` reads it downstream), ``trackID`` and ``frame`` as int64,
-    and a float64 ``growth_rate`` (replacing any column of that name). The
-    centroid stays the float ``x``/``y`` — it is rounded only by the density
-    helper (``_helpers/density.py``). Rows keep the table's order within a frame,
-    because the correlation profile reduces in it. A requested frame with no
-    measurable row gets no entry, never an empty table. The input is not touched.
+    Each frame's table carries every input column (``label_stack_ids`` reads
+    ``source_trackID`` downstream), ``trackID`` and ``frame`` as int64, and a float64
+    ``growth_rate``. The centroid stays a float, because only the density helper rounds
+    it (``_helpers/density.py``). Rows keep the table's order, because the correlation
+    profile reduces in it. A frame with no measurable row gets no entry. The input is
+    not modified.
 
-    Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan); rewritten
-    from a behaviour spec.
+    Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan); rewritten from a
+    behaviour spec.
     """
     by_frame: dict[int, pd.DataFrame] = {}
     if len(table.columns) == 0 or len(table) == 0:
@@ -1433,21 +1397,20 @@ def _measurement_chunk(
 ) -> dict[str, Any] | None:
     """One frame × channel × radius of raw rows, as a columnar chunk (or None).
 
-    ``inside_rows`` are the positional rows of ``frame_df`` whose rounded centroid
-    lies in the frame (ascending); the count vectors are aligned with them and
-    arrive as float32: partner pixels in the disc, own-channel pixels in the disc
-    with the focal cell's own label left out (the one own-density definition,
-    ``_helpers/density.py``), and the disc's in-frame area. The focal cell's own
-    pixels ARE in that area — the shares are of the whole in-frame disc (Applet
-    parity). The optional ring vectors are the annulus between the
-    previous ladder radius and this one.
+    ``inside_rows`` are the ascending positional rows of ``frame_df`` whose rounded
+    centroid lies in the frame. The count vectors align with them and arrive as float32:
+    partner pixels, own-channel pixels without the focal cell's label
+    (``_helpers/density.py``), and the disc's in-frame area. That area includes the
+    focal cell's own pixels (Applet parity). The optional ring vectors are
+    the annulus between the previous ladder radius and this one.
 
-    Every quotient is taken in float32 and only then widened (a float64 division
-    rounded back differs by double rounding), and ``local_density`` divides the
-    float32 SUM of the counts, not the sum of the two fractions — both decide the
-    raw CSV's bytes. Cells keep their table order, which the correlation summary
-    reduces in. Per-cell columns are numpy arrays and per-call constants plain
-    lists; ``_measurements_to_df`` tells them apart by type.
+    Two rules decide the raw CSV's bytes. Every quotient is taken in float32 and only
+    then widened. ``local_density`` divides the float32 SUM of the counts, not the sum
+    of the two fractions.
+
+    Cells keep their table order, because the correlation summary reduces in it.
+    Per-cell columns are numpy arrays and per-call constants are plain lists;
+    ``_measurements_to_df`` tells them apart by type.
     """
     if frame_df is None or frame_df.empty or len(inside_rows) == 0:
         return None
@@ -1477,20 +1440,20 @@ def _measurement_chunk(
     # order), so the chunk carries exactly those 14 names; `strict` catches drift.
     # The level travels in the public, Cm-named `cm_concentration` output column.
     values = (
-        repeated(position_id),                                    # position
-        repeated(position_numeric),                               # position_numeric
-        repeated(channel),                                        # channel
-        label_stack_ids(frame_df).to_numpy(dtype=np.int64)[rows], # track_id
-        frame_df["frame"].to_numpy(dtype=np.int64)[rows],         # frame
-        np.full(n, radius, dtype=np.float64),                     # circle_radius
-        np.full(n, radius_microns, dtype=np.float64),             # …_microns
-        (p_px / area).astype(np.float64),                         # partner_fraction
-        (o_px / area).astype(np.float64),                         # self_fraction
-        ((o_px + p_px) / area).astype(np.float64),                # local_density
-        frame_df["growth_rate"].to_numpy(dtype=np.float64)[rows], # growth_rate
-        repeated(level),                                          # the level
-        repeated(split_descriptor),                               # split_descriptor
-        ring_share,                                               # annulus share
+        repeated(position_id),  # position
+        repeated(position_numeric),  # position_numeric
+        repeated(channel),  # channel
+        label_stack_ids(frame_df).to_numpy(dtype=np.int64)[rows],  # track_id
+        frame_df["frame"].to_numpy(dtype=np.int64)[rows],  # frame
+        np.full(n, radius, dtype=np.float64),  # circle_radius
+        np.full(n, radius_microns, dtype=np.float64),  # …_microns
+        (p_px / area).astype(np.float64),  # partner_fraction
+        (o_px / area).astype(np.float64),  # self_fraction
+        ((o_px + p_px) / area).astype(np.float64),  # local_density
+        frame_df["growth_rate"].to_numpy(dtype=np.float64)[rows],  # growth_rate
+        repeated(level),  # the level
+        repeated(split_descriptor),  # split_descriptor
+        ring_share,  # annulus share
     )
     return dict(zip(_MEASUREMENT_COLUMNS, values, strict=True))
 
@@ -1558,26 +1521,20 @@ def _measure_partner_occupancy(
 ) -> list[dict[str, Any]]:
     """Partner/own occupancy of every measurable cell of one position, per radius.
 
-    Returns the ``_measurement_chunk`` pieces for each (frame, radius, channel),
-    ordered frame ascending, then radius ascending (duplicates kept), then
-    ``pair`` order, cells in table order within a piece. ``_correlation_profile``
-    reduces each (channel, radius) group in arrival order, so frames must come
-    ascending.
+    Returns the ``_measurement_chunk`` pieces by ascending frame, then ascending radius
+    (duplicates kept), then ``pair`` order, cells in table order. Keep it:
+    ``_correlation_profile`` reduces each group as the rows arrive.
 
-    A frame is visited when either table holds it inside the resolved window AND
-    at least one channel has a measurable cell there; a channel with none is
-    still the partner of the other (a real partner share of 0, as proximity
-    measures it). Two tables that share no frame but both hold some
-    are read this way too; a channel with no rows at all measures nothing. A frame that either stack lacks (its
-    ``FrameIndex`` says -1, or past the last plane) yields nothing. Every count
-    comes from ``neighbourhood_counts`` (the one density definition); the disc,
-    own, partner and ring vectors reach the chunk as float32, because the chunk
-    divides in float32 and the raw CSV's bytes depend on it. The ring of a rung
-    is its disc minus the rung below, floored at 0 (two rungs can round to one
-    disc); the smallest rung's ring is its disc. Inputs are not modified.
+    A frame in the resolved window is visited when at least one channel has a measurable
+    cell there. A channel with none is still the other's partner, a real share of 0; a channel with no rows at all measures nothing. A frame either stack
+    lacks yields nothing.
 
-    Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan); rewritten
-    from a behaviour spec.
+    Every count comes from ``neighbourhood_counts``. The vectors must reach the chunk as
+    float32: the raw CSV's bytes depend on it. A rung's ring is its disc minus the rung
+    below, floored at 0; the smallest rung's ring is its disc. Inputs are not modified.
+
+    Builds on the ideas of the Image Analysis Applet (A. Vaidyanathan); rewritten from a
+    behaviour spec.
     """
     lo, hi = _resolve_frame_window(chan_a_df, chan_b_df, start_frame, end_frame)
     shared_frames = _frames_held_by_either(chan_a_df, chan_b_df, lo, hi)
@@ -1717,20 +1674,18 @@ def _measure_position_job(
 
     """
     pos_entry = entries[pos_number]
-    outcome, measurements, base_extras = (
-        _measure_position_worker(
-            pos_entry,
-            resources_by_pos.get(pos_number),
-            radii,
-            pair,
-            _level_at_position_or_none(pos_number, level_map),
-            start_frame,
-            end_frame,
-            descriptor_by_pos.get(pos_number),
-            pixel_size_um,
-            split_text,
-            (windows_by_pos or {}).get(pos_number, (0, 0, 0, 0)),
-        )
+    outcome, measurements, base_extras = _measure_position_worker(
+        pos_entry,
+        resources_by_pos.get(pos_number),
+        radii,
+        pair,
+        _level_at_position_or_none(pos_number, level_map),
+        start_frame,
+        end_frame,
+        descriptor_by_pos.get(pos_number),
+        pixel_size_um,
+        split_text,
+        (windows_by_pos or {}).get(pos_number, (0, 0, 0, 0)),
     )
     measurement_df = _measurements_to_df(measurements)
     if spill_dir is not None:
@@ -1776,7 +1731,8 @@ def _measure_position_worker(
     if empty:
         logger.info(
             "%s: %s has no tracked cells — treating as no partner data, not a failure",
-            pos_entry.label, "/".join(empty),
+            pos_entry.label,
+            "/".join(empty),
         )
         return "skip", [], {}
     try:
@@ -1823,7 +1779,8 @@ def _measure_position_worker(
     # (the same scale the cumulative/annulus profiles probe). Best-effort.
     max_distance_px = float(max(radii)) if len(radii) else 1.0
     base_extras = _compute_neighbourhood_extras(
-        chan_a_df, chan_b_df,
+        chan_a_df,
+        chan_b_df,
         pair=pair,
         position_id=position_id,
         position_numeric=pos_entry.number,
@@ -1834,15 +1791,14 @@ def _measure_position_worker(
         split_descriptor=split_descriptor,
     )
     if not measurements:
-        logger.warning(
-            "No measurements for %s in %s", pos_entry.label, split_text
-        )
+        logger.warning("No measurements for %s in %s", pos_entry.label, split_text)
     return "ok", measurements, base_extras
 
 
 # ---------------------------------------------------------------------------
 # Statistics
 # ---------------------------------------------------------------------------
+
 
 def _degenerate(*arrays: np.ndarray) -> bool:
     """True when any array is too short or constant to correlate."""
@@ -1891,9 +1847,7 @@ def _partial_corr(a: np.ndarray, b: np.ndarray, z: np.ndarray) -> float:
     return _corr(_resid(a), _resid(b))
 
 
-def _within_frame_residuals(
-    values: np.ndarray, frames: np.ndarray
-) -> np.ndarray:
+def _within_frame_residuals(values: np.ndarray, frames: np.ndarray) -> np.ndarray:
     """Subtract the per-frame mean from each value (time-control demeaning)."""
     ser = pd.Series(values)
     return (ser - ser.groupby(frames).transform("mean")).to_numpy(dtype=float)
@@ -2010,8 +1964,10 @@ def _ring(sample: _ProfileSample, ranked: bool) -> float:
 _PROFILE_STATISTICS: tuple[tuple[str, Any], ...] = (
     ("spearman_corr", lambda s: _main_pair(s, ranked=True)),
     ("pearson_corr", lambda s: _main_pair(s, ranked=False)),
-    ("spearman_partial_density",
-     lambda s: _rank_partial(s, s.total_density, "local_density")),
+    (
+        "spearman_partial_density",
+        lambda s: _rank_partial(s, s.total_density, "local_density"),
+    ),
     ("spearman_partial_self", lambda s: _rank_partial(s, s.own_share, "self_fraction")),
     ("spearman_within_frame", lambda s: _within_frame(s, ranked=True)),
     ("pearson_within_frame", lambda s: _within_frame(s, ranked=False)),
@@ -2020,9 +1976,15 @@ _PROFILE_STATISTICS: tuple[tuple[str, Any], ...] = (
 )
 
 _PROFILE_COLUMNS = [
-    "position", "position_numeric", "channel", "circle_radius",
-    "circle_radius_microns", *(name for name, _ in _PROFILE_STATISTICS),
-    "n_cells", "level", "split_descriptor",
+    "position",
+    "position_numeric",
+    "channel",
+    "circle_radius",
+    "circle_radius_microns",
+    *(name for name, _ in _PROFILE_STATISTICS),
+    "n_cells",
+    "level",
+    "split_descriptor",
 ]
 
 
@@ -2130,7 +2092,9 @@ def _resolved_positions(table: pd.DataFrame) -> pd.Series | None:
     every row resolves — so the CSV says ``1``, never ``1.0`` — and an object
     column keeping ``None`` otherwise. ``None`` when the table names no position.
     """
-    name = next((c for c in ("position_numeric", "position") if c in table.columns), None)
+    name = next(
+        (c for c in ("position_numeric", "position") if c in table.columns), None
+    )
     if name is None:
         return None
     resolved = _map_unique(table[name], _position_number_or_none)
@@ -2138,8 +2102,12 @@ def _resolved_positions(table: pd.DataFrame) -> pd.Series | None:
     if unresolved.any():
         # pandas turns [1, None] into float [1.0, NaN]; keep the ints and the None.
         return pd.Series(
-            [None if gap else int(v) for v, gap in zip(resolved, unresolved, strict=True)],
-            index=table.index, dtype=object,
+            [
+                None if gap else int(v)
+                for v, gap in zip(resolved, unresolved, strict=True)
+            ],
+            index=table.index,
+            dtype=object,
         )
     return resolved.astype(np.int64)
 
@@ -2181,7 +2149,9 @@ def _annotate_radius_table(
     out = table.copy()
     if "circle_radius" in out.columns:
         out["circle_radius"] = out["circle_radius"].astype(np.float64)
-    elif "circle_radius_microns" in out.columns:  # back-compat: (2026-10-16) pre-px table
+    elif (
+        "circle_radius_microns" in out.columns
+    ):  # back-compat: (2026-10-16) pre-px table
         out["circle_radius"] = (
             out["circle_radius_microns"].astype(np.float64) / pixel_size_um
         )
@@ -2213,9 +2183,7 @@ def _apply_current_levels(df: pd.DataFrame, level_map: dict[str, Any]) -> None:
     df["level"] = _levels_from_positions(positions, level_map)
 
 
-def _moved_level_positions(
-    table: pd.DataFrame, level_map: dict[str, Any]
-) -> list[str]:
+def _moved_level_positions(table: pd.DataFrame, level_map: dict[str, Any]) -> list[str]:
     """The positions (``PosNN``) whose persisted ``level`` is not ``level_map``'s now.
 
     The one detector of a grouping map that changed since a sweep was measured: the reuse decision (`_sweep_reuse_decision`, so run and
@@ -2233,7 +2201,8 @@ def _moved_level_positions(
     current = _levels_from_positions(positions, level_map)
     after = current.map(_cm_key) if isinstance(current, pd.Series) else unknown
     moved = {
-        int(pos) for pos, old, new in zip(positions, before, after, strict=True)
+        int(pos)
+        for pos, old, new in zip(positions, before, after, strict=True)
         if pos is not None and old != new
     }
     return [position_name(pos) for pos in sorted(moved)]
@@ -2255,8 +2224,10 @@ def _levels_moved_since_measured(
     """
     wanted = {"position", "position_numeric", "level"}
     table = pd.read_csv(
-        corr_path, usecols=lambda c: c in wanted,
-        dtype={"level": str}, keep_default_na=False,
+        corr_path,
+        usecols=lambda c: c in wanted,
+        dtype={"level": str},
+        keep_default_na=False,
     )
     return _moved_level_positions(table, level_map)
 
@@ -2274,6 +2245,7 @@ def _moved_levels_reason(moved: Sequence[str]) -> str:
 # Plotting
 # ---------------------------------------------------------------------------
 
+
 def _other_channel(channel_meta: Mapping[str, Any], channel: Any) -> str:
     """The OTHER channel in a two-channel meta mapping, or a generic word.
 
@@ -2284,8 +2256,6 @@ def _other_channel(channel_meta: Mapping[str, Any], channel: Any) -> str:
     """
     others = [name for name in channel_meta if str(name) != str(channel)]
     return str(others[0]) if len(others) == 1 else "partner"
-
-
 
 
 def _sparse_gate_for_split(
@@ -2309,19 +2279,27 @@ def _sparse_gate_for_split(
             logger.warning(
                 "Radius, %s: left %d sparse position/channel(s) out of the "
                 "per-level statistics (%s): %s",
-                split_log_phrase(split_token), len(sparse.verdict.dropped), sparse.verdict.reason,
+                split_log_phrase(split_token),
+                len(sparse.verdict.dropped),
+                sparse.verdict.reason,
                 ", ".join(sparse.verdict.dropped),
             )
-        # The count that could not run and the partner's count
-        #: logged here once, reported by `_sparse_report` from the
-        # same cached verdict.
+        # The count that could not run and the partner's count:
+        # logged here once, reported by `_sparse_report` from the same cached verdict.
         note_sparse(
-            logger, f"Radius, {split_log_phrase(split_token)}", split_token,
-            sparse.verdict, {},
+            logger,
+            f"Radius, {split_log_phrase(split_token)}",
+            split_token,
+            sparse.verdict,
+            {},
         )
         report_coupled(
-            logger, f"Radius, {split_log_phrase(split_token)}", split_token,
-            sparse.verdict, {}, {},
+            logger,
+            f"Radius, {split_log_phrase(split_token)}",
+            split_token,
+            sparse.verdict,
+            {},
+            {},
         )
         cache[split_token] = sparse
     return cache[split_token]
@@ -2348,9 +2326,7 @@ def _sparse_report(
     return excluded, notes, coupled
 
 
-def _log_emptied_levels(
-    full: pd.DataFrame, gated: pd.DataFrame, what: str
-) -> None:
+def _log_emptied_levels(full: pd.DataFrame, gated: pd.DataFrame, what: str) -> None:
     """Name each (channel, level) the gate left with NO position — it then has no
     curve or row, which must be said rather than look like missing data."""
     if full is None or full.empty or not {"channel", "level"} <= set(full.columns):
@@ -2369,7 +2345,8 @@ def _log_emptied_levels(
     if emptied:
         logger.warning(
             "%s: no non-sparse position left for %s — no level curve/row drawn there.",
-            what, ", ".join(f"{c} {lv}" for c, lv in emptied),
+            what,
+            ", ".join(f"{c} {lv}" for c, lv in emptied),
         )
 
 
@@ -2418,25 +2395,44 @@ def _draw_profile_curve(
     if not np.isfinite(means).any():
         return False
     radii_um = by_radius["circle_radius_microns"].to_numpy(dtype=float)
-    ax.plot(radii_um, means, color=colour, linewidth=style.line_width, alpha=style.alpha)
+    ax.plot(
+        radii_um, means, color=colour, linewidth=style.line_width, alpha=style.alpha
+    )
     half_width = _ci95_across_positions(by_radius["sd"], by_radius["positions"])
     if np.isfinite(half_width).any():
         ax.errorbar(
-            radii_um, means, yerr=half_width, fmt="none", ecolor=colour,
-            elinewidth=1.0, capsize=3, alpha=style.alpha, zorder=2,
+            radii_um,
+            means,
+            yerr=half_width,
+            fmt="none",
+            ecolor=colour,
+            elinewidth=1.0,
+            capsize=3,
+            alpha=style.alpha,
+            zorder=2,
         )
     # Default collection z-order (1): the line and bars pass OVER the small markers.
     ax.scatter(
-        radii_um, means, marker=marker, color=colour, edgecolors="black",
-        linewidths=style.edge_width, alpha=style.alpha,
+        radii_um,
+        means,
+        marker=marker,
+        color=colour,
+        edgecolors="black",
+        linewidths=style.edge_width,
+        alpha=style.alpha,
     )
     if style.mark_peak:
         # A separate, fully opaque 70 pt² collection on top (default edge width),
         # at the first maximum (NaN skipped; a tie goes to the smallest radius).
         top = int(np.nanargmax(means))
         ax.scatter(
-            [radii_um[top]], [means[top]], s=70, marker=marker, color=colour,
-            edgecolors="black", zorder=6,
+            [radii_um[top]],
+            [means[top]],
+            s=70,
+            marker=marker,
+            color=colour,
+            edgecolors="black",
+            zorder=6,
         )
     return True
 
@@ -2450,6 +2446,11 @@ def _sorted_levels(rows: pd.DataFrame) -> list[Any]:
         return sorted(seen)
     except TypeError:  # a mixed text/number set (refused upstream by coverage)
         return seen
+
+
+#: The profiles `_plot_radius_profile` writes over the whole disk, for `key_plots` and the
+#: verifier. A name ends in the scope and the split, not in ``_radius``.
+_RADIUS_PROFILE_GLOB = "*_correlation_radius*.png"
 
 
 def _plot_radius_profile(
@@ -2495,17 +2496,32 @@ def _plot_radius_profile(
                 colour = colours[lvl]
                 marker = MARKER_STYLE_CYCLE[i % len(MARKER_STYLE_CYCLE)]
                 if _draw_profile_curve(
-                    ax, rows[rows["level"] == lvl], corr_col, colour, marker,
+                    ax,
+                    rows[rows["level"] == lvl],
+                    corr_col,
+                    colour,
+                    marker,
                     _LEVEL_CURVE,
                 ):
                     drew = True
-                    handles.append(Line2D(
-                        [0], [0], color=colour, marker=marker, linewidth=1.6,
-                        markersize=6, label=level_label(lvl, prefix=""),
-                    ))
+                    handles.append(
+                        Line2D(
+                            [0],
+                            [0],
+                            color=colour,
+                            marker=marker,
+                            linewidth=1.6,
+                            markersize=6,
+                            label=level_label(lvl, prefix=""),
+                        )
+                    )
         elif not rows.empty:
             drew = _draw_profile_curve(
-                ax, rows, corr_col, own_colour if own_colour else "gray", "o",
+                ax,
+                rows,
+                corr_col,
+                own_colour if own_colour else "gray",
+                "o",
                 _UNGROUPED_CURVE,
             )
         if not drew:
@@ -2533,28 +2549,26 @@ def _plot_radius_profile(
 # Phase A1 — annulus-resolved interaction range (the peak radius)
 # ---------------------------------------------------------------------------
 
+
 def _interaction_range_table(
     corr_df: pd.DataFrame,
     *,
     min_peak_correlation: float = DEFAULT_MIN_PEAK_CORRELATION,
 ) -> pd.DataFrame:
-    """Per (channel, level) interaction-range summary from the annulus profile (A1).
+    """Interaction-range summary per (channel, level) from the annulus profile (A1).
 
-    The annulus growth-correlation profile spearman_annulus(r) vs shell radius is
-    the model-free interaction profile. Summarised two ways: the radius of the
-    most positive mean correlation (peak_radius_microns, gated as below) and an
-    intensity-weighted mean radius
-    (weighted_mean_radius_microns = Σ r|corr| / Σ|corr|). Positions are the
-    replicates: the profile is the per-position mean annulus correlation at each
-    radius. The exponential decay length ξ once fitted beside them is retired
-    (it was usable in 0 of 24 groups on one experiment).
+    The profile is the mean ``spearman_annulus`` over positions, the replicates, at each
+    shell radius. It is summarised in two ways:
 
-    The peak is the most POSITIVE mean correlation over the radii that at least
-    ``MIN_PEAK_POSITIONS`` positions measured, and it must exceed
-    ``min_peak_correlation``; otherwise the group has no peak (NaN radius) and
-    ``peak_status`` names why. It used to be the argmax of |mean ρ|, so a far ring
-    with a negative mean, or a radius one position measured, could win. The peak describes the arrangement; it is not a measurement of
-    ``interaction_model``'s ℓ_s.
+    * ``peak_radius_microns``: the radius of the most POSITIVE mean correlation, over
+      the radii that at least ``MIN_PEAK_POSITIONS`` positions measured. The correlation
+      must exceed ``min_peak_correlation``; otherwise the radius is NaN and
+      ``peak_status`` names why.
+    * ``weighted_mean_radius_microns``: Σ r|corr| / Σ|corr|, over every radius.
+
+    The peak describes the arrangement of the cells. It is not a measurement of
+    ``interaction_model``'s ℓ_s. The exponential decay length ξ is retired
+    and is not fitted here.
 
     Args:
         corr_df: The correlations table, one row per (position, channel, level,
@@ -2565,24 +2579,25 @@ def _interaction_range_table(
     """
     if corr_df.empty or "spearman_annulus" not in corr_df.columns:
         return pd.DataFrame()
-    has_cm = (
-        "level" in corr_df.columns
-        and not corr_df["level"].isna().all()
-    )
+    has_cm = "level" in corr_df.columns and not corr_df["level"].isna().all()
     records: list[dict[str, Any]] = []
     for channel in sorted(corr_df["channel"].dropna().unique()):
         ch_df = corr_df[corr_df["channel"] == channel]
         if has_cm:
-            groups = [(c, ch_df[ch_df["level"] == c])
-                      for c in sorted(ch_df["level"].dropna().unique())]
+            groups = [
+                (c, ch_df[ch_df["level"] == c])
+                for c in sorted(ch_df["level"].dropna().unique())
+            ]
         else:
             groups = [(math.nan, ch_df)]
         for cm_value, grp in groups:
             prof = (
                 grp.dropna(subset=["spearman_annulus"])
                 .groupby("circle_radius_microns", as_index=False)
-                .agg(corr=("spearman_annulus", "mean"),
-                     n_positions=("position_numeric", "nunique"))
+                .agg(
+                    corr=("spearman_annulus", "mean"),
+                    n_positions=("position_numeric", "nunique"),
+                )
                 .sort_values("circle_radius_microns")
             )
             if prof.empty:
@@ -2607,19 +2622,23 @@ def _interaction_range_table(
                     peak_status = "no_positive_peak"
             mag_sum = float(np.sum(magnitude))
             weighted_mean = (
-                float(np.sum(radii_um * magnitude) / mag_sum) if mag_sum > 0 else math.nan
+                float(np.sum(radii_um * magnitude) / mag_sum)
+                if mag_sum > 0
+                else math.nan
             )
-            records.append({
-                "channel": channel,
-                "level": cm_value,
-                "n_radii": int(prof.shape[0]),
-                "n_positions": int(prof["n_positions"].max()),
-                "peak_radius_microns": peak_radius,
-                "peak_spearman_annulus": peak_rho,
-                "peak_status": peak_status,
-                "n_positions_at_peak": n_at_peak,
-                "weighted_mean_radius_microns": weighted_mean,
-            })
+            records.append(
+                {
+                    "channel": channel,
+                    "level": cm_value,
+                    "n_radii": int(prof.shape[0]),
+                    "n_positions": int(prof["n_positions"].max()),
+                    "peak_radius_microns": peak_radius,
+                    "peak_spearman_annulus": peak_rho,
+                    "peak_status": peak_status,
+                    "n_positions_at_peak": n_at_peak,
+                    "weighted_mean_radius_microns": weighted_mean,
+                }
+            )
     return pd.DataFrame(records)
 
 
@@ -2655,6 +2674,7 @@ class _ResolvedRadius:
     already skips a non-positive radius (``rr.radius_microns <= 0``), while
     ``nan <= 0`` is False and would sail straight through those guards.
     """
+
     channel: str
     cm_concentration: float | None
     radius_microns: float
@@ -2711,13 +2731,17 @@ def _plot_partner_growth_hexbin(
         # the axis's label: the factor's column name ("Antibiotic_uM 12") is not
         # a title. Cm: "Cm 12"; a text level: itself; no bound axis:
         # the bare level, never a guessed "Cm".
-        named = level_text(level, axis) if axis is not None else level_label(
-            level, prefix="")
+        named = (
+            level_text(level, axis)
+            if axis is not None
+            else level_label(level, prefix="")
+        )
         if axis is not None and not isinstance(key, str) and axis_slug(axis) != "cm":
             named = f"{axis_label(axis)}: {named}"
         title += "\n" + named  # newline: a strain pairing does not fit on one line
         level_part = (
-            factor_token(level) if isinstance(key, str)
+            factor_token(level)
+            if isinstance(key, str)
             else level_label(level, prefix="").replace(".", "_")
         )
         level_token = f"{axis_slug(axis)}_{level_part}"
@@ -2727,20 +2751,37 @@ def _plot_partner_growth_hexbin(
     fig.colorbar(bins, ax=ax).set_label("Counts")
     slope, intercept = np.polyfit(xs, ys, 1)
     fit_x = np.linspace(float(xs.min()), float(xs.max()), 200)
-    ax.plot(fit_x, slope * fit_x + intercept, color=line_color, linewidth=2,
-            label="Linear fit")
-    rho = pd.Series(xs).rank(method="average").corr(
-        pd.Series(ys).rank(method="average")
+    ax.plot(
+        fit_x,
+        slope * fit_x + intercept,
+        color=line_color,
+        linewidth=2,
+        label="Linear fit",
+    )
+    rho = (
+        pd.Series(xs).rank(method="average").corr(pd.Series(ys).rank(method="average"))
     )
     ax.text(
-        0.02, 0.98, f"Spearman r = {rho:.2f}", transform=ax.transAxes,
-        ha="left", va="top", fontsize=9,
-        bbox={"boxstyle": "round", "facecolor": "white", "alpha": 0.7,
-              "linewidth": 0.5},
+        0.02,
+        0.98,
+        f"Spearman r = {rho:.2f}",
+        transform=ax.transAxes,
+        ha="left",
+        va="top",
+        fontsize=9,
+        bbox={
+            "boxstyle": "round",
+            "facecolor": "white",
+            "alpha": 0.7,
+            "linewidth": 0.5,
+        },
     )
     _apply_plot_style(
-        ax, xlabel="Partner fraction", ylabel="Growth rate (h⁻¹)",
-        y_from_zero=True, title=title,
+        ax,
+        xlabel="Partner fraction",
+        ylabel="Growth rate (h⁻¹)",
+        y_from_zero=True,
+        title=title,
     )
     # Opaque and on top: through the default translucent frame a hexagon behind
     # it read as an unlabelled legend handle.
@@ -2784,10 +2825,9 @@ def _clean_channel_points(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame(columns=cols)
     out = df.copy()
-    out["growth"] = (
-        pd.to_numeric(out["growth_rate_sliding_window"], errors="coerce")
-        .replace([np.inf, -np.inf], np.nan)
-    )
+    out["growth"] = pd.to_numeric(
+        out["growth_rate_sliding_window"], errors="coerce"
+    ).replace([np.inf, -np.inf], np.nan)
     out = out.dropna(subset=["frame", "trackID", "x", "y", "growth"])
     if out.empty:
         return pd.DataFrame(columns=cols)
@@ -2838,15 +2878,14 @@ def _compute_neighbourhood_extras(
     a2_dist: dict[str, list[np.ndarray]] = {name: [] for name in pair}
     a2_growth: dict[str, list[np.ndarray]] = {name: [] for name in pair}
     # A2's distance grid, in MICRONS, to the widest swept radius.
-    a2_edges = np.linspace(
-        0.0, max(max_distance_px * px, 1.0), _A2_DISTANCE_BINS + 1
-    )
+    a2_edges = np.linspace(0.0, max(max_distance_px * px, 1.0), _A2_DISTANCE_BINS + 1)
     for frame in sampled:
         pts = {name: df[df["frame"] == frame] for name, df in chans.items()}
         coords = {name: p[["x", "y"]].to_numpy(dtype=float) for name, p in pts.items()}
         growth = {name: p["growth"].to_numpy(dtype=float) for name, p in pts.items()}
         trees = {
-            name: (KDTree(coords[name]) if len(coords[name]) else None) for name in chans
+            name: (KDTree(coords[name]) if len(coords[name]) else None)
+            for name in chans
         }
 
         for focal, partner in ((pair[0], pair[1]), (pair[1], pair[0])):
@@ -2877,8 +2916,9 @@ def _compute_neighbourhood_extras(
         dist = np.concatenate(a2_dist[ch])
         gro = np.concatenate(a2_growth[ch])
         sp, pe, n = _spearman_pearson(dist, gro)
-        a2_corr_rows.append({**base, "channel": ch, "spearman": sp, "pearson": pe,
-                             "n_cells": n})
+        a2_corr_rows.append(
+            {**base, "channel": ch, "spearman": sp, "pearson": pe, "n_cells": n}
+        )
         valid = np.isfinite(dist) & np.isfinite(gro)
         dv, gv = dist[valid], gro[valid]
         if dv.size:
@@ -2896,18 +2936,22 @@ def _compute_neighbourhood_extras(
                 open_tail = b >= _A2_DISTANCE_BINS
                 lo = float(edges[b] if not open_tail else edges[-1])
                 hi = math.inf if open_tail else float(edges[b + 1])
-                a2_curve_rows.append({
-                    **base, "channel": ch,
-                    # The bin's provenance travels with its value: an open bin has
-                    # no centre, and inventing one would put a "> 26 µm" mean on
-                    # the curve at a distance nothing was measured at.
-                    "distance_bin_lo_microns": lo,
-                    "distance_bin_hi_microns": hi,
-                    "distance_bin_microns": (
-                        math.nan if open_tail else float((lo + hi) / 2)
-                    ),
-                    "mean_growth": float(gv[m].mean()), "n": int(m.sum()),
-                })
+                a2_curve_rows.append(
+                    {
+                        **base,
+                        "channel": ch,
+                        # The bin's provenance travels with its value: an open bin has
+                        # no centre, and inventing one would put a "> 26 µm" mean on
+                        # the curve at a distance nothing was measured at.
+                        "distance_bin_lo_microns": lo,
+                        "distance_bin_hi_microns": hi,
+                        "distance_bin_microns": (
+                            math.nan if open_tail else float((lo + hi) / 2)
+                        ),
+                        "mean_growth": float(gv[m].mean()),
+                        "n": int(m.sum()),
+                    }
+                )
 
     return {
         "nearest_donor_corr": pd.DataFrame(a2_corr_rows),
@@ -2942,9 +2986,9 @@ def _plot_nearest_donor(
     """
     if curve_df.empty:
         return
-    curve_df = curve_df[np.isfinite(
-        pd.to_numeric(curve_df["distance_bin_microns"], errors="coerce")
-    )]
+    curve_df = curve_df[
+        np.isfinite(pd.to_numeric(curve_df["distance_bin_microns"], errors="coerce"))
+    ]
     if curve_df.empty:
         return
     has_cm = "level" in curve_df.columns and not curve_df["level"].isna().all()
@@ -2952,7 +2996,8 @@ def _plot_nearest_donor(
     # written before the edges were emitted (or a hand-built fixture) falls back
     # to the centre, which is what it used to key on.
     bin_cols = [
-        c for c in ("distance_bin_lo_microns", "distance_bin_hi_microns")
+        c
+        for c in ("distance_bin_lo_microns", "distance_bin_hi_microns")
         if c in curve_df.columns
     ] or ["distance_bin_microns"]
     for channel in sorted(curve_df["channel"].dropna().unique()):
@@ -2962,9 +3007,7 @@ def _plot_nearest_donor(
         meta = channel_meta.get(str(channel), {"label": str(channel)})
         ch_label = meta.get("label", str(channel)) or str(channel)
         fig, ax = plt.subplots(figsize=(7.5, 5.5))
-        groups = (
-            sorted(ch_df["level"].dropna().unique()) if has_cm else [None]
-        )
+        groups = sorted(ch_df["level"].dropna().unique()) if has_cm else [None]
         palette = matplotlib.colormaps["tab10"]
         colors = palette(np.linspace(0, 1, max(len(groups), 1)))
         plotted = False
@@ -2985,8 +3028,11 @@ def _plot_nearest_donor(
             ].mean()
             agg = (
                 per_pos.groupby(key, as_index=False, dropna=False)
-                .agg(mean=("mean_growth", "mean"), std=("mean_growth", "std"),
-                     n=("mean_growth", "count"))
+                .agg(
+                    mean=("mean_growth", "mean"),
+                    std=("mean_growth", "std"),
+                    n=("mean_growth", "count"),
+                )
                 .sort_values("distance_bin_microns")
             )
             if agg.empty:
@@ -3000,10 +3046,18 @@ def _plot_nearest_donor(
             # Explicit floats: a multi-key `groupby(dropna=False)` hands back the
             # key columns as object, and matplotlib then carries an object array
             # through to the artist.
-            ax.errorbar(agg["distance_bin_microns"].to_numpy(dtype=float),
-                        agg["mean"].to_numpy(dtype=float), yerr=yerr, marker="o",
-                        markersize=4, linewidth=1.5, capsize=3, color=colors[idx],
-                        label=label, alpha=0.9)
+            ax.errorbar(
+                agg["distance_bin_microns"].to_numpy(dtype=float),
+                agg["mean"].to_numpy(dtype=float),
+                yerr=yerr,
+                marker="o",
+                markersize=4,
+                linewidth=1.5,
+                capsize=3,
+                color=colors[idx],
+                label=label,
+                alpha=0.9,
+            )
             plotted = True
         if not plotted:
             plt.close(fig)
@@ -3018,8 +3072,13 @@ def _plot_nearest_donor(
             title=f"{ch_label} growth vs nearest-donor distance",
         )
         fig.tight_layout()
-        _save_figure_atomic(fig, apply_suffix_to_path(
-            output_dir / f"{prefix}_{channel}_nearest_donor.png", run_suffix), dpi=PLOT_DPI)
+        _save_figure_atomic(
+            fig,
+            apply_suffix_to_path(
+                output_dir / f"{prefix}_{channel}_nearest_donor.png", run_suffix
+            ),
+            dpi=PLOT_DPI,
+        )
         plt.close(fig)
 
 
@@ -3056,7 +3115,9 @@ def _emit_base_neighbourhood_outputs(
     """
     merged: dict[str, pd.DataFrame] = {}
     for key in _BASE_NEIGHBOUR_KEYS:
-        frames = [f for f in extras_by_key.get(key, []) if f is not None and not f.empty]
+        frames = [
+            f for f in extras_by_key.get(key, []) if f is not None and not f.empty
+        ]
         merged[key] = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
     csv_names = {
@@ -3064,7 +3125,9 @@ def _emit_base_neighbourhood_outputs(
         "nearest_donor_curve": "nearest_donor_curve",
     }
     for key, stem in csv_names.items():
-        path = apply_suffix_to_path(output_dir / f"{output_prefix}_{stem}.csv", run_suffix)
+        path = apply_suffix_to_path(
+            output_dir / f"{output_prefix}_{stem}.csv", run_suffix
+        )
         if not merged[key].empty:
             save_csv_atomic(path, sort_for_output(merged[key]), index=False)
             logger.info("Saved %s to %s", key, path)
@@ -3074,15 +3137,20 @@ def _emit_base_neighbourhood_outputs(
             # superseded, not merely unrefreshed.
             _drop_superseded_table(path, key)
 
-    _plot_nearest_donor(without_sparse_pairs(merged["nearest_donor_curve"], sparse_pairs),
-                        output_dir, plot_prefix, channel_meta,
-                        run_suffix=run_suffix)
+    _plot_nearest_donor(
+        without_sparse_pairs(merged["nearest_donor_curve"], sparse_pairs),
+        output_dir,
+        plot_prefix,
+        channel_meta,
+        run_suffix=run_suffix,
+    )
     return merged
 
 
 # ---------------------------------------------------------------------------
 # Interaction-distance restructure — conditions (auto + manual) and the bundle
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class _Condition:
@@ -3094,6 +3162,7 @@ class _Condition:
     Each position carries exactly one level, so the per-(channel,
     level) radius maps cleanly to per-position-per-focal-channel.
     """
+
     name: str
     lookup: dict[tuple[str, float | None], _ResolvedRadius]
 
@@ -3124,7 +3193,9 @@ def _channel_cm_groups(raw_df: pd.DataFrame) -> list[tuple[str, float | None]]:
         return []
     has_cm = "level" in raw_df.columns
     groups: set[tuple[str, float | None]] = set()
-    for _, row in raw_df[["channel"] + (["level"] if has_cm else [])].drop_duplicates().iterrows():
+    for _, row in (
+        raw_df[["channel"] + (["level"] if has_cm else [])].drop_duplicates().iterrows()
+    ):
         cm = _cm_key(row["level"]) if has_cm else None
         groups.add((str(row["channel"]), cm))
     return sorted(groups, key=lambda g: (g[0], -1.0 if g[1] is None else g[1]))
@@ -3147,9 +3218,11 @@ def _build_conditions(
             _manual_condition_name(r_um),
             {
                 (ch, cm): _ResolvedRadius(
-                    channel=ch, cm_concentration=cm,
+                    channel=ch,
+                    cm_concentration=cm,
                     radius_microns=round(float(r_um), 6),
-                    radius_source=RADIUS_SOURCE_MANUAL, fit_r_squared=math.nan,
+                    radius_source=RADIUS_SOURCE_MANUAL,
+                    fit_r_squared=math.nan,
                 )
                 for ch, cm in groups
             },
@@ -3172,6 +3245,7 @@ def _retire_auto_condition(distance_dir: Path) -> None:
         shutil.rmtree(auto_dir)
         logger.info("Removed the retired `auto` condition bundle: %s", auto_dir)
 
+
 _RAW_SCAN_CHUNK_ROWS = 2_000_000
 
 
@@ -3180,29 +3254,24 @@ def _scan_measurement_index(
 ) -> pd.DataFrame:
     """Distinct ``(channel, level, circle_radius_microns)`` in the raw table.
 
-    A chunked scan of a handful of columns instead of loading the table. On
-    the 2026-04-23 experiment's drug split the raw CSV is 16.5 GB / 142,289,308 rows and
-    ``pd.read_csv`` exceeds 26 GB even with categorical + int32 dtypes — the
-    parser's peak dwarfs the 13.9 GB frame — so the round-trip, not the dtypes,
-    is what has to go.
+    Scans a few columns in chunks, because the whole CSV can be too large for RAM. The
+    result is all the caller needs to decide WHICH rows to load. Its (channel, level)
+    pairs feed ``_channel_cm_groups``, and each group's radii are what
+    ``_snap_to_measured_radius`` inspects.
 
-    This is all the downstream needs to decide WHICH rows to load: the distinct
-    (channel, level) pairs feed ``_channel_cm_groups``, and each group's set of
-    measured radii is what ``_snap_to_measured_radius`` inspects.
-
-    ``level_map``, when given, re-derives ``level`` from each row's POSITION so the
-    groups the conditions are built from are the CURRENT ones — see
-    ``_apply_current_levels`` for why a reused table's persisted level cannot be
-    trusted. Positions whose level moved are named once, because a silent
-    relabel of a reused table is exactly the record-outlives-its-subject shape
-    [INV-21] bans; run() itself never reuses such a table. Passing
-    ``None`` keeps the persisted column as-is.
+    With ``level_map``, ``level`` is re-derived from each row's POSITION, so the
+    conditions are built from the CURRENT groups (``_apply_current_levels``). One
+    warning names the positions whose level moved, because a reused table must not be
+    relabelled silently ([INV-21]). This guards other callers: run() never reuses such a
+    table. ``None`` keeps the persisted column, and so does a table
+    without a position column.
     """
     out_cols = ["channel", "level", "circle_radius_microns"]
     cols = [*out_cols, "position", "position_numeric"]
     seen: list[pd.DataFrame] = []
-    for chunk in pd.read_csv(raw_path, usecols=lambda c: c in cols,
-                             chunksize=_RAW_SCAN_CHUNK_ROWS):
+    for chunk in pd.read_csv(
+        raw_path, usecols=lambda c: c in cols, chunksize=_RAW_SCAN_CHUNK_ROWS
+    ):
         seen.append(chunk.drop_duplicates())
     if not seen:
         return pd.DataFrame(columns=out_cols)
@@ -3222,7 +3291,8 @@ def _scan_measurement_index(
                 "Reused raw measurements were recorded under a different grouping "
                 "map; levels are re-derived from the current one for %d "
                 "position(s): %s",
-                len(moved), ", ".join(moved[:10]),
+                len(moved),
+                ", ".join(moved[:10]),
             )
     return index[[c for c in out_cols if c in index.columns]].drop_duplicates(
         ignore_index=True
@@ -3250,10 +3320,12 @@ def _snapped_radii_for_conditions(
     # loading a radius wholesale pulls in every group's rows at that radius when
     # only one group wants them. Measured on starvedDrug: 60,981,132 rows loaded where
     # ~10M are used.
-    wanted: dict[str, dict[float, set[tuple[str, Any]]]] = {c.name: {} for c in conditions}
+    wanted: dict[str, dict[float, set[tuple[str, Any]]]] = {
+        c.name: {} for c in conditions
+    }
     for key, grp in index_df.groupby(group_cols, dropna=False, sort=True):
         if has_cm:
-            channel, conc = (key if isinstance(key, tuple) else (key, math.nan))
+            channel, conc = key if isinstance(key, tuple) else (key, math.nan)
         else:
             channel, conc = (key, math.nan)
         for cond in conditions:
@@ -3269,7 +3341,9 @@ def _snapped_radii_for_conditions(
 
 
 def _partition_measurements_by_radius(
-    raw_path: Path, radii: set[float], out_dir: Path,
+    raw_path: Path,
+    radii: set[float],
+    out_dir: Path,
     level_map: dict[str, Any] | None = None,
 ) -> dict[float, Path]:
     """One chunked pass; each wanted radius lands in its own parquet.
@@ -3349,11 +3423,13 @@ def _read_condition_rows(
         if "channel" in part.columns:
             has_cm = "level" in part.columns
             keys = pd.Series(
-                list(zip(
-                    part["channel"].astype(str),
-                    part["level"].map(_cm_key) if has_cm else [None] * len(part),
-                    strict=False,
-                )),
+                list(
+                    zip(
+                        part["channel"].astype(str),
+                        part["level"].map(_cm_key) if has_cm else [None] * len(part),
+                        strict=False,
+                    )
+                ),
                 index=part.index,
             )
             part = part[keys.isin(groups)]
@@ -3374,14 +3450,18 @@ def _build_condition_measurement_df(
     Adds ``condition_radius_microns`` + ``radius_source`` columns. Drives the
     per-condition density panels.
     """
-    if raw_df.empty or "circle_radius_microns" not in raw_df.columns or "channel" not in raw_df.columns:
+    if (
+        raw_df.empty
+        or "circle_radius_microns" not in raw_df.columns
+        or "channel" not in raw_df.columns
+    ):
         return pd.DataFrame()
     has_cm = "level" in raw_df.columns
     group_cols = ["channel", "level"] if has_cm else ["channel"]
     parts: list[pd.DataFrame] = []
     for key, grp in raw_df.groupby(group_cols, dropna=False, sort=True):
         if has_cm:
-            channel, conc = (key if isinstance(key, tuple) else (key, math.nan))
+            channel, conc = key if isinstance(key, tuple) else (key, math.nan)
         else:
             channel, conc = (key, math.nan)
         rr = cond.lookup.get((str(channel), _cm_key(conc)))
@@ -3419,27 +3499,40 @@ def _emit_condition_density(
         fallback_color: Any = matplotlib.colormaps["tab10"](0)
         meta_color = meta.get("color")
         try:
-            line_color: Any = mcolors.to_rgba(meta_color) if meta_color else fallback_color
+            line_color: Any = (
+                mcolors.to_rgba(meta_color) if meta_color else fallback_color
+            )
         except (TypeError, ValueError):
             line_color = fallback_color
         ch_label = meta.get("label", str(channel))
-        has_conc = (
-            "level" in ch_df.columns
-            and not ch_df["level"].isna().all()
-        )
+        has_conc = "level" in ch_df.columns and not ch_df["level"].isna().all()
         if has_conc:
             for conc in sorted(ch_df["level"].dropna().unique()):
                 sub = ch_df[ch_df["level"] == conc]
                 r_um = float(sub["condition_radius_microns"].iloc[0])
                 _plot_partner_growth_hexbin(
-                    sub, cond_dir, str(channel), ch_label, conc, r_um, line_color,
-                    axis, run_suffix=run_suffix,
+                    sub,
+                    cond_dir,
+                    str(channel),
+                    ch_label,
+                    conc,
+                    r_um,
+                    line_color,
+                    axis,
+                    run_suffix=run_suffix,
                 )
         else:
             r_um = float(ch_df["condition_radius_microns"].iloc[0])
             _plot_partner_growth_hexbin(
-                ch_df, cond_dir, str(channel), ch_label, math.nan, r_um, line_color,
-                axis, run_suffix=run_suffix,
+                ch_df,
+                cond_dir,
+                str(channel),
+                ch_label,
+                math.nan,
+                r_um,
+                line_color,
+                axis,
+                run_suffix=run_suffix,
             )
 
 
@@ -3494,11 +3587,13 @@ def _partner_fraction_bins(condition_df: pd.DataFrame) -> pd.DataFrame:
     out = df.groupby(keys, dropna=False, observed=True).agg(**aggs).reset_index()
     out.insert(
         out.columns.tolist().index("partner_fraction_bin") + 1,
-        "partner_fraction_lo", edges[out["partner_fraction_bin"].to_numpy()],
+        "partner_fraction_lo",
+        edges[out["partner_fraction_bin"].to_numpy()],
     )
     out.insert(
         out.columns.tolist().index("partner_fraction_lo") + 1,
-        "partner_fraction_hi", edges[out["partner_fraction_bin"].to_numpy() + 1],
+        "partner_fraction_hi",
+        edges[out["partner_fraction_bin"].to_numpy() + 1],
     )
     return out
 
@@ -3515,7 +3610,9 @@ def _condition_manifest(cond: _Condition) -> dict[str, Any]:
             "level": cm,
             "radius_microns": rr.radius_microns,
             "radius_source": rr.radius_source,
-            "fit_r_squared": (None if math.isnan(rr.fit_r_squared) else rr.fit_r_squared),
+            "fit_r_squared": (
+                None if math.isnan(rr.fit_r_squared) else rr.fit_r_squared
+            ),
         }
         # A refused group keeps its row (radius 0.0) so readers can tell "measured
         # nothing here" from "this group does not exist" — growth_radius_movies
@@ -3555,28 +3652,21 @@ def _drop_superseded_table(path: Path, what: str) -> None:
 def _clear_stale_condition_figures(cond_dir: Path, plot_prefix: str) -> list[str]:
     """Remove this runner's own prior figures from one ``distance/<condition>/``.
 
-    Figures here carry two tokens that MOVE between runs — the grouping level
-    (`partner_growth_density_GFP_ungrouped_…` vs a per-level panel) and the
-    resolved radius (`…_radius4.png` vs `…_radius18.png`). When either changes
-    the superseded file is not overwritten, it is orphaned: measured on
-    the 2026-07-01 experiment, `partner_growth_density_GFP_ungrouped_radius4.png` sat beside
-    three correct per-level panels with nothing on disk saying which run wrote
-    which.
+    Figure names here carry the grouping level and the resolved radius. When either
+    changes, the old file is not overwritten and would stay beside the new one, with
+    nothing on disk saying which run wrote which. Returns the names removed.
 
-    Deliberately PNG-only, and deliberately scoped by prefix:
+    Match only PNGs with this runner's prefixes:
 
-    * The CSV in this directory (`…_partner_fraction_bins.csv`) has a fixed name,
-      so it overwrites cleanly and has no stale form. Clearing it would only
-      widen the window in which a run that fails part-way has destroyed a good
-      table.
-    * The base directory's figures are likewise fixed-name (`…_{channel}_
-      {out_suffix}.png`) — the drifting tokens exist only per condition.
-    * `distance/<condition>/` held growth_radius_movies' output until the movies
-      moved to their scope (they now live in `interface_both_<R>um/movies/`), and a tree not yet
-      migrated still does, so a directory-wide clear from here would delete them.
-      Nothing matched below can be one (see `growth_radius_movies.LEGACY_MOVIE_GLOB`), and the resume
-      inputs `…_raw.csv` / `…_correlations.csv` live in the base dir and are not
-      reachable from here at all.
+    * The table here (`…_partner_fraction_bins.csv`) has a fixed name and overwrites
+      cleanly. Clearing it would only risk losing a good table when a run fails
+      part-way.
+    * A tree not yet migrated still holds growth_radius_movies' output here,
+      so never clear the whole directory. Nothing matched below can be a movie
+      (`growth_radius_movies.LEGACY_MOVIE_GLOB`).
+
+    The base directory's figures have fixed names too. It also holds the resume inputs
+    `…_raw.csv` and `…_correlations.csv`, which are not reachable from here.
     """
     removed: list[str] = []
     for pattern in (f"{plot_prefix}_*.png", "partner_growth_density_*.png"):
@@ -3597,6 +3687,7 @@ class _RetiredAnalysis:
     Each glob matches every spelling an earlier run wrote, whatever prefix, scope
     or split token it carried.
     """
+
     #: The analysis, as the run log names it.
     name: str
     #: Matched in each ``distance/<condition>/`` bundle.
@@ -3609,10 +3700,9 @@ class _RetiredAnalysis:
 #: This stage's retired analyses (user, 2026-11-22). Nothing a current
 #: run writes is matched; a test sweeps a real run's whole tree to hold that.
 RETIRED_ANALYSES: tuple[_RetiredAnalysis, ...] = (
-    # An OLS over pooled cell-frames with iid standard errors; partner_effect asks
-    # the same question with chamber fixed effects and track-clustered ones
-    #: the table with and without its scope/split token, and the
-    # per-channel figure.
+    # An OLS over pooled cell-frames with iid standard errors; partner_effect asks the
+    # same question with chamber fixed effects and track-clustered ones: the
+    # table with and without its scope/split token, and the per-channel figure.
     _RetiredAnalysis(
         "dose x proximity",
         bundle_globs=("*_dose_proximity_interaction*.csv", "*_dose_proximity_r*.png"),
@@ -3620,7 +3710,9 @@ RETIRED_ANALYSES: tuple[_RetiredAnalysis, ...] = (
     # The exponential correlation length fitted to |annulus correlation|(r): its
     # per-channel figure. The range table stays, for the peak radius; its ξ
     # columns are simply no longer written.
-    _RetiredAnalysis("correlation length (xi)", base_globs=("*_interaction_range*.png",)),
+    _RetiredAnalysis(
+        "correlation length (xi)", base_globs=("*_interaction_range*.png",)
+    ),
     # The strain assortment index per bundle: its table and its two figures.
     _RetiredAnalysis(
         "strain mixing",
@@ -3631,8 +3723,10 @@ RETIRED_ANALYSES: tuple[_RetiredAnalysis, ...] = (
     _RetiredAnalysis(
         "interaction matrix and time lag",
         bundle_globs=(
-            "*_interaction_matrix*.csv", "*_interaction_matrix*.png",
-            "*_time_lag*.csv", "*_time_lag*.png",
+            "*_interaction_matrix*.csv",
+            "*_interaction_matrix*.png",
+            "*_time_lag*.csv",
+            "*_time_lag*.png",
         ),
     ),
     # The A4 growth mark correlation g(r) at each base directory: its table and
@@ -3672,7 +3766,10 @@ def _clear_retired_outputs(directory: Path, *, bundle: bool, where: str) -> list
         if names:
             logger.info(
                 "%s: removed %d file(s) of the retired %s analysis: %s",
-                where, len(names), retired.name, ", ".join(names),
+                where,
+                len(names),
+                retired.name,
+                ", ".join(names),
             )
         removed += names
     return removed
@@ -3698,8 +3795,11 @@ def _sweep_retired_outputs(radius_root: Path) -> list[str]:
         return []
     removed: list[str] = []
     bases = [radius_root] + [
-        d for d in sorted(radius_root.iterdir())
-        if d.is_dir() and not d.is_symlink() and d.name != DISTANCE_DIR
+        d
+        for d in sorted(radius_root.iterdir())
+        if d.is_dir()
+        and not d.is_symlink()
+        and d.name != DISTANCE_DIR
         and not d.name.startswith(".")
     ]
     bundles = (
@@ -3754,7 +3854,9 @@ def _emit_condition_bundle(
         # way growth_radius_movies reports the movies it removes.
         logger.info(
             "%s: removed %d superseded figure(s) from a previous run: %s",
-            cond.name, len(dropped), ", ".join(dropped[:6]),
+            cond.name,
+            len(dropped),
+            ", ".join(dropped[:6]),
         )
     snap_tol = max(settings.density_radius_tolerance, settings.step_um)
     condition_df = _build_condition_measurement_df(raw_df, cond, snap_tol)
@@ -3772,7 +3874,9 @@ def _emit_condition_bundle(
         save_csv_atomic(
             bins_path, name_axis_columns(sort_for_output(bins_df), axis), index=False
         )
-        logger.info("Saved partner-fraction bins to %s (%d rows)", bins_path, len(bins_df))
+        logger.info(
+            "Saved partner-fraction bins to %s (%d rows)", bins_path, len(bins_df)
+        )
     else:
         # `condition_df` comes from the raw CSV, which a reuse run HAS — so an
         # empty result here is a measurement, not an absence of input.
@@ -3828,32 +3932,41 @@ def _interaction_index_records(
                 val = r.get(metric)
                 if val is None or (isinstance(val, float) and math.isnan(val)):
                     continue
-                _add(condition="base", channel=str(r["channel"]), cm=cm,
-                     metric=metric, value=float(val))
+                _add(
+                    condition="base",
+                    channel=str(r["channel"]),
+                    cm=cm,
+                    metric=metric,
+                    value=float(val),
+                )
 
     snap_tol = max(settings.density_radius_tolerance, settings.step_um)
     have_corr = (
-        corr_df is not None and not corr_df.empty
+        corr_df is not None
+        and not corr_df.empty
         and {"channel", "circle_radius_microns"}.issubset(corr_df.columns)
     )
     for cond in conditions:
         # 2. Resolved radii (the conditions manifest, in long form).
         for (ch, cm), rr in cond.lookup.items():
-            _add(condition=cond.name, channel=ch, cm=cm, radius=rr.radius_microns,
-                 source=rr.radius_source, metric="resolved_radius",
-                 value=rr.radius_microns)
+            _add(
+                condition=cond.name,
+                channel=ch,
+                cm=cm,
+                radius=rr.radius_microns,
+                source=rr.radius_source,
+                metric="resolved_radius",
+                value=rr.radius_microns,
+            )
         # 3. Per-condition partner–growth correlation at the resolved radius.
         if have_corr:
             for (ch, cm), rr in cond.lookup.items():
-                # A REFUSAL is a verdict, not a radius. It carries radius 0.0, and
-                # `_snap_to_measured_radius` happily answers with the smallest
-                # positive grid radius whenever that is within the tolerance —
-                # 1.3 µm is 1.3 from zero against a default tolerance of one 2.6 µm
-                # step — so a group the ladder refused picked up real Spearman and
-                # Pearson rows labelled `radius_microns=0 / radius_source=refused`,
-                # beside its own refusal row. Every other consumer already skips a
-                # non-positive radius; the canonical index must too.
-                # The `resolved_radius` row above still states the refusal.
+                # A REFUSAL is a verdict, not a radius. It carries radius 0.0, which
+                # `_snap_to_measured_radius` can match to the smallest grid radius. The
+                # refused group would then get correlation rows beside its own refusal
+                # row. Skip it here, as every other consumer skips a
+                # non-positive radius. The `resolved_radius` row above still states the
+                # refusal.
                 if rr.is_refused:
                     continue
                 grp = corr_df[corr_df["channel"] == ch]
@@ -3868,16 +3981,29 @@ def _interaction_index_records(
                 at_r = grp[grp["circle_radius_microns"] == nearest]
                 for _, row in at_r.iterrows():
                     pos = row.get("position_numeric")
-                    for col, metric in (("spearman_corr", "spearman"),
-                                        ("pearson_corr", "pearson")):
+                    for col, metric in (
+                        ("spearman_corr", "spearman"),
+                        ("pearson_corr", "pearson"),
+                    ):
                         val = row.get(col)
                         if val is None or (isinstance(val, float) and math.isnan(val)):
                             continue
-                        _add(condition=cond.name, channel=ch, cm=cm,
-                             position=(None if pos is None or (isinstance(pos, float) and math.isnan(pos)) else int(pos)),
-                             radius=rr.radius_microns, measured_radius=float(nearest),
-                             source=rr.radius_source,
-                             metric=metric, value=float(val))
+                        _add(
+                            condition=cond.name,
+                            channel=ch,
+                            cm=cm,
+                            position=(
+                                None
+                                if pos is None
+                                or (isinstance(pos, float) and math.isnan(pos))
+                                else int(pos)
+                            ),
+                            radius=rr.radius_microns,
+                            measured_radius=float(nearest),
+                            source=rr.radius_source,
+                            metric=metric,
+                            value=float(val),
+                        )
     return records
 
 
@@ -3895,12 +4021,24 @@ def _write_interaction_index(
     if not records:
         return
     df = pd.DataFrame(list(records))
-    cols = ["condition", "channel", "level", "position",
-            "radius_microns", "measured_radius_microns", "radius_source",
-            "metric", "value"]
+    cols = [
+        "condition",
+        "channel",
+        "level",
+        "position",
+        "radius_microns",
+        "measured_radius_microns",
+        "radius_source",
+        "metric",
+        "value",
+    ]
     df = df[[c for c in cols if c in df.columns]]
-    csv_path = apply_suffix_to_path(base_dir / f"{INTERACTION_INDEX_STEM}.csv", run_suffix)
-    pq_path = apply_suffix_to_path(base_dir / f"{INTERACTION_INDEX_STEM}.parquet", run_suffix)
+    csv_path = apply_suffix_to_path(
+        base_dir / f"{INTERACTION_INDEX_STEM}.csv", run_suffix
+    )
+    pq_path = apply_suffix_to_path(
+        base_dir / f"{INTERACTION_INDEX_STEM}.parquet", run_suffix
+    )
     try:
         df.to_parquet(pq_path, index=False)
     except (ImportError, ValueError, OSError) as exc:
@@ -3954,7 +4092,9 @@ def _monoculture_skip(
     )
     _emit(progress_callback, msg)
     return StageResult(
-        "growth_radius_analysis", 0, msg,
+        "growth_radius_analysis",
+        0,
+        msg,
         {"skipped": True, "reason": MONOCULTURE_SKIP_REASON, "channels": channels},
     )
 
@@ -3993,16 +4133,12 @@ def _run_single(
     # structures on the same two names in the same order.
     pair = channel_pair(config)
 
-    # A declared monoculture is decided HERE, from the declaration and before
-    # the tracking tree or any position is opened. The same skip used to sit
-    # after the split loop, so a Phase-only experiment first raised "Missing
-    # <channel> directory" for every position and "No valid positions" for every
-    # split — ten warnings and a stage that looked broken, for an outcome that
-    # was correct; and below the tracking-root test it failed a
-    # monoculture with no Tracking/ folder that its verifier passed as a skip
-    # ([INV-11]). Skip ONLY when the experiment positively declares
-    # one strain channel: an empty/unset selection tells us nothing and keeps
-    # the rc=1 paths below.
+    # Decide a declared monoculture HERE, from the declaration, before the tracking tree
+    # or any position is opened. Later, every position and split would first warn of a
+    # missing channel. Below the tracking-root test, a monoculture with no
+    # Tracking/ folder would fail where its verifier passes it as a skip (
+    # [INV-11]). Skip ONLY when the experiment positively declares one strain channel:
+    # an empty or unset selection tells us nothing and keeps the rc=1 paths below.
     monoculture = _declared_monoculture(settings, config)
     if monoculture is not None:
         return _monoculture_skip(monoculture, progress_callback)
@@ -4010,12 +4146,15 @@ def _run_single(
     tracking_root = _resolve_tracking_root(settings.source_directory)
     if tracking_root is None:
         return StageResult(
-            "growth_radius_analysis", 1,
+            "growth_radius_analysis",
+            1,
             f"Could not locate Tracking outputs under {settings.source_directory}",
             {},
         )
 
-    positions = _discover_positions(tracking_root, settings.positions or None, config=config)
+    positions = _discover_positions(
+        tracking_root, settings.positions or None, config=config
+    )
     if not positions:
         return StageResult("growth_radius_analysis", 1, "No positions available", {})
 
@@ -4046,7 +4185,10 @@ def _run_single(
     if level_map:
         coverage = level_coverage(
             [p.label for p in positions],
-            {p.label: _level_at_position_or_none(p.number, level_map) for p in positions},
+            {
+                p.label: _level_at_position_or_none(p.number, level_map)
+                for p in positions
+            },
         )
         if coverage.status == "partial":
             missing_cm = list(coverage.missing)
@@ -4077,8 +4219,10 @@ def _run_single(
 
     try:
         split_order, stale_folders = _split_order(
-            config, tracking_root,
-            selected_splits=settings.selected_splits, positions=settings.positions,
+            config,
+            tracking_root,
+            selected_splits=settings.selected_splits,
+            positions=settings.positions,
         )
     except ValueError as exc:
         return StageResult("growth_radius_analysis", 1, str(exc))
@@ -4124,11 +4268,17 @@ def _run_single(
         split_label = describe_split_token(split_token)  # a key, not log text
         split_text = split_log_phrase(split_token)
         split_cap = split_log_phrase(split_token, capital=True)
-        _emit(progress_callback, f"Radius correlation: {split_text}, {len(positions)} position(s)")
+        _emit(
+            progress_callback,
+            f"Radius correlation: {split_text}, {len(positions)} position(s)",
+        )
         split_filter: list[str] | None = [split_token] if split_token else None
 
         scope = _resolve_split_scope(
-            positions, split_filter, split_text=split_text, pair=pair,
+            positions,
+            split_filter,
+            split_text=split_text,
+            pair=pair,
             split_token=split_token,
         )
         resources_by_pos = scope.resources_by_pos
@@ -4191,7 +4341,9 @@ def _run_single(
         # decided before anything is logged, so the log never says "Skipping"
         # and then re-measures.
         reuse = _sweep_reuse_decision(
-            base_dir, raw_path, corr_path,
+            base_dir,
+            raw_path,
+            corr_path,
             inputs=resume_inputs,
             params=resume_params,
             config=config,
@@ -4204,7 +4356,8 @@ def _run_single(
         elif not reuse.csvs_present:
             logger.info(
                 "Running radius measurement, %s — the record says complete "
-                "but the raw or correlation CSV is missing", split_text,
+                "but the raw or correlation CSV is missing",
+                split_text,
             )
         elif reuse.views is not None and not reuse.views.complete:
             log_resume_decision(f"radius per-level views, {split_text}", reuse.views)
@@ -4212,7 +4365,8 @@ def _run_single(
                 "Running radius measurement, %s — the measurement is "
                 "complete but the per-level views (%s) are drawn only when "
                 "measuring, so the raw and correlation CSVs are rewritten",
-                split_text, reuse.views.reason,
+                split_text,
+                reuse.views.reason,
             )
         elif reuse.moved:
             # A moved level re-measures: the sweep CSVs, the neighbourhood
@@ -4221,7 +4375,8 @@ def _run_single(
             logger.warning(
                 "Running radius measurement, %s — %s; re-measuring so every "
                 "table and figure carries the current levels",
-                split_text, reuse.reason,
+                split_text,
+                reuse.reason,
             )
         else:
             if reuse.views is not None:
@@ -4313,7 +4468,8 @@ def _run_single(
             for pos_number, exc in failures:
                 logger.error(
                     "Failed to measure %s: %s",
-                    display_position_number(config, pos_number), exc,
+                    display_position_number(config, pos_number),
+                    exc,
                 )
                 positions_failed += 1
                 exec_failures += 1
@@ -4333,15 +4489,25 @@ def _run_single(
             else:
                 raw_df = pd.concat(per_position_dfs, ignore_index=True)
                 corr_df = _correlation_profile(raw_df, settings.pixel_size_um)
-                raw_df = _annotate_radius_table(raw_df, level_map, settings.pixel_size_um)
-                raw_sort = [c for c in ("position_numeric", "channel", "frame", "circle_radius") if c in raw_df.columns]
+                raw_df = _annotate_radius_table(
+                    raw_df, level_map, settings.pixel_size_um
+                )
+                raw_sort = [
+                    c
+                    for c in ("position_numeric", "channel", "frame", "circle_radius")
+                    if c in raw_df.columns
+                ]
                 if raw_sort:
                     raw_df = raw_df.sort_values(raw_sort, ignore_index=True)
                 save_csv_atomic(raw_path, sort_for_output(raw_df), index=False)
                 del raw_df
             per_position_dfs.clear()
             corr_df = _annotate_radius_table(corr_df, level_map, settings.pixel_size_um)
-            corr_sort = [c for c in ("position_numeric", "channel", "circle_radius") if c in corr_df.columns]
+            corr_sort = [
+                c
+                for c in ("position_numeric", "channel", "circle_radius")
+                if c in corr_df.columns
+            ]
             if corr_sort:
                 corr_df = corr_df.sort_values(corr_sort, ignore_index=True)
             save_csv_atomic(corr_path, sort_for_output(corr_df), index=False)
@@ -4352,26 +4518,20 @@ def _run_single(
             logger.info("Saved raw measurements to %s", raw_path)
             logger.info("Saved correlations to %s", corr_path)
             _clear_spill_dir(spill_dir)
-            # The measurement record is written only outside test mode: test mode
-            # writes a reduced set, so it must not record one that a later full
-            # run would honour.
-            #
-            # And only when every measurement job for this split SUCCEEDED. The
-            # manifest fingerprints all of `valid_positions`, so one written after
-            # a partial run matched an unchanged retry exactly: the retry skipped
-            # the position that had failed, added `len(valid_positions)` to
-            # positions_ok and returned rc=0 over the incomplete CSV — a transient
-            # worker failure promoted to a durable apparent success. The run that
-            # failed still returns rc=1; what it must not do is leave a record
-            # saying otherwise. A declared no-data "skip" is not a
-            # failure and still records, or a monoculture would never resume.
+            # Write the measurement record only outside test mode, whose reduced set a
+            # later full run must not honour, and only when every measurement job for
+            # this split SUCCEEDED. It fingerprints all of `valid_positions`, so after a
+            # partial run an unchanged retry would skip the failed position and return
+            # rc=0 over an incomplete CSV. A declared no-data "skip" is
+            # not a failure and still records, or a monoculture would never resume.
             split_failures = exec_failures - failures_before_split
             if split_failures:
                 logger.warning(
                     "%s: %d position(s) failed, so no resume record was "
                     "written — an unchanged re-run will recompute this split "
                     "rather than certify it from a partial result.",
-                    split_cap, split_failures,
+                    split_cap,
+                    split_failures,
                 )
             # Both records are written at the END of the split, after the
             # neighbourhood tables, the condition bundles and the index are
@@ -4392,20 +4552,44 @@ def _run_single(
         # Per-level views: each names the declared exclusions it leaves out.
         with active_exclusions(gate, left_out_items(sparse, gate)):
             for corr_col, y_label, out_suffix in (
-                ("spearman_corr", "Spearman correlation", "spearman_correlation_radius"),
+                (
+                    "spearman_corr",
+                    "Spearman correlation",
+                    "spearman_correlation_radius",
+                ),
                 ("pearson_corr", "Pearson correlation", "pearson_correlation_radius"),
                 # Within-frame (time-controlled) robustness panels (Part c).
-                ("spearman_within_frame", "Within-frame Spearman correlation",
-                 "spearman_within_frame_radius"),
-                ("pearson_within_frame", "Within-frame Pearson correlation",
-                 "pearson_within_frame_radius"),
+                (
+                    "spearman_within_frame",
+                    "Within-frame Spearman correlation",
+                    "spearman_within_frame_radius",
+                ),
+                (
+                    "pearson_within_frame",
+                    "Within-frame Pearson correlation",
+                    "pearson_within_frame_radius",
+                ),
                 # Phase A1 annulus-resolved interaction profile (signed).
-                ("spearman_annulus", "Annulus Spearman correlation", "spearman_annulus_radius"),
-                ("pearson_annulus", "Annulus Pearson correlation", "pearson_annulus_radius"),
+                (
+                    "spearman_annulus",
+                    "Annulus Spearman correlation",
+                    "spearman_annulus_radius",
+                ),
+                (
+                    "pearson_annulus",
+                    "Annulus Pearson correlation",
+                    "pearson_annulus_radius",
+                ),
             ):
                 _plot_radius_profile(
-                    level_corr_df, base_dir, plot_prefix, channel_meta, run_suffix=run_suffix,
-                    corr_col=corr_col, y_label=y_label, out_suffix=out_suffix,
+                    level_corr_df,
+                    base_dir,
+                    plot_prefix,
+                    channel_meta,
+                    run_suffix=run_suffix,
+                    corr_col=corr_col,
+                    y_label=y_label,
+                    out_suffix=out_suffix,
                 )
             # Phase A1 — the peak radius of the annulus profile, per (channel,
             # level). Best-effort: empty when the annulus column is absent.
@@ -4417,12 +4601,13 @@ def _run_single(
                 base_dir / f"{settings.output_prefix}_interaction_range.csv", run_suffix
             )
             # A range table under another `output_prefix` (or an older unsuffixed
-            # spelling) is a superseded one that interaction_model's glob could
-            # still read first: remove it on both paths, after the resume
-            # decision. This run's own table is written or dropped below
-            # (user, 2026-12-10).
+            # spelling) is a superseded one that interaction_model's glob could still
+            # read first: remove it on both paths, after the resume decision. This run's
+            # own table is written or dropped below (user, 2026-12-10).
             _clear_stale_outputs(
-                base_dir, _RANGE_TABLE_GLOBS, keep=lambda path, own=range_path: path == own
+                base_dir,
+                _RANGE_TABLE_GLOBS,
+                keep=lambda path, own=range_path: path == own,
             )
             # The sweep's raw and correlations tables under another prefix go the
             # same way (the warehouse globs them under any prefix), in this
@@ -4431,10 +4616,12 @@ def _run_single(
             # Both own tables are on disk here on either path.
             if raw_path.is_file() and corr_path.is_file():
                 _clear_stale_outputs(
-                    base_dir, _SWEEP_TABLE_GLOBS,
+                    base_dir,
+                    _SWEEP_TABLE_GLOBS,
                     keep=partial(
                         _not_an_old_prefix_sweep_table,
-                        prefix=settings.output_prefix, run_suffix=run_suffix,
+                        prefix=settings.output_prefix,
+                        run_suffix=run_suffix,
                     ),
                 )
             if not range_df.empty:
@@ -4453,8 +4640,13 @@ def _run_single(
             # back instead.
             if not reuse_existing:
                 _emit_base_neighbourhood_outputs(
-                    base_extras_by_key, base_dir, settings.output_prefix, plot_prefix,
-                    run_suffix, channel_meta, sparse_pairs=sparse.pairs,
+                    base_extras_by_key,
+                    base_dir,
+                    settings.output_prefix,
+                    plot_prefix,
+                    run_suffix,
+                    channel_meta,
+                    sparse_pairs=sparse.pairs,
                 )
 
         # ---- CONDITIONS (distance-dependent bundles) ----
@@ -4466,11 +4658,14 @@ def _run_single(
         # Same tolerance the bundle uses, so the radii chosen here are the radii it
         # will select. Snapping against the index = snapping against the full table.
         snap_tol = max(settings.density_radius_tolerance, settings.step_um)
-        wanted_by_cond = _snapped_radii_for_conditions(measure_index, conditions, snap_tol)
+        wanted_by_cond = _snapped_radii_for_conditions(
+            measure_index, conditions, snap_tol
+        )
         all_radii = {r for by_r in wanted_by_cond.values() for r in by_r}
         n_swept = (
             int(measure_index["circle_radius_microns"].nunique())
-            if "circle_radius_microns" in measure_index.columns else 0
+            if "circle_radius_microns" in measure_index.columns
+            else 0
         )
         radius_parts_dir = base_dir / f".radius_parts_{split_token}"
         radius_parts = _partition_measurements_by_radius(
@@ -4479,7 +4674,8 @@ def _run_single(
         logger.info(
             "Conditions need %d of %d swept radius/radii; partitioned for "
             "per-condition loading",
-            len(all_radii), n_swept,
+            len(all_radii),
+            n_swept,
         )
         for cond in conditions:
             # [INV-22]: the density panels name the bound grouping factor.
@@ -4491,16 +4687,24 @@ def _run_single(
             # still climbing; one condition is ~10M rows.
             raw_df = _annotate_radius_table(
                 _read_condition_rows(radius_parts, wanted_by_cond.get(cond.name, {})),
-                level_map, settings.pixel_size_um,
+                level_map,
+                settings.pixel_size_um,
             )
             logger.info(
                 "Condition '%s': loaded %s row(s) at %d radius/radii",
-                cond.name, f"{len(raw_df):,}",
+                cond.name,
+                f"{len(raw_df):,}",
                 len(wanted_by_cond.get(cond.name, {})),
             )
             _emit_condition_bundle(
-                cond, distance_dir, raw_df, settings,
-                channel_meta, plot_prefix, run_suffix, group_ax,
+                cond,
+                distance_dir,
+                raw_df,
+                settings,
+                channel_meta,
+                plot_prefix,
+                run_suffix,
+                group_ax,
                 sparse_pairs=sparse.pairs,
                 declared=gate.excluded,
                 left_out=left_out_items(sparse, gate),
@@ -4547,15 +4751,19 @@ def _run_single(
         logger.info(
             "Interaction-distance analysis complete for %s "
             "(%s position(s), %s condition(s))",
-            split_text, len(valid_positions), len(conditions),
+            split_text,
+            len(valid_positions),
+            len(conditions),
         )
 
     import re as _re
+
     if legacy_root.is_dir():
         # Old flat pre-restructure dirs (<prefix>_r10-200s20[/]) are no longer
         # produced; warn so a reused experiment is detected, not silently half-read.
         legacy = sorted(
-            d.name for d in legacy_root.iterdir()
+            d.name
+            for d in legacy_root.iterdir()
             if d.is_dir() and _re.search(r"_r\d", d.name) and d not in all_output_dirs
         )
         if legacy:
@@ -4571,7 +4779,8 @@ def _run_single(
         # whole tree lives under `whole_chamber/`, so a root `radius_analysis/` is
         # itself the pre-scope copy.
         stale = sorted(
-            d.name for d in legacy_root.iterdir()
+            d.name
+            for d in legacy_root.iterdir()
             if d.is_dir() and d.name.startswith(RADIUS_ANALYSIS_DIR)
         )
         if stale:
@@ -4610,9 +4819,11 @@ def _run_single(
         if monoculture is not None:
             return _monoculture_skip(monoculture, progress_callback)
         return StageResult(
-            "growth_radius_analysis", 1,
+            "growth_radius_analysis",
+            1,
             "Interaction-distance analysis produced no output for any "
-            "position/split." + stale_note
+            "position/split."
+            + stale_note
             + (f" {collision_note}" if collision_note else ""),
             {
                 "distance_name_collisions": name_collisions,
@@ -4624,11 +4835,15 @@ def _run_single(
             },
         )
 
-    key_plots = sorted(
-        str(p)
-        for d in all_output_dirs if d.exists()
-        for p in d.glob("*_correlation_radius.png")
-    ) + partner_effect_plots
+    key_plots = (
+        sorted(
+            str(p)
+            for d in all_output_dirs
+            if d.exists()
+            for p in d.glob(_RADIUS_PROFILE_GLOB)
+        )
+        + partner_effect_plots
+    )
 
     # A real failure fails the stage even when other positions succeeded
     # (growth-cluster contract); "no data" skips don't.
@@ -4640,8 +4855,7 @@ def _run_single(
     if not test and rc == 0:
         retired_removed = _sweep_retired_outputs(analysis_root / RADIUS_ANALYSIS_DIR)
     without_partner_data = sorted(
-        label for label in skipped_labels
-        if int(label[3:]) not in positions_with_output
+        label for label in skipped_labels if int(label[3:]) not in positions_with_output
     )
     # `positions_ok` counts position-SPLITS (30 = 10 positions x 3 splits), so the
     # message names both and a reader compares the loss list with the positions.
@@ -4666,15 +4880,18 @@ def _run_single(
             name for names in sparse_excluded.values() for name in names
         )
     if coupled_excluded:
-        msg += ". Left out of the per-level statistics (partner below the gate): " + ", ".join(
-            name for names in coupled_excluded.values() for name in names
+        msg += (
+            ". Left out of the per-level statistics (partner below the gate): "
+            + ", ".join(name for names in coupled_excluded.values() for name in names)
         )
     if stale_note:
         msg += "." + stale_note
     if collision_note:
         msg += ". " + collision_note
     return StageResult(
-        "growth_radius_analysis", rc, msg,
+        "growth_radius_analysis",
+        rc,
+        msg,
         {
             # position-SPLITS; `positions_with_output` is the per-position count.
             "positions_ok": positions_ok,
@@ -4706,19 +4923,14 @@ def _run_single(
     )
 
 
-
-
-
-
 # ---------------------------------------------------------------------------
 # partner_effect — the density/depth-adjusted partner slope
 # ---------------------------------------------------------------------------
 #
-# `growth ~ partner + own + depth` per (split, channel, level, distance) over every
-# window of every cell: distance as a COVARIATE, like everything else in
-# `radius_analysis/`. Written by growth_analysis into this stage's directory,
-# unverified, until the writer moved here: verbatim, same path, now with a
-# record (`PARTNER_EFFECT_RECORD`) the verifier checks against disk.
+# `growth ~ chamber + partner + own + depth` per (split, channel, level, distance) over
+# every window of every cell: distance as a COVARIATE, like everything else in
+# `radius_analysis/`. This stage writes the files and the record
+# (`PARTNER_EFFECT_RECORD`) the verifier checks against disk.
 
 #: This stage's record of the partner_effect files it wrote, at the
 #: `radius_analysis/` root beside them ([INV-21]: co-located, two writers' worth
@@ -4760,41 +4972,46 @@ def _level_applies_splits(
 def _partner_effect_params(
     config: Mapping[str, Any], *, axis: GroupAxis | None, quiet: bool = False
 ) -> dict[str, Any]:
-    """What the partner_effect record fingerprints — writer and verifier ([INV-11]).
+    """What the partner_effect record fingerprints, for writer and verifier ([INV-11]).
 
-    The sparse-channel threshold decides which position × channel enter each
-    level's fit, and so do the declared exclusions, so
-    a record written under another threshold or declaration, or before the gate
-    existed, does not describe these tables. ``fit_model`` names the model and
-    its interval: a table fitted before chamber fixed effects and
-    track-clustered SEs carries the too-narrow iid interval, so its record reads
-    as a contradiction until the stage is re-run.
+    * The sparse-channel gate and the declared exclusions,
+      which decide what enters each fit.
+    * ``fit_model``: the model and its interval.
+    * ``chambers``: the analysed positions' measured back walls, which the depth term
+      reads.
+    * ``axis``: the slug of a grouped axis other than Cm, because ``level`` is a level
+      of that factor. A record without the key is read as Cm's.
+    * ``dose_splits`` when a grouped axis has splits declared, or ``axis_pooled`` on a
+      pooled axis, because ``level_applies`` is read from them (`_level_applies_splits`).
 
-    ``level_applies`` is read from what `_level_applies_splits` answers for
-    ``axis`` (the axis the fit grouped by; ``None`` when none resolved, and then
-    no table is written), so the record holds that too:
-    ``dose_splits`` when a grouped axis has splits declared, ``axis_pooled``
-    on a pooled axis. Each key is present only when it applies, so a record
-    written before them still matches a Cm-grouped experiment with nothing
-    declared, whose ``level_applies`` was blank then and is blank now.
-
-    ``level`` and ``axis_factor`` are levels of the factor ``group_by`` binds,
-    so the record names that too: ``axis``, the factor's slug, on a
-    grouped axis other than Cm. A record without the key is read as Cm's, the
-    way `axis_slug` keeps Cm's filenames, so a Cm-grouped record written before
-    the key still matches and one under any other factor reads stale once. A
-    switch between two factors, Cm included, reads stale. The pooled axis
-    keeps ``axis_pooled`` alone. ``quiet`` is the verifier's: the run printed the
-    gate's notes.
+    The last three are present only when they apply, so an older record still matches
+    where they change nothing. ``axis`` is the one the fit grouped by; ``None`` means
+    none resolved, and then no table is written. ``quiet`` is the verifier's: the run
+    printed the gate's notes.
     """
     params: dict[str, Any] = {
         **replicate_gate_record(replicate_gate(config, quiet=quiet)),
         "fit_model": PARTNER_EFFECT_FIT_MODEL,
     }
     # The depth term reads each chamber's measured back-wall buffer;
-    # a record from before any was measured still matches while none is.
-    if chambers := chamber_anchors_record(config):
-        params["chambers"] = chambers
+    # a record from before any was measured still matches while none is. Only the
+    # analysed positions': another's wall, whichever stage measured it, is not
+    # read here and must not read these tables as stale.
+    if measured := chamber_anchors_record(config):
+        settings = _build_settings(config, quiet=True)
+        root = _resolve_tracking_root(settings.source_directory)
+        analysed = (
+            set()
+            if root is None
+            else {
+                pe.label
+                for pe in _discover_positions(
+                    root, settings.positions or None, config=config
+                )
+            }
+        )
+        if chambers := {p: a for p, a in measured.items() if p in analysed}:
+            params["chambers"] = chambers
     if axis is not None:
         pooled, splits = _level_applies_splits(config, axis)
         if pooled:
@@ -4835,19 +5052,23 @@ def _write_partner_effect(
 
     adjusted_dir = scope_root / RADIUS_ANALYSIS_DIR
     key_plots: list[str] = []
-    # The depth term's anchors, each back wall measured and recorded first so
-    # the fit and its record read the same buffers.
-    if not test:
-        measure_back_walls(config)
     try:
         pos_entries = _discover_tracking_positions(
-            tracking_root, list(positions) if positions else None, config=config)
+            tracking_root, list(positions) if positions else None, config=config
+        )
+        # The depth term's anchors, each back wall measured and recorded first so
+        # the fit and its record read the same buffers; never a position
+        # the selection leaves out.
+        if not test:
+            measure_back_walls(config, [position_name(p) for p, _d in pos_entries])
         if test:
             pos_entries = pos_entries[-1:]
         channels = list(growth_channels(config))
         # The sweep's door: the folders of undeclared splits stay out.
         split_order, _stale = _split_order(
-            config, tracking_root, selected_splits=selected_splits,
+            config,
+            tracking_root,
+            selected_splits=selected_splits,
             positions=[p for p, _d in pos_entries],
         )
         # Earlier homes are superseded output: the pre-scope root
@@ -4870,19 +5091,29 @@ def _write_partner_effect(
                 source_dir, dict(config), [p for p, _d in pos_entries]
             )
         except (GroupingUnavailable, ValueError, OSError) as exc:
-            _emit(progress_callback,
-                  f"Density-adjusted partner effect: {exc} — not fitted.")
+            _emit(
+                progress_callback,
+                f"Density-adjusted partner effect: {exc} — not fitted.",
+            )
             axis, level_map = None, {}
         if sparse_by_split is None:
             # One cache for the fit and the captions: each split decided once.
             sparse_by_split = {}
         rows = (
             _density_adjusted_rows(
-                config, distances, channels, source_dir, split_order, pos_entries,
-                progress_callback, axis=axis, level_map=level_map,
+                config,
+                distances,
+                channels,
+                source_dir,
+                split_order,
+                pos_entries,
+                progress_callback,
+                axis=axis,
+                level_map=level_map,
                 sparse_by_split=sparse_by_split,
             )
-            if axis is not None else []
+            if axis is not None
+            else []
         )
         if adjusted_dir.is_dir():
             _clear_stale_outputs(adjusted_dir, _DENSITY_ADJUSTED_GLOBS)
@@ -4906,13 +5137,20 @@ def _write_partner_effect(
                 written.append(table)
                 d_rows = [r for r in rows if r["distance_um"] == d]
                 gate = replicate_gate(config)
-                with active_exclusions(gate, _partner_effect_left_out(
-                    list(dict.fromkeys(r["split"] for r in d_rows)),
-                    sparse_by_split, gate,
-                )):
+                with active_exclusions(
+                    gate,
+                    _partner_effect_left_out(
+                        list(dict.fromkeys(r["split"] for r in d_rows)),
+                        sparse_by_split,
+                        gate,
+                    ),
+                ):
                     figs = _plot_density_adjusted(
-                        d_rows, adjusted_dir, label,
-                        suffix=token, distance=f"{d:g} µm",
+                        d_rows,
+                        adjusted_dir,
+                        label,
+                        suffix=token,
+                        distance=f"{d:g} µm",
                         channel_labels=channel_style(
                             resolve_expt_config(
                                 config, source_dir, "growth_radius_analysis"
@@ -4924,9 +5162,11 @@ def _write_partner_effect(
                     )
                 written.extend(Path(f) for f in figs)
                 key_plots.extend(figs)
-            _emit(progress_callback,
-                  f"Density-adjusted partner effect: {len(rows)} group(s) -> "
-                  f"{adjusted_dir}/partner_effect_<R>um{scope_sfx}.csv")
+            _emit(
+                progress_callback,
+                f"Density-adjusted partner effect: {len(rows)} group(s) -> "
+                f"{adjusted_dir}/partner_effect_<R>um{scope_sfx}.csv",
+            )
             write_job_manifest(
                 adjusted_dir,
                 stage="growth_radius_analysis",
@@ -4938,9 +5178,10 @@ def _write_partner_effect(
         else:
             # [INV-21] No fit ran, so nothing may stand as this run's answer: the
             # clear above removed any earlier table and record.
-            _emit(progress_callback,
-                  "Density-adjusted partner effect: no group had usable rows "
-                  "— skipped.")
+            _emit(
+                progress_callback,
+                "Density-adjusted partner effect: no group had usable rows — skipped.",
+            )
     except Exception:
         logger.warning(
             "Density-adjusted partner effect failed; the radius sweep is unaffected.",
@@ -5111,22 +5352,19 @@ def _density_adjusted_rows(
 ) -> list[dict]:
     """One adjusted fit per (split, channel, level, distance). Read-only.
 
-    ``axis`` / ``level_map`` are ``group_map_or_pooled``'s answer: on an
-    experiment with no grouping factor every position is the one level `all` of
-    the `Pooled` axis, and each (split, channel, distance) gets one fit
-    (it used to be skipped although the model needs no level).
+    ``axis`` / ``level_map`` are ``group_map_or_pooled``'s answer. With no grouping
+    factor every position is the one level `all` of the `Pooled` axis, and each (split,
+    channel, distance) gets one fit. A sheet that gives only some positions
+    a level yields no rows, and the message says so.
 
-    THE SPARSE-CHANNEL GATE: each fit pools a level's positions, so a
-    ``(position, channel)`` below ``growth_analysis.min_cells_per_frame`` (one
-    verdict per split, ``_sparse_gate_for_split``) does not enter it. Measured in
-    the starvedDrug split of a co-culture experiment, 2026-08-27: the 2-cell Pos02 mCherry, 0.4% of the Cm-0 rows, moved
-    the 5 µm partner slope 0.0006 → 0.0015 and r² 0.0001 → 0.0015.
+    A ``(position, channel)`` below ``growth_analysis.min_cells_per_frame`` does not
+    enter a fit. There is one verdict per split
+    (``_sparse_gate_for_split``).
 
-    Runs AFTER the split loop, over the ``_updated.csv`` files growth_analysis
-    wrote, joined to the ``proximity`` stage's ``proximity_strack.csv``
-    beside each: ``own_fraction_<R>um`` / ``partner_fraction_<R>um``
-    per cell-frame, through ``label_stack_ids`` (the table is keyed by the label
-    stack's ids, the growth rows by the jump gate's). Every window of every cell:
+    Runs AFTER the split loop, over the ``_updated.csv`` files growth_analysis wrote.
+    Each is joined to the ``proximity_strack.csv`` beside it through
+    ``label_stack_ids``, because that table is keyed by the label stack's ids. A table
+    with no proximity file is named and not fitted. Every window of every cell enters:
     distance here is a COVARIATE, never a selection.
     """
     import pandas as pd
@@ -5204,59 +5442,84 @@ def _density_adjusted_rows(
                 if not table.is_file():
                     unmeasured.append(
                         f"{display_position_number(config, pos_num)}/{channel}"
-                        + (f"/{split_title_part(split_token)}" if split_title_part(split_token) else "")
+                        + (
+                            f"/{split_title_part(split_token)}"
+                            if split_title_part(split_token)
+                            else ""
+                        )
                     )
                     continue
                 try:
                     df = pd.read_csv(
                         updated,
-                        usecols=lambda c: c in {
-                            "trackID", "source_trackID", "frame",
-                            "growth_rate_sliding_window", "y",
-                        },
+                        usecols=lambda c: (
+                            c
+                            in {
+                                "trackID",
+                                "source_trackID",
+                                "frame",
+                                "growth_rate_sliding_window",
+                                "y",
+                            }
+                        ),
                     )
                     prox = pd.read_csv(table)
                 except (OSError, ValueError) as exc:
-                    logger.warning("Density-adjusted read failed for %s: %s", updated, exc)
+                    logger.warning(
+                        "Density-adjusted read failed for %s: %s", updated, exc
+                    )
                     continue
                 needed = {"trackID", "frame", "growth_rate_sliding_window", "y"}
                 if not needed.issubset(df.columns) or df.empty:
                     continue
                 df = df.assign(
-                    _label=label_stack_ids(df).astype(int), frame=df["frame"].astype(int)
+                    _label=label_stack_ids(df).astype(int),
+                    frame=df["frame"].astype(int),
                 )
                 joined = df.merge(
                     prox.rename(columns={"trackID": "_label"}),
-                    on=["_label", "frame"], how="left",
+                    on=["_label", "frame"],
+                    how="left",
                 )
                 depth = _depth_um_for_position(
-                    config, pos_dir.name, joined["y"].to_numpy(dtype=float), pixel_size_um
+                    config,
+                    pos_dir.name,
+                    joined["y"].to_numpy(dtype=float),
+                    pixel_size_um,
                 )
                 # Cluster keys for the fit's standard errors: rows are
                 # overlapping windows of one track, many tracks to a chamber. The
                 # ORIGINAL track (a jump-gate segment is still the same cell), and
                 # keyed with the position, because track ids restart per chamber.
                 track_col = (
-                    "source_trackID" if "source_trackID" in joined.columns else "trackID"
+                    "source_trackID"
+                    if "source_trackID" in joined.columns
+                    else "trackID"
                 )
-                track_key = (
-                    int(pos_num) * _TRACK_KEY_STRIDE
-                    + joined[track_col].to_numpy(dtype=np.int64)
-                )
+                track_key = int(pos_num) * _TRACK_KEY_STRIDE + joined[
+                    track_col
+                ].to_numpy(dtype=np.int64)
                 pos_key = np.full(len(joined), int(pos_num), dtype=np.int64)
                 for d in distances:
-                    own_col, par_col = own_fraction_column(d), partner_fraction_column(d)
+                    own_col, par_col = (
+                        own_fraction_column(d),
+                        partner_fraction_column(d),
+                    )
                     if own_col not in joined.columns or par_col not in joined.columns:
                         continue
                     group = experiment_cell_group(identity, pos_num, channel, mixed)
-                    by_group.setdefault((group, level, d), []).append({
-                        "growth": joined["growth_rate_sliding_window"].to_numpy(dtype=float),
-                        "own": joined[own_col].to_numpy(dtype=float),
-                        "partner": joined[par_col].to_numpy(dtype=float),
-                        "depth": depth,
-                        "position": pos_key,
-                        "track": track_key,
-                    })
+                    by_group.setdefault((group, level, d), []).append(
+                        {
+                            "growth": joined["growth_rate_sliding_window"].to_numpy(
+                                dtype=float
+                            ),
+                            "own": joined[own_col].to_numpy(dtype=float),
+                            "partner": joined[par_col].to_numpy(dtype=float),
+                            "depth": depth,
+                            "position": pos_key,
+                            "track": track_key,
+                        }
+                    )
 
         emptied = [
             f"{c} {level_text(lv, axis)}"
@@ -5268,7 +5531,9 @@ def _density_adjusted_rows(
         if emptied:
             logger.warning(
                 "partner_effect, %s: no non-sparse position left for %s — "
-                "no fit there.", split_log_phrase(split_token), ", ".join(emptied),
+                "no fit there.",
+                split_log_phrase(split_token),
+                ", ".join(emptied),
             )
         # A numeric level sorts as a number (4 before 20; `str` put 20 first),
         # a text level after them, lexically; the figure keeps this order.
@@ -5281,24 +5546,31 @@ def _density_adjusted_rows(
             partner = np.concatenate([p["partner"] for p in parts])
             depth = np.concatenate([p["depth"] for p in parts])
             fit = partner_effect_adjusted(
-                growth, partner, own, depth,
+                growth,
+                partner,
+                own,
+                depth,
                 position=np.concatenate([p["position"] for p in parts]),
                 track=np.concatenate([p["track"] for p in parts]),
             )
-            rows.append({
-                "split": split_token,
-                "channel": channel,
-                "level": level_text(level, axis),
-                AXIS_FACTOR_COLUMN: axis_factor,
-                # Blank, not 0, when unknown — see level_applies above.
-                "level_applies": "" if level_applies is None else level_applies,
-                "distance_um": float(d),
-                "n_rows": int(growth.size),
-                **fit,
-                "vif_unreliable": int(
-                    np.isfinite(fit["vif"]) and fit["vif"] >= _VIF_UNRELIABLE
-                ) if np.isfinite(fit["vif"]) else 1,
-            })
+            rows.append(
+                {
+                    "split": split_token,
+                    "channel": channel,
+                    "level": level_text(level, axis),
+                    AXIS_FACTOR_COLUMN: axis_factor,
+                    # Blank, not 0, when unknown — see level_applies above.
+                    "level_applies": "" if level_applies is None else level_applies,
+                    "distance_um": float(d),
+                    "n_rows": int(growth.size),
+                    **fit,
+                    "vif_unreliable": int(
+                        np.isfinite(fit["vif"]) and fit["vif"] >= _VIF_UNRELIABLE
+                    )
+                    if np.isfinite(fit["vif"])
+                    else 1,
+                }
+            )
 
     if unmeasured:
         _emit(
@@ -5333,7 +5605,11 @@ def _lineage_with_rates(
 
 
 def _plot_density_adjusted(
-    rows: list[dict], out_dir: Path, axis_label: str, *, suffix: str = "",
+    rows: list[dict],
+    out_dir: Path,
+    axis_label: str,
+    *,
+    suffix: str = "",
     distance: str = "",
     channel_labels: Mapping[str, str] | None = None,
     declared_splits: Sequence[str] = (),
@@ -5388,11 +5664,13 @@ def _plot_density_adjusted(
                 # of one panel on top of the data of the one before it.
                 ylabel="Partner effect per 0.1 density" if idx == 0 else "",
                 title=" — ".join(
-                    x for x in (
+                    x
+                    for x in (
                         (channel_labels or {}).get(str(channel).lower(), channel),
                         split_title_part(split),
                         distance,
-                    ) if x
+                    )
+                    if x
                 ),
             )
             fit_category_ticks(ax, levels)
@@ -5413,7 +5691,6 @@ def _plot_density_adjusted(
         _save_figure_atomic(fig, dest, dpi=PLOT_DPI)
         written.append(str(dest))
     return written
-
 
 
 def run(
@@ -5442,11 +5719,9 @@ def run(
 
     Args:
         config: The experiment config (the loaded `friendchip_config.json`).
-        test: Test mode (`--test`): only the last (highest-numbered) position and the
-            first `TEST_MAX_RADII` (5) radii of the sweep grid, plus the configured
-            distances; writes under
-            `Growth_rates_analysis/Verifications/whole_chamber/radius_analysis/` instead
-            of the real tree, and never reuses an earlier measurement.
+        test: Test mode (`--test`): the highest-numbered position and the first
+            `TEST_MAX_RADII` radii plus the configured distances, under
+            `Growth_rates_analysis/Verifications/`. Never reuses a measurement.
         progress_callback: Called with each progress message (one string) on the driver;
             `None` sends them to the log at INFO instead.
     """
@@ -5456,6 +5731,7 @@ def run(
 # ---------------------------------------------------------------------------
 # Verification
 # ---------------------------------------------------------------------------
+
 
 def _base_dir_glob(radius_dir: Path, pattern: str) -> list[Path]:
     """``pattern``'s matches in every base directory under ``radius_dir``.
@@ -5484,8 +5760,12 @@ def verify_growth_radius_analysis_outputs(
     monoculture = _declared_monoculture(settings, config, quiet=True)
     if monoculture is not None:
         return {
-            "ok": True, "skipped": True, "reason": MONOCULTURE_SKIP_REASON,
-            "channels": monoculture, "found": [], "missing": [],
+            "ok": True,
+            "skipped": True,
+            "reason": MONOCULTURE_SKIP_REASON,
+            "channels": monoculture,
+            "found": [],
+            "missing": [],
         }
 
     # Mirror run()'s output root, including the test-mode redirect ([INV-11]) —
@@ -5511,13 +5791,17 @@ def verify_growth_radius_analysis_outputs(
     if tracking_root is not None:
         try:
             order, stale_folders = _split_order(
-                config, tracking_root,
-                selected_splits=settings.selected_splits, positions=settings.positions,
+                config,
+                tracking_root,
+                selected_splits=settings.selected_splits,
+                positions=settings.positions,
             )
         except ValueError as exc:
             return {"ok": False, "error": str(exc), "found": [], "missing": []}
         # What run() would refuse is not verified on an earlier run's.
-        positions = _discover_positions(tracking_root, settings.positions or None, config=config)
+        positions = _discover_positions(
+            tracking_root, settings.positions or None, config=config
+        )
         refusal = _cell_props_refusal(
             config, positions[-1:] if test else positions, channel_pair(config), order
         )
@@ -5529,7 +5813,8 @@ def verify_growth_radius_analysis_outputs(
 
     def _in_scope(paths: Iterable[Path]) -> list[Path]:
         return sorted(
-            p for p in paths
+            p
+            for p in paths
             if (in_scope_dirs is None or p.parent in in_scope_dirs)
             and p.parent not in left_out
         )
@@ -5537,24 +5822,32 @@ def verify_growth_radius_analysis_outputs(
     radius_dir = analysis_dir / RADIUS_ANALYSIS_DIR
     patterns = [
         f"{prefix}_correlations*.csv",
-        f"{prefix}*_correlation_radius.png",
+        f"{prefix}{_RADIUS_PROFILE_GLOB}",
     ]
     found = []
     for pattern in patterns:
         found.extend(_in_scope(_base_dir_glob(radius_dir, pattern)))
 
     if not found:
-        return {"ok": False, "found": [], "missing": [str(analysis_dir / RADIUS_ANALYSIS_DIR)]}
+        return {
+            "ok": False,
+            "found": [],
+            "missing": [str(analysis_dir / RADIUS_ANALYSIS_DIR)],
+        }
 
     # [INV-11] The fixed distances are what the analysis is FOR, so verify checks
     # them by name. This is the check whose absence let the regression it now
     # guards stand: `configs` shipped empty, the 2026-08-04 experiment produced no manual bundle
     # at all, and verification passed on the `auto` manifest alone. Every base
     # directory holds a correlations table; each must carry every configured one.
-    base_dirs = sorted({
-        p.parent
-        for p in _in_scope(_base_dir_glob(radius_dir, f"{prefix}_correlations*.csv"))
-    })
+    base_dirs = sorted(
+        {
+            p.parent
+            for p in _in_scope(
+                _base_dir_glob(radius_dir, f"{prefix}_correlations*.csv")
+            )
+        }
+    )
     expected_conditions = [
         _manual_condition_name(r_um)
         for r_um in _manual_condition_radii(settings.distances_microns)
@@ -5587,11 +5880,16 @@ def verify_growth_radius_analysis_outputs(
     views_stale = [
         f"{base.name}: {reason}"
         for base in base_dirs
-        if (reason := manifest_contradicts_disk(
-            base, owns_dir=False, name=LEVEL_VIEWS_RECORD,
-            params=_level_views_params(config, quiet=True),
-            require_params=True, require_manifest=True,
-        ))
+        if (
+            reason := manifest_contradicts_disk(
+                base,
+                owns_dir=False,
+                name=LEVEL_VIEWS_RECORD,
+                params=_level_views_params(config, quiet=True),
+                require_params=True,
+                require_manifest=True,
+            )
+        )
     ]
     if views_stale:
         return {
@@ -5637,6 +5935,7 @@ def verify_growth_radius_analysis_outputs(
     expected_positions = set(_resolve_positions_int(config))
     if expected_positions:
         import pandas as pd
+
         csv_positions: set[int] = set()
         for raw_csv in _in_scope(_base_dir_glob(radius_dir, f"{prefix}_raw*.csv")):
             # ONE COLUMN, IN BOUNDED CHUNKS. This read is only ever asking which
@@ -5695,7 +5994,9 @@ def verify_growth_radius_analysis_outputs(
     except (GroupingUnavailable, ValueError, OSError):
         axis = None
     reason = manifest_contradicts_disk(
-        adjusted_dir, owns_dir=False, name=PARTNER_EFFECT_RECORD,
+        adjusted_dir,
+        owns_dir=False,
+        name=PARTNER_EFFECT_RECORD,
         params=_partner_effect_params(config, axis=axis, quiet=True),
     )
     if reason:

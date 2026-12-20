@@ -39,8 +39,15 @@ from friendchip.io.discovery import TIFF_SET_SUFFIX
 
 def _package_versions() -> dict[str, str | None]:
     versions: dict[str, str | None] = {}
-    for pkg in ["bioio", "bioio-base", "bioio-lif", "liffile", "bioio-nd2", "nd2",
-                "numpy"]:
+    for pkg in [
+        "bioio",
+        "bioio-base",
+        "bioio-lif",
+        "liffile",
+        "bioio-nd2",
+        "nd2",
+        "numpy",
+    ]:
         try:
             versions[pkg] = importlib.metadata.version(pkg)
         except Exception:  # noqa: BLE001 - diagnostic
@@ -153,10 +160,18 @@ def _nd2_footer_diagnostics(
 #: A denylist rather than an allowlist because the loop exists to surface
 #: attributes nobody anticipated; what has to be enumerated is the small set
 #: that is expensive to TOUCH, not the open set that is cheap.
-_SKIP_ATTRS = frozenset({
-    "dims", "channel_names", "scenes", "metadata",
-    "data", "xarray_data", "dask_data", "xarray_dask_data",
-})
+_SKIP_ATTRS = frozenset(
+    {
+        "dims",
+        "channel_names",
+        "scenes",
+        "metadata",
+        "data",
+        "xarray_data",
+        "dask_data",
+        "xarray_dask_data",
+    }
+)
 
 
 def _collect_scene_deep(
@@ -234,14 +249,16 @@ def _collect_scene_deep(
                     if t_index is None
                     else img.get_image_data("YX", T=t_index, C=c)
                 )
-                channel_stats.append({
-                    "channel": c,
-                    "dtype": str(getattr(arr, "dtype", "?")),
-                    "shape": list(getattr(arr, "shape", [])),
-                    "min": float(arr.min()) if hasattr(arr, "min") else None,
-                    "max": float(arr.max()) if hasattr(arr, "max") else None,
-                    "mean": float(arr.mean()) if hasattr(arr, "mean") else None,
-                })
+                channel_stats.append(
+                    {
+                        "channel": c,
+                        "dtype": str(getattr(arr, "dtype", "?")),
+                        "shape": list(getattr(arr, "shape", [])),
+                        "min": float(arr.min()) if hasattr(arr, "min") else None,
+                        "max": float(arr.max()) if hasattr(arr, "max") else None,
+                        "mean": float(arr.mean()) if hasattr(arr, "mean") else None,
+                    }
+                )
             except Exception as exc:  # noqa: BLE001 - diagnostic
                 channel_stats.append({"channel": c, "error": str(exc)})
     except Exception as exc:  # noqa: BLE001 - diagnostic
@@ -259,7 +276,9 @@ def _nd2_open_attempts(
     try:
         import nd2  # type: ignore[import-untyped]
     except Exception as exc:  # noqa: BLE001 - diagnostic
-        return None, [{"search_window": search_window, "error": f"nd2 import failed: {exc}"}]
+        return None, [
+            {"search_window": search_window, "error": f"nd2 import failed: {exc}"}
+        ]
 
     attempts: list[dict[str, object]] = []
     candidate_windows = [
@@ -278,7 +297,9 @@ def _nd2_open_attempts(
                 with contextlib.suppress(Exception):
                     f.close()
                 last_exc = exc
-                attempts.append({"search_window": window, "ok": False, "error": str(exc)})
+                attempts.append(
+                    {"search_window": window, "ok": False, "error": str(exc)}
+                )
                 continue
             attempts.append({"search_window": window, "ok": True})
             return f, attempts
@@ -317,7 +338,12 @@ def _collect_nd2_metadata(
         public_attrs: dict[str, object] = {}
         for attr in dir(nd2file):
             if attr.startswith("_") or attr in {
-                "metadata", "experiment", "sizes", "axes", "dtype", "shape"
+                "metadata",
+                "experiment",
+                "sizes",
+                "axes",
+                "dtype",
+                "shape",
             }:
                 continue
             try:
@@ -355,15 +381,12 @@ def inspect_file(
             ``None`` only the summary (all scenes) is returned.
         full_xml: Include the full OME-XML string rather than a 2 000-character
             preview.
-        engine: ``"auto"`` reads an ND2 file with both the nd2 library
-            (``nd2_backend``) and bioio, and any other file with bioio.
-            ``"bioio"`` forces the bioio reader only. ``"nd2"`` uses the nd2
-            library directly (ND2 files only; position deep-inspect is not
-            supported with this engine).
+        engine: ``"auto"`` reads ND2 files with the nd2 library and bioio, other files
+            with bioio. ``"bioio"`` or ``"nd2"`` forces one; ``"nd2"`` cannot
+            deep-inspect positions.
         nd2_search_window: Initial ``search_window`` for ``nd2.ND2File``.
-        nd2_retries: How many times to retry opening with a wider
-            ``search_window`` (x10, then x100 the initial one); at most 2 take
-            effect, and 0 still makes one attempt.
+        nd2_retries: How often to retry with a wider ``search_window`` (x10, then x100).
+            At most 2 take effect; 0 still makes one attempt.
         tail_bytes: Bytes read from the end of file for ND2 footer diagnostics.
 
     Returns:
@@ -385,7 +408,9 @@ def inspect_file(
 
     # ND2-specific: footer diagnostics + nd2-library backend
     if is_nd2:
-        out["file_diagnostics"] = _nd2_footer_diagnostics(img_path, tail_bytes=tail_bytes)
+        out["file_diagnostics"] = _nd2_footer_diagnostics(
+            img_path, tail_bytes=tail_bytes
+        )
         if engine in {"nd2", "auto"}:
             out["nd2_backend"] = _collect_nd2_metadata(
                 img_path,
@@ -424,15 +449,17 @@ def inspect_file(
         try:
             img.set_scene(i)
             dims = img.dims
-            scene_details.append({
-                "position_index": i + 1,
-                "frames_T": getattr(dims, "T", 1),
-                "height_Y": getattr(dims, "Y", None),
-                "width_X": getattr(dims, "X", None),
-                "planes_Z": getattr(dims, "Z", None),
-                "channels_C": getattr(dims, "C", None),
-                "channel_names": list(getattr(img, "channel_names", [])),
-            })
+            scene_details.append(
+                {
+                    "position_index": i + 1,
+                    "frames_T": getattr(dims, "T", 1),
+                    "height_Y": getattr(dims, "Y", None),
+                    "width_X": getattr(dims, "X", None),
+                    "planes_Z": getattr(dims, "Z", None),
+                    "channels_C": getattr(dims, "C", None),
+                    "channel_names": list(getattr(img, "channel_names", [])),
+                }
+            )
         except Exception as exc:  # noqa: BLE001 - diagnostic
             scene_details.append({"position_index": i + 1, "error": str(exc)})
     out["scenes"] = scene_details
@@ -483,7 +510,9 @@ def read_physical_pixel_sizes_per_channel(
     return _read_pixel_sizes_bioio(img_path)
 
 
-def detected_pixel_size_um(result: Mapping[str, object]) -> tuple[float | None, str | None]:
+def detected_pixel_size_um(
+    result: Mapping[str, object],
+) -> tuple[float | None, str | None]:
     """ONE µm/px from :func:`read_physical_pixel_sizes_per_channel`'s reading.
 
     The config holds one calibration for every channel (schema 12).
@@ -502,7 +531,11 @@ def detected_pixel_size_um(result: Mapping[str, object]) -> tuple[float | None, 
             if not isinstance(sz, Mapping):
                 continue
             value = sz.get("x_um") or sz.get("y_um")
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and value > 0
+            ):
                 sizes[str(ch)] = float(value)
     if not sizes:
         return None, None
@@ -541,8 +574,11 @@ def _nd2_axis_calibration(vol: object, index: int) -> float | None:
     if not calib or index >= len(calib):
         return None
     interp = getattr(vol, "axesInterpretation", None)
-    if (interp is not None and index < len(interp)
-            and str(interp[index]).lower() != _ND2_DISTANCE_KIND):
+    if (
+        interp is not None
+        and index < len(interp)
+        and str(interp[index]).lower() != _ND2_DISTANCE_KIND
+    ):
         return None
     flags = getattr(vol, "axesCalibrated", None)
     if flags is not None and index < len(flags) and not bool(flags[index]):
@@ -578,7 +614,9 @@ def _read_pixel_sizes_nd2(path: Path) -> dict[str, object]:
 
             channels: dict[str, dict[str, float]] = {}
             for ch in meta.channels:
-                name: str = (ch.channel.name if ch.channel else None) or f"ch{len(channels)}"
+                name: str = (
+                    ch.channel.name if ch.channel else None
+                ) or f"ch{len(channels)}"
                 x_um, y_um = fallback_x, fallback_y
 
                 vol = getattr(ch, "volume", None)
@@ -733,7 +771,9 @@ def _read_timestamps_nd2(path: Path) -> dict[str, Any]:
                 seconds[p_idx][t_idx] = float(event["Time [s]"])
         try:
             first = getattr(f.frame_metadata(0), "channels", None) or []
-            julian = getattr(getattr(first[0], "time", None), "absoluteJulianDayNumber", None)
+            julian = getattr(
+                getattr(first[0], "time", None), "absoluteJulianDayNumber", None
+            )
         except (AttributeError, IndexError, TypeError):
             julian = None
     start = _nd2_start_date(julian)
@@ -750,16 +790,20 @@ def _read_timestamps_nd2(path: Path) -> dict[str, Any]:
         # used to compact away the frame identity, so a reported "frame after
         # the gap" counted entries rather than frames.
         timed = [(i, sec) for i, sec in enumerate(seconds[p]) if sec is not None]
-        positions.append({
-            "index": p + 1,
-            "scene": names[p] or f"P{p + 1}",
-            "n_frames": n_t,
-            "times": [
-                (base + dt.timedelta(seconds=sec)).isoformat(timespec="milliseconds")
-                for _i, sec in timed
-            ],
-            "frame_numbers": [i + 1 for i, _sec in timed],
-        })
+        positions.append(
+            {
+                "index": p + 1,
+                "scene": names[p] or f"P{p + 1}",
+                "n_frames": n_t,
+                "times": [
+                    (base + dt.timedelta(seconds=sec)).isoformat(
+                        timespec="milliseconds"
+                    )
+                    for _i, sec in timed
+                ],
+                "frame_numbers": [i + 1 for i, _sec in timed],
+            }
+        )
     result: dict[str, Any] = {"positions": positions, "error": None}
     if start is None:
         result["undated"] = (
@@ -838,7 +882,8 @@ def frame_interval_summary(
     for pos in timestamps.get("positions", []):
         times = [dt.datetime.fromisoformat(t) for t in pos.get("times", [])]
         deltas = [
-            (b - a).total_seconds() / 60.0 for a, b in zip(times, times[1:], strict=False)
+            (b - a).total_seconds() / 60.0
+            for a, b in zip(times, times[1:], strict=False)
         ]
         if not deltas:
             continue
@@ -851,14 +896,14 @@ def frame_interval_summary(
         frame_nums = pos.get("frame_numbers") or list(range(1, len(times) + 1))
         for i, delta in enumerate(deltas):
             if delta > gap_factor * median:
-                after = (
-                    int(frame_nums[i + 1]) if i + 1 < len(frame_nums) else i + 2
+                after = int(frame_nums[i + 1]) if i + 1 < len(frame_nums) else i + 2
+                gaps.append(
+                    {
+                        "position": int(pos.get("index", 0)),
+                        "frame_after_gap": after,
+                        "minutes": round(delta, 1),
+                    }
                 )
-                gaps.append({
-                    "position": int(pos.get("index", 0)),
-                    "frame_after_gap": after,
-                    "minutes": round(delta, 1),
-                })
     return {
         "interval_min": round(statistics.median(medians), 3) if medians else None,
         "n_positions_timed": len(medians),
@@ -885,7 +930,8 @@ def _interval_step_change(
     for pos in timestamps.get("positions", []):
         times = [dt.datetime.fromisoformat(t) for t in pos.get("times", [])]
         deltas = [
-            (b - a).total_seconds() / 60.0 for a, b in zip(times, times[1:], strict=False)
+            (b - a).total_seconds() / 60.0
+            for a, b in zip(times, times[1:], strict=False)
         ]
         if len(deltas) < 8:
             continue
@@ -894,7 +940,10 @@ def _interval_step_change(
             continue
         clean = [d for d in deltas if d <= gap_factor * median]
         quarter = max(2, len(clean) // 4)
-        before, after = statistics.median(clean[:quarter]), statistics.median(clean[-quarter:])
+        before, after = (
+            statistics.median(clean[:quarter]),
+            statistics.median(clean[-quarter:]),
+        )
         if before <= 0 or abs(after - before) / before <= tolerance:
             return None
         midpoint = (before + after) / 2.0
@@ -912,7 +961,9 @@ def _interval_step_change(
                 return {
                     "before_min": round(before, 2),
                     "after_min": round(after, 2),
-                    "frame": int(frame_nums[i + 1]) if i + 1 < len(frame_nums) else i + 2,
+                    "frame": int(frame_nums[i + 1])
+                    if i + 1 < len(frame_nums)
+                    else i + 2,
                     "position": int(pos.get("index", 0)),
                 }
         return None

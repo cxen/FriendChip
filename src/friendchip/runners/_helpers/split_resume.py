@@ -70,7 +70,8 @@ def split_rate_tables(
     names = list(channels)
     return {
         (number, ch): lin
-        for number, pos_dir in entries for ch in names
+        for number, pos_dir in entries
+        for ch in names
         if (lin := split_lineage(pos_dir, ch, split_token)) is not None
         and lin.updated_csv.exists()
     }
@@ -87,7 +88,8 @@ def shown_names(gate: ReplicateGate, numbers: Iterable[int]) -> dict[str, str]:
     labels = gate.labels or {}
     return {
         position_name(number): str(labels[number])
-        for number in sorted(set(numbers)) if number in labels
+        for number in sorted(set(numbers))
+        if number in labels
     }
 
 
@@ -152,12 +154,13 @@ def split_view_params(
         "shown_as": shown_names(gate, [*numbers, *(gate.excluded or {}), *more_named]),
         "read": {
             f"{position_name(number)}/{ch}": [
-                lin.split or "", list(lin.window or ()), groups[number, ch],
+                lin.split or "",
+                list(lin.window or ()),
+                groups[number, ch],
             ]
             for (number, ch), lin in handles.items()
         },
-        "styles": channel_styles(
-            palette, [*channels, *groups.values(), *more_groups]),
+        "styles": channel_styles(palette, [*channels, *groups.values(), *more_groups]),
         "axis": [axis_slug(axis), axis_label(axis), axis_title_suffix(axis)],
         "levels": {
             position_name(number): [
@@ -165,7 +168,8 @@ def split_view_params(
                 str(level),
                 isinstance(level, str),
             ]
-            for number in numbers if (level := levels.get(number)) is not None
+            for number in numbers
+            if (level := levels.get(number)) is not None
         },
         "left_out_of_levels": sorted([int(p), str(ch)] for p, ch in sparse.pairs),
         "left_out_with_partner": sorted(
@@ -201,9 +205,8 @@ def split_record_decision(
         inputs: The files the split reads.
         params: Everything else its outputs depend on, resolved.
         force: ``--force`` and test runs: never a match.
-        unmade_key: The record key listing the outputs that raised when it was
-            written; with any, the split is redone although its inputs match (the
-            failure may have been the machine's). ``None`` asks nothing.
+        unmade_key: The record key that lists the outputs that raised. With any listed,
+            the split is redone although its inputs match. ``None`` skips this check.
         unmade_phrase: How the reason words that.
     """
     decision = job_is_complete(
@@ -246,7 +249,8 @@ def splits_preview(
         unknown=unknown,
         reasons=tuple(
             f"{name}: {decision.reason}"
-            for name, decision in decisions if not decision.complete
+            for name, decision in decisions
+            if not decision.complete
         )[:_PREVIEW_REASON_SAMPLE],
     )
 

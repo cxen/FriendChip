@@ -8,11 +8,10 @@ description: Use when working in or on a directory that holds `friendchip_config
 FriendChip turns a microscope timelapse of a microfluidic chamber into per-cell growth rates and
 the analyses built on them. Each **experiment** is a directory that holds everything about itself:
 `friendchip_config.json`, the stage reports under `.friendchip/`, and every output. Nothing lives in
-the FriendChip checkout. The CLI is the sanctioned way to run and inspect it.
+the FriendChip checkout. Run and inspect it through the CLI.
 
-**The numbers are half the product; what they mean is the other half.** FriendChip is generic. The
-meaning of its outputs depends on the user's experimental system, which this skill does not
-describe: the user's own `lab-biology.md` does (§6). If they have none yet, help them write one.
+**FriendChip is generic.** What its outputs mean depends on the user's experimental system. The user's
+own `lab-biology.md` describes that, and this skill does not (§6). If they have none, help them write one.
 
 **New to FriendChip, or a new project?** `references/project-setup.md` lists everything a project
 needs (the system description, the sample sheets, the configs, a record per experiment, the study
@@ -29,20 +28,20 @@ pixi run -e bioio friendchip status --config <exp>/friendchip_config.json
 
 Outside the checkout (an experiment directory, another repo), point Pixi at it:
 `pixi run --manifest-path <checkout>/pixi.toml -e bioio friendchip …`. Take that manifest from the
-first of these that names one (item 1 says when even that one needs the user):
-
-(When that checkout is a shared install, one this account cannot write, a plain `pixi run` fails:
-run `<checkout>/../bin/friendchip …` instead, which picks the environment itself.)
+first of these that names one:
 
 1. **The stage reports.** Each records the manifest that wrote it (`process.manifest` in
    `<exp>/.friendchip/reports/*.json`); the session-start hook names every one, newest first,
    with whether it exists on this machine and whether it is a linked git worktree (a likely
-   development copy). If the session opened elsewhere the hook said nothing, so read that one
-   field from the reports yourself. A path that does not exist here came with a copy of the experiment: never
-   use it. When more than one is named, or the one named is a worktree, `status` may run from
-   any present one, but ask the user which checkout to use before running a processing stage.
+   development copy). If the session opened elsewhere, read that one field from the reports yourself.
+   Never use a path that does not exist here: it came with a copy of the experiment. `status` may run
+   from any present one. When several are named, or the one named is a worktree, ask the user which
+   checkout to use before running a processing stage.
 2. **`run_pipeline.sh`**, when the experiment has one: its `MANIFEST=` line.
 3. **Ask the user** where their FriendChip checkout is. Do not search the disk for one.
+
+In a shared install, which this account cannot write, a plain `pixi run` fails. Run
+`<checkout>/../bin/friendchip …` instead; it picks the environment itself.
 
 Once `status` runs, `status --json` → `checkouts` lists every checkout that wrote the reports, each
 with `exists_here`; more than one means they were not all written by the same code.
@@ -58,16 +57,14 @@ with `exists_here`; more than one means they were not all written by the same co
 Never run FriendChip with a global `python`, and never import one env's packages in another.
 (`scripts/watch_run.py`, §4, is the one exception: stdlib only, it runs without Pixi.) An
 experiment's config lives at `<experiment>/friendchip_config.json` by contract, and FriendChip
-refuses to use or write one anywhere else. If it refuses, the config's `source_directory` is wrong:
-`friendchip configure --source-dir <experiment>` rewrites it there and opens the webapp, which
-blocks until the user finishes in the browser, so hand it to the user. Never place a config by
-hand. For a new experiment with no config yet, `configure --source-dir <experiment> --init-only`
+refuses to use or write one anywhere else. A refusal means that the config's `source_directory` is
+wrong: `friendchip configure --source-dir <experiment>` rewrites it. That command opens the webapp and
+blocks until the user finishes in the browser, so hand it to the user. Never place a config by hand. For a new experiment with no config yet, `configure --source-dir <experiment> --init-only`
 writes one from the raw file and exits (see `references/project-setup.md` §4).
 
 ## 2. Ask the tool, not this skill
 
-FriendChip describes itself. Everything below is the map; these two commands are the territory,
-and when they disagree with this page they win.
+FriendChip describes itself. Where these two commands disagree with this page, they are right.
 
 ```bash
 pixi run -e bioio friendchip describe --json      # schema friendchip.describe/1
@@ -89,7 +86,7 @@ no stage has a report yet, `status` exits 1 and says so: that is "nothing has ru
 pixi run -e bioio friendchip status --config <exp>/friendchip_config.json [--all] [--json]
 ```
 
-This is the only honest answer to "did it run?". A stage's exit code is not.
+This answers "did it run?". A stage's exit code does not.
 
 | Status | Meaning |
 |---|---|
@@ -97,7 +94,7 @@ This is the only honest answer to "did it run?". A stage's exit code is not.
 | `partial` | finished with verification gaps. **rc was 0**, so this is the only place the gap shows |
 | `failed` | non-zero exit |
 | `running` | no result yet and the writing process is alive. Healthy |
-| `never finished` | no result and the process is gone: OOM-killed or crashed. **An OOM kill writes no log line**, so this is often the only trace |
+| `never finished` | no result and the process is gone: crashed, or killed for memory, **which writes no log line** |
 | `unknown` | written on another host (SLURM); liveness not checkable here |
 | `not run` | no report (shown with `--all`) |
 
@@ -138,7 +135,7 @@ The table's cells can be cut off when its output is captured by a tool; `--json`
 
 `status`, `status --json`, `describe --json`, `plan`, `validate` and `montage-review` without
 `--sheet` / `--record` only read, so they are fine under a read-only instruction. Do not read
-`.friendchip/reports/*.json` by hand instead: the files alone carry none of the warnings above.
+`.friendchip/reports/*.json` by hand instead: the files hold none of the warnings above.
 
 ## 4. Running stages
 
@@ -157,18 +154,15 @@ gives each stage's `pipeline_position` / `reanalyse_position`. Prefer them over 
 - **One experiment, everything after lineage:** `friendchip reanalyse --config …`.
 - **Many experiments, or any loop:** `friendchip batch <stage|pipeline> --list exps.tsv --log batch.log`.
   The list is one experiment directory per line (or `<label><TAB><path>`; `#` comments), each
-  already holding its config. Never a hand-rolled `for` loop. `batch` skips stages that already read `ok`, waits for a live
-  run on the same experiment, and judges completion by the stage report, not the exit code. An
-  ad-hoc loop got both of those wrong and launched seven exports at once.
+  already holding its config. `batch` skips stages that already read `ok`, waits for a live run on the
+  same experiment, and judges completion by the stage report, not the exit code. Never write a `for`
+  loop instead.
 - **Before a run:** `friendchip validate` / `friendchip plan` ("will this run?"). **After:** `status`.
-- **The gate does not refuse a stage by its name, only by an output it is given.** Until a
-  `lab-biology.md` has been read (§6), every stage launches, plans and prints its `--help`. A
-  command is refused when one of its arguments names an analysis output: a path under
-  `Growth_rates_analysis/` or an analysis directory (an `ls` or `cd` of one included), or an
-  output file's name with or without a path (`growth_data.csv`, a `.duckdb` file, so
-  `growth-database --out study.duckdb` and `growth-model --growth-data …` are refused), or any
-  file named from inside an analysis directory (`cd significance && head x.csv`, or `cat
-  anova.csv` when the session is already there). Read the description first.
+- **Until a `lab-biology.md` has been read (§6), a command that names an analysis output is refused.**
+  Every stage still launches, plans and prints its `--help`. An output is a path under
+  `Growth_rates_analysis/` or an analysis directory (an `ls` or `cd` included), an output file's name
+  (`growth_data.csv`, any `.duckdb`, so also `growth-database --out study.duckdb`), or any file named
+  from inside an analysis directory. Read the description first.
 - **After processing a new experiment, look at the montage.** `data_quality` draws strips of the
   lowest- and highest-growth cells of every channel in every split, and its verdict certifies the
   tables against the segmentation, not against the cells. `friendchip montage-review --config …`
@@ -179,20 +173,19 @@ gives each stage's `pipeline_position` / `reanalyse_position`. Prefer them over 
 - **`--test`** runs a reduced scope into `Verifications/` and writes no stage report. It is not
   evidence about the real outputs.
 - **Waiting on a run:** `python3 <checkout>/scripts/watch_run.py --pid <pid>` (or `--slurm <job>`) prints
-  `ARMED`, heartbeats, and exactly one terminal line. Silence from a hand-written watcher is
-  indistinguishable from nothing having happened.
+  `ARMED`, heartbeats, and exactly one final line. A hand-written watcher that fails is silent.
 
 **Assume a shared machine.** Never run two heavy stages (or a stage beside the test suite) at
-once: RAM binds across stages, and two runs sized to the same box have OOM-killed it. Read the
-`effective cap=` line a stage logs before trusting it to finish overnight. After a killed run,
-`friendchip cleanup` lists the temp dirs a killed run left, and `--apply` deletes them. With
-`--config` it also lists that experiment's orphaned `*.partial` / `tmp*.tmp` temp files, its macOS
-junk, and the mask, exported-TIFF and denoised directories of every channel the sample sheet
-declares holds no strain; `--apply` deletes all of those too. Only the temp files are held back
-while a run holds that config: the junk and the no-strain channel directories go regardless. Run
-it without `--apply` first and read the list (§8). To see what is running, read the `running` row of `status`, or
-`ps -u "$USER"` by eye. Never kill by `pgrep -f` pattern: it matches itself and other users'
-processes.
+once: each sizes itself to the whole machine, and together they run out of memory. Read the
+`effective cap=` line a stage logs before you leave it overnight. To see what is running, read the
+`running` row of `status`, or `ps -u "$USER"` by eye. Never kill by `pgrep -f` pattern: it matches
+itself and other users' processes.
+
+**After a killed run**, `friendchip cleanup` lists the temp dirs it left, and `--apply` deletes them.
+With `--config` it also covers that experiment's orphaned `*.partial` / `tmp*.tmp` files, its macOS
+junk, and the mask, exported-TIFF and denoised directories of every channel that the sample sheet
+declares holds no strain. While a run holds that config, only the temp files are held back; the rest is
+deleted. Run it without `--apply` first and read the list (§8).
 
 ## 5. Reading outputs — the layout is the contract
 
@@ -222,20 +215,17 @@ Where each analysis writes: `references/outputs.md`.
 
 ## 6. Interpretation needs the user's biology, not this skill
 
-FriendChip is a tool. It cannot tell you which channel is which strain, what each split's medium
-is, which strain carries which resistance, or which direction an effect is expected to go, and
-none of that can be inferred from file or directory names. Before writing any interpretive
-sentence:
+FriendChip cannot tell you which channel is which strain, what each split's medium is, which strain
+carries which resistance, or which way an effect is expected to go. File and directory names cannot
+either. Before writing any interpretive sentence:
 
 1. **Read the user's system description, `lab-biology.md`**, in the experiment directory or
    the nearest directory above it (the session-start hook names it), and read all of it. If there
    is none, look for one they point you to; otherwise **offer to write it with them**
-   (`references/system-description.md`) before any interpretive sentence. Never stand in for it
-   with a guess from strain, medium, split or folder names. The plugin's gate enforces this: it
-   refuses to open analysis outputs, or to run a command that names one by path or file name, until a
-   `lab-biology.md` has been read in the session, with Read or a whole-file `cat` (a search or a
-   listing does not count). A refusal is not something
-   to route around through another tool.
+   (`references/system-description.md`). Never replace it with a guess from names. The plugin's gate
+   enforces this: analysis outputs stay closed until a `lab-biology.md` has been read in the session,
+   with Read or a whole-file `cat` (a search or a listing does not count). Do not work around a
+   refusal with another tool.
 2. **Read the experiment's declared roles,** never assume them: the experiment type and
    `strains.csv` / `Metadata.txt` factors, which FriendChip reads into `factors.csv`.
 3. **Check the grouping factor in `factors.csv`.** It may be a numeric dose or categorical (a
@@ -295,8 +285,7 @@ A refused number is shown as refused. Never re-fit it, re-derive it or average i
 ## 9. Report what was established
 
 Name the experiment path, the scope and split every number came from, the grouping factor, and what
-was **not** checked. *"Whole chamber, split `X`, channel `Y`: mean rate rises from level A to
-level B; one acquisition, so descriptive"* is useful. A mechanism sentence drawn from one
-experiment, pooled across splits, is not.
+was **not** checked: *"Whole chamber, split `X`, channel `Y`: mean rate rises from level A to
+level B; one acquisition, so descriptive"*. Do not name a mechanism from one experiment.
 
 Worked recipes: `references/workflows.md`.

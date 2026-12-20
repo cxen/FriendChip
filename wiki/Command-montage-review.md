@@ -4,15 +4,14 @@
 
 ## When to use it
 
-On every newly processed experiment, once `data_quality` has run, and again whenever it is re-run
-and draws other strips: `friendchip status` reminds you until it is done.
+Use it on every newly processed experiment, once `data_quality` has run. Use it again when a re-run of
+`data_quality` draws other strips. `friendchip status` reminds you until it is done.
 
-**What it is for.** `data_quality` checks that the growth tables match the cell outlines, but it
-cannot tell whether an outline is right. If the segmentation joined two cells, or a track jumped from
-one cell to its neighbour, every automatic check still passes and the error shows up as an unusually
-high or low growth rate. So `data_quality` draws the cells with the most extreme growth rates as
-filmstrips, and a person looks at them. This command walks you through that look and records it.
-`friendchip status` reminds you on every newly processed experiment until it is done.
+**What it is for.** `data_quality` checks that the growth tables match the cell outlines. It cannot tell
+whether an outline is right. If the segmentation joined two cells, or a track jumped from one cell to
+its neighbour, every automatic check still passes. The error shows up as an unusually high or low growth
+rate. `data_quality` therefore draws the cells with the most extreme growth rates as filmstrips, for a
+person to look at. This command walks you through that look and records it.
 
 ## Do this
 
@@ -25,7 +24,7 @@ pixi run -e bioio friendchip montage-review --config $CFG --record   # 4. record
 ```
 
 The strips are PNGs under the experiment's `Growth_rates_analysis/whole_chamber/data_quality/`
-(`<split>/data_quality_montage/<Channel>/`); step 1 prints each one's path. Write a verdict only
+(`<split>/data_quality_montage/<Channel>/`). Step 1 prints each one's path. Write a verdict only
 for a strip you have opened. A review takes a few minutes: there are about eight strips per split.
 
 ## How to judge a strip
@@ -53,25 +52,27 @@ there (the sheet has it too, in `look_for`):
   its area jumped; check whether the outline now covers two cells end to end;
 - **it divided**: check that the daughters are this cell's halves, not two cells that touched and
   separated.
+- **flagged by a QC rule**: an automatic rule flagged this track. `data_quality_flags_whole_chamber[_<split>].csv`
+  names the rule.
 
 These three strips come from the demo experiment shipped in `examples/`. Each strip has a
 fluorescence row (the channel the cell was called in) above a Phase row; judge the outline on both.
 
 **A real strip.** One cell lengthens across the frames and the outline follows it, area 127 → 209;
-in the last frame the waist where it is about to divide shows:
+the last frame shows the waist where it is about to divide:
 
 ![A real strip: one green cell lengthening to division, the outline following it](images/montage-review-real.png)
 
 **An artefact: the outline hops between objects.** This strip reads as fast growth (1.19 h⁻¹, area
 79 → 116 in 20 minutes). The outline turns from upright to tilted to diagonal and back from one frame
 to the next, and in the fourth frame it sits on a dim object between two bright red cells. A cell in
-a packed chamber does not turn like that every five minutes: the track is jumping from object to
-object, and the "growth" is the difference between them:
+a packed chamber does not turn like that every five minutes. The track jumps from object to object, and
+the "growth" is the difference between them:
 
 ![An artefact: a red outline changing orientation every frame, hopping between objects](images/montage-review-artefact.png)
 
 **An artefact: two cells end to end.** This strip reads as shrinkage (−0.54 h⁻¹, area 134 → 105). Up
-to the third frame the outline covers one long object that is two cells end to end; then it turns
+to the third frame, the outline covers one long object that is two cells end to end. Then it turns
 and settles on a single shorter cell. No cell shrank: the outline lost one of the two:
 
 ![An artefact: an outline over two cells end to end, then on one shorter cell](images/montage-review-artefact-two-cells.png)
@@ -80,11 +81,11 @@ When in doubt, write `unsure` and say what you saw in `note`.
 
 ## What the verdicts change
 
-Nothing in the tables: the review is a record that someone looked. What it tells you is how far to
-trust the extremes. Several `artefact` verdicts in one channel mean that channel's fastest or slowest
-growth is partly made of errors, so its spread and tails are less reliable than its median. A new
-kind of artefact, one not described above, is worth reporting as an issue. After `--record`,
-`friendchip status` stops asking; if `data_quality` is re-run and draws other strips, it asks again.
+The verdicts change nothing in the tables: the review is a record that someone looked. It tells you how far
+to trust the extremes. Several `artefact` verdicts in one channel mean that some of its fastest or slowest
+growth is error. Trust that channel's median more than its spread and tails. Report a kind of artefact not
+described above as an issue. After `--record`, `friendchip status` stops asking. It asks again if a re-run of
+`data_quality` draws other strips.
 
 Related: [[Analysis Data Quality]] → *The visual montage covers every channel* (how the
 strips are chosen) and *How to interpret*, item 4.
@@ -122,12 +123,12 @@ One row per strip, in the montage indexes' order:
 |---|---|
 | `file` | the strip's PNG, relative to `data_quality/` (a split's strips sit under `<split>/`) |
 | `split`, `channel`, `pos`, `trackID` | which cell track the strip shows. `trackID` is the lineage id, the label in `tracking_strack.h5`: for a track the jump gate split it is the original id, never the segment id the gate wrote into `track_output_strack_updated.csv` |
-| `segment_index` | which jump-gate segment of that track the strip shows, and so which frames: 0 the frames before the first area jump (the whole track when it never jumped), k the k-th segment after one (`_seg<k>` in the file name). Each segment carries its own growth rate downstream, so each is its own strip. Blank in a montage drawn before segments were |
+| `segment_index` | which part of that track the strip shows. 0 is the frames before the first area jump, or the whole track when it never jumped. k is the k-th segment after a jump (`_seg<k>` in the file name). Each segment has its own growth rate in every table. Blank in a montage drawn by an older FriendChip |
 | `growth` | the number the draw ranked the segment by; see `growth_source` |
-| `growth_source` | `sliding_window`: the segment's mean windowed growth rate from `growth_analysis`, in h⁻¹. `ln_area_proxy`: `data_quality` ran before `growth_analysis` had written that rate, so the slope of ln(area) per frame stands in; it ranks the tracks and is not a rate |
+| `growth_source` | `sliding_window`: the segment's mean windowed growth rate from `growth_analysis`, in h⁻¹. `ln_area_proxy`: the slope of ln(area) per frame, used when `data_quality` ran before `growth_analysis` had written that rate. It ranks the tracks and is not a rate |
 | `divided` | the track records a division |
 | `look_for` | what to look for in this strip, from why it was drawn (see *How to judge a strip*) |
-| `flagged` | the track has an L1 flag row (geometry, lineage links, growth-rate recompute; see [[Analysis Data Quality]]), the soft ellipse-area check included. Flag rows are kept for the first 500 offending cells or tracks per rule in each position × channel, so a track past that cap reads unflagged. A geometry or lineage flag names the whole lineage track, so it flags every segment's strip; a growth-rate recompute flag names one segment and flags that strip only |
+| `flagged` | the track has an L1 flag row (geometry, lineage links, growth-rate recompute; see [[Analysis Data Quality]]), the soft ellipse-area check included. Flag rows are kept for the first 500 offending cells or tracks per rule in each position × channel. A track past that cap reads unflagged. A geometry or lineage flag marks every segment's strip of the track. A growth-rate recompute flag marks one segment's strip only |
 | `verdict` | **yours to fill**: `artefact`, `real` or `unsure` (case does not matter) |
 | `note` | optional: what you saw |
 
@@ -145,16 +146,16 @@ A blank `--reviewer` falls back to your login name; a name of only spaces is ref
 
 ### The record
 
-`_montage_review.json` holds who looked (`reviewer`), when (`reviewed_at`, UTC), the verdict counts,
-each strip's verdict and note, and the sha256 of every montage index it covered. The review is bound
-to the index files' bytes, so any change to an index row turns it **stale** and `status` asks for a
-new one. A `data_quality` re-run that draws other strips is one such change. So is one that draws the
-same strips under another rate: each row carries the track's `growth` and its `growth_source`, so
-re-running `growth_analysis` with other settings, or running `data_quality` once before it
-(`ln_area_proxy`) and once after (`sliding_window`), stales the review too. A redraw that only
-repaints the PNGs leaves the indexes, and the review, as they were. The first `data_quality` run of a
-version that draws jump-gate segments (it adds the `segment_index` column) stales every earlier
-review, even where the same strips come back.
+`_montage_review.json` holds who looked (`reviewer`), when (`reviewed_at`, UTC), the verdict counts, and each
+strip's verdict and note. It also holds the sha256 of every montage index it covered. Any change to an index
+row turns the review **stale**, and `status` then asks for a new one:
+
+| What happened | The review |
+|---|---|
+| `data_quality` drew other strips | stale |
+| The same strips came back with another `growth` or `growth_source`. `growth_analysis` was re-run with other settings, or `data_quality` ran once before it (`ln_area_proxy`) and once after (`sliding_window`). | stale |
+| The montage was drawn by an older FriendChip, and the first re-run added the `segment_index` column | stale, even when the same strips come back |
+| A redraw only repainted the PNGs | stays as it was |
 
 ### Review states
 
@@ -168,10 +169,16 @@ review, even where the same strips come back.
 
 ### `--json`
 
-The listing as data, for a script or an agent: `state`, `n_strips`, `reviewer`, `reviewed_at`,
-`counts`, `changed` (the indexes that differ from the ones the review covered), `record` and `sheet`
-(the two paths), and `strips`, each with the sheet's columns (no `verdict`/`note`) plus its absolute
-`path`. Stdout holds the JSON and nothing else.
+`--json` prints the listing as data, for a script or an agent. Stdout holds the JSON and nothing else.
+
+| Field | Content |
+|---|---|
+| `state` | the review state, above |
+| `n_strips` | how many strips the montage has |
+| `reviewer`, `reviewed_at`, `counts` | who looked, when, and how many of each verdict |
+| `changed` | the indexes that differ from the ones the review covered |
+| `record`, `sheet` | the paths of the two files |
+| `strips` | each strip, with the sheet's columns except `verdict` and `note`, and its absolute `path` |
 
 ### Exit code
 

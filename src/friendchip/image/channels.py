@@ -82,9 +82,8 @@ def get_scene_channel_names(img: Any) -> list[str]:
     """Return channel names for the current scene of a BioImage-like object.
 
     Args:
-        img: An open reader with a ``channel_names`` attribute or method (a list,
-            or a per-scene mapping keyed by the current scene). An unreadable
-            shape gives ``[]``, never an error.
+        img: An open reader with a ``channel_names`` attribute or method (a list, or a
+            mapping by scene). A form that cannot be read gives ``[]``.
     """
 
     def as_str_list(values: Iterable[object]) -> list[str]:
@@ -164,11 +163,9 @@ def normalize_channel_names(
 
     Args:
         raw_names: The raw channel names from the acquisition file, in order.
-        keywords: ``{canonical label: [keyword, …]}`` to match each raw name
-            against (the best-scoring label wins; a tie or no match keeps a
-            sanitised raw name); ``None`` uses ``CHANNEL_KEYWORDS``. A raw name
-            matching a canonical label already used also keeps its sanitised
-            raw name; only a repeated sanitised name gets a ``_2``-style suffix.
+        keywords: ``{canonical label: [keyword, …]}``; the best-scoring label wins. A
+            tie, no match or a label already used keeps the sanitised raw name. ``None``
+            uses ``CHANNEL_KEYWORDS``.
     """
 
     def keyword_score(
@@ -226,8 +223,10 @@ def normalize_channel_names(
         ambiguous = False
         for canonical, kw_list in mapping.items():
             score = max(
-                (keyword_score(keyword, lower, compact, token_set)
-                 for keyword in kw_list),
+                (
+                    keyword_score(keyword, lower, compact, token_set)
+                    for keyword in kw_list
+                ),
                 default=0,
             )
             if score <= 0:
@@ -256,40 +255,114 @@ def normalize_channel_names(
 # Naming acquired channels by the user's word, never the microscope's
 # ---------------------------------------------------------------------------
 #
-# User decision, 2026-10-24: the fluorophore a channel holds is DECLARED by the
-# user, never derived from microscope metadata — microscopes are set up with
-# eukaryotic fluorophore names while the protein in the bacterium differs, even
-# with similar ex/em. `normalize_channel_names` turned a filter word (FITC,
-# TRITC, 488, a channel index) into "GFP"/"mCherry"; it now survives only as
-# the LEGACY name an already-exported experiment's folders carry.
-#
-# The tables below never name a channel by themselves. They say which coarse
-# spectral FAMILY a word belongs to, so a raw channel (TRITC → red) can be
-# matched to the ONE fluorophore of that family the sample sheet names
-# (ΔgenC-mTomato → mTomato), and the channel takes the sheet's word. Coarse on
-# purpose — yellow is green, orange is red — because ex/em overlap is the point:
-# a lab writing mCherry or mTomato under the red settings means the same thing.
+# The user declares a channel's fluorophore (user, 2026-10-24);
+# `normalize_channel_names` gives only an old export's names. These tables never name a
+# channel: they give a word's coarse family (yellow is green, orange is red), to match a
+# raw channel to the sheet's one fluorophore of that family.
 
 #: Fluorophore words → family. Read in sample-sheet strain names AND raw names.
 FLUOROPHORE_FAMILIES: dict[str, str] = {
     **dict.fromkeys(
-        ("bfp", "ebfp", "ebfp2", "tagbfp", "mtagbfp", "mtagbfp2", "azurite",
-         "sirius", "mkalama1"), "blue"),
+        (
+            "bfp",
+            "ebfp",
+            "ebfp2",
+            "tagbfp",
+            "mtagbfp",
+            "mtagbfp2",
+            "azurite",
+            "sirius",
+            "mkalama1",
+        ),
+        "blue",
+    ),
     **dict.fromkeys(
-        ("cfp", "ecfp", "cerulean", "mcerulean", "mcerulean3", "mturquoise",
-         "mturquoise2", "mtfp1", "amcyan", "scfp3a"), "cyan"),
+        (
+            "cfp",
+            "ecfp",
+            "cerulean",
+            "mcerulean",
+            "mcerulean3",
+            "mturquoise",
+            "mturquoise2",
+            "mtfp1",
+            "amcyan",
+            "scfp3a",
+        ),
+        "cyan",
+    ),
     **dict.fromkeys(
-        ("gfp", "egfp", "sfgfp", "msfgfp", "emerald", "mneongreen", "mclover",
-         "mclover3", "mwasabi", "azamigreen", "superfolder", "yfp", "eyfp", "venus",
-         "mvenus", "citrine", "mcitrine", "ypet", "topaz", "syfp2", "mgfp"), "green"),
+        (
+            "gfp",
+            "egfp",
+            "sfgfp",
+            "msfgfp",
+            "emerald",
+            "mneongreen",
+            "mclover",
+            "mclover3",
+            "mwasabi",
+            "azamigreen",
+            "superfolder",
+            "yfp",
+            "eyfp",
+            "venus",
+            "mvenus",
+            "citrine",
+            "mcitrine",
+            "ypet",
+            "topaz",
+            "syfp2",
+            "mgfp",
+        ),
+        "green",
+    ),
     **dict.fromkeys(
-        ("mcherry", "rfp", "mrfp", "mrfp1", "dsred", "dsred2", "tdtomato", "mtomato",
-         "tomato", "mscarlet", "mscarleti", "mscarlet3", "mkate", "mkate2", "tagrfp",
-         "tagrfpt", "mruby", "mruby2", "mruby3", "mapple", "mstrawberry", "morange",
-         "morange2", "mko", "mko2", "turborfp", "mcherry2"), "red"),
+        (
+            "mcherry",
+            "rfp",
+            "mrfp",
+            "mrfp1",
+            "dsred",
+            "dsred2",
+            "tdtomato",
+            "mtomato",
+            "tomato",
+            "mscarlet",
+            "mscarleti",
+            "mscarlet3",
+            "mkate",
+            "mkate2",
+            "tagrfp",
+            "tagrfpt",
+            "mruby",
+            "mruby2",
+            "mruby3",
+            "mapple",
+            "mstrawberry",
+            "morange",
+            "morange2",
+            "mko",
+            "mko2",
+            "turborfp",
+            "mcherry2",
+        ),
+        "red",
+    ),
     **dict.fromkeys(
-        ("mplum", "mneptune", "mneptune2", "e2crimson", "mcardinal", "irfp",
-         "irfp670", "irfp713", "mmaroon1"), "far-red"),
+        (
+            "mplum",
+            "mneptune",
+            "mneptune2",
+            "e2crimson",
+            "mcardinal",
+            "irfp",
+            "irfp670",
+            "irfp713",
+            "mmaroon1",
+        ),
+        "far-red",
+    ),
 }
 
 #: Microscope words (filters, dyes the filter sets are named after, laser
@@ -301,7 +374,8 @@ MICROSCOPE_FAMILY_WORDS: dict[str, str] = {
     **dict.fromkeys(("fitc", "488", "alexa488", "green", "yellow", "514"), "green"),
     **dict.fromkeys(
         ("tritc", "txr", "texas", "texasred", "561", "594", "cy3", "red", "orange"),
-        "red"),
+        "red",
+    ),
     **dict.fromkeys(("cy5", "640", "647", "farred"), "far-red"),
 }
 
@@ -389,7 +463,9 @@ class ChannelNaming:
     reasons: tuple[str, ...] = ()
 
     def mapping(self) -> dict[str, str]:
-        return {r: lab for r, lab in zip(self.raw_names, self.labels, strict=True) if lab}
+        return {
+            r: lab for r, lab in zip(self.raw_names, self.labels, strict=True) if lab
+        }
 
 
 def name_channels(
@@ -424,7 +500,11 @@ def name_channels(
     """
     raw = [str(r) for r in raw_names]
     legacy = normalize_channel_names(raw) if raw else []
-    declared = {str(k).strip(): str(v).strip() for k, v in (declared or {}).items() if str(v).strip()}
+    declared = {
+        str(k).strip(): str(v).strip()
+        for k, v in (declared or {}).items()
+        if str(v).strip()
+    }
     by_family: dict[str, list[str]] = {}
     for family, word in sheet_fluorophores:
         if word not in by_family.setdefault(family, []):
@@ -484,8 +564,12 @@ def name_channels(
         sources.append(source)
         reasons.append(reason)
     return ChannelNaming(
-        tuple(raw), tuple(labels), tuple(notes), tuple(unresolved),
-        tuple(sources), tuple(reasons),
+        tuple(raw),
+        tuple(labels),
+        tuple(notes),
+        tuple(unresolved),
+        tuple(sources),
+        tuple(reasons),
     )
 
 
@@ -522,7 +606,10 @@ def declared_channel_names(config: Mapping[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
     for row in rows if isinstance(rows, list) else []:
         if isinstance(row, Mapping):
-            raw, name = str(row.get("raw") or "").strip(), str(row.get("name") or "").strip()
+            raw, name = (
+                str(row.get("raw") or "").strip(),
+                str(row.get("name") or "").strip(),
+            )
             if raw and name:
                 out[raw] = name
     return out
@@ -613,7 +700,11 @@ def newly_named_channels(
         return []
     pending = {str(r).strip() for r in unnamed}
     chans = config.get("channels")
-    selected = [str(s) for s in (chans.get("selected") or [])] if isinstance(chans, Mapping) else []
+    selected = (
+        [str(s) for s in (chans.get("selected") or [])]
+        if isinstance(chans, Mapping)
+        else []
+    )
     taken = {str(s).casefold() for s in selected}
     out: list[tuple[str, str]] = []
     for raw, lab in zip(named.raw_names, named.labels, strict=True):
@@ -720,7 +811,9 @@ def derivation_channels(
         channels: The experiment's channel names (see above); Phase and blank
             names are ignored.
     """
-    fluor = [str(c) for c in channels if str(c).strip() and not is_phase_channel(str(c))]
+    fluor = [
+        str(c) for c in channels if str(c).strip() and not is_phase_channel(str(c))
+    ]
     by_family: dict[str, list[str]] = {}
     unplaced: list[str] = []
     placed: list[str] = []
@@ -734,8 +827,10 @@ def derivation_channels(
     declared = declared_channel_names(config)
     problems: list[str] = []
     picked: dict[str, str | None] = {}
-    for role, family in (("target", DERIVATION_TARGET_FAMILY),
-                         ("source", DERIVATION_SOURCE_FAMILY)):
+    for role, family in (
+        ("target", DERIVATION_TARGET_FAMILY),
+        ("source", DERIVATION_SOURCE_FAMILY),
+    ):
         found = by_family.get(family, [])
         picked[role] = found[0] if len(found) == 1 else None
         if len(found) > 1:
@@ -749,11 +844,18 @@ def derivation_channels(
             )
     if problems:
         for name in unplaced:
-            raws = [r for r, s in declared.items() if s.casefold() == name.strip().casefold()]
+            raws = [
+                r
+                for r, s in declared.items()
+                if s.casefold() == name.strip().casefold()
+            ]
             problems.append(
                 f"{name}: no known fluorophore or filter word in its name"
-                + (f" or in the raw name it was declared from ({', '.join(raws)})"
-                   if raws else " and no acquisition.channel_names declaration")
+                + (
+                    f" or in the raw name it was declared from ({', '.join(raws)})"
+                    if raws
+                    else " and no acquisition.channel_names declaration"
+                )
             )
     return DerivationChannels(picked["target"], picked["source"], tuple(problems))
 
@@ -840,7 +942,9 @@ def position_pair(
     return pair
 
 
-def legacy_channel_declarations(config: Mapping[str, Any]) -> list[dict[str, str]] | None:
+def legacy_channel_declarations(
+    config: Mapping[str, Any],
+) -> list[dict[str, str]] | None:
     """The declaration an experiment exported before channels were named by the
     user's word stands for — None when it already declares names,
     or nothing can be recovered.
@@ -864,7 +968,11 @@ def legacy_channel_declarations(config: Mapping[str, Any]) -> list[dict[str, str
     if not isinstance(pixel, Mapping):
         return None
     chans = config.get("channels") if isinstance(config, Mapping) else None
-    selected = [str(c) for c in ((chans or {}).get("selected") or [])] if isinstance(chans, Mapping) else []
+    selected = (
+        [str(c) for c in ((chans or {}).get("selected") or [])]
+        if isinstance(chans, Mapping)
+        else []
+    )
     placeholders = {"DIA", "FITC", "TRITC", "_default", *selected}
     raw = [str(k) for k in pixel if str(k) not in placeholders]
     if not raw:

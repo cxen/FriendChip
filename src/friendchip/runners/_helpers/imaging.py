@@ -1,5 +1,6 @@
 """Per-frame image utilities: TIFF reading, shift-and-crop, ECC stabilisation
 shift computation, and the denoising method dispatch (CPU only)."""
+
 from __future__ import annotations
 
 import functools
@@ -51,6 +52,7 @@ _ECC_EPS = 1e-6
 # starvedDrug frames, 5 vs 1 differ by a median 0.04 px (p95 0.16 px, max 1.2 px).
 _ECC_GAUSS_FILT_SIZE = 5
 
+
 def _find_phase_channel_dir(pos_dir: Path) -> Path | None:
     """The position's phase channel directory (``is_phase_channel``).
 
@@ -61,7 +63,8 @@ def _find_phase_channel_dir(pos_dir: Path) -> Path | None:
     from friendchip.image.channels import is_phase_channel
 
     dirs = sorted(
-        d for d in pos_dir.iterdir()
+        d
+        for d in pos_dir.iterdir()
         if d.is_dir() and d.name != "meta" and not d.name.startswith(".")
     )
     for d in dirs:
@@ -70,15 +73,19 @@ def _find_phase_channel_dir(pos_dir: Path) -> Path | None:
     if dirs:
         logger.warning(
             "%s: no phase channel directory (%s) — using %s for stabilisation",
-            pos_dir.name, ", ".join(d.name for d in dirs), dirs[0].name,
+            pos_dir.name,
+            ", ".join(d.name for d in dirs),
+            dirs[0].name,
         )
         return dirs[0]
     return None
+
 
 def _phase_first_frame(pos_dir: Path) -> int:
     """First frame of the position's phase listing (`_first_listed_frame`), or 0."""
     phase_dir = _find_phase_channel_dir(pos_dir) if pos_dir.is_dir() else None
     return _first_listed_frame(phase_dir) if phase_dir is not None else 0
+
 
 def _read_stab_frame(
     path: Path, *, restore_contrast: bool = False
@@ -93,9 +100,11 @@ def _read_stab_frame(
     (gamma is not affine). The channel is the path's directory.
     """
     return _as_exported(
-        _load_image(path, mode="gray"), path.parent.name,
+        _load_image(path, mode="gray"),
+        path.parent.name,
         restore_contrast=restore_contrast,
     )
+
 
 def _to_gray(img: np.ndarray) -> np.ndarray:
     """THE gray rule: 2-D passes through; colour is the mean of R, G, B.
@@ -104,6 +113,7 @@ def _to_gray(img: np.ndarray) -> np.ndarray:
     averaged into the intensity.
     """
     return img if img.ndim == 2 else img[..., :3].mean(axis=2).astype(img.dtype)
+
 
 def rotate_frame(
     image: np.ndarray, rotation_deg: float, *, fill: str = "reflect"
@@ -130,8 +140,12 @@ def rotate_frame(
     h, w = image.shape[:2]
     border = cv2.BORDER_CONSTANT if fill == "zero" else cv2.BORDER_REFLECT
     return cv2.warpAffine(
-        image, rotation_matrix(rotation_deg, image.shape).astype(np.float32), (w, h),
-        flags=cv2.INTER_LINEAR, borderMode=border, borderValue=0,
+        image,
+        rotation_matrix(rotation_deg, image.shape).astype(np.float32),
+        (w, h),
+        flags=cv2.INTER_LINEAR,
+        borderMode=border,
+        borderValue=0,
     )
 
 
@@ -153,6 +167,7 @@ def _apply_shift_and_crop(
     crop's window; the border reflects, as a shift's always has.
     """
     import cv2
+
     if rotation_deg:
         from friendchip.image.rotation import rotation_matrix
 
@@ -164,19 +179,25 @@ def _apply_shift_and_crop(
         else:
             h, w = image.shape[:2]
         return cv2.warpAffine(
-            image, matrix.astype(np.float32), (int(w), int(h)),
-            flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT,
+            image,
+            matrix.astype(np.float32),
+            (int(w), int(h)),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REFLECT,
         )
     if tx != 0.0 or ty != 0.0:
         h, w = image.shape[:2]
         matrix = np.array([[1, 0, tx], [0, 1, ty]], dtype=np.float32)
         image = cv2.warpAffine(
-            image, matrix, (w, h),
-            flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT,
+            image,
+            matrix,
+            (w, h),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REFLECT,
         )
     if roi is not None:
         x, y, w, h = roi
-        image = image[y:y + h, x:x + w]
+        image = image[y : y + h, x : x + w]
     return image
 
 
@@ -244,24 +265,21 @@ def _shift_for_frame(
     *,
     warn_context: str | None = None,
 ) -> tuple[float, float]:
-    """Resolve the (tx, ty) stabilisation shift for one frame.
+    """The (tx, ty) stabilisation shift for one frame.
 
-    When ``shifts`` is a :class:`StabShifts` (what ``_load_stab_shifts`` returns
-    for a numbered Phase listing) the shift is looked up by ABSOLUTE frame
-    number and ``first_frame_number`` is ignored — so a gap in the Phase listing
-    or a target channel whose first frame differs from Phase's cannot shift the
-    lookup. A frame Phase does not have has no shift: it is written unstabilised,
-    with a warning when ``warn_context`` is given.
+    A :class:`StabShifts` (what ``_load_stab_shifts`` returns for a numbered Phase
+    listing) is looked up by absolute frame number, and ``first_frame_number`` is
+    ignored. A gap in the Phase listing, or a channel that starts on another frame,
+    therefore does not move the lookup.
 
-    A plain list is the legacy **positional** form (an unnumbered listing, or an
-    in-memory list), indexed ``frame_number - first_frame_number`` — *not*
-    ``frame_number - 1``, which mis-registers every frame of a range that does
-    not start at 1. ``first_frame_number`` must then come from the
-    **unfiltered** sorted listing so index 0 still lines up with ``shifts[0]``.
+    A plain list is positional, indexed by ``frame_number - first_frame_number``. Take
+    ``first_frame_number`` from the unfiltered sorted listing, so that index 0 lines up
+    with ``shifts[0]``.
 
-    Returns ``(0.0, 0.0)`` when there is no shift list or the frame has no
-    entry. Callers with legitimately partial coverage pass ``warn_context=None``
-    to stay quiet (segmentation silently falls back to no shift).
+    Returns ``(0.0, 0.0)`` when there is no shift list or the frame has no entry. The
+    frame is then written unstabilised. With ``warn_context``, a frame missing from a
+    list is warned about; an absent or empty list is not. A caller whose coverage is
+    meant to be partial passes ``warn_context=None``.
     """
     if not shifts:
         return 0.0, 0.0
@@ -278,9 +296,12 @@ def _shift_for_frame(
         logger.warning(
             "%s: frame number %d has no stabilisation shift (of %d) — "
             "writing unstabilised",
-            warn_context, frame_number, len(shifts),
+            warn_context,
+            frame_number,
+            len(shifts),
         )
     return 0.0, 0.0
+
 
 def _prepare_ecc_input(region: np.ndarray) -> np.ndarray | None:
     if region.size == 0:
@@ -293,6 +314,7 @@ def _prepare_ecc_input(region: np.ndarray) -> np.ndarray | None:
         return None
     return (arr - float(arr.mean())) / (std + 1e-6)
 
+
 def _to_uint8_norm(a: np.ndarray) -> np.ndarray:
     a = a.astype(np.float32) - a.min()
     rng = float(a.max())
@@ -300,36 +322,53 @@ def _to_uint8_norm(a: np.ndarray) -> np.ndarray:
         return np.zeros_like(a, dtype=np.uint8)
     return np.clip((a / rng) * 255.0, 0, 255).astype(np.uint8)
 
+
 def _compute_shift_ecc(
     ref_prepared: np.ndarray | None,
     target_region: np.ndarray,
 ) -> tuple[float, float] | None:
     import cv2
+
     if ref_prepared is None:
         return None
     target = _prepare_ecc_input(target_region)
     if target is None or target.shape != ref_prepared.shape:
         return None
     warp = np.eye(2, 3, dtype=np.float32)
-    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, _ECC_MAX_ITERS, _ECC_EPS)
+    criteria = (
+        cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT,
+        _ECC_MAX_ITERS,
+        _ECC_EPS,
+    )
     try:
         # getattr: the cv2 stubs omit gaussFiltSize, which is how an earlier edit came
         # to drop the argument (68def1e1) and leave the value to the default.
         find_ecc = getattr(cv2, "findTransformECC")
         _, warp_matrix = find_ecc(
-            ref_prepared, target, warp, cv2.MOTION_TRANSLATION, criteria, None,
+            ref_prepared,
+            target,
+            warp,
+            cv2.MOTION_TRANSLATION,
+            criteria,
+            None,
             _ECC_GAUSS_FILT_SIZE,
         )
         return -float(warp_matrix[0, 2]), -float(warp_matrix[1, 2])
     except (cv2.error, ValueError):
         return None
 
+
 def _compute_shift_template(
-    ref_u8: np.ndarray, gray: np.ndarray,
-    sx0: int, sy0: int, sx1: int, sy1: int,
+    ref_u8: np.ndarray,
+    gray: np.ndarray,
+    sx0: int,
+    sy0: int,
+    sx1: int,
+    sy1: int,
     max_shift: int,
 ) -> tuple[float, float]:
     import cv2
+
     h, w = gray.shape[:2]
     gx0, gy0 = max(0, sx0 - max_shift), max(0, sy0 - max_shift)
     gx1, gy1 = min(w, sx1 + max_shift), min(h, sy1 + max_shift)
@@ -347,6 +386,7 @@ def _compute_shift_template(
     except (cv2.error, ValueError) as exc:
         logger.warning("Template-match shift failed: %s", exc)
         return 0.0, 0.0
+
 
 def _stab_shifts_from_config(
     config: Mapping[str, Any],
@@ -371,17 +411,29 @@ def _stab_shifts_from_config(
     # A chamber's frames are its source image's.
     pos_dir = tiff_root / source_position(config, pos_name)
     if not pos_dir.is_dir():
-        logger.error("Stabilisation configured for %s but TIFF dir not found: %s", pos_name, pos_dir)
+        logger.error(
+            "Stabilisation configured for %s but TIFF dir not found: %s",
+            pos_name,
+            pos_dir,
+        )
         return None
 
     phase_dir = _find_phase_channel_dir(pos_dir)
     if phase_dir is None:
-        logger.error("Stabilisation configured for %s but no Phase channel dir found under %s", pos_name, pos_dir)
+        logger.error(
+            "Stabilisation configured for %s but no Phase channel dir found under %s",
+            pos_name,
+            pos_dir,
+        )
         return None
 
     frame_paths = _list_tiff_files(phase_dir)
     if not frame_paths:
-        logger.error("Stabilisation configured for %s but no TIFF files found in %s", pos_name, phase_dir)
+        logger.error(
+            "Stabilisation configured for %s but no TIFF files found in %s",
+            pos_name,
+            phase_dir,
+        )
         return None
 
     # Phase's own record entry decides, never the config.
@@ -399,7 +451,8 @@ def _stab_shifts_from_config(
         logger.error(
             "Stabilisation configured for %s but its reference frame %s is "
             "unreadable — the position is NOT stabilised",
-            pos_name, frame_paths[0],
+            pos_name,
+            frame_paths[0],
         )
         return None
 
@@ -427,21 +480,25 @@ def _stab_shifts_from_config(
         roi = gray[sy0:sy1, sx0:sx1]
         shift = _compute_shift_ecc(ref_ecc, roi)
         if shift is None:
-            shift = _compute_shift_template(ref_u8, gray, sx0, sy0, sx1, sy1, _MAX_SHIFT)
+            shift = _compute_shift_template(
+                ref_u8, gray, sx0, sy0, sx1, sy1, _MAX_SHIFT
+            )
         shifts.append(shift)
 
     if failed:
         logger.warning(
             "%s: %d Phase frame(s) unreadable during stabilisation — written "
             "unstabilised this run: %s",
-            pos_name, len(failed), ", ".join(p.name for p in failed[:5])
-            + (" …" if len(failed) > 5 else ""),
+            pos_name,
+            len(failed),
+            ", ".join(p.name for p in failed[:5]) + (" …" if len(failed) > 5 else ""),
         )
         if unreadable is not None:
             unreadable.extend(failed)
     return _stab_shifts_with_frames(
         shifts, [_frame_number_from_name(p) for p in frame_paths]
     )
+
 
 # Why a cached sidecar could not be used, in the words the log line and
 # data_quality's verdict both carry. Each names a distinct FACT about the record
@@ -541,7 +598,13 @@ def _phase_listing(pos_dir: Path) -> _PhaseListing | None:
             for entry in entries:
                 if not entry.is_file() or entry.name.startswith("."):
                     continue
-                if os.path.splitext(entry.name)[1].lower() not in {".tif", ".tiff"}:  # listing-exempt: one scandir gives names AND sizes (CIFS); dot-files skipped above
+                if (
+                    os.path.splitext(entry.name)[1].lower()
+                    not in {
+                        ".tif",
+                        ".tiff",
+                    }  # listing-exempt: one scandir gives names AND sizes (CIFS); dot-files skipped above
+                ):
                     continue
                 sized.append((entry.name, entry.stat().st_size))
     except OSError:
@@ -668,8 +731,6 @@ def _find_sample_image_cached(
     return None
 
 
-
-
 def raw_tiffs_refusal(
     config: Mapping[str, Any], pos_name: str, tiff_root: Path, channels: Iterable[str]
 ) -> str | None:
@@ -730,7 +791,8 @@ def _images_in_tiff(path: Path) -> int:
         with tifffile.TiffFile(str(path)) as handle:
             series = handle.series[0]
             return math.prod(
-                n for axis, n in zip(series.axes, series.shape, strict=True)
+                n
+                for axis, n in zip(series.axes, series.shape, strict=True)
                 if axis not in "YXS"
             )
     except Exception:  # noqa: BLE001 - probe
@@ -767,25 +829,19 @@ def _read_stab_shifts_cached(
 ) -> StabCacheRead:
     """Read the stabilisation sidecar. Never runs ECC, never writes.
 
-    Sidecar: ``tiff_root / pos_name / "meta" / "stabilisation_shifts.json"``.
-    It is accepted only while it still describes the inputs it was computed
-    from: the configured ``stabilization_rect``, the Phase frame numbers, and
-    the Phase input fingerprint (see ``_phase_listing``). The rect used to be the
-    only check, so a re-export from frames 1-100 to 200-300 left the old shifts
-    in place — ``_remove_stale_bio2tiff_files`` replaces the TIFFs and leaves the
-    sidecar — and every caller then read them as the NEW frames'.
+    Sidecar: ``tiff_root / pos_name / "meta" / "stabilisation_shifts.json"``. It is
+    accepted only while it still describes the inputs it was computed from: the
+    configured ``stabilization_rect``, the Phase frame numbers and the Phase input
+    fingerprint (``_phase_listing``). A re-export of other frames leaves the sidecar in
+    place, so the rectangle alone is not enough.
 
-    A sidecar written before either key is **not** thrown away: discarding one
-    costs a full ECC pass per position on every experiment already on disk. It
-    is validated as far as it can be — a legacy record's shifts were computed
-    over the sorted Phase listing, so that listing names them while it still has
-    the same length — and returned with ``restamp=True`` so a compute-capable
-    caller can record the missing keys. The blind spot that leaves is a legacy
-    record whose replacement listing happens to have the same LENGTH, the one
-    case no absent key can rule out; it closes the first time a caller restamps.
+    A sidecar written before the last two were recorded is kept, because a new ECC pass
+    takes long. It is accepted while the Phase listing still has the same length, and
+    returned with ``restamp=True``, so a caller that can compute records the missing
+    keys. Until then, a replaced listing of the same length goes unnoticed.
 
-    Returns ``(None, reason)`` when the cache cannot be used at all, including
-    when the position has no ``stabilization_rect``.
+    Returns ``(None, reason)`` when the cache cannot be used, also when the position has
+    no ``stabilization_rect``.
     """
     import json
 
@@ -898,11 +954,14 @@ def _load_stab_shifts(
     if cached.reason != _STAB_MISS_ABSENT:
         logger.info(
             "Stabilisation cache for %s not usable (%s) — recomputing",
-            pos_name, cached.reason,
+            pos_name,
+            cached.reason,
         )
 
     unreadable: list[Path] = []
-    shifts = _stab_shifts_from_config(config, pos_name, tiff_root, unreadable=unreadable)
+    shifts = _stab_shifts_from_config(
+        config, pos_name, tiff_root, unreadable=unreadable
+    )
     if shifts is not None and unreadable:
         # A read failure is not a shift. Cached, its zero would answer every later
         # stage permanently — the fingerprint is (name, size), so a transient CIFS
@@ -910,13 +969,18 @@ def _load_stab_shifts(
         # caller retries the read.
         logger.warning(
             "Stabilisation sidecar for %s NOT written: %d frame(s) were unreadable",
-            pos_name, len(unreadable),
+            pos_name,
+            len(unreadable),
         )
     elif shifts is not None:
-        logger.info("Computed stabilisation shifts for %s (%d frames)", pos_name, len(shifts))
+        logger.info(
+            "Computed stabilisation shifts for %s (%d frames)", pos_name, len(shifts)
+        )
         listing = _phase_listing(tiff_root / source_position(config, pos_name))
         _write_stab_sidecar(
-            sidecar_path, rect, shifts,
+            sidecar_path,
+            rect,
+            shifts,
             phase_inputs=listing.fingerprint if listing else None,
             restores_contrast=_stab_restores_contrast(config, tiff_root, pos_name),
             rotation_deg=_rotation_from_config(config, pos_name),
@@ -956,6 +1020,7 @@ def _write_stab_sidecar(
         # ECC (~90 ms/frame) until it can write, so say so.
         logger.warning("Stabilisation sidecar not written (%s): %s", sidecar_path, exc)
 
+
 def _load_image(path: Path, *, mode: str = "keep") -> np.ndarray | None:
     """Read a TIFF via tifffile, preserving the native dtype.
 
@@ -968,6 +1033,7 @@ def _load_image(path: Path, *, mode: str = "keep") -> np.ndarray | None:
     """
     try:
         import tifffile
+
         img = tifffile.imread(str(path))
         if img is None or getattr(img, "size", 0) == 0:
             return None
@@ -975,7 +1041,9 @@ def _load_image(path: Path, *, mode: str = "keep") -> np.ndarray | None:
         if img.ndim > 2 and img.shape[-1] not in (3, 4):
             img = img.squeeze()  # an axis of length 1 is no stack
         if img.ndim > 3 or (img.ndim == 3 and img.shape[-1] not in (3, 4)):
-            logger.warning("%s holds a stack of shape %s, not one image.", path, img.shape)
+            logger.warning(
+                "%s holds a stack of shape %s, not one image.", path, img.shape
+            )
             return None
         if mode == "gray":
             img = _to_gray(img)
@@ -1018,6 +1086,7 @@ def _as_exported(
 
     return adjust_contrast(img, is_phase=is_phase_channel(channel))
 
+
 #: The thresholding modes the wavelet method runs with: skimage's
 #: ``denoise_wavelet`` modes, stated once. The stage resolves
 #: ``denoising.params.wavelet_mode`` against it through `_resolve_choice` and the
@@ -1025,24 +1094,43 @@ def _as_exported(
 #: unknown one raised on every frame.
 WAVELET_MODES: tuple[str, ...] = ("hard", "soft")
 
-DENOISING_METHODS: dict[str, dict[str, Any]] = OrderedDict([
-    ("wavelet", {
-        "label": "Wavelet (BayesShrink + CLAHE)",
-        "params": {"strength": 5, "wavelet_mode": "hard"},
-    }),
-    ("tv_chambolle", {
-        "label": "Total variation (Chambolle)",
-        "params": {"weight": 0.1, "eps": 2e-4},
-    }),
-    ("bilateral", {
-        "label": "Bilateral filter",
-        "params": {"sigma_color": 0.05, "sigma_spatial": 3.0},
-    }),
-    ("nl_means", {
-        "label": "Non-local Means",
-        "params": {"h": 0.1, "patch_size": 5, "patch_distance": 6, "fast_mode": True},
-    }),
-])
+DENOISING_METHODS: dict[str, dict[str, Any]] = OrderedDict(
+    [
+        (
+            "wavelet",
+            {
+                "label": "Wavelet (BayesShrink + CLAHE)",
+                "params": {"strength": 5, "wavelet_mode": "hard"},
+            },
+        ),
+        (
+            "tv_chambolle",
+            {
+                "label": "Total variation (Chambolle)",
+                "params": {"weight": 0.1, "eps": 2e-4},
+            },
+        ),
+        (
+            "bilateral",
+            {
+                "label": "Bilateral filter",
+                "params": {"sigma_color": 0.05, "sigma_spatial": 3.0},
+            },
+        ),
+        (
+            "nl_means",
+            {
+                "label": "Non-local Means",
+                "params": {
+                    "h": 0.1,
+                    "patch_size": 5,
+                    "patch_distance": 6,
+                    "fast_mode": True,
+                },
+            },
+        ),
+    ]
+)
 
 DEFAULT_DENOISING_METHOD = "wavelet"
 
@@ -1124,28 +1212,33 @@ _DENOISING_PARAM_FLOORS: dict[tuple[str, str], tuple[float, bool, str]] = {
     # 0 is usable: the filter then leaves the frame alone and the contrast steps
     # after it still run.
     ("wavelet", "strength"): (
-        0.0, True,
+        0.0,
+        True,
         "wavelet strength must be at least 0; the filter squares it, so a negative "
         "one denoises as its positive value does, in a folder named for the "
         "negative one.",
     ),
     ("tv_chambolle", "weight"): (
-        0.0, False,
+        0.0,
+        False,
         "TV-Chambolle weight must be above 0; at 0 or below the denoising stage "
         "fails every frame.",
     ),
     ("bilateral", "sigma_spatial"): (
-        0.0, False,
+        0.0,
+        False,
         "bilateral sigma spatial must be above 0; at 0 the denoising stage writes "
         "NaN pixels into every frame, and a negative one is not a distance.",
     ),
     ("nl_means", "patch_size"): (
-        1.0, True,
+        1.0,
+        True,
         "NL-means patch size must be at least 1; a patch of no pixels compares "
         "nothing.",
     ),
     ("nl_means", "patch_distance"): (
-        1.0, True,
+        1.0,
+        True,
         "NL-means patch distance must be at least 1; at 0 the filter leaves every "
         "frame unchanged, and below 0 the denoising stage writes NaN frames.",
     ),
@@ -1155,20 +1248,19 @@ _DENOISING_PARAM_FLOORS: dict[tuple[str, str], tuple[float, bool, str]] = {
 def denoising_param_refusal(method: str, params: Mapping[str, Any]) -> str | None:
     """Why the denoising stage cannot use ``params`` for ``method``, or ``None``.
 
-    The one rule for a usable denoising parameter: the stage
-    refuses the run with it before reading a frame, `_denoise_image` refuses
-    the frame, and the webapp's save refuses the value, so a value hand-edited
-    into the config is held to what a value saved from the page is. Each of the
-    method's own parameters (a missing one at its default) is read as
-    `_denoise_image` reads it: a whole number through ``int()``, a number
-    through ``float()``. Refused: a value that does not read as one, a NaN or
-    infinite number, and a value under its floor in `_DENOISING_PARAM_FLOORS`.
-    A whole-number parameter (the wavelet ``strength``, NL-means' patch size
-    and distance) with a fraction is refused too: ``int()`` truncated a 5.7 to
-    5 while the output directory was named for 5.7; a 5.0 is 5.
-    A switch (a parameter whose default is ``True`` or ``False``, as NL-means'
-    ``fast_mode``) must be a JSON ``true`` or ``false``: ``bool()`` read the
-    string ``"false"`` as on, so a string, a number or a null is refused. A key the method does not use is not looked at.
+    The stage, `_denoise_image` and the webapp's save all use this rule, so a value
+    edited into the config by hand is held to what the page accepts.
+    Refused:
+
+    * a value that does not read as a number, or is NaN or infinite;
+    * a value under its floor in `_DENOISING_PARAM_FLOORS`;
+    * a fraction where a whole number is needed (the wavelet ``strength``, NL-means'
+      patch size and distance): 5.7 is refused, 5.0 is 5;
+    * anything but a JSON ``true`` or ``false`` for a switch, such as NL-means'
+      ``fast_mode``.
+
+    A missing parameter takes its default. A key that the method does not use is not
+    checked.
 
     Args:
         method: A key of `DENOISING_METHODS`; an unknown one has no parameters
@@ -1198,7 +1290,9 @@ def denoising_param_refusal(method: str, params: Mapping[str, Any]) -> str | Non
         try:
             # A whole number spelt as a string must spell one ("7", never "7.5");
             # a number is read as it is and its fraction looked at below.
-            value = float(int(given)) if whole and isinstance(given, str) else float(given)
+            value = (
+                float(int(given)) if whole and isinstance(given, str) else float(given)
+            )
         except (TypeError, ValueError, OverflowError):  # int(inf) overflows
             kind = "a whole number" if whole else "a number"
             return f"{named} is not {kind}; the denoising stage cannot use it."
@@ -1207,8 +1301,8 @@ def denoising_param_refusal(method: str, params: Mapping[str, Any]) -> str | Non
                 f"{named} must be a finite number; the denoising stage cannot use it."
             )
         if whole and not value.is_integer():
-            # `int()` truncated 5.7 to 5, run in a directory named for 5.7
-            # (user 2026-11-26: refused, never truncated).
+            # `int()` truncated 5.7 to 5, run in a directory named for 5.7 (
+            # user 2026-11-26: refused, never truncated).
             return f"{named} is not a whole number; the denoising stage cannot use it."
         floor = _DENOISING_PARAM_FLOORS.get((method, key))
         if floor is not None:
@@ -1277,16 +1371,10 @@ def denoising_params(config: Mapping[str, Any], method: str) -> dict[str, Any]:
 #: user 2026-11-14). Said by the denoising stage when it denoises a fluorescence
 #: channel, by segmentation when ``use_denoised`` reads one, and on the webapp.
 DENOISED_NOT_QUANTITATIVE = (
-    "Denoised fluorescence is not quantitative: every method stretches each frame on "
-    "its own (the 1st to 99th percentile of its non-zero pixels onto 0-1) and writes "
-    "it back over the image type's full range, so one frame's values no longer "
-    "compare with another's, and the wavelet method adds CLAHE, a local contrast "
-    "equalisation, so a cell's brightness also depends on its neighbours. Use "
-    "denoised images for segmentation only. With segmentation.use_denoised on, the "
-    "identity derivation reads its red/green ratio from these frames, so strain "
-    "calls and assignment_confidence stop being fluorescence measurements. Reporter "
-    "readouts (acquisition.fluorescence_is_expression) are read from the raw Tiff/ "
-    "either way."
+    "Denoised fluorescence is not quantitative: each frame is stretched on its own, "
+    "so frames cannot be compared. Use it for segmentation only. With "
+    "segmentation.use_denoised on, strain calls and assignment_confidence are no "
+    "longer fluorescence measurements."
 )
 
 
@@ -1358,10 +1446,13 @@ def configured_denoised_dir(
             or ``""`` uses ``denoising.method``.
     """
     resolved = resolve_denoising_method(
-        method if method not in (None, "") else _section(config, "denoising").get("method")
+        method
+        if method not in (None, "")
+        else _section(config, "denoising").get("method")
     )
     return (
-        Path(source_dir) / DENOISED_DIR_NAME
+        Path(source_dir)
+        / DENOISED_DIR_NAME
         / method_directory_name(resolved, denoising_params(config, resolved))
     )
 
@@ -1402,7 +1493,9 @@ def find_denoised_root(
             returns ``None``.
     """
     base = Path(source_dir) / DENOISED_DIR_NAME
-    present = sorted(d.name for d in base.iterdir() if d.is_dir()) if base.is_dir() else []
+    present = (
+        sorted(d.name for d in base.iterdir() if d.is_dir()) if base.is_dir() else []
+    )
     if not present:
         if strict:
             logger.warning("no denoised set under %s: reading the raw TIFFs", base)
@@ -1416,7 +1509,9 @@ def find_denoised_root(
         "denoising.method/params to the set you mean, or read the raw TIFFs"
     )
     if strict:
-        raise DenoisedSourceMissing(message + " — a different method's frames are never read.")
+        raise DenoisedSourceMissing(
+            message + " — a different method's frames are never read."
+        )
     logger.warning("%s; reading the raw TIFFs.", message)
     return None
 
@@ -1430,25 +1525,18 @@ def find_denoised_root(
 PARAMS_SCOPE = "denoise+geometry"
 
 
-def _geometry_params(
-    config: Mapping[str, Any] | None, pos_name: str
-) -> dict[str, Any]:
-    """The crop/stabilisation identity the outputs were produced under.
+def _geometry_params(config: Mapping[str, Any] | None, pos_name: str) -> dict[str, Any]:
+    """The crop and stabilisation the outputs were produced under, for their record.
 
-    Denoising APPLIES the crop ROI and the stabilisation shifts to every frame it
-    writes, so the geometry is as much a content-affecting parameter as the
-    wavelet level — but the record used to carry the method alone.
-    Halving `cropping_rect` and not re-running left every path, count and
-    fingerprint check passing over images in the old coordinate system, and
-    `segmentation` consumes a denoised channel as ALREADY transformed
-    (`apply_transform=False`), so the next stage cannot repair it.
+    Denoising applies the crop and the stabilisation shifts to every frame it writes,
+    and `segmentation` reads a denoised channel as already transformed
+    (`apply_transform=False`). A moved crop therefore has to make the denoised images
+    out of date, as another wavelet level does.
 
-    Both values are read from the config, never computed: the verifier must not
-    call `_load_stab_shifts`, which is the compute-capable door and would run an
-    ECC recompute from a read-only check. The stabilisation RECT is what a user
-    edits, and the shifts are derived from it, so it is the identity that answers
-    "was this produced under the current geometry?" without forcing the
-    per-frame input fingerprint on as a side effect.
+    Both values are read from the config and never computed. A verifier calls this, and
+    `_load_stab_shifts` could start an ECC pass from a check that must only read. The
+    shifts are derived from the stabilisation rectangle, so the rectangle identifies
+    them.
     """
     if config is None:
         return {"crop": None, "stab_rect": None}
@@ -1543,9 +1631,12 @@ def _denoise_record_hashes(
     return {
         fingerprint_params(
             _denoise_record_params(
-                method=method, params=spelling, denoise=denoise,
+                method=method,
+                params=spelling,
+                denoise=denoise,
                 geometry=geometry if isinstance(geometry, dict) else {},
-                legacy=legacy, restores_contrast=restores,
+                legacy=legacy,
+                restores_contrast=restores,
             )
         )
         for spelling in params
@@ -1568,8 +1659,7 @@ def _switch_spellings(
     defaults = DENOISING_METHODS.get(method, {}).get("params", {})
     full = {**defaults, **params, switch: value}
     optional = [
-        k for k in full
-        if k != switch and (k not in defaults or full[k] == defaults[k])
+        k for k in full if k != switch and (k not in defaults or full[k] == defaults[k])
     ]
     return [
         {k: v for k, v in full.items() if k not in left_out}
@@ -1616,7 +1706,8 @@ def _denoised_set_verdicts(
     quoted = _switch_spellings(method, params, switch, "false")
     meant = _switch_spellings(method, params, switch, False)
     channel_dirs = sorted(
-        d for d in (Path(root) for root, _dirs, _files in os.walk(folder))
+        d
+        for d in (Path(root) for root, _dirs, _files in os.walk(folder))
         if job_manifest_path(d).is_file() or _list_tiff_files(d)
     )
     for ch_dir in channel_dirs:
@@ -1665,10 +1756,11 @@ def quoted_false_sets_read(
         if folder != Path(denoised_root):
             continue
         proved = [
-            rel for rel, _dir, _record, verdict
-            in _denoised_set_verdicts(folder, method, params, switch)
-            if verdict == "quoted"
-            and rel.split("/", 1)[0] != VERIFICATIONS_DIR_NAME
+            rel
+            for rel, _dir, _record, verdict in _denoised_set_verdicts(
+                folder, method, params, switch
+            )
+            if verdict == "quoted" and rel.split("/", 1)[0] != VERIFICATIONS_DIR_NAME
         ]
         if proved:
             return switch, proved
@@ -1689,6 +1781,7 @@ def _normalize99(img: np.ndarray) -> np.ndarray:
     x = np.clip(x, p1, p99)
     return (x - p1) / (p99 - p1 + 1e-7)
 
+
 def _normalize_for_denoise(image: np.ndarray) -> np.ndarray:
     # _normalize99 clips to the 1st–99th percentile and rescales to [0, 1], which
     # is scale-invariant — so a pre-divisor (the old /65535 vs /255 vs passthrough
@@ -1697,14 +1790,20 @@ def _normalize_for_denoise(image: np.ndarray) -> np.ndarray:
     # heuristic would have mis-keyed a low-signal 16-bit frame.
     return _normalize99(image.astype(np.float32))
 
+
 def _apply_wavelet(normalized: np.ndarray, *, strength: int, mode: str) -> np.ndarray:
     import cv2
     from skimage.restoration import denoise_wavelet
 
     sigma = strength / 10.0
     denoised = denoise_wavelet(
-        normalized, sigma=sigma, mode=mode, wavelet="db8",
-        method="BayesShrink", rescale_sigma=True, channel_axis=None,
+        normalized,
+        sigma=sigma,
+        mode=mode,
+        wavelet="db8",
+        method="BayesShrink",
+        rescale_sigma=True,
+        channel_axis=None,
     )
     den_scaled = (denoised * 230).clip(0, 230).astype(np.uint8)
     bright = (den_scaled > 200).astype(np.uint8)
@@ -1724,7 +1823,10 @@ def _apply_wavelet(normalized: np.ndarray, *, strength: int, mode: str) -> np.nd
     sharpened = cv2.addWeighted(out, 1.4, blur, -0.4, 0)
     return sharpened.astype(np.float32) / 255.0
 
-def _denoise_image(image: np.ndarray, *, method: str, params: Mapping[str, Any]) -> np.ndarray:
+
+def _denoise_image(
+    image: np.ndarray, *, method: str, params: Mapping[str, Any]
+) -> np.ndarray:
     # The one rule the stage and the webapp's save also refuse by.
     refusal = denoising_param_refusal(method, params)
     if refusal is not None:
@@ -1738,28 +1840,43 @@ def _denoise_image(image: np.ndarray, *, method: str, params: Mapping[str, Any])
 
     elif method == "tv_chambolle":
         from skimage.restoration import denoise_tv_chambolle
+
         weight = float(params.get("weight", 0.1))
         eps = float(params.get("eps", 2e-4))
-        result = denoise_tv_chambolle(normalized.astype(np.float32), weight=weight, eps=eps, channel_axis=None)
+        result = denoise_tv_chambolle(
+            normalized.astype(np.float32), weight=weight, eps=eps, channel_axis=None
+        )
 
     elif method == "bilateral":
         from skimage.restoration import denoise_bilateral
+
         sc = float(params.get("sigma_color", 0.05))
         ss = float(params.get("sigma_spatial", 3.0))
         result = denoise_bilateral(
-            normalized.astype(np.float32), sigma_color=sc, sigma_spatial=ss, channel_axis=None,
+            normalized.astype(np.float32),
+            sigma_color=sc,
+            sigma_spatial=ss,
+            channel_axis=None,
         )
 
     elif method == "nl_means":
         from skimage.restoration import denoise_nl_means, estimate_sigma
+
         h = float(params.get("h", 0.1))
         ps = int(params.get("patch_size", 5))
         pd = int(params.get("patch_distance", 6))
         fm = params.get("fast_mode", True)  # a bool: the refusal above holds it
-        sigma = float(np.mean(estimate_sigma(normalized.astype(np.float32), channel_axis=None)))
+        sigma = float(
+            np.mean(estimate_sigma(normalized.astype(np.float32), channel_axis=None))
+        )
         result = denoise_nl_means(
-            normalized.astype(np.float32), h=h, sigma=sigma,
-            fast_mode=fm, patch_size=ps, patch_distance=pd, channel_axis=None,
+            normalized.astype(np.float32),
+            h=h,
+            sigma=sigma,
+            fast_mode=fm,
+            patch_size=ps,
+            patch_distance=pd,
+            channel_axis=None,
         )
 
     else:
@@ -1776,7 +1893,9 @@ def _denoise_image(image: np.ndarray, *, method: str, params: Mapping[str, Any])
     if not_finite.any():
         used = ", ".join(
             f"denoising.params.{key}={params.get(key, default)!r}"
-            for key, default in DENOISING_METHODS.get(method, {}).get("params", {}).items()
+            for key, default in DENOISING_METHODS.get(method, {})
+            .get("params", {})
+            .items()
         )
         raise ValueError(
             f"{method} turned {int(not_finite.sum())} of {not_finite.size} pixels "
@@ -1789,6 +1908,7 @@ def _denoise_image(image: np.ndarray, *, method: str, params: Mapping[str, Any])
             )
         )
     return np.clip(result, 0.0, 1.0)
+
 
 # Denoising is CPU-only by design: conda-forge opencv ships no CUDA backend
 # (cv2.cuda device count == 0), so a GPU path never engaged; cuCIM is not a bioio
