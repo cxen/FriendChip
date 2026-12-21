@@ -160,7 +160,8 @@ account the command refuses and names the owner.
 **After an update**, read the release's *Upgrading* notes in the changelog. They say which stages to run again,
 if any.
 
-**The check for a newer release** asks GitHub at most once a day per user. To turn it off, set
+**The check for a newer release** asks GitHub at most once a day per user. Installs of several versions newer than
+the latest release, sharing one home, ask once a day each. To turn it off, set
 `FRIENDCHIP_NO_UPDATE_CHECK=1` (or `DO_NOT_TRACK=1`) in your shell ([[CLI Common Flags]], *Environment
 variables*).
 

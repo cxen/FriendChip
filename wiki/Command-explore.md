@@ -182,7 +182,9 @@ scope `growth_analysis` wrote. Scopes are never pooled.
 
 `study_explore.py` has **Cells within** for the distance. **Restrict which cell types** then offers *Both cell
 types at the interface* or *Prototroph whole chamber + auxotroph at the interface*. The second is there only
-where the sample sheet names the roles, and leaves out a plate that mixes orientations, by name.
+where the sample sheet names the roles, and leaves out a plate that mixes orientations, by name. A database with
+no `cell_identity` table cannot tell such a plate from one whose sheet declares no prototroph and auxotroph. The
+note then names every acquisition the view leaves out, and says that it cannot tell which.
 
 #### A chamber too sparse to be a replicate is left out, and named
 
@@ -322,7 +324,8 @@ holds a preset it does not know.
   is the cells: it takes the Movies colour of the first selected fluorescence channel, else a soft blue.
 - **A plate that mixes orientations** holds two cell types on one channel. Each is drawn apart, in its cell
   type's colour, and named by it: `Auxotroph (GFP)` in `explore.py`, `<channel>-<cell type>` in
-  `study_explore.py`.
+  `study_explore.py`. Two auxotrophs there (`Auxotroph 1`, `Auxotroph 2`) are yellow and indigo, as in the
+  stages' figures.
 - **Chamber *k* of image PosNN** is named `PosNN-kk`. The integer `position` column and a chart's tooltip show
   its number: `Pos04-02` is 10402.
 
@@ -684,6 +687,19 @@ canvas. This section adds what single tabs need. The sidebar's *Normalise to eac
 - The **Canvas** can draw any acquisition in the database. One with neither a dose nor a level to draw is named
   above the trace picker. Pinned traces with different dose factors are drawn by level.
 
+##### Interaction range
+
+Each line is coloured by its organism's cell type, and each level has its own dash pattern. Click a legend entry
+to pick out one organism.
+
+##### A row no cell type names
+
+The stages that pool a level (`growth_model`, `growth_depth_analysis`, `interaction_model`,
+`single_cell_analysis`) write a mixed plate's group as the channel, `<channel>-<cell type>`. When the database's
+`cell_identity` no longer names that group, or the database has none, no **Cell types** option can pick the row.
+The Dose–response fits, Interaction model, Depth and Cell size tabs then name it under the chart (*Not drawn*).
+Rebuild the database to draw it.
+
 ##### Dose–response fits
 
 Each acquisition has one point, its stored half-inhibition dose. **Hollow means past the highest dose tested**, not
@@ -732,6 +748,8 @@ farthest (palest) to the nearest.
   two radii cannot say how far a partner reaches.
 - The sidebar's growth metric and *Cells within* do not apply: every window's rate counts, whatever its sign.
 - Outside the split in which a dose is applied, a level only names what the chamber gets later.
+- The axis and its levels are named as the stage's figure names them: `Antibiotic_uM` reads *Antibiotic (µM)*,
+  and a stored `12.0` reads `12`. The Growth tab and the correlation canvas title their dose axis the same way.
 - Under the chart the page names the chambers with too few windows, none, or no recorded distribution, those not
   in every choice, and the acquisitions with no such table.
 

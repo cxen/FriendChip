@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -177,15 +178,35 @@ def _print_mapping(mapping: Mapping[str, Any]) -> None:
 def _settle(
     flag: float | None, earlier: float | None, files: float | None
 ) -> tuple[float | None, str]:
-    """A size or interval and where it came from: the flag, an earlier import, the files."""
+    """A size or interval and where it came from: the flag, an earlier import, the files.
+
+    A flag is taken as given, `_given_number` having refused a 0, a negative or a
+    non-number. An earlier import's or the files' value that is not a number above 0
+    (a file recording 0, a set imported before that refusal with ``nan``) says
+    nothing, so a flag is asked for.
+    """
+    if flag is not None:
+        return float(flag), "as given"
     for value, source in (
-        (flag, "as given"),
         (earlier, "as in the last import"),
         (files, "from the files"),
     ):
-        if value:
-            return float(value), source
+        try:
+            number = float(value) if value is not None else math.nan
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(number) and number > 0:
+            return number, source
     return None, ""
+
+
+def _given_number(value: float | None, flag: str) -> float | None:
+    """*value* as given with *flag*, refused unless a number above 0."""
+    if value is None:
+        return None
+    if not (math.isfinite(value) and value > 0):
+        raise ImportRefused(f"{flag} must be a number above 0, not {value:g}")
+    return value
 
 
 class ImportRefused(Exception):
@@ -253,9 +274,10 @@ def plan_import(
         leave_out: Positions and channels not to import; commas separate several.
         name: What the exported files are called after; ``None`` keeps the last
             import's name, else the folder's.
-        pixel_size_um: Micrometres per pixel; ``None`` takes the last import's, else
-            the files'.
-        interval_min: Minutes between two frames; ``None`` as for the pixel size.
+        pixel_size_um: Micrometres per pixel, a number above 0; ``None`` takes the
+            last import's, else the files'.
+        interval_min: Minutes between two frames, a number above 0; ``None`` as for
+            the pixel size.
     """
     from friendchip.config.adapters import image_source_directory
     from friendchip.image.channels import declared_channel_names
@@ -269,6 +291,8 @@ def plan_import(
     )
     from friendchip.runners._helpers import _tiff_root, channel_naming_inputs
 
+    pixel_size_um = _given_number(pixel_size_um, "--pixel-size-um")
+    interval_min = _given_number(interval_min, "--interval-min")
     folder = folder.expanduser().resolve()
     if not folder.is_dir():
         raise ImportRefused(f"--from is not a folder: {folder}")
@@ -346,8 +370,6 @@ def plan_import(
             plan.problems.append(
                 f"the files do not say the {what}: give {flag} (a wrong one scales every result)"
             )
-        elif value < 0:
-            plan.problems.append(f"{flag} must be above 0")
     taken = _foreign_tiffs(tiff_root, name)
     if taken:
         plan.problems.append(taken)
@@ -414,8 +436,13 @@ def import_config_patch(
         raise ImportRefused(
             f"{ready.target} cannot be read back: {'; '.join(found['errors'])}"
         )
-    # The scan sets positions, channels and bio2tiff: no section of `patch`.
-    return {**found["patch"], **patch}
+    # The scan sets positions, channels and bio2tiff, no section of `patch` today;
+    # merged key by key within a section, so one that both set keeps the scan's
+    # other keys, the import's own winning.
+    merged = dict(found["patch"])
+    for section, keys in patch.items():
+        merged[section] = {**(merged.get(section) or {}), **keys}
+    return merged
 
 
 def import_tiffs(args: argparse.Namespace) -> int:

@@ -35,7 +35,7 @@ import textwrap
 from collections.abc import Callable, Collection, Iterable, Mapping
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from friendchip.config.adapters import source_directory
 from friendchip.io.scopes import (
@@ -84,6 +84,7 @@ from friendchip.runners._helpers import (
     ProgressCallback,
     ReplicateGate,
     ScopedTableInAnalysisRoot,
+    TableOlderThanItsLineage,
     UnscopedTableInAnalysisRoot,
     _apply_plot_style,
     _check_monotonic,
@@ -164,6 +165,7 @@ from friendchip.runners._helpers import (
     FIT_STATUS_UNCONSTRAINED as _FIT_STATUS_UNCONSTRAINED,
 )
 from friendchip.stages.base import StageResult
+from friendchip.study import record_analysis, study_path, table_fingerprint
 
 logger = logging.getLogger("friendchip.growth_model")
 
@@ -2958,9 +2960,9 @@ def _plot_greulich(
         seen = sorted({str(b) for b in fit_input["sem_basis"].dropna().unique()})
         if seen:
             basis = f"error bars: SEM {', '.join(seen)}"
-    drew_reported_fit = False
+    second = _SecondFitPanel(False, {})
     if ax_bw is not None and biomass_weighted is not None:
-        drew_reported_fit = _draw_biomass_weighted_panel(
+        second = _draw_biomass_weighted_panel(
             ax_bw,
             ax_bw_lo,
             *biomass_weighted,
@@ -2993,10 +2995,17 @@ def _plot_greulich(
             if label not in labels:
                 handles.append(handle)
                 labels.append(label)
+    # A group only the second fit accepted has its curve there alone: without
+    # its own entry, its points were keyed and its curve was not.
+    for ch, line in second.fit_lines.items():
+        name = style["label"].get(ch, ch)
+        if f"{name} fit" not in labels:
+            handles.append(line)
+            labels.append(f"{name} fit (second fit only)")
     for handle, label in mic_marks:
         handles.append(handle)
         labels.append(label)
-    if drew_reported_fit:
+    if second.drew_reported:
         from matplotlib.lines import Line2D
 
         handles.append(Line2D([], [], color="grey", **_REPORTED_FIT_MARK))
@@ -3045,8 +3054,9 @@ def _parameter_box_grid(
             pad=2.4,
             draw_frame=True,
             patch_attrs={
+                # Opaque, as the second fit's note is: a reference line under
+                # a box ran through its numbers.
                 "facecolor": "white",
-                "alpha": 0.75,
                 "edgecolor": colour,
                 # The frame's units are pixels, so the corner the boxes had as
                 # text bboxes (0.3 × 8 pt) is converted at the saving dpi.
@@ -3300,6 +3310,15 @@ def _place_comparison_note(ax: Any, lowest: Any, text: str) -> None:
     _grow_foot(fig, _drawn(note).y0)
 
 
+class _SecondFitPanel(NamedTuple):
+    """What the figure's one legend keys from the second fit's panel."""
+
+    #: Whether a reported-rate curve was drawn over a group.
+    drew_reported: bool
+    #: group -> its fit curve on the panel.
+    fit_lines: dict[str, Any]
+
+
 def _draw_biomass_weighted_panel(
     ax: Any,
     ax_refused: Any,
@@ -3312,7 +3331,7 @@ def _draw_biomass_weighted_panel(
     style: dict[str, dict],
     axis: GroupAxis | None,
     dose_xlim: tuple[float, float] | None = None,
-) -> bool:
+) -> _SecondFitPanel:
     """Draw the SECOND fit's panel: the Greulich model on the biomass-weighted rate.
 
     A channel this fit accepted or left ``unconstrained`` is drawn as points and curve.
@@ -3326,14 +3345,15 @@ def _draw_biomass_weighted_panel(
 
     With no point to draw, the panel takes ``dose_xlim``, the reported panel's dose
     range. It draws no legend, because the figure's one legend names its
-    groups. Returns whether a reported-rate curve was drawn, for that
-    legend's entry.
+    groups. Returns what that legend keys from it: whether a
+    reported-rate curve was drawn, and each group's fit curve.
     """
     import numpy as np
 
     shown: list[str] = []
     refused: list[str] = []
     drew_reported = False
+    fit_lines: dict[str, Any] = {}
 
     def _points(panel: Any, ch: str) -> bool:
         if fit_input is None or fit_input.empty:
@@ -3377,7 +3397,7 @@ def _draw_biomass_weighted_panel(
             c = curve_df[curve_df["channel"].astype(str) == ch].sort_values(
                 "chloramphenicol_concentration"
             )
-            ax.plot(
+            (line,) = ax.plot(
                 c["chloramphenicol_concentration"],
                 c["value"],
                 style["ls"].get(ch, "-"),
@@ -3385,6 +3405,8 @@ def _draw_biomass_weighted_panel(
                 lw=2,
                 label=f"{label} fit (biomass-weighted)",
             )
+            if not c.empty:
+                fit_lines[ch] = line
         if reported_curve is not None and not reported_curve.empty:
             r = reported_curve[reported_curve["channel"].astype(str) == ch]
             if not r.empty:
@@ -3454,7 +3476,7 @@ def _draw_biomass_weighted_panel(
             ax_refused, xlabel=axis_label(axis), ylabel="Normalised growth rate"
         )
     _place_comparison_note(ax, ax_refused, "\n".join(lines))
-    return drew_reported
+    return _SecondFitPanel(drew_reported, fit_lines)
 
 
 def decorate_output_name(
@@ -4822,11 +4844,6 @@ class OutputDirNamedLikeScope(ValueError):
     like a scope; nothing was read further, written or removed."""
 
 
-class TableOlderThanItsLineage(ValueError):
-    """An experiment's scope table was given by path, and a lineage table it was
-    pooled from has been rebuilt since; nothing was written or removed."""
-
-
 def _where(target: Path, root: Path) -> str:
     """``target`` named against the analysis directory it is in or below."""
     return (
@@ -5016,6 +5033,10 @@ def run_from_paths(
     # one level below the analysis root, whose experiment-level
     # tables (cm_concentrations.csv) and output dirs this function addresses.
     data_home = table_home(data_path)
+    # Taken before the read, so a study's record names the table this fit was
+    # made from; nothing else records one.
+    in_study = scope is None and study_path(data_path.parent).is_file()
+    table_sha256 = table_fingerprint(data_path) if in_study else ""
 
     # The level columns are read as the text written: a level spelt NA is not a
     # missing dose to drop, and TRUE/FALSE are not the doses 1 and 0.
@@ -5101,6 +5122,16 @@ def run_from_paths(
                     scope=scope_name,
                     gate=gate,
                 )
+        if (
+            in_study
+            and scope_root.expanduser().resolve() == data_path.parent
+            and analysis_name == OUTPUT_DIR_NAME
+        ):
+            # A study's own fit of its own aggregate: the manifest says which
+            # table it was made from, for `friendchip study status`.
+            record_analysis(
+                data_path.parent, OUTPUT_DIR_NAME, [metric], data_path, table_sha256
+            )
         return _merge_scope_results(results)
     if scope is None and SCOPE_COLUMN not in df.columns:
         # One experiment's own scope table has no `scope` column; its directory

@@ -248,13 +248,22 @@ _SANITIZE_RE = re.compile(r"[^a-z0-9+-]+")
 _HAS_ALNUM_RE = re.compile(r"[a-z0-9]")
 
 
+#: A single ``-`` between two letters or digits: where `sanitize_split_label` put a
+#: separator, or the user typed one, never the sign of a name like ``-CA``.
+_JOINING_HYPHEN_RE = re.compile(r"(?<=[a-z0-9])-(?=[a-z0-9])")
+
+
 def _normalize_token(label: str) -> str:
     """The MATCHING key for a Tracking split directory: letters, digits and signs.
 
-    Coarser than `sanitize_split_label` on separators (``a_b`` and ``ab`` meet
-    here), and it keeps the signs for the same reason that function does.
+    Coarser than `sanitize_split_label` on separators (``a_b``, ``a-b`` and ``ab``
+    meet here), and it keeps the signs for the same reason that function does.
+
+    A name, its tracking folder and its analysis token all give one key. The token
+    of ``media_drug`` is ``media-drug``: read as a sign, that ``-`` found no folder,
+    and `growth_significance` dropped the split's per-cell outputs.
     """
-    return re.sub(r"[^0-9a-z+-]+", "", str(label).strip().lower())
+    return _JOINING_HYPHEN_RE.sub("", sanitize_split_label(label) or "")
 
 
 def tracking_split_dir_name(name: str) -> str:

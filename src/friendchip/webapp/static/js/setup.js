@@ -50,13 +50,20 @@ export function applyBio2TiffProgress(data, autoSwitch = false) {
   _bio2tiffPercent = Number(data.percent) || 0;
   _syncBio2TiffRunBlock();
   state.updateTabLocks?.();
+  // `lastRun` is the export's report status, the one the sidebar's row reads.
+  // A failed or killed export turns the dot red, whatever TIFFs are on disk:
+  // it stayed green after a failed re-export. `ready` still says
+  // the TIFFs are there, which is what unlocks the next steps.
+  const failed = data.lastRun === "failed" || data.lastRun === "never finished";
+  const tone = failed ? " error" : data.lastRun === "running" ? " running" : (state.bio2tiffReady ? " done" : "");
   const dot = document.getElementById("nav-dot-setup");
-  if (dot) dot.className = "nav-dot" + (state.bio2tiffReady ? " done" : "");
+  if (dot) dot.className = "nav-dot" + tone;
   const sub = document.getElementById("nav-sub-setup");
   // The TIFFs' readiness, not the last run's outcome: after an export refused
   // over TIFFs already there, "Complete" stood beside the sidebar's failed
-  // export row. That row says how the run went.
-  if (sub) sub.textContent = data.ready ? "TIFFs present" : (data.percent ? data.percent + "%" : "");
+  // export row. A failed export is said after it.
+  const present = data.ready ? "TIFFs present" : (data.percent ? data.percent + "%" : "");
+  if (sub) sub.textContent = failed ? (present ? present + " · last export failed" : "Last export failed") : present;
   if (state.bio2tiffReady && !wasReady && autoSwitch) state.showTab?.("crop", true);
   return data;
 }

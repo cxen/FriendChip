@@ -1333,7 +1333,8 @@ def _draw_association_vs_level(
                 lines,
                 "correlation",
                 "level",
-                str(channel),
+                # The cell type, as the depth profile beside it names it.
+                channel_legend(color_map, channel),
                 channel_colour(color_map, channel),
             )
         ax.axhline(0.0, color="#999", linewidth=0.6)

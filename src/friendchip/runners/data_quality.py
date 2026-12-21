@@ -154,6 +154,7 @@ from friendchip.runners._helpers import (
     stale_cut_refusal,
     switch_cohort_summaries,
     switch_summary,
+    unread_table_lines,
     window_planes,
     window_summaries,
     with_position_label,
@@ -5007,7 +5008,9 @@ def _timeline_pass(
         *switch_cohort_summaries(timeline["medium_switch"]),
         *window_summaries(timeline["steady_state"]),
         *disturbed_window_summaries(timeline["shared_disturbance_windows"]),
-        *_tables_not_read_lines(config, timeline["medium_switch"]),
+        *unread_table_lines(
+            config, searches=(timeline["medium_switch"], timeline["steady_state"])
+        ),
     ]
     for line in lines:
         logger.info("data_quality: %s", line)
@@ -5032,35 +5035,6 @@ def _timeline_pass(
         "shared_disturbance_windows": timeline["shared_disturbance_windows"],
     }
     return lines, details
-
-
-def _tables_not_read_lines(
-    config: Mapping[str, Any], block: Mapping[str, Any]
-) -> list[str]:
-    """The message line naming each lineage table the switch and steady-state
-    searches could not read, left out of both; none when all read."""
-    not_read = block.get("tables_not_read") or []
-    if not not_read:
-        return []
-    labels = chamber_labels(config)
-    named = ", ".join(
-        " ".join(
-            x
-            for x in (
-                display_position_names(t["position"], labels),
-                t.get("channel"),
-                "(the whole movie)"
-                if t.get("split") is None
-                else f"({split_log_phrase(t['split'])})",
-            )
-            if x
-        )
-        for t in not_read
-    )
-    return [
-        "medium switch and steady state judged without the lineage tables "
-        f"that could not be read: {named}"
-    ]
 
 
 def crop_wall_gaps(
@@ -5193,14 +5167,7 @@ def _crop_wall_pass(
     verdict["crop_walls"] = block
     save_json_atomic(verdict_path, verdict)
     labels = chamber_labels(config)
-    unread_lines = (
-        [
-            "crop not checked for a second chamber, a lineage table could not be read: "
-            + ", ".join(display_position_names(pos, labels) for pos in not_read)
-        ]
-        if not_read
-        else []
-    )
+    unread_lines = unread_table_lines(config, crops_not_read=not_read)
     for line in unread_lines:
         logger.warning("data_quality: %s", line)
     if not walls:

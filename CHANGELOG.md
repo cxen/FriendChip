@@ -6,6 +6,94 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.5.1] — 2026-12-21
+
+### Highlights
+
+- **A split with a separator in its name gets all its figures.** With a split called `media_drug`,
+  `growth_significance` left out the per-cell figures, tables and violins and said nothing.
+- **`study status` checks a study's dose fits too**, and says when they were made from an older
+  aggregate than the one on disk.
+- **`verify` and `plan` no longer pass a selection the stage itself refuses**, in the optical flow
+  and accessory mask stages.
+- **Long group names no longer cover the boxes** of a growth-rate box plot: the legend hangs below.
+- **`import-tiffs` refuses a pixel size or frame interval that is not a positive number**, instead
+  of writing it into the config.
+
+### Upgrading from 1.5.0
+
+- **What the six stages that keep an unchanged split do after this upgrade** (`friendchip status`
+  names their kept splits):
+
+  | Stage | What changed | What to do |
+  |---|---|---|
+  | `growth_time_analysis` | nothing | nothing |
+  | `growth_significance` | a split with a separator in its name gets its missing per-cell files | run it once: it redoes such a split by itself |
+  | `single_cell_analysis` | nothing | nothing |
+  | `interaction_model` | nothing | nothing |
+  | `growth_movies` | nothing | nothing |
+  | `growth_radius_movies` | nothing | nothing |
+
+- **No growth rate, test or fit changed.**
+- **Two splits whose names differ only by a hyphen inside** (`a-b` and `ab`) are now refused, as
+  `a_b` and `ab` already were: rename one.
+- **Run `friendchip growth-model --base-dir <study>` again for each study**: fits
+  made before this version read `UNREGISTERED` in `friendchip study status`, which exits 1.
+
+### Changed
+
+- `friendchip study status` now says when a study's `growth-model` fits were made from another
+  aggregate than the one on disk. Fits made before this read `UNREGISTERED`, and status exits 1,
+  until `growth-model --base-dir <study>` is re-run.
+
+### Fixed
+
+- `growth_significance`: a split whose name has a separator (`media_drug`) gets its per-cell
+  figures, tables and violins, which were silently missing; `explore.py` finds its lineage tables
+  too. Re-run the stage on such an experiment.
+- `optical_flow`: `verify` no longer reports the stage complete when no position or channel is
+  selected, which `run` refuses. A selection of reporters only under `fluorescence_is_expression`
+  is refused by name in run, plan and verify alike.
+- `accessory_masks`: a selection of reporters only under `fluorescence_is_expression` is refused by
+  name (rc=1) in run and verify, instead of writing binary and shadow masks into every mask folder.
+- The chamber-depth correlation-vs-dose figures name each line by its cell type ("Prototroph
+  (GFP)"), as the depth profiles do, not by the bare channel.
+- `friendchip montage-review`: a strip flagged by a QC rule points at
+  `data_quality_flags_whole_chamber[_<split>].csv`, which names the rule, instead of an always-empty
+  note. Recorded reviews stay current.
+- `friendchip import-tiffs`: `--pixel-size-um` or `--interval-min` of 0, a negative, nan or inf is
+  refused by name. A 0 used to fall back to the last import's value, and nan was written into the
+  config.
+- TIFF import: the folder scan's and the import's own config settings merge key by key, so neither
+  side can drop the other's.
+- `friendchip cleanup --config` runs on a cluster login node whose processor is too old for numpy:
+  its sweep of no-strain channel folders no longer loads the segmentation runner.
+- The update check no longer asks GitHub on every check when installs of different versions, all
+  newer than the latest release, share one home; each asks at most once a day.
+- The webapp's Bio2TIFF dot turns red after a failed export even when the TIFFs are present, the
+  Bio2TIFF page no longer scrolls sideways, and the Movies preview says when it could not list
+  positions.
+- `data_quality`'s message says the medium switch and steady state were "not judged" when no lineage
+  table could be read, as `friendchip status` does, instead of "judged without".
+- A box plot whose group names are long enough to wrap hangs its legend below the panel, so it no
+  longer covers boxes; the figure grows taller, never wider.
+- `growth_of`: `verify` no longer calls the stage complete when no channel or position is selected;
+  it gives the run's refusal, which names the reporters under `fluorescence_is_expression`.
+- `accessory_masks`: `friendchip plan` shows the refusal the stage makes when `channels.selected`
+  holds only reporters under `fluorescence_is_expression`.
+- `study_explore.py` names a dose axis and its levels as the stages' figures do: `Antibiotic_uM`
+  reads *Antibiotic (µM)* and a stored `12.0` reads `12`.
+- `study_explore.py`: Interaction range lines take their cell type's colour and a dash per level; a
+  mixed plate's two auxotrophs keep their own hues; rows no Cell types option names are named.
+- `friendchip movies`, multipanel: a position no slot names no longer fails the movie when its crop
+  or stabilisation is refused. An image a slot draws uncut is checked for channels it has no frames
+  for.
+- `growth_significance`: a split the gates emptied counts as unchanged once its earlier files are
+  gone, in `friendchip plan` and the run alike; `verify` finds a split whose label is not its folder
+  name.
+- Dose-response figure: a group only the second fit accepts has its curve in the legend, and the
+  parameter boxes are opaque. Study interface figures carry the scope caption.
+
 ## [1.5.0] — 2026-12-20
 
 ### Highlights
@@ -1152,7 +1240,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/cxen/FriendChip/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/cxen/FriendChip/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/cxen/FriendChip/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/cxen/FriendChip/compare/v1.2.0...v1.3.0

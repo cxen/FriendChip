@@ -995,6 +995,15 @@ def _refused_members(analysed: Iterable[str]) -> dict[str, set[str]]:
 
 #: The directory, under each scope's, that `growth-significance-multi` writes.
 SIGNIFICANCE_MULTI = "growth_significance_multi"
+#: The directory, under each scope's, that `growth-model --base-dir <study>`
+#: writes.
+GROWTH_MODEL = "growth_model"
+
+#: Each analysis made from the aggregate, and the command that remakes it.
+ANALYSIS_COMMANDS: dict[str, str] = {
+    SIGNIFICANCE_MULTI: "growth-significance-multi",
+    GROWTH_MODEL: "growth-model",
+}
 
 #: The manifest key of what was made FROM an output of the study rather than from
 #: its members: ``{analysis: {metric: {written, table, table_sha256}}}``. Per
@@ -1063,37 +1072,49 @@ class AnalysisStatus:
             return "unregistered"
         return "stale" if self.stale or self.unrecorded else "current"
 
+    @property
+    def command(self) -> str:
+        """The `friendchip` command that remakes it from the aggregate."""
+        return ANALYSIS_COMMANDS[self.analysis]
+
 
 def _analysis_statuses(sdir: Path, manifest: Mapping[str, Any]) -> list[AnalysisStatus]:
     """One status per analysis of the aggregate with files in the study, over the
     metrics those files are of."""
-    from friendchip.runners._helpers import metric_owner
+    from friendchip.runners._helpers import BIOMASS_WEIGHTED_METRICS, metric_owner
 
-    analysis = SIGNIFICANCE_MULTI
-    entry = (manifest.get(MANIFEST_ANALYSES_KEY) or {}).get(analysis) or {}
-    on_disk = {
-        # The normalised view of a metric is the same run's.
-        (metric_owner(p.name, entry) or "").removesuffix("_normalised")
-        for scope in sorted(sdir.glob(f"*/{analysis}"))
-        if is_scope(scope.parent.name)
-        for p in scope.rglob("*")
-        if p.is_file()
-    } - {""}
-    if not on_disk:
-        return []
-    status = AnalysisStatus(analysis, recorded=bool(entry))
+    #: A dose fit's second, biomass-weighted table is named with the weighted
+    #: metric and written by the reported metric's run, unless a run of the
+    #: weighted metric itself is recorded.
+    run_of = {weighted: metric for metric, weighted in BIOMASS_WEIGHTED_METRICS.items()}
     hashes: dict[str, str] = {}
-    for metric in sorted(on_disk):
-        rec = entry.get(metric)
-        if not isinstance(rec, Mapping):
-            status.unrecorded.append(metric)
+    statuses: list[AnalysisStatus] = []
+    for analysis in ANALYSIS_COMMANDS:
+        entry = (manifest.get(MANIFEST_ANALYSES_KEY) or {}).get(analysis) or {}
+        owners = {
+            # The normalised view of a metric is the same run's.
+            (metric_owner(p.name, entry) or "").removesuffix("_normalised")
+            for scope in sorted(sdir.glob(f"*/{analysis}"))
+            if is_scope(scope.parent.name)
+            for p in scope.rglob("*")
+            if p.is_file()
+        } - {""}
+        on_disk = {m if m in entry else run_of.get(m, m) for m in owners}
+        if not on_disk:
             continue
-        name = str(rec.get("table") or "")
-        if name not in hashes:
-            hashes[name] = table_fingerprint(sdir / name)
-        same = bool(hashes[name]) and hashes[name] == rec.get("table_sha256")
-        (status.current if same else status.stale).append(metric)
-    return [status]
+        status = AnalysisStatus(analysis, recorded=bool(entry))
+        for metric in sorted(on_disk):
+            rec = entry.get(metric)
+            if not isinstance(rec, Mapping):
+                status.unrecorded.append(metric)
+                continue
+            name = str(rec.get("table") or "")
+            if name not in hashes:
+                hashes[name] = table_fingerprint(sdir / name)
+            same = bool(hashes[name]) and hashes[name] == rec.get("table_sha256")
+            (status.current if same else status.stale).append(metric)
+        statuses.append(status)
+    return statuses
 
 
 def study_status(study_dir: str | Path) -> StudyStatus:

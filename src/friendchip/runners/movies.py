@@ -3724,6 +3724,28 @@ def _uncut_slot_images(
     return out
 
 
+def _grid_names(
+    slot_assignments: Sequence[str] | None,
+    positions: Sequence[str],
+    uncut: Sequence[str],
+) -> list[str]:
+    """The names a multipanel grid has a panel for, in order.
+
+    With no slots every position is a panel; with slots, only a name a slot holds
+    (a position, or an image drawn uncut, `_uncut_slot_images`). A refusal of a
+    name outside these fails nothing: the grid never draws it.
+
+    Args:
+        slot_assignments: The grid's slots as configured, `None` for no grid.
+        positions: The positions the movie renders (test-reduced under `--test`).
+        uncut: The images a slot draws uncut.
+    """
+    if slot_assignments is None:
+        return list(positions)
+    known = {*positions, *uncut}
+    return [n for n in dict.fromkeys(slot_assignments) if n and n in known]
+
+
 def _render_multipanel(
     src_dir: Path,
     positions: list[str],
@@ -5180,11 +5202,23 @@ def run(
                 )
                 if why is not None:
                     mp_refused[name] = why
-        for why in mp_refused.values():
-            logger.error("multipanel: not drawn: %s", why)
-            errors.append(f"multipanel: not drawn: {why}")
-            render_failures += 1
-        failed.extend(mp_refused)
+        # Every refused name stays out of the render; only one the grid has a panel
+        # for fails the run. A position no slot holds is never drawn, so its refusal
+        # is said and fails nothing.
+        in_grid_names = _grid_names(multipanel_assignments, positions, uncut_images)
+        for name, why in mp_refused.items():
+            if name in in_grid_names:
+                logger.error("multipanel: not drawn: %s", why)
+                errors.append(f"multipanel: not drawn: {why}")
+                render_failures += 1
+                failed.append(name)
+                continue
+            note = (
+                f"multipanel: {why}; it is in no slot, so the movie is drawn without it"
+            )
+            logger.info("%s", note)
+            if progress_callback is not None:  # else `logger.info` said it
+                progress_callback(note)
         # One listing per position: its frame maps name the movie by the span the
         # render draws (the union timeline, see _multipanel_timeline).
         mp_maps = {
@@ -5273,14 +5307,15 @@ def run(
                 # The panels this grid drew: a selected position no slot holds is
                 # not in the movie, and a blank one is named by
                 # `multipanel_blank_slots` instead.
+                # An image a slot draws uncut is asked too: it is no position, so
+                # `mp_maps` never held it.
                 blank_names = {entry["position"] for entry in blank_slots}
-                in_grid = (
-                    list(mp_maps)
-                    if multipanel_assignments is None
-                    else dict.fromkeys(multipanel_assignments)
-                )
                 not_drawn_names = [
-                    n for n in in_grid if n in mp_maps and n not in blank_names
+                    n
+                    for n in in_grid_names
+                    if (n in mp_maps or n in uncut_images)
+                    and n not in mp_refused
+                    and n not in blank_names
                 ]
                 cell_painted.update(mp_painted)
                 multipanel_blank = blank_slots
@@ -5484,8 +5519,10 @@ def _verify_refusals(
     styles = _movie_position_styles(config, src_dir)
     names = positions[:1] if test else list(positions)
     if layout == "multipanel":
-        uncut = _uncut_slot_images(config, _movie_slots(config)[0], names)
-        names += [n for n in uncut if n not in names]
+        # Only the names the grid has a panel for: `run()` fails
+        # only those.
+        slots = _movie_slots(config)[0]
+        names = _grid_names(slots, names, _uncut_slot_images(config, slots, names))
     refused: list[str] = []
     for name in names:
         why = _movie_geometry_refusal(

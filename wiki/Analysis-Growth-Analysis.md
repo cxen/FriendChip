@@ -508,10 +508,11 @@ split names) limits the growth tables to those splits. Blank or `null`, the defa
   included, means every split, and the log names the key and the value once. The webapp's **Save Raw JSON** refuses
   such a value.
 - **How a name is matched.** Copy it from the split folders tracking wrote,
-  `Tracking/PosNN/<Channel>/<split>/`. Case and separators are ignored, except `+` and `-`, which must match:
-  `starveddrug` and `starved_drug` both find `starvedDrug/`, `starved-drug` does not.
-- **The token in an output file name is not always a valid entry.** A folder `starved Drug/` writes files ending
-  `_starved-drug`, but only `starved drug` or `starveddrug` finds it.
+  `Tracking/PosNN/<Channel>/<split>/`. Case and separators are ignored, a hyphen inside a name included:
+  `starveddrug`, `starved_drug` and `starved-drug` all find `starvedDrug/`. A sign must match: `-CA`, `+CA` and
+  `CA` are three splits.
+- **The token in an output file name is a valid entry.** A folder `starved Drug/` writes files ending
+  `_starved-drug`, and `starved-drug` finds it.
 - **A name that matches no folder** is named in the log (`Requested splits … not found for <channel> under …`), and
   that split gives no table.
 - **`Root (no splits)`** names an unsplit run. It is refused once `splits.split_ranges` declares a split, because one

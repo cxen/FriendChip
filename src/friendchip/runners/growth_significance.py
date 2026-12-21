@@ -29,7 +29,7 @@ import logging
 import math
 import os
 import shutil
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -101,6 +101,7 @@ from friendchip.runners._helpers import (
     _resolve_tracking_root,
     _save_figure_atomic,
     _section,
+    _stale_patterns,
     active_exclusions,
     active_footnote,
     active_scope,
@@ -3677,18 +3678,86 @@ def _violin_changes(
     ]
 
 
+def _kept_by_the_clear(path: Path, metrics: Sequence[str]) -> bool:
+    """True when *path* is a metric-tagged file a run of *metrics* is not producing,
+    which the clear of a split's folder leaves.
+
+    "Did not produce this run" is NOT "stale": for anything outside the run's
+    scope the correct answer is *unknown — leave it alone*. Otherwise a
+    position-scoped `growth_radius_movies` run deleted every other position's
+    movies (a P0 bug). Here the narrowable dimension is
+    `growth_significance.metric`: with `metric: "growth_rate"` the previous
+    `…_all_windows…` files are a valid earlier result, not a superseded name.
+
+    Written as "keep unless a token says it is ours" rather than as a list of
+    known other metrics, so a file from a CUSTOM metric column is kept too.
+    """
+    # Every metric token the run may write — current spelling, the metric-first
+    # legacy spelling, and the `normalized/` re-run's `<metric>_normalised` (not
+    # in METRIC_TOKENS, so its token IS that literal string).
+    in_scope_tokens = {t for t in (metric_token(m) for m in metrics) if t}
+    in_scope_tokens |= set(metrics) | {f"{m}_normalised" for m in metrics}
+    in_scope_ids = set(metrics) | {f"{m}_normalised" for m in metrics}
+    name = path.name
+    if name.startswith(_VIOLIN_PREFIX):
+        return True  # of every split: `_run_violins` clears its own
+    if name.startswith(_METRIC_FREE_PREFIXES):
+        return False  # percell_/singlecell_: metric-independent, always ours
+    owner = metric_owner(name, metrics)
+    if owner is None:
+        # No known metric tag: ours only if a custom in-scope token names it.
+        return not any(t in name for t in in_scope_tokens)
+    return owner not in in_scope_ids
+
+
+def _emptied_split_decision(
+    inputs: _ScopeInputs, split: str | None, out_dir: Path, *, force: bool
+) -> ResumeDecision | None:
+    """The decision `run` and `preview_resume` share on a split with no row left
+    to test (`_ScopeInputs.emptied_split`); None for any other split.
+
+    Nothing is written for such a split, so it is kept when a run would change
+    nothing in its folder: the last run found it empty too, and the folder holds
+    no record and no file the clear would remove. Counted as redone, it made every
+    run report its outputs changed.
+
+    Args:
+        inputs: The scope's inputs, resolved once.
+        split: The split's label as the table gives it.
+        out_dir: The scope's final ``significance/`` directory.
+        force: A forced run, which keeps nothing.
+    """
+    if split is None or not inputs.emptied_split(split):
+        return None
+    if force:
+        return ResumeDecision(False, "a forced run redoes every split")
+    last = read_job_manifest(out_dir, RUN_RECORD_NAME) or {}
+    if split not in (last.get(_EMPTIED) or ()):
+        return ResumeDecision(False, "no row left to test, where the last run had some")
+    split_dir = split_output_dir(out_dir, split)
+    left = job_manifest_path(split_dir).is_file() or any(
+        not _kept_by_the_clear(path, inputs.metrics)
+        for folder in (split_dir, split_dir / "normalized")
+        if folder.is_dir()
+        for declared in _OUTPUT_GLOBS
+        for pattern in _stale_patterns(declared)
+        for path in folder.glob(pattern)
+    )
+    if left:
+        return ResumeDecision(False, "no row left to test; its earlier files go")
+    return ResumeDecision(True, "no row left to test, as at the last run")
+
+
 def _scope_jobs(
     config: Mapping[str, Any], source_dir: Path
-) -> Iterator[tuple[str, dict[str | None, _SplitJob]]]:
-    """Every scope's splits as a full run would decide them, for the preview."""
+) -> Iterator[tuple[str, _ScopeInputs, Path]]:
+    """Every scope's inputs and final ``significance/`` directory, as a full run
+    resolves them, for the preview."""
     for scope in scopes_available(source_dir / ANALYSIS_DIR_NAME):
-        inputs = _scope_inputs(config, source_dir, scope, test=False, quiet=True)
         yield (
             scope,
-            {
-                split: _split_job(config, inputs, split, test=False)
-                for split in inputs.splits
-            },
+            _scope_inputs(config, source_dir, scope, test=False, quiet=True),
+            _sig_dir(source_dir / ANALYSIS_DIR_NAME, scope, test=False),
         )
 
 
@@ -3711,15 +3780,20 @@ def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePr
         src_str = source_directory(config)
         if not src_str:
             return ResumePreview(stage, note="source_directory not set in config")
-        decisions = [
-            (
-                ("" if scope == WHOLE_CHAMBER else f"{scope}, ")
-                + split_log_phrase(split),
-                _split_decision(job, force=force_recompute(config)),
-            )
-            for scope, jobs in _scope_jobs(config, Path(src_str))
-            for split, job in jobs.items()
-        ]
+        decisions: list[tuple[str, ResumeDecision]] = []
+        for scope, inputs, out_dir in _scope_jobs(config, Path(src_str)):
+            for split in inputs.splits:
+                # The run's two decisions, in its order. Not `or`: a decision
+                # to redo is falsy.
+                decision = _emptied_split_decision(inputs, split, out_dir, force=False)
+                if decision is None:
+                    decision = _split_decision(
+                        _split_job(config, inputs, split, test=False), force=False
+                    )
+                name = ("" if scope == WHOLE_CHAMBER else f"{scope}, ") + (
+                    split_log_phrase(split)
+                )
+                decisions.append((name, decision))
         redraw = _violin_changes(config, Path(src_str), recorded=False)
     except _ScopeRefused as exc:
         return ResumePreview(stage, note=str(exc))
@@ -4121,36 +4195,8 @@ def _run_scope_staged(
         """The final directory a staged one is published to."""
         return final / Path(staged_dir).relative_to(stage)
 
-    # Every metric token this run may write — current spelling, the metric-first
-    # legacy spelling, and the `normalized/` re-run's `<metric>_normalised` (not
-    # in METRIC_TOKENS, so its token IS that literal string).
-    in_scope_tokens = {t for t in (metric_token(m) for m in metrics) if t}
-    in_scope_tokens |= set(metrics) | {f"{m}_normalised" for m in metrics}
-    in_scope_ids = set(metrics) | {f"{m}_normalised" for m in metrics}
-
     def _belongs_to_another_metric(path: Path) -> bool:
-        """True when *path* is a metric-tagged file this run is not producing.
-
-        "Did not produce this run" is NOT "stale": for anything outside the run's
-        scope the correct answer is *unknown — leave it alone*. Otherwise a
-        position-scoped `growth_radius_movies` run deleted every other position's
-        movies (a P0 bug). Here the narrowable dimension is
-        `growth_significance.metric`: with `metric: "growth_rate"` the previous
-        `…_all_windows…` files are a valid earlier result, not a superseded name.
-
-        Written as "keep unless a token says it is ours" rather than as a list of
-        known other metrics, so a file from a CUSTOM metric column is kept too.
-        """
-        name = path.name
-        if name.startswith(_VIOLIN_PREFIX):
-            return True  # of every split: `_run_violins` clears its own
-        if name.startswith(_METRIC_FREE_PREFIXES):
-            return False  # percell_/singlecell_: metric-independent, always ours
-        owner = metric_owner(name, metrics)
-        if owner is None:
-            # No known metric tag: ours only if a custom in-scope token names it.
-            return not any(t in name for t in in_scope_tokens)
-        return owner not in in_scope_ids
+        return _kept_by_the_clear(path, metrics)
 
     def _clear_metric_only(scope_dir: str | Path, owner: str) -> None:
         """Clear ONLY *owner*'s files from *scope_dir* at the swap — the other metric stays.
@@ -4371,6 +4417,13 @@ def _run_scope_staged(
     emptied: dict[str, set[str]] = {}
     for split_label in inputs.splits:
         if split_label and not test and inputs.emptied_split(split_label):
+            # Unchanged when the last run found it empty and left nothing in its
+            # folder: kept, as `preview_resume` counts it.
+            emptied_decision = _emptied_split_decision(
+                inputs, split_label, final, force=force_recompute(config)
+            )
+            if emptied_decision is not None and emptied_decision.complete:
+                splits_reused.append(split_label)
             # Its earlier files describe rows this table no longer gives: cleared at
             # the swap like every other, so a run that fails deletes nothing.
             staged = split_output_dir(Path(out_dir), split_label)
@@ -4890,17 +4943,19 @@ def _verify_scope(
     # Through the shared resolver: the scope's growth_data.csv names its splits
     # in a column (a split-only pre-scope tree is refused by run()).
     split_labels = _resolve_split_labels(analysis_dir, analysis_scope, selection)
+    # Through the doors run() writes by: the table's label joined as it stands
+    # missed a split whose label is not its own token, and its files went
+    # unchecked.
     scope_dirs = [
-        out_dir / sp
+        (split_output_dir(out_dir, sp), split_file_suffix(sp))
         for sp in split_labels
-        if sp not in emptied and (out_dir / sp).is_dir()
-    ] or [out_dir]
+        if sp not in emptied and split_output_dir(out_dir, sp).is_dir()
+    ] or [(out_dir, "")]
 
-    for scope in scope_dirs:
+    for scope, split_suffix in scope_dirs:
         # [INV-11] mirror the FILENAME too: inside a split subfolder run() writes
-        # `<name>_<split>.ext`. `scope.name` IS the sanitised split token — the
-        # same one `split_output_dir` used to create the directory.
-        v_suffix = scope_suffix + ("" if scope == out_dir else f"_{scope.name}")
+        # `<name>_<split>.ext`.
+        v_suffix = scope_suffix + split_suffix
         for metric in expected_metrics:
             summary = (
                 scope

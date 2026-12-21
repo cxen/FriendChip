@@ -80,7 +80,12 @@ def strip_hint(strip: Mapping[str, Any], fastest: bool) -> str:
             "after a sudden area jump: does the outline now cover two cells end to end?"
         )
     if str(strip.get("flagged", "")).lower() == "true":
-        hints.append("flagged by a QC rule: read its note")
+        # The index's own note is empty for every drawn strip; the flags
+        # file beside it names the rule. No "; " here: the listing splits on it.
+        hints.append(
+            "flagged by a QC rule: data_quality_flags_whole_chamber[_<split>].csv "
+            "names the rule for this pos, channel and trackID"
+        )
     if str(strip.get("divided", "")).lower() == "true":
         hints.append(
             "it divided: are the daughters this cell's halves, not two cells "

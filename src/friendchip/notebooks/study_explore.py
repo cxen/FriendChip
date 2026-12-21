@@ -737,9 +737,13 @@ def _(con, pl, table_names):
     #: its own extrapolation flag are newer than the table: a
     #: database built before has neither, and a member fitted before holds NULL.
     fit_columns = _columns_of("growth_model_fits")
+    #: Whether a chamber's cell type can be read at all: without `cell_identity`
+    #: a channel holding two reads as the channel (`cell_group_sql`).
+    has_cell_identity = _has_identities()
     return (
         cell_group_sql, channel_organisms, fit_columns, group_expr, growth_columns, has,
-        has_analysis_params, has_dose_factor, has_dose_splits, has_named_groups,
+        has_analysis_params, has_cell_identity, has_dose_factor, has_dose_splits,
+        has_named_groups,
         has_stale_split_outputs, iface_columns, iface_source, named_channel_sql, q,
         query_errors, replicate_expr, whole_sql,
     )
@@ -1116,9 +1120,14 @@ def _(CHANNEL_COLORS, alt, channel_organisms, growth_columns, mo, pl):
     def colour_role(organism, channel, role) -> str:
         """The hue family of one (organism, channel): its role, with a
         pairing's second auxotroph apart; `""` when the role is not declared."""
-        role = str(
+        # A mixed plate's group names its cell type as a token (`by_cell_group`):
+        # the stages' two-auxotroph labels read `Auxotroph_1` / `Auxotroph_2`
+        # there, the first by strain name yellow and the second indigo, as the
+        # runners' `AuxAux` preset draws them.
+        role = " ".join(str(
             role or _ROLE_BY_ORG.get((str(organism), str(channel))) or ""
-        ).strip().lower()
+        ).replace("_", " ").split()).lower()
+        role = "auxotroph" if role == "auxotroph 1" else role
         if str(channel or "").lower() == "phase":
             return "phase"
         if role == "auxotroph" and (str(organism), str(channel)) in _SECOND_AUX:
@@ -1619,6 +1628,39 @@ def _(
                 out = out.filter(out["channel"].is_in(sorted(_chans)))
         return out
 
+    def unoffered_note(df) -> str:
+        """Names the rows of ``df`` whose cell type no **Cell types** option
+        names, so `sel` can never keep them; ``""`` when there are none.
+
+        A stage that pools a level names a mixed plate's group in the channel
+        column (`named_channel_sql`). Where `cell_identity` no longer names that
+        group, or the database has no such table, the row's cell type is the
+        group's own name, which no option offers. A row merely
+        unticked is not named: the sidebar already says what is picked.
+
+        Args:
+            df: A panel's rows before `sel`.
+        """
+        rows = sel(df, channel=False)
+        if rows is None or rows.is_empty() or "role" not in rows.columns:
+            return ""
+        rows = rows.filter(~pl.col("role").is_in(sorted(role_channels)))
+        if rows.is_empty():
+            return ""
+        names = sorted({
+            f"{r['strain_condition']} {r['replicate']} ({r['channel']})"
+            if "replicate" in rows.columns else str(r["channel"])
+            for r in rows.iter_rows(named=True)
+        })
+        return (
+            f"_**Not drawn:** {', '.join(names)}. No **Cell types** option names "
+            "their cell type, which the options list from the chosen "
+            "configurations' growth tables. A channel spelt `<channel>-<cell type>` "
+            "is a group a stage wrote for a plate imaging the pair both ways "
+            "round, which this database's `cell_identity` no longer names, or it "
+            "has no `cell_identity`: rebuild it with `friendchip growth-database`._"
+        )
+
     def group_key(df) -> str:
         """The column traces are separated by, or "" to pool.
 
@@ -1654,7 +1696,7 @@ def _(
         return " · ".join(bits)
     return (
         group_key, sel, selection_note, split_is_selected, split_name,
-        split_sql,
+        split_sql, unoffered_note,
     )
 
 
@@ -2392,8 +2434,8 @@ def _(iface_growth, mo, radius_select):
 
 @app.cell(hide_code=True)
 def _(
-    iface_growth, mo, pl, radius_select, sel, split_is_selected, variant_label,
-    variant_select,
+    has_cell_identity, iface_growth, mo, pl, radius_select, sel, split_is_selected,
+    variant_label, variant_select,
 ):
     def mixed_plate_note(variant, condition="", narrow=sel):
         """Names the acquisitions the prototroph-whole, auxotroph-interface view
@@ -2421,7 +2463,11 @@ def _(
         rows = narrow(rows.filter(
             (pl.col("interface_variant") == "interface")
             & pl.col("value").is_not_null()
-            & (pl.col("cell_group") != pl.col("channel"))
+            # Without `cell_identity` no chamber's cell type can be read, so every
+            # acquisition the view leaves out is named, saying the database
+            # cannot tell why.
+            & ((pl.col("cell_group") != pl.col("channel")) if has_cell_identity
+               else True)
             & ~pl.col("experiment_id").is_in(drawn["experiment_id"].unique().to_list())
             & (pl.col("distance_condition") == condition if condition else True)
         ))
@@ -2431,10 +2477,19 @@ def _(
             f"{c} {r}" for c, r in
             rows.select(["strain_condition", "replicate"]).unique().rows()
         )
+        why = (
+            "A channel there holds two cell types (the pair imaged both ways "
+            "round), and this view needs one per channel."
+            if has_cell_identity else
+            "This view needs one cell type per channel from the sheet, and the "
+            "sheet gives a channel there none: the pair may be imaged both ways "
+            "round, or no prototroph and auxotroph is declared. This database has "
+            "no `cell_identity` to tell which; rebuild it with "
+            "`friendchip growth-database`."
+        )
         return mo.callout(mo.md(
-            f"**Left out of this view:** {', '.join(names)}. A channel there holds "
-            "two cell types (the pair imaged both ways round), and this view needs "
-            f"one per channel. *{variant_label('interface')}* draws "
+            f"**Left out of this view:** {', '.join(names)}. {why} "
+            f"*{variant_label('interface')}* draws "
             f"{'it' if len(names) == 1 else 'them'}: pick it under **Restrict which "
             "cell types** in the sidebar, shown once a **Cells within** radius is "
             "picked."
@@ -2820,6 +2875,63 @@ def _(pl, position_name):
         alias = not clean or clean.lower() in {"cm", "chloramphenicol"}  # lab-term-exempt: the default Cm axis alias
         return "Cm" if alias else clean
 
+    #: `_helpers/plotting.CM_AXIS_LABEL` and the units `factors.KNOWN_UNITS` reads
+    #: off a name's last `_` part, copied (a template cannot import FriendChip).
+    _CM_UNIT = "µM"
+    _CM_AXIS_LABEL = f"Chloramphenicol concentration ({_CM_UNIT})"
+    _UNITS = {
+        "um": "µM", "µm": "µM", "mm": "mM", "nm": "nM", "m": "M", "c": "°C",
+        "k": "K", "min": "min", "h": "h", "s": "s", "percent": "%",
+    }
+
+    def factor_axis_label(name) -> str:
+        """A factor's axis title as the stages draw it:
+        `factors.axis_label(axis_from_factor_name(name))`, held to it by
+        `TheStudyNotebookNamesTheAxisAsTheStageDoesTests`. ``Antibiotic_uM``
+        reads ``Antibiotic (µM)``; a blank name, the default dose's aliases and
+        a Cm in µM read the default dose's label.
+
+        Args:
+            name: The factor's name as an acquisition records it.
+        """
+        import re
+
+        clean = str(name or "").strip()
+        if factor_axis_name(clean) == "Cm":
+            return _CM_AXIS_LABEL
+        stem, _, tail = clean.rpartition("_")
+        unit = _UNITS.get(tail.strip().lower().replace("\u03bc", "\u00b5"))
+        quantity, unit = (stem, unit) if stem and unit else (clean, None)
+        slug = re.sub(r"[^0-9a-zA-Z]+", "_", quantity.strip().lower()).strip("_")
+        if slug == "cm" and unit in (None, _CM_UNIT):
+            return _CM_AXIS_LABEL
+        return f"{quantity} ({unit})" if unit else quantity
+
+    def level_name(value) -> str:
+        """A level as the stages' ticks spell it, `factors.level_group_label`:
+        ``0`` and ``12`` for the stored ``0.0`` and ``12.0``, a text level as
+        written, two distinct numbers never one name.
+
+        Args:
+            value: One level, as a number or its text.
+        """
+        import math
+
+        if value is None:
+            return "NA"
+        if isinstance(value, float) and math.isnan(value):
+            return "NA"
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return str(value)
+        if math.isnan(number):
+            return "NA" if not isinstance(value, str) else repr(number)
+        if number.is_integer():
+            return str(int(number))
+        tidy = f"{number:.3f}".rstrip("0").rstrip(".")
+        return tidy if float(tidy) == number else repr(number)
+
     def within_label(factor, level):
         """`"<factor>: <level>"` as one polars expression: the grouping level a
         dose curve is drawn within, `""` where there is none. A numeric level is
@@ -3000,12 +3112,13 @@ def _(pl, position_name):
         )
         return {"frame": on_dose, "dose": True, "factor": factor, "reason": None}
 
-    return dose_view, name_fit_levels, within_label
+    return dose_view, factor_axis_label, level_name, name_fit_levels, within_label
 
 
 @app.cell(hide_code=True)
 def _(
-    declared_out, dose_view, group_key, growth, has_dose_factor, iface_growth,
+    declared_out, dose_view, factor_axis_label, group_key, growth, has_dose_factor,
+    iface_growth,
     left_out_note, metric_absent, metric_select, no_baseline_note,
     normalise_toggle, params_disagreement_note, pl, positive_baselines,
     radius_select, sel, sparse_out, variant_select,
@@ -3140,10 +3253,10 @@ def _(
             axis_numeric = (
                 _d["dose"].null_count() == 0 and not axis_mixed and not dose_note
             )
+            # Each factor named as the stages' axes name it.
             axis_title = (
-                "Dose" if not _axis_factors
-                else (_axis_factors[0].replace("_", " ") if not axis_mixed
-                      else " / ".join(_axis_factors).replace("_", " "))
+                " / ".join(factor_axis_label(a) for a in _axis_factors)
+                if _axis_factors else "Dose"
             )
             if not has_dose_factor and axis_numeric:
                 pre_dose_note = (
@@ -3723,7 +3836,7 @@ def _(
 def _(
     acquisition_levels, alt, fade, figure, fits, font_px, ic50_font,
     legend_toggle, live, metric_token, mo, name_fit_levels, no_stored_fit_note,
-    organism_color, pl, sel, selection_note, split_name, within_label,
+    organism_color, pl, sel, selection_note, split_name, unoffered_note, within_label,
 ):
     _d = sel(fits)
     #: The grouping level a fit is drawn within, `"<factor>: <level>"`, named
@@ -3904,6 +4017,7 @@ def _(
             "diagnostic only; they are left off the chart and listed in the table._"
         ) if _n_half_refused else mo.md(""),
         mo.md(selection_note(_d)) if metric_token() is not None else mo.md(""),
+        mo.md(unoffered_note(fits)),
         fit_status_table if fit_status_table.height else mo.md(""),
     ])
     return (fits_panel,)
@@ -4083,7 +4197,7 @@ def _(group_expr, has, named_channel_sql, q, replicate_expr):
 @app.cell(hide_code=True)
 def _(
     alt, fade, figure, legend_toggle, level_x, live, ls_font, mo, pl, screening, sel,
-    selection_note, split_name,
+    selection_note, split_name, unoffered_note,
 ):
     _s = sel(screening)
     if _s is None or _s.is_empty():
@@ -4176,6 +4290,7 @@ def _(
             "verdict (hollow markers). There, ℓ_s could not be measured._"
         ) if ls_refused else mo.md(""),
         mo.md(selection_note(_s)),
+        mo.md(unoffered_note(screening)),
     ])
     return (ls_panel,)
 
@@ -4444,7 +4559,7 @@ def _(
     alt, depth, depth_font, depth_left_out, depth_level_select, fade, figure,
     group_key, left_out_note, legend_toggle, live, live_boxplot, mo, organism_color,
     params_disagreement_note, pl, profile, profile_font, replicates_toggle, sel,
-    selection_note, split_name,
+    selection_note, split_name, unoffered_note,
 ):
     _dep = sel(depth)
     _dep_out, _dep_decl, _dep_basis = depth_left_out
@@ -4570,6 +4685,7 @@ def _(
         """),
         depth_chart,
         mo.md(selection_note(_dep)),
+        mo.md(unoffered_note(depth)),
         left_out_note(sel(_dep_out), sel(_dep_decl), _dep_basis),
         params_disagreement_note(
             _dep,
@@ -4591,6 +4707,7 @@ def _(
         depth_level_select,
         profile_chart,
         mo.md(selection_note(_p)),
+        mo.md(unoffered_note(profile)),
         mo.md(
             "_The sparse-cell gate does not apply to the profile: it is stored per "
             "level, with no position to judge. Acquisitions whose data-quality "
@@ -4826,7 +4943,7 @@ def _(
     length_no_hours_start, length_origin_note, length_origin_select,
     length_rows, length_rows_start, mo, organism_color,
     params_disagreement_note, pl, replicates_toggle, sel,
-    selection_note, figure, length_font, split_name,
+    selection_note, figure, length_font, split_name, unoffered_note,
 ):
     _metric = {v: k for k, v in length_metric_select.options.items()}.get(
         length_metric_select.value, "Cell size")
@@ -5030,6 +5147,7 @@ def _(
         length_level_select,
         length_chart,
         mo.md(selection_note(_lt)),
+        mo.md(unoffered_note(length_rows)),
         left_out_note(sel(_lt_out), sel(_lt_decl), _lt_basis),
         params_disagreement_note(
             _lt, pooled=_lt is not None and not _lt.is_empty()
@@ -5047,19 +5165,27 @@ def _(
 # ─── Growth spread: the whole chamber beside each interface ───────
 @app.cell(hide_code=True)
 def _(has, mo, q):
+    def _both_um(scope):
+        """The distance of an `interface_both_<R>um` scope as text (``12.5``), or
+        None: of the scopes this tab reads (`_judged`), the one that is not the
+        whole chamber (a copy of `io.scopes.parse_scope` for it)."""
+        import re
+
+        hit = re.fullmatch(r"interface_both_([0-9]+(?:p[0-9]+)?)um", str(scope))  # scope-door-exempt: template copy
+        return hit[1].replace("p", ".") if hit else None
+
     def cells_label(scope):
         """A selection of cells as the page names it: ``whole chamber``,
-        ``interface 5 µm``."""
-        _token = str(scope).removeprefix("interface_both_").removesuffix("um")  # scope-door-exempt: template copy
-        return ("whole chamber" if scope == "whole_chamber"  # scope-door-exempt: template copy
-                else f"interface {_token.replace('p', '.')} µm")
+        ``interface 5 µm``. Any other scope keeps its own token: the default
+        interface scope is no one selection of cells."""
+        if scope == "whole_chamber":  # scope-door-exempt: template copy
+            return "whole chamber"
+        _um = _both_um(scope)
+        return f"interface {_um} µm" if _um else str(scope)
 
     def _farthest_first(scope):
-        _um = cells_label(scope).removeprefix("interface ").removesuffix(" µm")
-        try:
-            return (1, -float(_um))
-        except ValueError:
-            return (0, 0.0)
+        _um = _both_um(scope)
+        return (0, 0.0, str(scope)) if _um is None else (1, -float(_um), "")
 
     #: The selections the members' stage recorded, in the order it draws them:
     #: the whole chamber, then the interfaces from the farthest in.
@@ -5301,8 +5427,8 @@ def _(alt, np, pl):
 
 @app.cell(hide_code=True)
 def _(
-    alt, cells_label, chambers_by_acquisition, figure, group_key, has,
-    left_out_note, mo, organism_color, params_disagreement_note, pl,
+    alt, cells_label, chambers_by_acquisition, factor_axis_label, figure, group_key,
+    has, left_out_note, level_name, mo, organism_color, params_disagreement_note, pl,
     points_toggle, replicates_toggle, sel, selection_note, split_name,
     spread_bins, spread_cells_select, spread_chart, spread_expected, spread_font,
     spread_frames, spread_left_out, spread_matched_toggle, spread_rows,
@@ -5404,7 +5530,9 @@ def _(
         # A level is a level OF a factor: two configurations that vary different
         # things but spell a level alike never share a violin.
         _mixed = _d["axis_factor"].n_unique() > 1
-        _level = pl.col("level").fill_null("all")
+        # Spelt as the stage's ticks spell it: the stored `20.0` is `20`.
+        _level = pl.col("level").map_elements(
+            level_name, return_dtype=pl.String, skip_nulls=True).fill_null("all")
         _id = pl.concat_str([pl.col(c).cast(pl.String) for c in _chamber], separator="/")
         _names_of = {s: cells_label(s) for s in _cells}
         _d = _d.with_columns(
@@ -5463,7 +5591,7 @@ def _(
                      "chambers: " + " · ".join(f"{n} {c}" for c, n in _count.items()))
                     + f" · {_n_acq} acquisition(s)"),
                 x_title="Level" if _mixed or _factors == ["(unbound)"]
-                        else _factors[0].replace("_", " "),
+                        else factor_axis_label(_factors[0]),
                 y_domain=[_low - _room, _high + _room],
                 name=f"spread_zoom_{len(_charts)}",
                 acquisitions=replicates_toggle.value, chambers=points_toggle.value,
@@ -6134,8 +6262,8 @@ def _(
 @app.cell(hide_code=True)
 def _(
     alt, fade, figure, group_key, left_out_note, legend_toggle, live, mo,
-    params_disagreement_note, pl, radius, radius_font, radius_left_out,
-    radius_method, sel, selection_note, split_name,
+    organism_color, params_disagreement_note, pl, radius, radius_font,
+    radius_left_out, radius_method, sel, selection_note, split_name,
 ):
     _r = sel(radius)
     #: The replicates this panel averages (`_agg`) are the ones left after the
@@ -6165,16 +6293,26 @@ def _(
                 )
                 .sort(_trace + ["radius_um"])
             )
-            _detail = ["organism:N"] + ([f"{_k}:N"] if _k else [])
-            _rsel = legend_toggle("level")
+            # As the depth profile: the colour is the organism's (its cell
+            # type's hue), a level its dash. Coloured by level alone, two
+            # strains' lines at one level were told apart only by hovering, so
+            # colour follows the cell type. The colour is read
+            # from `_d`, which still carries the channel its hue family needs.
+            _detail = ["level:N"] + ([f"{_k}:N"] if _k else [])
+            _rsel = legend_toggle("organism")
+            _enc = (
+                {"strokeDash": alt.StrokeDash("level:N", title="Level")}
+                if _agg["level"].n_unique() > 1 else {}
+            )
             radius_chart = figure(live(
                 alt.Chart(_agg)
                 .mark_line(point=True, strokeWidth=2.5)
                 .encode(
                     x=alt.X("radius_um:Q", title="Interaction radius (µm)"),
                     y=alt.Y("correlation:Q", title="Partner-fraction correlation"),
-                    color=alt.Color("level:N", title="Level"),
+                    color=organism_color(_d),
                     detail=alt.Detail(_detail),
+                    **_enc,
                     tooltip=[c for c in ("organism", "level", _k or "organism",
                                          "radius_um", "correlation", "n_replicates")
                              if c in _agg.columns],
@@ -6365,8 +6503,8 @@ def _(canvas_avg, canvas_rep, growth_scope, mo, split_is_selected, split_name):
 
 @app.cell(hide_code=True)
 def _(
-    canvas_avg, canvas_reasons, canvas_rep, canvas_select, has_dose_factor, pl,
-    split_is_selected,
+    canvas_avg, canvas_reasons, canvas_rep, canvas_select, factor_axis_label,
+    has_dose_factor, pl, split_is_selected,
 ):
     #: Rebuild the selected traces. The label IS the key — parsed back rather
     #: than carried alongside, so a trace on the canvas cannot disagree with its
@@ -6426,7 +6564,7 @@ def _(
             canvas_df["dose"].null_count() == 0 and len(_factors) == 1
         )
         canvas_axis["title"] = (
-            " / ".join(_named).replace("_", " ") if _named
+            " / ".join(factor_axis_label(n) for n in _named) if _named
             else ("Dose" if canvas_axis["numeric"] else "Level")
         )
         if not has_dose_factor:

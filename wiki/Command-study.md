@@ -188,7 +188,7 @@ rebuild the aggregate yourself, because it still reads `CURRENT`:
 | `Growth_rates_analysis/cell_identity.json`, or the sample sheet without it | the `identity_*` columns |
 | `experiment.microscope` | `microscope` |
 
-A database does compare the first and the fourth. A study's `growth-model` fits are not checked.
+A database does compare the first and the fourth.
 
 #### A member re-tracked since its analysis
 
@@ -201,15 +201,16 @@ a warning names the member, the rebuilt table and the cure.
 2. Re-run `growth_time_analysis` too. Without it the member loses only its time course, and still reads
    `content changed`.
 
-#### The line for `growth_significance_multi`
+#### The lines for `growth_significance_multi` and `growth_model`
 
-It appears once the study holds any of that command's files. The statistics are compared with the aggregate,
-not with the members, one growth metric at a time:
+Each appears once the study holds any of its command's files: `growth-significance-multi` for the statistics,
+`growth-model --base-dir <study>` for the dose fits. Each is compared with the aggregate, not with the members,
+one growth metric at a time. A fit's second, biomass-weighted table counts as its metric's:
 
 | Verdict | Meaning |
 |---|---|
 | `CURRENT` | Made from the `unified_growth_data.csv` now in the study. Read the aggregate's own line too: it may itself be `STALE`. |
-| `STALE` | The metrics follow, `made from another aggregate than the one here` or with `no record of the aggregate it was made from`. Re-run `friendchip growth-significance-multi`. |
+| `STALE` | The metrics follow, `made from another aggregate than the one here` or with `no record of the aggregate it was made from`. Re-run the command the line names. |
 | `UNREGISTERED` | No manifest records which aggregate any of it came from. Re-run it. |
 
 #### The manifest: `_study_manifest.json`
@@ -271,4 +272,5 @@ without an exclusion. File it into an arm.
 | A manifest with no output path | It is matched to the output by name, in the study directory. |
 | A database entry with no `ingest_params_sha256` | Every member reads `ingest settings changed` once. Rebuild the database. |
 | `growth_significance_multi` results with no record of their aggregate | `UNREGISTERED`. Re-run the command. |
+| A study's `growth_model` fits from before `study status` checked them | `UNREGISTERED`, and `study status` exits 1. Re-run `friendchip growth-model --base-dir <study>`. |
 | A `growth_data.csv` directly under `Growth_rates_analysis/` | It is not read and not compared. Re-analyse the experiment. |

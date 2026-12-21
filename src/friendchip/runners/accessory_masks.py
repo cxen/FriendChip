@@ -24,6 +24,7 @@ from friendchip.runners._helpers import (
     accessory_masks_not_needed,
     manifest_contradicts_disk,
     read_job_manifest,
+    reporter_channels,
     run_jobs_parallel,
     save_tiff_atomic,
     write_job_manifest,
@@ -76,6 +77,50 @@ def _derived_path(mask_path: Path, kind: str) -> Path:
 
 def _seg_root(source_dir: Path) -> Path:
     return source_dir / SEGMENTATION_DIR_NAME
+
+
+def _reporters_only_refusal(config: Mapping[str, Any]) -> str | None:
+    """Why a ``channels.selected`` of reporters only refuses the run, or `None`.
+
+    Under ``acquisition.fluorescence_is_expression`` `_resolve_channels` drops every
+    reporter. The empty list that leaves reads as no selection at all in the folder
+    listings here, which take every channel folder, so a reporter's masks got
+    accessory masks. Refused by run and verify alike ([INV-11]), as
+    segmentation and optical flow refuse it; an empty ``channels.selected`` still
+    reads every folder.
+    """
+    if _resolve_channels(config):
+        return None
+    reporters = reporter_channels(config)
+    if not reporters:
+        return None
+    return (
+        "channels.selected holds only reporters under "
+        f"acquisition.fluorescence_is_expression ({', '.join(reporters)}), which are "
+        "measured, never segmented or read by optical flow: no channel is left for "
+        "accessory masks. Add Phase to channels.selected."
+    )
+
+
+def config_refusal(config: Mapping[str, Any]) -> str | None:
+    """Why the stage would refuse this config, or ``None``.
+
+    The stage has no ``preview_resume``, so ``friendchip plan`` reads this
+    instead and shows the refusal `run()` makes. It asks what
+    `run()` asks, in its order: a stage optical flow does not need is switched
+    off, never refused; a bad ``optical_flow.enabled`` is refused; then a
+    ``channels.selected`` of reporters only (`_reporters_only_refusal`).
+
+    Args:
+        config: The experiment config; `optical_flow`, `acquisition.fluorescence_is_expression`
+            and `channels.selected` are read.
+    """
+    try:
+        if accessory_masks_not_needed(config) is not None:
+            return None
+    except ValueError as exc:  # run() refuses it too
+        return str(exc)
+    return _reporters_only_refusal(config)
 
 
 class _AccJob(NamedTuple):
@@ -357,6 +402,8 @@ def _process_position(
     candidate_dirs = sorted(
         d for d in pos_dir.iterdir() if d.is_dir() and d.name != "meta"
     )
+    # An empty selection is no selection and reads every folder; one reporter mode
+    # emptied never gets here (`_reporters_only_refusal`).
     if selected_channels:
         channel_dirs = [d for d in candidate_dirs if d.name in selected_channels]
     else:
@@ -492,6 +539,9 @@ def run(
         return StageResult("accessory_masks", 1, str(exc))
     if reason is not None:
         return disabled_result("accessory_masks", reason)
+    refusal = _reporters_only_refusal(config)
+    if refusal is not None:
+        return StageResult("accessory_masks", 1, refusal)
 
     src_str = source_directory(config)
     if not src_str:
@@ -646,6 +696,9 @@ def verify_accessory_masks_outputs(
         return {"ok": False, "error": str(exc)}
     if reason is not None:
         return {"ok": True, "complete": True, "note": reason}
+    refusal = _reporters_only_refusal(config)
+    if refusal is not None:  # run() refuses it too
+        return {"ok": False, "error": refusal}
 
     src_str = source_directory(config)
     if not src_str:

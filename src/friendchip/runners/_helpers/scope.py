@@ -2245,6 +2245,69 @@ def display_position_names(text: str, labels: Mapping[int, str] | None) -> str:
 _RAW_POSITION_NAME = re.compile(r"(?<![A-Za-z0-9./\\])Pos(\d+)(?![\d.])")
 
 
+def unread_table_lines(
+    config: Mapping[str, Any] | None,
+    *,
+    searches: Sequence[Mapping[str, Any]] = (),
+    crops_not_read: Sequence[str] = (),
+) -> list[str]:
+    """The lines naming the lineage tables data_quality's advisory checks went on
+    without, as its message and ``friendchip status`` both word them; none when every table was read.
+
+    One line for the medium switch and steady state, one search whose blocks
+    list the same ``tables_not_read``: "judged without" them when either block
+    was judged on the rest, "not judged" when neither was. One line for the
+    crops not checked for a second chamber. Kept free of numpy, so ``status``
+    runs where numpy cannot.
+
+    Args:
+        config: The experiment config, for the chambers' shown names; `None`
+            shows raw position names.
+        searches: The ``medium_switch`` and ``steady_state`` blocks of the
+            verdict (or of the run's timeline); the first ``tables_not_read``
+            found is named.
+        crops_not_read: The ``crop_walls`` block's ``positions_not_read``.
+    """
+    from friendchip.io.splits import split_log_phrase
+
+    labels = chamber_labels(config)
+    lines: list[str] = []
+    not_read = next(
+        (b["tables_not_read"] for b in searches if b.get("tables_not_read")), []
+    )
+    if not_read:
+        named = ", ".join(
+            " ".join(
+                part
+                for part in (
+                    display_position_names(str(table["position"]), labels),
+                    table.get("channel"),
+                    "(the whole movie)"
+                    if table.get("split") is None
+                    else f"({split_log_phrase(table['split'])})",
+                )
+                if part
+            )
+            for table in not_read
+        )
+        judged = (
+            "judged without the"
+            if any(b.get("evaluated") for b in searches)
+            else "not judged:"
+        )
+        lines.append(
+            f"medium switch and steady state {judged} lineage tables that "
+            f"could not be read: {named}"
+        )
+    if crops_not_read:
+        lines.append(
+            "crop not checked for a second chamber, a lineage table could not be "
+            "read: "
+            + ", ".join(display_position_names(str(p), labels) for p in crops_not_read)
+        )
+    return lines
+
+
 def chambered_numbers(config: Mapping[str, Any] | None) -> frozenset[int]:
     """The numbers of the acquired positions the config cut into chambers.
 
@@ -3407,6 +3470,10 @@ TRACKING_DIR_NAME = "Tracking"
 LEGACY_TRACKING_DIR_NAME = "segmentation_and_tracking"
 
 SEGMENTATION_DIR_NAME = "Segmentation_masks"
+
+#: Where denoising writes, under the experiment: ``Denoised_images/<method dir>/PosNN/<Channel>/``.
+#: Here, not in imaging, so a command that loads no numpy can name it.
+DENOISED_DIR_NAME = "Denoised_images"
 
 # Spelled once, in io.splits (the lower layer); re-exported for `_helpers`
 # importers (S3).

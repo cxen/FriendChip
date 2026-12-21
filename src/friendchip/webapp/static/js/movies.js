@@ -1013,6 +1013,8 @@ function _setPreviewMessage(text) {
   if (placeholder) { placeholder.textContent = text; placeholder.style.display = ""; }
 }
 
+// Why the last listing of the preview's positions failed; empty once one worked.
+let _previewPositionsError = "";
 export async function loadMoviesPreviewPositions(config) {
   const { pos } = _previewEls();
   if (!pos) return;
@@ -1020,11 +1022,17 @@ export async function loadMoviesPreviewPositions(config) {
   try {
     const res = await api("/api/movies/preview-positions");
     const data = await res.json();
+    if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
     const list = data.positions || [];
     const labels = data.labels || {};
     fillSelect(pos, list, name => labels[name] || name);
     if (previous && list.includes(previous)) pos.value = previous;
-  } catch (_) { /* leave whatever is there; the refresh button retries */ }
+    _previewPositionsError = "";
+  } catch (err) {
+    // Leave whatever is there; the refresh button retries. An empty select then
+    // says the listing failed, not "No positions detected yet".
+    _previewPositionsError = (err && err.message) || String(err);
+  }
 }
 
 export function requestMoviesPreview({ immediate = false } = {}) {
@@ -1039,7 +1047,12 @@ async function _fetchMoviesPreview() {
   if (!img || !pos) return;
   const position = pos.value;
   // A filled select always has one picked: nothing picked is nothing to pick.
-  if (!position) { _setPreviewMessage(noneDetected("positions")); return; }
+  if (!position) {
+    _setPreviewMessage(_previewPositionsError
+      ? `Could not list the positions: ${_previewPositionsError}. The refresh button tries again.`
+      : noneDetected("positions"));
+    return;
+  }
   const seq = ++_previewSeq;
   if (placeholder && img.style.display === "none") placeholder.textContent = "Rendering…";
   let res, data;
@@ -1348,7 +1361,12 @@ function initMoviesPreview() {
   if (!field) return;
   if (pos) pos.addEventListener("change", () => requestMoviesPreview({ immediate: true }));
   const refresh = document.getElementById("moviesPreviewRefresh");
-  if (refresh) refresh.addEventListener("click", () => requestMoviesPreview({ immediate: true }));
+  // A failed or empty listing is asked again first, so the button the failure
+  // message names does retry it.
+  if (refresh) refresh.addEventListener("click", async () => {
+    if (pos && !pos.value) await loadMoviesPreviewPositions(state.currentConfig);
+    requestMoviesPreview({ immediate: true });
+  });
   // Any edit in the Movies section redraws. The listener is on the SECTION, the
   // same delegation wireAutosave uses, so a control added later is covered too —
   // except the preview's own controls, which drive it themselves.

@@ -311,17 +311,16 @@ many processes*).
 
 ### Commands you can run on the login node
 
-`status`, `validate`, `plan`, `migrate`, `generate-slurm`, and `cleanup` without `--config` need no job, even on a
-login node with an old processor. `cleanup --config`, `verify` and every stage load the imaging libraries. On an
-old processor they stop with:
+`status`, `validate`, `plan`, `migrate`, `generate-slurm` and `cleanup` (with or without `--config`) need no job,
+even on a login node with an old processor. `verify` and every stage load the imaging libraries. On an old
+processor they stop with:
 
 ```
 RuntimeError: NumPy was built with baseline optimizations: (X86_V2) but your machine
 doesn't support: (X86_V2).
 ```
 
-The installation is not broken. Run the command in a job on a compute node. For `cleanup --config`, ask for 1 CPU,
-2 GB and 10 minutes on the CPU partition, and for more time on a large experiment.
+The installation is not broken. Run the command in a job on a compute node.
 
 ## Edge cases
 

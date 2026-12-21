@@ -6607,17 +6607,20 @@ def _(pl, position_name, position_number, re):
             and all(isinstance(v, int) and not isinstance(v, bool) for v in span)
             and span[0] <= span[1]
         )
+        def _key(name):
+            # `_normalize_token`: a "-" joining two letters is a separator, not a sign
+            parts = re.split(r"[^a-z0-9+-]+", str(name).strip().lower())
+            token = "-".join(p for p in parts if p)
+            return re.sub(r"(?<=[a-z0-9])-(?=[a-z0-9])", "", token)
+
         if not whole_movie:
             split_dir = next(
                 (p for p in (channel_dir.iterdir() if channel_dir.is_dir() else [])
-                 if p.is_dir() and p.name.lower() == str(split).lower()),
+                 if p.is_dir() and _key(p.name) == _key(split)),
                 channel_dir / str(split),
             )
             # lineage-door-exempt: template copy (cannot import FriendChip)
             return split_dir / "lineage", ""
-
-        def _key(name):
-            return re.sub(r"[^0-9a-z+-]+", "", str(name).strip().lower())
 
         def _frame_range(raw):
             # `_parse_frame_range`
@@ -6892,7 +6895,10 @@ def _(pl, position_name, position_number, re):
             chosen = stage.get("selected_splits") if isinstance(stage, dict) else None
 
             def _token(name):
-                return re.sub(r"[^0-9a-z+-]+", "", str(name).strip().lower())
+                # `_normalize_token`: a "-" joining two letters is a separator, not a sign
+                parts = re.split(r"[^a-z0-9+-]+", str(name).strip().lower())
+                token = "-".join(p for p in parts if p)
+                return re.sub(r"(?<=[a-z0-9])-(?=[a-z0-9])", "", token)
 
             picked = {
                 _token(v) for v in chosen if v is not None and str(v).strip()

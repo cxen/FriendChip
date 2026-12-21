@@ -2177,56 +2177,20 @@ def _unread_table_lines(
     config: Mapping[str, Any], verdict: Mapping[str, Any]
 ) -> list[str]:
     """One line per advisory check of data_quality's verdict that went on without
-    a lineage table it could not read, worded as the stage's own
-    message words it: the medium switch and steady state (one search, so both
-    blocks list the same ``tables_not_read``), judged or not, and the crops not
-    checked for a second chamber (``crop_walls.positions_not_read``).
+    a lineage table it could not read, worded by the one builder
+    the stage's own message uses (`unread_table_lines`).
     """
-    from friendchip.io.splits import split_log_phrase
-    from friendchip.runners._helpers.scope import chamber_labels, display_position_names
+    from friendchip.runners._helpers import unread_table_lines
 
     def block(name: str) -> Mapping[str, Any]:
         found = verdict.get(name)
         return found if isinstance(found, Mapping) else {}
 
-    labels = chamber_labels(config)
-    lines: list[str] = []
-    searches = (block("medium_switch"), block("steady_state"))
-    not_read = next(
-        (b["tables_not_read"] for b in searches if b.get("tables_not_read")), []
+    return unread_table_lines(
+        config,
+        searches=(block("medium_switch"), block("steady_state")),
+        crops_not_read=block("crop_walls").get("positions_not_read") or [],
     )
-    if not_read:
-        named = ", ".join(
-            " ".join(
-                part
-                for part in (
-                    display_position_names(str(table["position"]), labels),
-                    table.get("channel"),
-                    "(the whole movie)"
-                    if table.get("split") is None
-                    else f"({split_log_phrase(table['split'])})",
-                )
-                if part
-            )
-            for table in not_read
-        )
-        judged = (
-            "judged without the"
-            if any(b.get("evaluated") for b in searches)
-            else "not judged:"
-        )
-        lines.append(
-            f"medium switch and steady state {judged} lineage tables that "
-            f"could not be read: {named}"
-        )
-    unchecked = block("crop_walls").get("positions_not_read") or []
-    if unchecked:
-        lines.append(
-            "crop not checked for a second chamber, a lineage table could not be "
-            "read: "
-            + ", ".join(display_position_names(str(pos), labels) for pos in unchecked)
-        )
-    return lines
 
 
 def data_quality_status(

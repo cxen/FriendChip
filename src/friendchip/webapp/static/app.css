@@ -1342,7 +1342,9 @@ canvas { max-width: 100%; border: 1px solid var(--border); background: #000; tou
 /* ── Responsive ────────────────────────────────────────────────────────────── */
 @media (max-width: 1100px) {
   body { overflow: auto; }
-  .layout { grid-template-columns: 1fr; overflow: visible; flex: none; }
+  /* minmax(0, …): a bare 1fr track grows to its widest unbreakable child (a
+     log line, a long path), and the whole page scrolled sideways. */
+  .layout { grid-template-columns: minmax(0, 1fr); overflow: visible; flex: none; }
   .sidebar { flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--border); padding: 8px; gap: 0; overflow: visible; }
   .sidebar-label, .sidebar-divider, .stage-strip-wrap, .nav-sub { display: none; }
   /* The stepper is NOT hidden here. It used to be listed above and the rule
@@ -1538,13 +1540,17 @@ canvas { max-width: 100%; border: 1px solid var(--border); background: #000; tou
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 0 0 auto;
+  /* Shrinks, so the command chip and the run word ellipsise inside the pane:
+     held at its full width, a long path scrolled the page sideways. */
+  flex: 0 1 auto;
+  min-width: 0;
   padding: 6px 8px 6px 4px;
   border-radius: var(--radius);
   color: var(--text-muted);
   font-size: var(--fs-sm);
   font-weight: 500;
 }
+.step-run .step-label { white-space: nowrap; min-width: 0; }
 .step-run .step-num { background: var(--surface-3); }
 .step-run.ready { color: var(--text); }
 .step-run.ready .step-num { background: var(--accent-solid); color: #fff; }

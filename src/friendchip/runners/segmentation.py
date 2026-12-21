@@ -12,13 +12,13 @@ import warnings
 from collections import Counter, deque
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from friendchip.absent_channels import OMNIPOSE_DIR_SUFFIX
 from friendchip.config.adapters import source_directory
 from friendchip.config.store import (
     DEFAULT_CONFIG_FILENAME,
@@ -39,7 +39,6 @@ from friendchip.io.discovery import is_real_data_file
 from friendchip.io.splits import VERIFICATIONS_DIR_NAME
 from friendchip.runners._helpers import (
     CONFIG_CHOICES,
-    DENOISED_DIR_NAME,
     DENOISED_NOT_QUANTITATIVE,
     LEGACY_CROPPED_TIFF_DIR,
     MIN_CORROBORATED_CELLS,
@@ -58,7 +57,6 @@ from friendchip.runners._helpers import (
     _emit,
     _filter_by_frame_range,
     _frame_number_from_name,  # re-exported for tests
-    _is_fluor_channel,
     _list_tiff_files,
     _load_image,
     _load_stab_shifts,
@@ -199,14 +197,6 @@ def _reporters_only_refusal(config: Mapping[str, Any]) -> str | None:
         "measured and never segmented: no channel is left to segment. Add Phase to "
         "channels.selected."
     )
-
-
-# Suffix of the directory Omnipose's own mCherry segmentation is kept in when the
-# mCherry channel is DERIVED from Phase (2026-09-02): the derived masks
-# take the channel's own directory so every downstream stage reads them unchanged,
-# and Omnipose's masks stay beside them as the evidence the derivation needs on
-# every run. Same resume manifest, same file names — a directory rename.
-OMNIPOSE_DIR_SUFFIX = "_omnipose"
 
 
 def _derive_mcherry_enabled(config: Mapping[str, Any]) -> bool:
@@ -1626,6 +1616,22 @@ def _gfp_evidence_mask_path(
     return out_dir / f"{src.stem}_cp_masks.tif"
 
 
+def _source_transform_need(
+    source_needs_transform: Mapping[str, bool] | None, channel: str
+) -> bool | None:
+    """Whether ``channel``'s source still needs the crop and stabilisation.
+
+    No mapping at all is the caller-wide transform (``True``). A channel the mapping
+    does not name has no source (``None``): the derivation record leaves it out and
+    the derivation refuses to read it, so the two ask one rule.
+    """
+    if source_needs_transform is None:
+        return True
+    if channel not in source_needs_transform:
+        return None
+    return bool(source_needs_transform[channel])
+
+
 def _derivation_record_key(
     output_root: Path,
     pos: str,
@@ -1799,16 +1805,14 @@ def _derivation_record_key(
             # Only when turned, so an older record does not move.
             **({"rotation_deg": float(rotation_deg)} if rotation_deg else {}),
             "first_frame_number": int(first_frame_number),
+            # A channel with no source is left out; an older record keyed it True.
             "needs_transform": {
-                ch: (
-                    True
-                    if source_needs_transform is None
-                    else bool(source_needs_transform.get(ch, True))
+                ch: True if need is None else need
+                for ch, need in (
+                    (c, _source_transform_need(source_needs_transform, c))
+                    for c in sorted(set(read_channels[1:]))
                 )
-                for ch in sorted(set(read_channels[1:]))
-                if source_needs_transform is None
-                or legacy_unread_transform
-                or ch in source_needs_transform
+                if need is not None or legacy_unread_transform
             },
             # A raw export's contrast applied on read: present only
             # then, so a stretched experiment's record does not move.
@@ -2319,7 +2323,10 @@ def _derive_gfp_masks(
     ``source_needs_transform`` says, per fluorescence channel, whether its frames still
     need the crop and stabilisation. Phase's answer does not hold for the others,
     because ``_resolve_channel_source`` picks denoised or raw per channel.
-    A channel it does not name takes ``crop_roi`` and ``stab_shifts``.
+    Without a mapping every source takes ``crop_roi`` and ``stab_shifts``. A channel a
+    mapping does not name has no source, as the record says
+    (`_source_transform_need`): handed its frames to read, the derivation raises
+    `ValueError` naming it before any mask is written.
 
     ``stab_rect``, the rect behind ``stab_shifts``, is only recorded
     (``_derivation_record_key``). ``_derivation_resume_decision`` decides whether to
@@ -2420,6 +2427,27 @@ def _derive_gfp_masks(
             if fn >= 0:
                 split_key = _split_from_path(src, gfp_channel) or ""
                 gfp_src_map[(split_key, fn)] = src
+    # A source read below that the mapping leaves out is one the record says no
+    # source reads: refused here, so the record and the reads cannot disagree on
+    # its transform.
+    read_sources = [
+        *(
+            [mcherry_channel]
+            if (intensity_verify or ratio_verify) and mcherry_src_map
+            else []
+        ),
+        *([gfp_channel] if gfp_src_map else []),
+    ]
+    unnamed = [
+        ch
+        for ch in read_sources
+        if _source_transform_need(source_needs_transform, ch) is None
+    ]
+    if unnamed:
+        raise ValueError(
+            f"{pos}: {', '.join(unnamed)} frames are read, but source_needs_transform "
+            "does not say whether they still need the crop and stabilisation"
+        )
     # The GFP evidence masks, by the same frame key. Only the validated rule
     # reads them; a frame without one falls back to the rule as it was before.
     gfp_evidence_on = bool(gfp_mask_dir_name) and not plane and not mcherry_absent
@@ -2554,12 +2582,8 @@ def _derive_gfp_masks(
         WHETHER the transform applies at all: a denoised source is already
         registered and cropped, a raw one is not.
         """
-        needs = (
-            True
-            if source_needs_transform is None
-            else bool(source_needs_transform.get(channel, True))
-        )
-        if not needs:
+        # Never None here: a read channel the mapping leaves out was refused above.
+        if _source_transform_need(source_needs_transform, channel) is False:
             return (0.0, 0.0), None, 0.0
         shift = (
             _shift_for_frame(stab_shifts, frame, first_frame_number)
@@ -4139,132 +4163,6 @@ def _remove_orphaned_evidence_dir(
         pos,
     )
     return n, name
-
-
-@dataclass
-class AbsentChannelReport:
-    """What `sweep_absent_channel_masks` found, and once applied what became of it.
-
-    ``found`` is the candidate list, ``(directory, file count)``: what a dry run
-    would remove. ``removed`` and ``failures`` are the outcome, confirmed against
-    disk, the same shape as `MacosJunkReport` and `OrphanTempReport`: a directory
-    still on disk after its removal is a failure ``(directory, reason)``, never a
-    warning left out of the count. ``skipped`` is ``(directory,
-    reason)`` for a directory that would be found but is reached through a
-    symbolic link: listed as left, never removed.
-    """
-
-    applied: bool = False
-    found: list[tuple[Path, int]] = field(default_factory=list)
-    skipped: list[tuple[Path, str]] = field(default_factory=list)
-    removed: list[tuple[Path, int]] = field(default_factory=list)
-    failures: list[tuple[Path, str]] = field(default_factory=list)
-
-
-def sweep_absent_channel_masks(
-    config: Mapping[str, Any], *, apply: bool = False
-) -> AbsentChannelReport:
-    """Folders on disk for a channel that the sample sheet says holds no strain.
-
-    Covers masks, exported TIFFs (``Tiff/PosNN/<channel>``) and denoised copies. The
-    stages no longer write them, and this finds the ones an earlier run left.
-    It reads the same declaration as `_process_position`.
-
-    ``found`` lists ``(directory, file count)``. It deletes real masks, so it is a dry
-    run unless ``apply``: read the list first. Once applied, a folder that is still on
-    disk is in ``failures``, with the error.
-
-    A folder reached through a symbolic link is in ``skipped`` with the reason and is
-    never removed (`reached_through_link`), because a scratch copy may link
-    into the real experiment. The check starts at the first folder below the experiment,
-    or at each position folder when the Tiff root is the experiment folder itself. Folders above those are what the config names, and are not checked.
-
-    Args:
-        config: The experiment config (the loaded `friendchip_config.json`);
-            `paths.source_directory`, the TIFF root and the sample sheet's per-position
-            channel declaration are read.
-        apply: When true, delete each directory found and record it in ``removed`` or
-            ``failures``; when false (the default), delete nothing.
-    """
-    from friendchip.runners._helpers.cleanup import reached_through_link
-
-    src = Path(source_directory(config))
-
-    # The mask tree, the exported TIFFs and every denoised copy. bio2tiff writes no
-    # channel the sheet declares absent, so a folder found here is from an older export.
-    # `_top` gives the folder the link check starts from: the first component below the
-    # experiment, or the root itself when it lies outside the experiment.
-    # When the root is the experiment (``tiff_directory`` ``"."``), the check starts at
-    # each position folder; starting higher would skip every Tiff channel folder of an
-    # experiment reached through a link.
-    def _top(root: Path) -> Path | None:
-        try:
-            parts = root.relative_to(src).parts
-        except ValueError:
-            return root
-        if not parts:
-            return None
-        return root if ".." in parts else src / parts[0]
-
-    roots = [src / SEGMENTATION_DIR_NAME, _tiff_root(config, src)]
-    denoised = src / DENOISED_DIR_NAME
-    if denoised.is_dir():
-        roots += sorted(d for d in denoised.iterdir() if d.is_dir())
-    report = AbsentChannelReport(applied=apply)
-    found = report.found
-    declared = sheet_channel_declaration(config)
-    for root in roots:
-        top = _top(root)
-        if not root.is_dir():
-            continue
-        for pos_dir in sorted(root.iterdir()):
-            if not pos_dir.is_dir() or not pos_dir.name.startswith("Pos"):
-                continue
-            pos = pos_dir.name
-            for d in sorted(pos_dir.iterdir()):
-                if not d.is_dir():
-                    continue
-                # `<channel>_omnipose` holds the same channel's Omnipose masks, so the
-                # question is asked of the channel, not of the directory name.
-                channel = d.name
-                if channel.endswith(OMNIPOSE_DIR_SUFFIX):
-                    channel = channel[: -len(OMNIPOSE_DIR_SUFFIX)]
-                # Only a fluorescence CHANNEL directory can be "absent": Tiff/PosNN
-                # also holds `meta/` (the stabilisation sidecars), which the first
-                # dry run on 20260715 listed for deletion.
-                if not _is_fluor_channel(channel):
-                    continue
-                if not _channel_has_no_strain(declared, pos, channel):
-                    continue
-                # Read-only enumeration may pass a link, to name what it leaves;
-                # nothing reached through one is ever removed.
-                linked = reached_through_link(top or pos_dir, d)
-                if linked is not None:
-                    report.skipped.append((d, linked))
-                    continue
-                n = sum(1 for f in d.rglob("*") if f.is_file())
-                found.append((d, n))
-    if not apply:
-        return report
-    import shutil
-
-    for d, n in found:
-        error: str | None = None
-        try:
-            shutil.rmtree(d)
-        except OSError as exc:
-            error = str(exc)
-        # Disk decides, not the call.
-        if d.exists():
-            reason = error or "still present after removal"
-            report.failures.append((d, reason))
-            logger.warning("Could not remove %s: %s", d, reason)
-            continue
-        logger.info(
-            "Removed %s (%d file(s)) — no strain declared in this channel", d, n
-        )
-        report.removed.append((d, n))
-    return report
 
 
 def _process_position(

@@ -10,8 +10,8 @@ It asks GitHub at most once a day per user for the latest release of
 - **Only the version is sent**, as ``User-Agent: FriendChip/<version>``.
 - **Off** under ``FRIENDCHIP_NO_UPDATE_CHECK=1``, ``DO_NOT_TRACK=1`` and in a SLURM job
   (:func:`disabled_reason`).
-- **Only a higher version is offered.** An answer given to another install, about a
-  release older than this one, is asked again.
+- **Only a higher version is offered.** An answer older than this install, and
+  not given to it, is asked again.
 - **The release text is shown as plain text**, and links are built from
   :data:`RELEASES_REPO`.
 
@@ -300,10 +300,24 @@ def _write_cache(changes: dict[str, Any]) -> None:
             logger.debug("update check: cache not written (%s)", exc)
 
 
+def _given_to(entry: dict[str, Any]) -> list[str]:
+    """The installs a kept answer was given to, in the order they asked.
+
+    ``given_to`` lists them; ``installed`` names the last one, and is all an
+    older FriendChip sharing the home writes, so it counts too.
+    """
+    given = entry.get("given_to")
+    names = [v for v in given if isinstance(v, str)] if isinstance(given, list) else []
+    last = entry.get("installed")
+    if isinstance(last, str) and last not in names:
+        names.append(last)
+    return names
+
+
 def _outdated(entry: dict[str, Any], version: str) -> bool:
     """Whether a kept answer naming ``version`` is older than this install and
     was not given to it: an answer from before the install was updated."""
-    return is_newer(__version__, version) and entry.get("installed") != __version__
+    return is_newer(__version__, version) and __version__ not in _given_to(entry)
 
 
 def _cached_release(cache: dict[str, Any]) -> ReleaseInfo | None:
@@ -345,8 +359,9 @@ def latest_release() -> ReleaseInfo | None:
     """The latest published release, from the cache, or asked of GitHub when
     the cache is older than :data:`CACHE_TTL_S`.
 
-    A kept answer older than this install and given to another one is asked
-    again within the day (`_outdated`). A failed request keeps the release the
+    A kept answer older than this install and not given to it is asked again
+    within the day (`_outdated`); the same answer given again adds this install
+    to the ones it was given to. A failed request keeps the release the
     cache already held, for every install it still holds for, and records the
     attempt, so it is not repeated within the day. ``None`` while the check is
     off (:func:`disabled_reason`) or when no release is known. Never raises.
@@ -363,11 +378,25 @@ def latest_release() -> ReleaseInfo | None:
     now = time.time()
     changes: dict[str, Any] = {"checked_at": now}
     if release is not None:
+        # The installs this answer was given to (`_outdated`): the same answer
+        # given again adds this install, so installs of different versions each
+        # ask once, never each other's ask over again.
+        entry = cache.get("release")
+        given = (
+            _given_to(entry)
+            if isinstance(entry, dict)
+            and isinstance(entry.get("version"), str)
+            and _version(entry["version"]) == release.version
+            else []
+        )
+        if __version__ not in given:
+            given.append(__version__)
         changes["release"] = {
             "version": release.version,
             "published_at": release.published_at,
             "highlights": list(release.highlights),
-            # The install this answer was given to (`_outdated`).
+            "given_to": given,
+            # The last install it was given to, all an older FriendChip reads.
             "installed": __version__,
         }
     elif unusable:

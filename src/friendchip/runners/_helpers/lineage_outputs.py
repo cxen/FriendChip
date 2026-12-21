@@ -457,6 +457,12 @@ def pooled_lineage_record(source_dir: Path, tables: Iterable[Path]) -> dict[str,
     return out
 
 
+class TableOlderThanItsLineage(ValueError):
+    """An experiment's scope table was given by path, and a lineage table it was
+    pooled from has been rebuilt since (`pooled_table_refusal`); nothing was
+    written or removed."""
+
+
 def pooled_table_refusal(analysis_dir: Path, source_dir: Path) -> str | None:
     """Why a scope's ``growth_data.csv`` may not be read: a lineage table it was
     pooled from was rebuilt since (a re-track, growth_analysis not run again), so

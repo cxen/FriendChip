@@ -129,6 +129,10 @@ the table), the command follows that experiment's config: its `dose_splits`, its
 `growth_analysis.min_cells_per_frame` and its `excluded_positions`. With no numeric dose bound it stops
 at exit code 0, as the stage does, unless `--cm-csv` names a dose table.
 
+On a study, the command also records in `_study_manifest.json` which table each metric was fitted from.
+`friendchip study status` then says when the aggregate has changed since ([[Command study]] →
+*`study status`*).
+
 **The stage's flags** are the shared ones ([[CLI Common Flags]]):
 
 - **`--test`** fits the full run's `growth_data.csv` and writes under

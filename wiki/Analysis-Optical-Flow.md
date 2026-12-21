@@ -273,6 +273,9 @@ pair. Only the figures convert to µm/h and 1/h.
 
 #### When `optical_flow` fails (rc=1)
 
+- No position or no channel is selected. Under `acquisition.fluorescence_is_expression` a
+  `channels.selected` of reporters only leaves no channel: the message names them. Add Phase. `plan`
+  and `verify` give the same reason, so `verify` never reports such a stage complete.
 - A paired run with no intensity images at all fails with the reason.
 - In `paired` mode on raw TIFFs, a position whose crop and stabilisation rectangles cannot be applied
   fails by name. The other positions still run.
@@ -424,7 +427,7 @@ missing flow, run `optical_flow` again over the split's frames.
 
 | Cause | What to do |
 |---|---|
-| `paths.source_directory` is unset or missing, or no position or channel is selected | Complete the config. |
+| `paths.source_directory` is unset or missing, or no position or channel is selected. Under `acquisition.fluorescence_is_expression` a `channels.selected` of reporters only leaves no channel, and the message names them. `friendchip verify growth_of` gives the same reason and never reports the stage complete | Complete the config. With reporters only, add Phase. |
 | No `Optical_flow_analysis/` or `Segmentation_masks/`, or no flow under any position | Run the missing stage. |
 | No interval, or one that is not positive | Set `growth_analysis.time_between_images_min` or `growth_of.frame_interval_seconds`. |
 | `splits.selected` names a split with no usable `range` in `splits.split_ranges`. `friendchip verify growth_of` lists it under `unresolved_splits` | Correct the split's name or its `[start, end]`. |

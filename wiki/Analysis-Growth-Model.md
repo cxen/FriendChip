@@ -410,13 +410,15 @@ rate only. In the `growth_model_fits` table of [[Command growth-database]] the s
   apart, and one side can have a lower panel without the other.
 - **Legend.** The figure has one legend, to the right of every panel. The refusal reasons head it
   under *Not fitted:* (*Not fitted, reported rate (left):* beside a second fit, whose own note reads
-  *Not fitted, biomass-weighted rate:*).
+  *Not fitted, biomass-weighted rate:*). A group only the second fit accepted has its curve keyed
+  as *fit (second fit only)*.
 - **Grey lines.** Solid: the level-0 baseline (1.0). Dashed: half the baseline. Dash-dot: the MIC
   threshold. Dotted: a model MIC (sparsely dotted and faint when provisional). A MIC beyond the
   plotted doses has no marker.
 - **Parameter boxes** print each quantity with its 95% CI, for example
   `IC50* (scale) = 9.54 [5.28, 12.8]` or `λ0*/λ0 = 1.63 [0.88, no upper bound]`, and `(extrapolated)`
-  beside a number whose own flag is true. Each box has its group's colour. With more fitted groups
+  beside a number whose own flag is true. Each box has its group's colour and is opaque, so no
+  grey line runs through its numbers. With more fitted groups
   than `PARAMETER_BOXES_IN_PANEL_MAX`, the boxes sit in a grid under the panels.
 - **The second fit's note** compares each group's IC50\* with the reported fit's. A note that would
   take more than `COMPARISON_NOTE_MAX_SHARE` of the panel's height hangs below the dose axis.

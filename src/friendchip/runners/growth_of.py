@@ -58,6 +58,7 @@ from friendchip.runners._helpers import (
     optical_flow_channel_dirs,
     optical_flow_job_dir,
     read_job_manifest,
+    reporter_channels,
     run_jobs_parallel,
     save_json_atomic,
     save_text_atomic,
@@ -1938,7 +1939,13 @@ def verify_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str
     # verification, with nothing naming it.
     covered = {j[0] for j in jobs}
     result["positions_without_data"] = [p for p in positions if p not in covered]
-    if not jobs and positions and channels:
+    # A scope the run refuses is never a pass ([INV-11]): with no channel or no
+    # position there is no job, and nothing missing.
+    refusal = _empty_scope_refusal(config, sc)
+    if refusal is not None:
+        result["error"] = refusal
+        result["complete"] = False
+    elif not jobs and positions and channels:
         result["error"] = (
             f"no growth-of job applies to any of the {len(positions)} requested "
             f"position(s): {len(combos)} flow combo(s) discovered, none under the "
@@ -2165,6 +2172,35 @@ def _resolve_jobs(config: Mapping[str, Any], *, test: bool) -> _GofScope:
     )
 
 
+def _empty_scope_refusal(config: Mapping[str, Any], sc: _GofScope) -> str | None:
+    """Why run refuses a scope with no position or no channel, or `None`.
+
+    Run and verify both ask here ([INV-11]), so a config the run refuses never
+    verifies complete over no job. Under
+    ``acquisition.fluorescence_is_expression`` `_resolve_channels` drops every
+    reporter, so a ``channels.selected`` of reporters only leaves no channel; the
+    refusal names them rather than calling the selection empty.
+
+    Args:
+        config: The experiment config; `acquisition.fluorescence_is_expression` and
+            `channels.selected` are read to name the reporters.
+        sc: The stage's resolved scope (`_resolve_jobs`).
+    """
+    if not sc.positions:
+        return "No positions selected (positions.selected)"
+    if sc.channels:
+        return None
+    reporters = reporter_channels(config)
+    if not reporters:
+        return "No channels selected (channels.selected)"
+    return (
+        "channels.selected holds only reporters under "
+        f"acquisition.fluorescence_is_expression ({', '.join(reporters)}), which are "
+        "measured and never a flow channel: no channel is left for growth_of. "
+        "Add Phase to channels.selected."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Config helpers
 # ---------------------------------------------------------------------------
@@ -2295,10 +2331,9 @@ def run(
     if not source_dir.is_dir():
         return StageResult("growth_of", 1, f"Source directory not found: {source_dir}")
     positions, channels = sc.positions, sc.channels
-    if not positions:
-        return StageResult("growth_of", 1, "No positions selected (positions.selected)")
-    if not channels:
-        return StageResult("growth_of", 1, "No channels selected (channels.selected)")
+    refusal = _empty_scope_refusal(config, sc)
+    if refusal is not None:
+        return StageResult("growth_of", 1, refusal)
     if not of_root.is_dir():
         return StageResult(
             "growth_of",

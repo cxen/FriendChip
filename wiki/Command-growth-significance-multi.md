@@ -142,6 +142,10 @@ Written to `<scope>/growth_significance_multi/[<split>/]`. `<metric>` is `positi
 values divided by each acquisition's own level-0 mean, and are written only on a numeric dose axis with a
 zero.
 
+Every figure of an interface scope says so in a caption at the bottom left, for example "interface
+scope: cells within 5 µm of the partner; partner: whole chamber". A study has no scope record, so the
+cell type kept whole is called "partner".
+
 | Raw view | Normalised view | What it holds |
 |---|---|---|
 | `raw_summary_<metric>_<scope>[_<split>].csv` | `norm_summary_<metric>_<scope>[_<split>].csv` | Descriptive statistics per cell type × replicate × level, and one `ALL` row per level over the replicates |

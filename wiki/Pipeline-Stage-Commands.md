@@ -226,7 +226,7 @@ changing the option, run again from `bio2tiff`.
 | Stage | What changes |
 |---|---|
 | `bio2tiff` | Writes every channel without the contrast stretch, whatever `acquisition.contrast_adjustment` says. The bit-depth scaling still applies, and the TIFFs hold the camera's own counts only at `digitizer_bits` 16. |
-| `segmentation`, `tracking`, `lineage` | Work on Phase only, whatever the `segmentation.derive_*` keys and `<stage>.channels` say. With only reporters in `channels.selected`, `segmentation` stops with rc=1 before writing, and `plan` and `verify` say the same: add Phase. |
+| `segmentation`, `tracking`, `lineage` | Work on Phase only, whatever the `segmentation.derive_*` keys and `<stage>.channels` say. With only reporters in `channels.selected`, `segmentation`, `accessory_masks`, `optical_flow` and `growth_of` stop with rc=1 before writing and name them, and `verify` says the same (`plan` too, for all but `growth_of`): add Phase. |
 | `lineage` | Adds the reporter columns below. It refuses TIFFs exported with the contrast stretch, and names the channel. |
 | The growth analyses | Read Phase, as in a label-free experiment. Proximity, the interface scopes and the interaction model have no partner to read. |
 | `single_cell_analysis`, `lineage_selection` | Read each reporter minus each of the four backgrounds, side by side, whatever `single_cell_analysis.intensity_analysis` and `lineage_selection.intensity_phenotype` say. See [[Analysis Reporter Expression]] and [[Analysis Lineage Selection]]. |

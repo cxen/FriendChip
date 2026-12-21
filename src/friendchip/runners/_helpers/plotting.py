@@ -433,13 +433,48 @@ def legend_beside_panels(ax: Any, *, panels: Iterable[Any] | None = None) -> Non
         return
     x = 1.02
     if panels is not None:
-        renderer = ax.figure._get_renderer()
         legend.set_in_layout(False)  # the panels' own extent, without the legend
-        edge = max(p.get_tightbbox(renderer).x1 for p in panels if p is not None)
+        edge = max(p.get_tightbbox().x1 for p in panels if p is not None)
         legend.set_in_layout(True)
         x = ax.transAxes.inverted().transform((edge + 6.0, 0.0))[0]
     legend.set_loc("upper left")
     legend.set_bbox_to_anchor((x, 1.0), transform=ax.transAxes)
+
+
+#: Points between a panel's lowest text and a legend hung below it.
+_LEGEND_BELOW_GAP_PT = 6.0
+
+
+def _legend_below_panel(ax: Any) -> None:
+    """Hang ``ax``'s legend below the panel, under its tick labels and x label,
+    and grow the figure by the legend's height: the panels keep their size and
+    the figure its width. Call after ``tight_layout``.
+
+    A legend of wrapped group names inside the panel covered boxes; beside it,
+    it would widen the figure, or squeeze the panel where the save is not
+    cropped.
+    """
+    legend = ax.get_legend()
+    fig = ax.figure
+    dpi = float(fig.dpi)
+    h = float(fig.get_figheight())
+    gap = _LEGEND_BELOW_GAP_PT / 72.0
+    legend.set_in_layout(False)  # the panel's own extent, without the legend
+    bottom = float(ax.get_tightbbox().y0) / dpi
+    legend.set_in_layout(True)
+    dh = float(legend.get_window_extent().height) / dpi + 2.0 * gap  # gap each side
+    for other in fig.axes:
+        pos = other.get_position(original=True)
+        other.set_position(
+            [pos.x0, (pos.y0 * h + dh) / (h + dh), pos.width, pos.height * h / (h + dh)]
+        )
+    fig.set_figheight(h + dh)
+    panel = ax.get_position(original=True)
+    legend.set_loc("upper center")
+    legend.set_bbox_to_anchor(
+        (panel.x0 + panel.width / 2.0, (bottom + dh - gap) / (h + dh)),
+        transform=fig.transFigure,
+    )
 
 
 def plot_growth_rate_boxplot(
@@ -529,11 +564,14 @@ def plot_growth_rate_boxplot(
         ax.axhline(0, color="grey", linestyle="--", linewidth=0.7)
     if legend_title is not None:
         ax.legend(title=legend_title, fontsize=9)
+    wrapped = False
     if (legend := ax.get_legend()) is not None:
         # On the legend as drawn, so seaborn's own keeps its look; a short name is
         # left as it was. Unwrapped, a long one set the saved figure's width.
         for text in legend.get_texts():
-            text.set_text(wrap_labels([text.get_text()])[0])
+            label = wrap_labels([text.get_text()])[0]
+            wrapped = wrapped or label != text.get_text()
+            text.set_text(label)
     # Default the x-label to the BOUND axis, not to Cm. Both callers relied on
     # this default, so every such boxplot read "Chloramphenicol concentration
     # (µM)" under whatever the experiment was actually grouped by — a plot
@@ -549,6 +587,10 @@ def plot_growth_rate_boxplot(
     # short and are left untouched, so a Cm figure is unchanged.
     fit_category_ticks(ax, order if order is not None else [])
     fig.tight_layout()
+    if wrapped:
+        # Wrapped, the legend is tall and wide enough to cover boxes inside the
+        # panel; a short one stays where seaborn put it.
+        _legend_below_panel(ax)
     save_kwargs: dict[str, Any] = {"dpi": PLOT_DPI}
     if bbox_inches is not None:
         save_kwargs["bbox_inches"] = bbox_inches
@@ -1305,7 +1347,7 @@ def _caption_room_in(fig: Any, text: Any) -> float | None:
     offset, its own height and the gap to the axes above it. None when the
     figure cannot be measured."""
     try:
-        height_px = float(text.get_window_extent(fig._get_renderer()).height)
+        height_px = float(text.get_window_extent().height)
         dpi = float(fig.dpi)
     except (AttributeError, TypeError, ValueError, RuntimeError):
         return None
@@ -1318,11 +1360,8 @@ def _lowest_axes_artist_in(fig: Any) -> float | None:
     under. Clamped at 0, since what falls below the edge is not drawn. None when
     the figure has no axes or cannot be measured."""
     try:
-        renderer = fig._get_renderer()
         bottoms = [
-            float(box.y0)
-            for ax in fig.axes
-            if (box := ax.get_tightbbox(renderer)) is not None
+            float(box.y0) for ax in fig.axes if (box := ax.get_tightbbox()) is not None
         ]
         dpi = float(fig.dpi)
     except (AttributeError, TypeError, ValueError, RuntimeError):

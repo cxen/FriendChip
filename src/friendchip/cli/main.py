@@ -2520,7 +2520,7 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
     left_out_cuts = None
     live_pid: int | None = None
     if config_path:
-        from friendchip.runners.segmentation import sweep_absent_channel_masks
+        from friendchip.absent_channels import sweep_absent_channel_masks
 
         cfg_path = Path(config_path)
         config = load_config(cfg_path)
@@ -3702,10 +3702,10 @@ def _study_status_command(args: argparse.Namespace) -> int:
         if a.verdict == "unregistered":
             print_warning(
                 line + " — exists but no manifest records which aggregate it was "
-                "made from; re-run `friendchip growth-significance-multi`"
+                f"made from; re-run `friendchip {a.command}`"
             )
             continue
-        print_warning(line + " — re-run `friendchip growth-significance-multi`")
+        print_warning(line + f" — re-run `friendchip {a.command}`")
         for metric in a.stale:
             print_warning(
                 f"    made from another aggregate than the one here: {metric}"

@@ -175,8 +175,8 @@ channel still applies.
     `crop_stab` draws it from the exported TIFFs.
   - On a raw-file source the file does not hold the channel.
   - A channel the sample sheet declares absent at a position is left out on purpose and is not named.
-  - In a multipanel movie with `movies.multipanel_assignments`, only the positions in the slots are
-    checked.
+  - In a multipanel movie with `movies.multipanel_assignments`, only the slots are checked: their
+    positions, and a whole image a slot draws uncut.
 
 #### The header on each frame
 
@@ -448,6 +448,8 @@ Slots and images cut into chambers:
   `multipanel` when the grid's own render failed. The skip count includes the failures.
 - In a multipanel movie a failed position is left out, or its slot is drawn blank with the reason. The
   other panels are drawn.
+- With `movies.multipanel_assignments`, a refused position that no slot names fails nothing: the grid
+  never draws it. The run says the refusal once and draws the movie without it, and `verify` passes.
 - On `lif` the rectangles must lie inside the TIFF export's frame, or inside the raw file's frame size
   when there is no export.
 

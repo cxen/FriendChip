@@ -661,7 +661,7 @@ one:
 - A declared switch whose followed cells could not be measured has no line. Its `reason` is in the block.
 - A lineage table that could not be read is left out of both searches and named in the message ("medium
   switch and steady state judged without the lineage tables that could not be read"). The blocks are
-  judged on the rest.
+  judged on the rest. When no table could be read, the message says "not judged:" instead.
 - `data_quality_medium_switch_whole_chamber.png` runs in hours, with frames counted along the top. Its
   foot lists the candidates as "disturbance + growth change", "disturbance" and "growth change"
   (`disturbance_and_growth_change`, `disturbance_only`, `growth_change_only`), then says whether the

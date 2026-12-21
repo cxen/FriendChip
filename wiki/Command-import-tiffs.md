@@ -44,8 +44,8 @@ follow [[Guide Start from TIFF Files]] from step 4.
 | `--pattern "<pattern>"` | text | the last import's | How a file is named inside that folder. Without one, the command prints the names and the patterns that fit, and stops. |
 | `--channel <raw>=<name>` | text, repeatable | none | What a channel in the names is, `--channel w1=Phase`. Saved as `acquisition.channel_names`. |
 | `--leave-out <name>` | text, repeatable | none | A position (`Pos03`, or as in the names) or a channel (as in the names) not to import. Commas separate several. |
-| `--pixel-size-um <n>` | number | the last import's, else the files' | Micrometres per pixel. Refused when nothing says it. |
-| `--interval-min <n>` | number | the last import's, else the files' | Minutes between two frames. Refused when nothing says it. |
+| `--pixel-size-um <n>` | number | the last import's, else the files' | Micrometres per pixel. Refused when nothing says it, and when it is not a number above 0. |
+| `--interval-min <n>` | number | the last import's, else the files' | Minutes between two frames. Refused when nothing says it, and when it is not a number above 0. |
 | `--name <text>` | text | the folder's name | What the exported files are called after. |
 | `--dry-run` | flag | off | Print the mapping and write nothing. Exit code 1 when something would be refused. |
 | `--json` | flag | off | With `--dry-run`: the whole mapping as JSON on standard output. |

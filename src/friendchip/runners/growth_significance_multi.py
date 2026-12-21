@@ -75,6 +75,7 @@ from friendchip.runners._helpers import (
     GroupAxis,
     ProgressCallback,
     ScopedTableInAnalysisRoot,
+    TableOlderThanItsLineage,
     UnscopedTableInAnalysisRoot,
     _apply_plot_style,
     _clear_stale_outputs,
@@ -83,6 +84,7 @@ from friendchip.runners._helpers import (
     _save_figure_atomic,
     active_exclusions,
     active_footnote,
+    active_scope,
     axis_label,
     axis_slug,
     axis_title_suffix,
@@ -1857,8 +1859,14 @@ def run_significance_multi(
             f"growth_significance_multi [{m}]: {m_reps} replicate(s), "
             f"{m_cm} {axis_title_suffix(axis)} group(s)",
         )
-        # Every figure here is per level: each names what it leaves out.
-        with active_exclusions(declared, left_out_items(sparse, gate)):
+        # Every figure here is per level: each names what it leaves out, and an
+        # interface scope's says so on its face, as one experiment's do. A study
+        # has no scope record to name the cell type the scope keeps whole, so
+        # the caption calls it the partner.
+        with (
+            active_scope(scope),
+            active_exclusions(declared, left_out_items(sparse, gate)),
+        ):
             written += _run_one_metric(
                 prepared,
                 out_dir,
@@ -1964,11 +1972,6 @@ def scoped_table_refusal(
         "Nothing was written or removed. Give an --output-dir outside "
         "the experiment's analysis directory."
     )
-
-
-class TableOlderThanItsLineage(ValueError):
-    """An experiment's scope table was given by path, and a lineage table it was
-    pooled from has been rebuilt since; nothing was written or removed."""
 
 
 def run_from_paths(

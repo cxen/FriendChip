@@ -487,6 +487,9 @@ files stay, and so do those of a metric the run was not asked for.
   longer holds.
 - An interface scope with no row left in **any** split is not analysed. The message says so, and its
   previous files stay.
+- Once cleared, the split is counted as kept: a later run and `friendchip plan` call it unchanged
+  while the gates still empty it. A run that still has earlier files of its own to remove there counts as
+  a change.
 
 ## Edge cases
 

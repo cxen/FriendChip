@@ -65,7 +65,7 @@ from friendchip.runners._helpers import (
 )
 from friendchip.stages.base import config_patch_to_save
 from friendchip.stages.registry import STAGES, run_stage, validate_stage
-from friendchip.stages.reports import existing_stage_report_path
+from friendchip.stages.reports import existing_stage_report_path, stage_status
 from friendchip.ui.console import (
     close_file_log,
     log_error,
@@ -1061,6 +1061,16 @@ _TIFFS_ON_DISK = "Every expected TIFF is on disk."
 
 
 def _bio2tiff_progress(config: Mapping[str, Any]) -> dict[str, Any]:
+    """The TIFFs on disk (`ready`, `percent`, …) and, as `lastRun`, the export
+    report's status, from the row the sidebar's `read_stage_reports` builds. `ready`
+    says only that the TIFFs are there, so a failed re-export over them left the
+    Bio2TIFF dot green."""
+    progress = _bio2tiff_tiff_progress(config)
+    progress["lastRun"] = stage_status(config, "bio2tiff")["status"]
+    return progress
+
+
+def _bio2tiff_tiff_progress(config: Mapping[str, Any]) -> dict[str, Any]:
     tiff_root = _tiff_root(config)
     # Export progress counts ACQUIRED positions: a chamber's export is its source
     # image's, once.

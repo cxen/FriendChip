@@ -23,6 +23,7 @@ from friendchip.io.names import name_list
 from .io import save_json_atomic
 from .resume import fingerprint_params, job_manifest_path, read_job_manifest
 from .scope import (
+    DENOISED_DIR_NAME,
     _crop_roi_from_config,
     _first_listed_frame,
     _frame_number_from_name,
@@ -1310,10 +1311,6 @@ def denoising_param_refusal(method: str, params: Mapping[str, Any]) -> str | Non
             if value < bound or (value == bound and not inclusive):
                 return f"{named}: {reason}"
     return None
-
-
-#: Where denoising writes, under the experiment: ``Denoised_images/<method dir>/PosNN/<Channel>/``.
-DENOISED_DIR_NAME = "Denoised_images"
 
 
 def method_directory_name(method: str, params: Mapping[str, Any]) -> str:

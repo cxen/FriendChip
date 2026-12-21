@@ -77,6 +77,7 @@ from friendchip.runners._helpers import (
     raw_tiffs_refusal,
     read_job_manifest,
     report_job_progress,
+    reporter_channels,
     restore_export_contrast,
     run_jobs_parallel,
     save_json_atomic,
@@ -3046,6 +3047,35 @@ def _resolve_of_scope(config: Mapping[str, Any], *, test: bool = False) -> _OfSc
     )
 
 
+def _empty_scope_refusal(config: Mapping[str, Any], sc: _OfScope) -> str | None:
+    """Why run refuses a scope with no position or no channel, or `None`.
+
+    Run, verify and the preview all ask here ([INV-11]), so a config the run
+    refuses never verifies complete over nothing found. Under
+    ``acquisition.fluorescence_is_expression`` `_resolve_channels` drops every
+    reporter, so a ``channels.selected`` of reporters only leaves no channel; the
+    refusal names them rather than calling the selection empty.
+
+    Args:
+        config: The experiment config; `acquisition.fluorescence_is_expression` and
+            `channels.selected` are read to name the reporters.
+        sc: The stage's resolved scope (`_resolve_of_scope`).
+    """
+    if not sc.positions:
+        return "No positions selected (positions.selected)"
+    if sc.channels:
+        return None
+    reporters = reporter_channels(config)
+    if not reporters:
+        return "No channels selected (channels.selected)"
+    return (
+        "channels.selected holds only reporters under "
+        f"acquisition.fluorescence_is_expression ({', '.join(reporters)}), which are "
+        "measured and never a flow channel: no channel is left for optical flow. "
+        "Add Phase to channels.selected."
+    )
+
+
 def _of_enabled(config: Mapping[str, Any]) -> bool:
     """``optical_flow.enabled``, with the stage's other switch and the frame
     interval its figures time their axes by checked when on.
@@ -3097,8 +3127,9 @@ def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePr
         return ResumePreview("optical_flow", note="source_directory is not set")
 
     sc = _resolve_of_scope(config, test=test)
-    if not sc.positions or not sc.channels:
-        return ResumePreview("optical_flow", note="no positions or channels selected")
+    refusal = _empty_scope_refusal(config, sc)
+    if refusal is not None:
+        return ResumePreview("optical_flow", note=refusal)
     masks_root, tiff_dir, denoised_root = sc.masks_root, sc.tiff_dir, sc.denoised_root
     pairing_mode, of_root = sc.pairing_mode, sc.of_root
 
@@ -3308,8 +3339,10 @@ def verify_optical_flow_outputs(
     # asked for N positions and finding nothing to check for any of them is the
     # vacuous success [INV-21] is about — the disabled case is answered by the
     # caller, before any of this runs.
-    scope_error = None
-    if positions and channels and not found and not missing:
+    # A scope the run refuses is never a pass ([INV-11]): with no channel or no
+    # position the loops above check nothing.
+    scope_error = _empty_scope_refusal(config, sc)
+    if scope_error is None and not found and not missing:
         scope_error = (
             f"no optical-flow job applies to any of the {len(positions)} requested "
             f"position(s) — every configured channel is absent there"
@@ -3421,10 +3454,9 @@ def run(
         return StageResult(
             "optical_flow", 1, f"Source directory not found: {sc.source_dir}"
         )
-    if not sc.channels:
-        return StageResult(
-            "optical_flow", 1, "No channels selected (channels.selected)"
-        )
+    refusal = _empty_scope_refusal(config, sc)
+    if refusal is not None:
+        return StageResult("optical_flow", 1, refusal)
     if not sc.masks_root.is_dir():
         return StageResult(
             "optical_flow", 1, f"Segmentation_masks not found: {sc.masks_root}"
