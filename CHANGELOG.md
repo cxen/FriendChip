@@ -6,6 +6,173 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-12-25
+
+### Highlights
+
+- **It works with NVIDIA drivers from 535.** Earlier releases refused to segment on drivers older than
+  about 580, and to start at all on ones older than about 570.
+- **Co-cultures where one strain has no fluorescence.** Turn on one setting and name that strain
+  without a colour in the sample sheet: its cells are those the labelled strain's colour does not mark.
+- **Try segmentation settings on one frame.** The webapp shows the result beside the saved mask, and
+  you can correct a frame's cells by hand to collect training examples. Your masks do not change.
+- **The interaction range is measured from each cell's outline**, as Dal Co et al. (2020) do. The
+  earlier number stays beside it under its own name.
+- **See what happened at each medium switch:** cell size, growth and tracking around it, as numbers
+  and figures.
+- **Shorter re-runs and a smaller install.** Three more analyses redo only the splits that changed,
+  and the Linux segmentation environment is 6.4 GB smaller.
+- **Growth histograms without false dips**, exports that resume after a crash, and webapp settings
+  that are saved as you typed them.
+
+### Upgrading from 1.5.1
+
+- **What the nine stages that keep an unchanged split do after this upgrade** (`friendchip status`
+  names their kept splits):
+
+  | Stage | What changed | What to do |
+  |---|---|---|
+  | `growth_radius_analysis` | the interaction range from the cell's outline: columns, a profile table and a figure | nothing: the next run redoes every split once |
+  | `growth_depth_analysis` | whole titles on one-position maps; it now keeps unchanged splits | nothing: the next run redoes every split once |
+  | `lineage_selection` | it now keeps unchanged splits | nothing: the next run redoes every split once |
+  | `interaction_model` | its length cross-check no longer has the column `agree_with_peak_within_2x` | nothing: it is redone once `growth_radius_analysis` has run |
+  | `single_cell_analysis` | the total-fluorescence figure's time axis and legend | `--force`, for a reporter experiment only |
+  | `growth_time_analysis` | nothing | nothing |
+  | `growth_significance` | nothing | nothing |
+  | `growth_movies` | nothing | nothing |
+  | `growth_radius_movies` | a split with frames of another size fails by name; no movie | nothing |
+
+  `friendchip reanalyse --config <experiment>/friendchip_config.json` does all but the `--force`. It
+  also redraws the growth histograms and adds the figures at each medium switch.
+- **No growth rate, test or fit changed.**
+- **Rebuild a study's database**: one day on two microscopes now counts as two
+  replicates.
+- **A script that reads `agree_with_peak_within_2x` needs an update**: read
+  `length_ratio_screening_over_peak`.
+- **NVIDIA drivers from 525 to 534 are no longer listed as supported**: segmentation never
+  started on them.
+
+### Changed
+
+- **The interaction range is now Dal Co et al.'s measurement**: growth against the partner's
+  share of the biomass within a distance of the cell's **outline**, one point per cell.
+- **`interaction_range_microns` carries it**, with its own profile table and figure. Re-run
+  `growth_radius_analysis` for the column; see [[Analysis Radius Correlation]].
+- **The ring peak stays beside it as a different quantity** (`peak_radius_microns`). On seven acquisitions
+  the ring reads 0.57 of the new range. `explore.py` shows both.
+- **The ℓ_s cross-check reports the ratio and calls nothing agreement**. A correlation peak
+  lies beyond ℓ_s by a factor that itself moves with ℓ_s, so the retired `agree_with_peak_within_2x` passed by
+  construction.
+- **The `omnipose` environment on Linux is 6.4 GB smaller** (15.3 to 8.9 GB): it no longer
+  installs NVIDIA's CUDA developer toolkit, which nothing used. No package version changed and the masks
+  are identical.
+- **The wiki's settings and analysis pages match the code**: the
+  non-fluorescent strain, the email limit, interface captions, stage order, and the columns
+  `v_unified_growth_data` lacks.
+- **`friendchip plan`, `validate` and `describe` list the stages in the order a run takes them**. `plan` listed `lineage` after the analyses that read it.
+- **The generated `run_pipeline.sh` marks denoising as optional** and names the settings
+  that read its frames.
+- **Three more analyses redo only the splits that changed**: `growth_depth_analysis`,
+  `lineage_selection` and the figures of `growth_radius_analysis`. The first run after the upgrade redoes
+  each split once. `--force` redoes all.
+- **The published wiki is an exact mirror of each release**. A page or image removed from
+  the repository leaves the site too, and the release check names any difference.
+- **The API reference no longer names functions that are gone**. A docstring that writes a
+  removed name as code fails the tests.
+- **A study's interface figures name the cell type kept over the whole chamber**, as one experiment's
+  do, instead of only "the partner".
+
+### Added
+
+- **Correct a frame's masks by hand** from the segmentation preview: brush, erase, split, merge,
+  link, delete. A save makes an Omnipose training pair under `Segmentation_training/`; no saved mask changes.
+- **Preview in Pipeline Settings → Segmentation**: one frame segmented at the page's settings,
+  outlined beside its saved mask. It saves no mask and needs the `omnipose` environment.
+- **`data_quality` shows what happened at each declared medium switch**: cell size, growth
+  and tracking beside their usual values, with a figure and the frames around it. It gives no verdict.
+- **`pixi run -e tracking check-tracks`** tracks 27 stored demo frames and compares links
+  and divisions with a recorded result, one per device, so an update of that environment that moves
+  tracks is seen.
+- **Every public function in the API reference has a description**. 143 had none.
+- **`growth_analysis` records its figures' channel colours in `figure_colours.json`**, and
+  `aggregate` and `growth-database` carry them. Changing a colour never makes a study out of date.
+- **A co-culture whose second strain has no fluorescence**. Turn on
+  `acquisition.nonfluorescent_strain` and name that strain in the sample sheet without a fluorophore: its
+  cells are those the labelled strain's colour does not mark, stored as the channel `NonFluor`.
+
+### Fixed
+
+- **`verify-env` no longer calls a working `tracking` environment broken on an old Linux**, such as
+  Debian 10. `self-update` runs the same check.
+- **On a Mac's processor, segmentation uses the allocated cores** instead of one: about 3 times
+  faster on an Apple M6, with identical masks. It matters only without the Apple GPU.
+- **FriendChip starts on NVIDIA drivers from 535 (CUDA 12.2)**. Earlier releases refused to start
+  on drivers older than about 570, and to segment on ones older than about 580, though the docs said 525.
+- **The sliding-window growth histograms no longer show false dips or spikes**. The bars
+  now line up with the 0.01 h⁻¹ steps the rates are stored in. No rate or statistic changes; re-run
+  the growth stage to redraw them.
+- **`study_explore.py` draws a plate that images the pair both ways round** in *Prototroph
+  whole chamber + auxotroph at the interface*, by each position's own roles. A position whose roles are
+  unknown is named.
+- **The webapp's settings text says what the code does**: which stages skip an unticked
+  position, when a notification service sends, what *Max GPUs* does, and which two acquisition switches
+  exclude each other. Messages name the box, not the code.
+- **The depth × time map and its edges show their whole title on a one-position experiment**,
+  such as the demo. Both ends were cut off.
+- **A reporter's total-fluorescence figure numbers its time axis in every column**, and its
+  legend no longer covers a curve or leaves the image.
+- **Finish working locally names every folder it leaves behind**. Denoised images and
+  optical-flow results were never offered, and the message said everything had left. They now have boxes,
+  off by default.
+- **A webapp menu keeps a stored value it does not offer**. A hand-set denoising strength of
+  10 was saved as 5 at the next edit of any setting, with nothing said.
+- **An interface distance typed without its threshold is refused with the reason**, not an
+  HTTP 500. So is a working directory that cannot be created, or an optical-flow ROI that is not four numbers.
+- **`growth-database` counts one day on two microscopes as two replicates** in `n_dates` of
+  the `v_*_across_dates` views, as the study stages do, and weighs each acquisition once. Rebuild the database.
+- **The study notebooks write a numeric level as the analyses' figures do** (`12`, not `12.0`) in every tab, and the Growth spread axis reads "later …" in a split that comes before
+  the dose.
+- **`unified_explore.py`'s Coverage table counts acquisitions** (a date on one microscope) instead of
+  dates, and counts each acquisition's positions separately.
+- **`explore.py`'s Radius Correlation tab shows the stage's peak radius per cell type and level**, blank where the stage found none. It replaces a "best radius" that could name one the
+  stage had refused.
+- **The notebooks' messages name the command that fills an empty panel**, say when a rate
+  exists for the whole chamber only, and no longer mention build dates or a retired analysis.
+- **The Claude Code plugin says what FriendChip does now**: the half-inhibition dose is
+  the potency, three rules leave a chamber out, what `cleanup` deletes, and the command for a shared install.
+- **`friendchip describe --json` lists the flags of the `study` and `notify` subcommands**, under `subcommands`.
+- **Pipeline Settings saves any *Max GPU jobs* between 0 and 1 as 1**, and says so, as the stages read it. Under Compute it was saved as 6; in the stage boxes as 0.
+- **Study figures and both study notebooks draw a label-free or reporter experiment's cells in the colour of
+  its own figures**, not grey. Where members differ, the usual colour stays, and the log and
+  sidebar say so.
+- **`friendchip status` no longer flags stages that read only the images after an export that changed only
+  the frame times**: `denoising`, `segmentation`, `lineage`, `optical_flow` and `movies`.
+  The `bio2tiff` report dates the two apart.
+- **A killed Bio2TIFF export resumes**. The export record is written as each position starts
+  and finishes, so a first raw export no longer starts again. `verify` names unfinished positions.
+- **`single-track-movie` shows Phase on a raw export as on a stretched one**. Frames come from
+  the TIFFs. Without usable TIFFs the stored images are brightened, and the log says so.
+- **`friendchip status` names a SLURM array task that wrote no report**, even when an older report has its
+  place. A complete array run with `--positions` now replaces the older reports it covers.
+- **A `max_gpu_jobs` between 0 and 1 runs one job per GPU** and logs a warning. It was cut
+  to 0, which means the default.
+- **An interface movie whose split has frames of another size fails by name**, with both
+  sizes and the remedy. It was a skip in a run that reported success. The other splits are still drawn.
+- **`friendchip plan` shows when `growth_of` would refuse the config**: no position or
+  channel, no usable interval, an undefined split, or a switch that is not true or false.
+- **Removing every split leaves no old split analysis behind**. Run again from `tracking`,
+  and each stage replaces its split folders with the unsplit analysis. Both used to stay, and the
+  database read both.
+- **`segmentation` refuses a position whose sheet names a strain no selected channel shows**. Every cell of both strains was called the labelled one, or neither strain got masks,
+  and the run reported success.
+- **A multipanel movie runs over the positions its slots hold**. A selected position
+  in no slot could lengthen the movie and its file name, leaving the panels blank at the end.
+- **`growth_significance` no longer reports its outputs as changed on every run** of an experiment
+  with no lineage tables.
+- **The webapp keeps the experiment's title readable in a narrow window**: the
+  path shortens before the title does.
+
+
 ## [1.5.1] — 2026-12-21
 
 ### Highlights
@@ -1240,7 +1407,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/cxen/FriendChip/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/cxen/FriendChip/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/cxen/FriendChip/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/cxen/FriendChip/compare/v1.3.0...v1.4.0

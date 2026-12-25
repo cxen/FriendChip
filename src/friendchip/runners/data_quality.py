@@ -1,14 +1,14 @@
 """Check the per-cell tables against the masks and images they came from.
 
 Reads each ``lineage/`` folder's tables and ``tracking_strack.h5``, and the source TIFFs
-and masks where they can be reached. Four layers:
+and masks where they can be reached. Three layers:
 
 * **L1**: value ranges, lineage links, and each growth rate recomputed from the areas.
   The segmented-cell counts are advisory.
 * **L2a**: the table against the same properties recomputed from the HDF5 stack.
   **L2b**: the stack against the source TIFFs, when they can be reached.
-* **L3**: tracking measures, such as track length and mass conservation. Advisory.
-* **L4**: a montage of tracks to look at.
+* **L3**: tracking measures, such as track length and mass conservation, and a montage of
+  tracks to look at. Advisory.
 
 The ``trustworthy`` verdict rests on L1, L2a and L2b, and on every job having given a
 result. One that did not makes it REVIEW NEEDED.
@@ -45,7 +45,11 @@ import pandas as pd
 from matplotlib.figure import Figure
 
 from friendchip.config.adapters import source_directory
-from friendchip.image.channels import derivation_channels, is_phase_channel
+from friendchip.image.channels import (
+    derivation_channels,
+    image_folder,
+    is_phase_channel,
+)
 from friendchip.io.discovery import is_real_data_file
 from friendchip.io.frame_times import (
     FRAME_TIMES_NAME,
@@ -113,11 +117,13 @@ from friendchip.runners._helpers import (
     channel_color_map,
     channel_colour,
     channel_legend,
+    channel_lineages,
     crop_stab_geometry_refusal,
     display_position_list,
     display_position_names,
     display_position_number,
     disturbed_window_summaries,
+    draw_switch_evidence_figure,
     draw_switch_figure,
     force_recompute,
     frame_index_inputs,
@@ -196,6 +202,14 @@ _OUTPUT_GLOBS: tuple[str, ...] = (
     "data_quality_tracking_qc*.png",
     # The whole-movie switch figure, at the data_quality root only.
     "data_quality_medium_switch*.png",
+    # Per declared switch, its curves and frames, at the same root.
+    "data_quality_switch_*.png",  # audit-exempt: needs a declared switch that was tracked across
+)
+#: The whole-movie figures' globs, which only `_timeline_pass` writes.
+_TIMELINE_GLOBS = tuple(
+    g
+    for g in _OUTPUT_GLOBS
+    if g.startswith(("data_quality_medium_switch", "data_quality_switch_"))
 )
 
 # Channels analysed (mirrors the other growth runners' fixed co-culture pair).
@@ -1260,8 +1274,8 @@ def _resolve_l2b_source_dirs(
     )
     if not pos_name:
         return None
-    tiff_channel_dir = (
-        _tiff_root(config, source_dir) / source_position(config, pos_name) / channel
+    tiff_channel_dir = image_folder(
+        _tiff_root(config, source_dir) / source_position(config, pos_name), channel
     )
     seg_channel_dir = source_dir / SEGMENTATION_DIR_NAME / pos_name / channel
     if not tiff_channel_dir.is_dir() or not seg_channel_dir.is_dir():
@@ -2951,6 +2965,160 @@ _MONTAGE_CONTRAST_PCT = (1.0, 99.5)
 #: Grey, with the part of a window outside the frame drawn in a flat blue-grey
 #: rather than left blank (blank reads as a smaller panel).
 _MONTAGE_CMAP = matplotlib.colormaps["gray"].with_extremes(bad="#b8c4d6")
+
+
+#: Positions whose frames around a declared switch are drawn: the largest, the middle
+#: and the smallest step in cell size there.
+_SWITCH_FRAMES_POSITIONS = 3
+
+
+def _switch_figure_name(switch: int) -> str:
+    return f"data_quality_switch_{switch}{_SCOPE_SUFFIX}.png"
+
+
+def _switch_frames_positions(entry: Mapping[str, Any]) -> list[str]:
+    """The positions of one ``switch_evidence`` entry to draw, by the size of their
+    step in cell size, the mean over channels: largest, middle and smallest."""
+    sizes: dict[str, list[float]] = {}
+    for got in entry["channels"].values():
+        for name, step in ((got.get("area_step") or {}).get("positions") or {}).items():
+            sizes.setdefault(name, []).append(abs(step))
+    ranked = sorted(sizes, key=lambda n: (-float(np.mean(sizes[n])), n))
+    picks = np.linspace(0, len(ranked) - 1, _SWITCH_FRAMES_POSITIONS)
+    return sorted({ranked[round(i)] for i in picks}) if ranked else []
+
+
+def _render_switch_frames(
+    pos_dir: Path,
+    channels: Sequence[str],
+    frames: Sequence[int],
+    switch: int,
+    dest: Path,
+    color_map: dict[str, str],
+    label: str,
+) -> bool:
+    """The whole chamber on each of *frames*, a row per channel, from the lineage
+    root's tracking stack, every tracked cell outlined. One contrast per row, so a
+    change in focus or brightness at the switch shows. False with no stack to read
+    (a tree tracked per split has none that crosses the switch)."""
+    from matplotlib.colors import to_rgba
+    from skimage.segmentation import find_boundaries
+
+    rows: list[tuple[str, dict[int, tuple[np.ndarray, np.ndarray]]]] = []
+    for channel in channels:
+        root = next(
+            (h for h in channel_lineages(pos_dir, channel) if h.split is None), None
+        )
+        images = open_h5_frames(root.tracks_h5, "images") if root else None
+        labels = open_h5_frames(root.tracks_h5, "labels") if root else None
+        if root is None or images is None or labels is None or images.ndim != 3:
+            continue
+        index = load_frame_index(root.tracks_h5)
+        planes = {f: index.to_index(f) for f in frames}
+        held = {
+            f: (np.asarray(images[i], np.float32), np.asarray(labels[i]))
+            for f, i in planes.items()
+            if 0 <= i < images.shape[0]
+        }
+        if held:
+            rows.append((channel, held))
+    if not rows:
+        return False
+    height, width = next(iter(rows[0][1].values()))[0].shape
+    fig = Figure(figsize=(1.9 * len(frames), 1.9 * height / width * len(rows) + 0.7))
+    axes = fig.subplots(len(rows), len(frames), squeeze=False)
+    for r, (channel, held) in enumerate(rows):
+        limits = _row_limits([image for image, _labels in held.values()])
+        outline = to_rgba(_channel_color(channel, color_map), alpha=0.8)
+        for ax, frame in zip(axes[r], frames, strict=True):
+            ax.set_xticks([])
+            ax.set_yticks([])
+            if r == 0:
+                name = f"f{frame}" + (" (switch)" if frame == switch else "")
+                ax.set_title(_fit_title(ax, name), fontsize=8)
+            if frame not in held:
+                continue
+            image, cells = held[frame]
+            low, high = limits or (None, None)
+            ax.imshow(image, cmap="gray", vmin=low, vmax=high)
+            overlay = np.zeros((*cells.shape, 4))
+            overlay[find_boundaries(cells, mode="inner")] = outline
+            ax.imshow(overlay, interpolation="nearest")
+        axes[r][0].set_ylabel(channel_legend(color_map, channel), fontsize=8)
+    fig.suptitle(f"{label}: frames around the declared switch at {switch}", fontsize=9)
+    fig.tight_layout()
+    _save_figure_atomic(fig, dest, dpi=PLOT_DPI)
+    return True
+
+
+def _draw_switches(
+    config: Mapping[str, Any],
+    timeline: Mapping[str, Any],
+    positions: Sequence[tuple[int, Path]],
+    base_out: Path,
+    color_map: dict[str, str],
+) -> list[str]:
+    """Each declared switch's evidence figure and frame strips, their names written
+    into its ``switch_evidence`` entry (``figures``) and returned. A strip is never in
+    the montage index, whose recorded look a new one would ask for again ([INV-26]).
+    Best-effort: a figure that cannot be drawn is a warning."""
+    block = timeline["medium_switch"]
+    dirs = {position_name(int(p)): (int(p), d) for p, d in positions}
+    written: list[str] = []
+    for entry in block.get("switch_evidence") or []:
+        switch = int(entry["frame"])
+        entry["figures"] = []
+        reach = int(block["thresholds"]["switch_agree_frames"])
+        frames = [
+            f
+            for f in range(switch - reach, switch + reach + 1)
+            if f in timeline["hours"]
+        ]
+
+        def curves(dest: Path, *, switch: int = switch) -> bool:
+            return draw_switch_evidence_figure(
+                timeline["signals"],
+                timeline["hours"],
+                block,
+                switch,
+                dest,
+                step_h=timeline["step_h"],
+                palette=color_map,
+            )
+
+        def strip(
+            dest: Path,
+            *,
+            name: str,
+            switch: int = switch,
+            frames: Sequence[int] = frames,
+        ) -> bool:
+            pos, pos_dir = dirs[name]
+            return _render_switch_frames(
+                pos_dir,
+                growth_channels(config),
+                frames,
+                switch,
+                dest,
+                color_map,
+                display_position_number(config, pos),
+            )
+
+        draws = {_switch_figure_name(switch): curves}
+        for name in _switch_frames_positions(entry):
+            draws[f"data_quality_switch_frames_{switch}_{name}{_SCOPE_SUFFIX}.png"] = (
+                partial(strip, name=name)
+            )
+        for file, draw in draws.items():
+            try:
+                drawn = draw(base_out / file)
+            except Exception as exc:  # noqa: BLE001 - besteffort
+                logger.warning("data_quality: %s not drawn: %s", file, exc)
+                drawn = False
+            if drawn:
+                entry["figures"].append(file)
+        written += entry["figures"]
+    return written
 
 
 class _MontagePhase(NamedTuple):
@@ -4819,6 +4987,7 @@ def run(
         base_out,
         test=test,
         written=all_written,
+        color_map=color_map,
     )
     # A crop that holds two chambers, named; advisory like the above.
     wall_lines, wall_details = _crop_wall_pass(
@@ -4965,11 +5134,15 @@ def _timeline_pass(
     *,
     test: bool,
     written: list[str],
+    color_map: dict[str, str],
 ) -> tuple[list[str], dict[str, Any]]:
     """Measure switches and steady state and count the growth windows that hold a
     shared disturbance, add the three blocks to the base verdict and draw the
-    switch figure; ``(message lines, details)``. Appends the figure's
-    name to *written*. Advisory: a failure here is logged, never fatal."""
+    switch figures; ``(message lines, details)``. Appends the figures'
+    names to *written*. Advisory: a failure here is logged, never fatal."""
+    # Before the measurement: one that fails leaves no block in the verdict, so an
+    # earlier run's figures would stand beside nothing they were drawn from.
+    _clear_stale_outputs(base_out, _TIMELINE_GLOBS)
     positions = list(
         _discover_tracking_positions(
             tracking_root, _selected_positions(config), config=config
@@ -4989,11 +5162,12 @@ def _timeline_pass(
         verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         verdict = {}
+    switch_figures = _draw_switches(config, timeline, positions, base_out, color_map)
     verdict["medium_switch"] = timeline["medium_switch"]
     verdict["steady_state"] = timeline["steady_state"]
     verdict["shared_disturbance_windows"] = timeline["shared_disturbance_windows"]
     save_json_atomic(verdict_path, verdict)
-    _clear_stale_outputs(base_out, ("data_quality_medium_switch*.png",))
+    written += switch_figures
     name = f"data_quality_medium_switch{_SCOPE_SUFFIX}.png"
     if draw_switch_figure(
         timeline["signals"],
@@ -5227,13 +5401,14 @@ def verify_data_quality_outputs(
 ) -> dict[str, Any]:
     """Check the verdict and the per-job summaries cover every job.
 
-    [INV-11] The verifier resolves the exact same jobs ``run()`` produced (via the
-    shared ``_resolve_jobs``) and confirms the invariants summary carries a row per
+    [INV-11] The verifier resolves ``run()``'s own jobs (the shared
+    ``_resolve_jobs``) and confirms the invariants summary carries a row per
     (pos, channel). Out of test mode the parity summary must carry one too: every
     job that reaches a result records an L2a coverage row, evaluated or not, so a missing row means the file is not this run's. Test mode
-    skips L2a and writes no parity summary, so it is not required there. Each split's own verdict must be on disk, and a split whose
+    skips L2a, so none is required there. Each split's own verdict must be on disk, and a split whose
     verdict says no job reached a result fails: its summaries are then a previous
-    run's, since a failed run never wipes them. The montage / flags /
+    run's. The figures at each
+    declared switch are the ones the verdict names. The montage / flags /
     L2b are best-effort and not verified. A config `--positions` narrowed is
     checked in the side tree its run wrote (`_dq_base_out`).
 
@@ -5344,7 +5519,29 @@ def verify_data_quality_outputs(
                     f"({split_log_phrase(split_token)})"
                 )
 
+    for name in _expected_switch_figures(verdict_path):
+        path = base_out / name
+        rel = str(path.relative_to(source_dir))
+        (found if path.is_file() else missing).append(rel)
+
     return {"ok": not missing, "found": found, "missing": missing}
+
+
+def _expected_switch_figures(verdict_path: Path) -> list[str]:
+    """The switch figures the base verdict vouches for: the ones each
+    ``switch_evidence`` entry names, and the evidence figure of every entry with a
+    measured channel, drawn or not."""
+    try:
+        verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
+        entries = (verdict.get("medium_switch") or {}).get("switch_evidence") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    names: dict[str, None] = {}
+    for entry in entries:
+        if any("reason" not in got for got in entry["channels"].values()):
+            names[_switch_figure_name(int(entry["frame"]))] = None
+        names.update(dict.fromkeys(entry.get("figures") or []))
+    return list(names)
 
 
 def _split_had_no_result(path: Path, split_name: str) -> bool | None:

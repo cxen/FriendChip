@@ -2,7 +2,7 @@
 authors = ["cxen <c_x_@outlook.com>"]
 channels = ["conda-forge"]
 name = "friendchip"
-version = "1.5.1"
+version = "1.6.0"
 platforms = ["osx-arm64", "linux-64"]
 
 [environments]
@@ -156,10 +156,24 @@ flask = "*"
 # `python-lsp-server` -> jedi conflict could reach a pipeline stage. duckdb belongs here.
 duckdb = "*"
 
+[feature.bioio.target.linux-64.dependencies]
+# pixi refuses an environment whose packages ask for a newer CUDA (`__cuda`) than the NVIDIA
+# driver offers. conda-forge builds ffmpeg once per driver level, and the solver took the
+# newest (build 900: CUDA 12.8), so nothing started on an older driver. GPL
+# builds by number: 1xx have no `__cuda` limit but NO NVENC compiled in, 5xx have NVENC and
+# need 12.2, 7xx 12.4, 9xx 12.8. Hence `<600`: the lowest that still encodes on the GPU,
+# and the reason the documented driver is 535 (CUDA 12.2) and not 525. That floor was an
+# engineering call, open to revision: `<200` would give 525 back and encode every movie on
+# the CPU. `gpl_*` keeps libx264 (the lgpl builds lack it). `check-tripwires` holds the
+# whole lock to the floor. Not `system-requirements`: it says what the machine must have,
+# so it warns on every machine without a GPU, and it renames the lock's linux-64 platform.
+ffmpeg = { version = "*", build = "gpl_*", build-number = "<600" }
+
 [feature.bioio.target.linux-64.pypi-dependencies]
 # CUDA 12 (not 13): the deployment target — Tesla V100 (Volta/sm_70) — is dropped
 # by CUDA 13, and its driver (535) caps at CUDA 12.2. cu12 wheels also run on the
-# Ampere dev box. minor-version compat: cu12x runs on any 12.x driver >= 525.
+# Ampere dev box. minor-version compat: cu12x runs on any 12.x driver >= 525
+# (this environment needs 535, for ffmpeg: see there).
 #
 # cupy needs the CUDA RUNTIME libraries beside it — the wheels torch pulls into
 # `tracking`. Without them (2026-08-27) cupy imported and answered
@@ -184,7 +198,7 @@ nvidia-nvjitlink-cu12 = "*"
 # package, runs `friendchip --help` and one CPU-only stage on a two-frame synthetic
 # experiment in a temp dir; no network, GPU or microscope file.
 smoke = { cmd = "python scripts/smoke_test.py", description = "Smoke-test the install: import, CLI, one tiny stage run" }
-bio2tiff = { cmd = "friendchip bio2tiff", description = "Export .lif/.nd2 timelapses to TIFFs" }
+bio2tiff = { cmd = "friendchip bio2tiff", description = "Export .lif/.nd2 timelapses, or imported TIFFs, to one TIFF per frame" }
 # After any `pixi update`: a conflict can be resolved by silently choosing an OLDER release
 # rather than erroring (pixi resolves conda first and pins the pypi solve). Neither `pixi list`
 # nor the update summary flags that. Exits 1 if anything moved backwards.
@@ -196,7 +210,8 @@ check-lock = { cmd = "python scripts/check_lock_downgrades.py", depends-on = ["c
 # prevent it costs a three-env re-solve, which is the operation that can silently downgrade a
 # pypi package. But "wait" was implemented as a sentence in an issue asking someone to remember
 # to check before the next update — so this runs as part of check-lock instead. Exits 1 only if
-# a breakage is REAL in this lock; an armed wire warns and passes.
+# a breakage is REAL in this lock; an armed wire warns and passes. It also fails when a linux-64
+# package asks for a newer NVIDIA driver than the documented one.
 check-tripwires = { cmd = "python scripts/check_lock_tripwires.py", description = "Fail if a known future incompatibility has become real in pixi.lock" }
 # The wiki's API reference, generated from src/ with griffe (static: imports nothing). Never written
 # into the repo: pass --out <dir> (a temp dir to preview, the wiki clone to publish), plus
@@ -255,10 +270,17 @@ pytorch = "<2.11"
 # pytorch 2.0.1 + torchvision 0.15.2 + scikit-image 0.24.0. Measured 2026-08-17.
 [feature.omnipose.target.linux-64.dependencies]
 mkl = ">=2023,<2024"
-cuda = { version = "==11.8", channel = "nvidia" }
 pytorch = { version = ">=2.5.1", channel = "pytorch" }
+# Brings the CUDA 11.8 runtime libraries by itself. Do not add NVIDIA's `cuda` metapackage
+# beside it: that is the developer toolkit (compilers, headers, profilers), 6.4 GB that
+# nothing here calls. Dropped 2026-12-23 with every mask unchanged.
 pytorch-cuda = { version = "==11.8", channel = "pytorch" }
 torchvision = { version = "*", channel = "pytorch" }
+# CUDA 11.8's own two. `cuda-libraries` 11.8 gives them a lower bound only, so the solver took
+# CUDA 13's, whose `cuda-version` needs a CUDA 13 driver: segmentation refused to start on any
+# older one. Every other CUDA library is capped by pytorch-cuda.
+libcurand = "10.3.0.*"
+libcufile = "1.4.0.*"
 
 [feature.omnipose.tasks]
 segment = { cmd = "friendchip segment", description = "Segment cells with Omnipose (GPU/CPU)" }
@@ -286,10 +308,15 @@ pillow = "*"
 scikit-image = "*"
 scipy = "*"
 
+[feature.tracking.target.linux-64.dependencies]
+# Arrives through opencv; held to the driver floor as in bioio.
+ffmpeg = { version = "*", build = "gpl_*", build-number = "<600" }
+
 # CUDA 12 (not 13): the deployment target — Tesla V100 (Volta/sm_70) — is dropped
 # by CUDA 13, and its driver (535) caps at CUDA 12.2. cu12 wheels include sm_70 and
 # also run on the Ampere dev box (sm_86); cu126 runs on any 12.x driver >= 525 via
-# minor-version compat. cp314 wheels exist for all of the below.
+# minor-version compat (this environment needs 535, for ffmpeg: see bioio). cp314 wheels
+# exist for all of the below.
 [feature.tracking.target.linux-64.pypi-dependencies]
 cucim-cu12 = { version = "*", index = "https://pypi.nvidia.com/" }
 cupy-cuda12x = "*"
@@ -302,4 +329,7 @@ torch = "*"
 
 [feature.tracking.tasks]
 track = { cmd = "friendchip track", description = "Track cells with STRACK (GPU/CPU)" }
+# `check-masks`' sibling: a new CuPy, cuCIM or scikit-image can move links unseen.
+# Run it after any change to this env, on both devices (`--device cpu` for the second).
+check-tracks = { cmd = "python scripts/check_tracks.py", description = "Track a stored mask series and compare the links and divisions with the recorded result" }
 

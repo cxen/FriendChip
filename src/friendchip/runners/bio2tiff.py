@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import fnmatch
 import gc
+import glob
 import hashlib
 import json
 import logging
 import re
+import threading
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -85,6 +87,8 @@ ImageWriter = Callable[[Path, np.ndarray], None]
 
 @dataclass(frozen=True)
 class ProcessingGroup:
+    """Positions exported together, over one range of frames."""
+
     group_id: str
     positions: tuple[int, ...]
     start_frame: int
@@ -93,6 +97,8 @@ class ProcessingGroup:
 
 @dataclass(frozen=True)
 class DetectedPositionGroup:
+    """Positions the raw file holds under one name, with their frame count."""
+
     group_id: str
     positions: tuple[int, ...]
     frame_count: int
@@ -102,6 +108,10 @@ class DetectedPositionGroup:
 
 @dataclass(frozen=True)
 class Bio2TiffInspection:
+    """What a look into one raw file found, before anything is exported: its positions,
+    frames and channels, how each channel was named, and what could not be read.
+    """
+
     reference_file: Path
     scene_count: int
     frame_count: int
@@ -190,6 +200,17 @@ def detect_position_groups_from_scene_names(
     *,
     fallback_group_id: str,
 ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    """Group a file's positions by the names it gives them, as ``(name, position
+    numbers)`` pairs.
+
+    Leica Mark-and-Find names group by the part before the slash. Otherwise a name
+    that is more than a position number starts a group, which holds the positions
+    after it.
+
+    Args:
+        scene_names: The names, in the order of the file.
+        fallback_group_id: The group's name where the file gives none.
+    """
     names = [str(name).strip() for name in scene_names]
     mark_and_find: dict[str, list[int]] = {}
     for idx, name in enumerate(names, start=1):
@@ -811,18 +832,42 @@ def _export_params(digitizer_bits: str, apply_contrast: bool) -> dict[str, Any]:
     }
 
 
-def _presence_reuse_refused(
-    record: Mapping[str, Any] | None, params: Mapping[str, Any]
-) -> bool:
-    """Whether a tree with NO record must be exported again rather than reused.
+def _has_tiffs(output_root: Path, key: tuple[str, str]) -> bool:
+    """Whether any TIFF of the record key ``(dir, prefix)`` is on disk."""
+    pattern = glob.escape(key[1]) + "*.tif"
+    return next((output_root / key[0]).glob(pattern), None) is not None
 
-    Its frames are of an unknown transform, and every reader takes such a tree as
-    stretched (`export_was_raw`). Reused under a raw export they would be stamped
+
+def _recorded_keys(record: Mapping[str, Any] | None) -> frozenset[tuple[str, str]]:
+    """The ``(dir, prefix)`` of every entry the export record holds."""
+    return frozenset(
+        (str(entry.get("dir")), str(entry.get("prefix")))
+        for entry in (record or {}).get("files") or []
+        if isinstance(entry, Mapping)
+    )
+
+
+def _presence_reuse_refused(
+    output_root: Path,
+    key: tuple[str, str],
+    recorded: Collection[tuple[str, str]],
+    params: Mapping[str, Any],
+) -> bool:
+    """Whether a channel's TIFFs that NO record entry names must be exported again.
+
+    Their transform is unknown, and every reader takes them as stretched
+    (`export_was_raw`). Reused under a raw export they would be stamped
     ``contrast_adjustment: false`` and then stretched a second time on read, so with
-    contrast off every frame is written again. A params-less entry of an
-    existing record is the same case (`_changed_entries`).
+    contrast off every frame is written again. A params-less entry is
+    the same case (`_changed_entries`). Asked per channel, never of the whole tree:
+    the record is written while the export runs, so after a killed run it can name
+    some channels of an old tree and not others.
     """
-    return record is None and params.get("contrast_adjustment") is False
+    return (
+        params.get("contrast_adjustment") is False
+        and key not in recorded
+        and _has_tiffs(output_root, key)
+    )
 
 
 def _source_identity(path: Path) -> dict[str, Any]:
@@ -860,11 +905,10 @@ def _invalidate_changed_entries(
     """Mark this source's record entries that no longer describe their TIFFs.
 
     Run on the driver BEFORE a file's positions are dispatched, and written at
-    once: the record is otherwise rewritten only at the end, so a re-export killed
-    part-way left the old entry vouching for a directory holding frames of BOTH
-    transforms, and reverting the setting then reused the new ones as old. An
-    ``invalidated`` entry is never reused, whatever the settings, until a run
-    that completes restamps it. Three states: no ``params`` (written before the
+    once, so a re-export killed part-way never leaves the old entry vouching for a
+    directory holding frames of BOTH transforms. An ``invalidated`` entry is never
+    reused, whatever the settings, until a run has cleared the channel's old TIFFs
+    and restamped it (`_RunningExportRecord.begin`). Three states: no ``params`` (written before the
     fingerprint; reused by presence and stamped this run), stamped (compared),
     invalidated (re-exported). An unstamped entry under contrast off is invalidated
     too: its frames are read as stretched (`_presence_reuse_refused`).
@@ -1103,6 +1147,17 @@ def inspect_bio2tiff_reference(
     image_factory: ImageFactory | None = None,
     naming: NamingInputs | None = None,
 ) -> Bio2TiffInspection:
+    """Read one raw file's positions, frames and channels without exporting anything.
+
+    Args:
+        microscopy_path: The raw file.
+        image_factory: Opens the file; ``None`` uses the built-in reader.
+        naming: What the config and sample sheet say of the channel names; ``None``
+            names them from the file alone.
+
+    Raises:
+        ValueError: The file holds more positions than FriendChip can number.
+    """
     path = Path(microscopy_path).expanduser()
     factory = image_factory or _open_bioimage
     img = None
@@ -1198,6 +1253,13 @@ def inspect_bio2tiff_reference(
 def bio2tiff_config_patch_from_inspection(
     inspection: Bio2TiffInspection,
 ) -> dict[str, Any]:
+    """The config changes that select everything an inspected file offers.
+
+    A channel nobody named is recorded and not selected.
+
+    Args:
+        inspection: What `inspect_bio2tiff_reference` found.
+    """
     scene_count = max(1, int(inspection.scene_count))
     frame_count = max(1, int(inspection.frame_count))
     channels = [str(channel) for channel in inspection.channels if str(channel)]
@@ -1263,6 +1325,17 @@ def discover_bio2tiff_inputs(
     files: Iterable[Path] | None = None,
     image_factory: ImageFactory | None = None,
 ) -> dict[str, Any]:
+    """Find an experiment's raw files, inspect the first usable one, and say what to
+    select.
+
+    The answer holds the files, what the inspected one contains, the config changes
+    that select it, and the errors. Nothing is saved.
+
+    Args:
+        config: The experiment config, read for its raw-image folder.
+        files: The raw files to look at; ``None`` lists the folder.
+        image_factory: Opens a raw file; ``None`` uses the built-in reader.
+    """
     image_dir_text = image_source_directory(config)
     if not image_dir_text:
         return {
@@ -1374,6 +1447,9 @@ EXPORT_RECORD_NAME = "_bio2tiff_export.json"
 #: The export record's list of positions refused for planes that are not
 #: acquisitions; absent when none is.
 REFUSED_POSITIONS_KEY = "refused_positions"
+#: The export record's positions still to export, per source stem: what a killed
+#: export, or a position that failed, leaves behind. Absent when none is.
+UNFINISHED_KEY = "unfinished"
 
 
 def _refusal_key(refusal: Mapping[str, Any]) -> tuple[str, str]:
@@ -1458,6 +1534,7 @@ def write_export_record(
     sources: Mapping[str, Mapping[str, Any]] | None = None,
     refused: Sequence[Mapping[str, Any]] = (),
     not_acquired: Iterable[Path] = (),
+    unfinished: Mapping[str, Collection[str]] | None = None,
 ) -> Path | None:
     """Record what this export EXPECTED to write, beside the TIFFs it wrote.
 
@@ -1491,6 +1568,65 @@ def write_export_record(
         not_acquired: The TIFF paths not written because the plane repeated the one
             before it. Recorded as ``not_acquired`` frame runs on the
             matching entry.
+        unfinished: Source file stem -> its positions still to export, replacing that
+            source's list in the record (empty clears it); `None` changes no list.
+    """
+    path = output_root / EXPORT_RECORD_NAME
+    previous: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.debug("Ignoring an unreadable export record at %s: %s", path, exc)
+            previous = {}
+    content = _merged_export_record(
+        previous,
+        output_root,
+        expected,
+        params=params,
+        sources=sources,
+        refused=refused,
+        not_acquired=not_acquired,
+        unfinished=unfinished,
+    )
+    if not previous and not any(content.values()):
+        return None  # nothing to say, and nothing (readable) there to correct
+    return _save_export_record(path, content)
+
+
+def _save_export_record(path: Path, content: Mapping[str, Any]) -> Path | None:
+    """Write the record atomically; one that says nothing is removed, not written.
+
+    An empty record would read as "an export recorded nothing", which is not what
+    the absence of one means (a tree from before the record).
+    """
+    try:
+        if not any(content.values()):
+            path.unlink(missing_ok=True)
+            return None
+        save_json_atomic(path, content)
+    except OSError as exc:
+        logger.warning("Could not write the export record at %s: %s", path, exc)
+        return None
+    return path
+
+
+def _merged_export_record(
+    previous: Mapping[str, Any],
+    output_root: Path,
+    expected: Iterable[Path] = (),
+    *,
+    params: Mapping[str, Any] | None = None,
+    sources: Mapping[str, Mapping[str, Any]] | None = None,
+    refused: Sequence[Mapping[str, Any]] = (),
+    not_acquired: Iterable[Path] = (),
+    begun: Iterable[tuple[str, str]] = (),
+    unfinished: Mapping[str, Collection[str]] | None = None,
+) -> dict[str, Any]:
+    """``previous`` with this export's entries merged in (`write_export_record`).
+
+    ``begun`` names channels whose export has just started, as ``(dir, prefix)``:
+    their entry carries the transform and the source but claims no frame.
     """
     entries, literal = _export_record_entries(expected, output_root)
     skipped, _ = _export_record_entries(not_acquired, output_root)
@@ -1502,22 +1638,15 @@ def write_export_record(
             entries.append(entry)
             by_key[(gap["dir"], gap["prefix"])] = entry
         entry[NOT_ACQUIRED_KEY] = gap["frames"]
-    if not entries and not literal and not refused:
-        return None
+    entries += [
+        {"dir": rel_dir, "prefix": prefix, "frames": []} for rel_dir, prefix in begun
+    ]
     for entry in entries:
         triple = _entry_triple(entry)
         if params is not None:
             entry["params"] = dict(params)
         if sources and triple is not None and triple[0] in sources:
             entry["source"] = dict(sources[triple[0]])
-    path = output_root / EXPORT_RECORD_NAME
-    previous: dict[str, Any] = {}
-    if path.is_file():
-        try:
-            previous = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.debug("Ignoring an unreadable export record at %s: %s", path, exc)
-            previous = {}
     written = {(e["dir"], e["prefix"]) for e in entries}
     families = {
         (e["dir"], fam) for e in entries if (fam := _entry_family(e)) is not None
@@ -1570,12 +1699,112 @@ def write_export_record(
     }
     if refusals:
         content[REFUSED_POSITIONS_KEY] = refusals
-    try:
-        save_json_atomic(path, content)
-    except OSError as exc:
-        logger.warning("Could not write the export record at %s: %s", path, exc)
-        return None
-    return path
+    waiting = {
+        str(stem): list(names)
+        for stem, names in (previous.get(UNFINISHED_KEY) or {}).items()
+    }
+    waiting |= {stem: sorted(names) for stem, names in (unfinished or {}).items()}
+    if any(waiting.values()):
+        content[UNFINISHED_KEY] = {k: v for k, v in sorted(waiting.items()) if v}
+    return content
+
+
+class _RunningExportRecord:
+    """The export record kept true while one source file is being exported, so a
+    killed export resumes instead of starting again.
+
+    Three writes, never one per frame:
+
+    * at the start, the positions still to export go under ``unfinished``, which is
+      what stops `verify_bio2tiff_outputs` passing a killed export;
+    * `begin`, before a position's first frame, stamps each channel that holds no
+      TIFF yet with this run's transform and source, and claims no frame. Every TIFF
+      that then appears is this run's and complete (each is renamed into place), so
+      the next run reuses it by presence;
+    * `finish` records the position's frames and takes it off ``unfinished``.
+
+    Per position, not per time interval: a position boundary is when a claim becomes
+    true, and two small files beside a position's hundreds of TIFFs cost a network
+    share nothing. A channel already holding TIFFs that this run cannot vouch for is
+    not stamped until the export ends.
+    """
+
+    def __init__(
+        self,
+        output_root: Path,
+        source_stem: str,
+        *,
+        params: Mapping[str, Any],
+        source: Mapping[str, Any],
+        invalidated: Collection[tuple[str, str]],
+        wanted: Mapping[str, tuple[str, Collection[str]]],
+    ) -> None:
+        """``wanted``: position -> (its files' ``<start>-<end>``, the selected channel
+        names it should hold; empty = every named one, known only to `begin`)."""
+        self._root = output_root
+        self._stem = source_stem
+        self._params = params
+        self._source = source
+        self._lock = threading.Lock()  # begin: position threads; finish: the driver
+        self._record: dict[str, Any] = read_export_record(output_root) or {}
+        self.recorded = _recorded_keys(self._record)
+        self._vouched = self.recorded - frozenset(invalidated)
+        earlier = (self._record.get(UNFINISHED_KEY) or {}).get(source_stem) or []
+        held: dict[tuple[str, str], set[str]] = {}
+        for rel_dir, prefix in self._vouched:
+            triple = _entry_triple({"dir": rel_dir, "prefix": prefix})
+            if triple is not None and triple[0] == source_stem:
+                _base, pos_name, channel = triple
+                frames = prefix.removesuffix(f"_{channel}_").rpartition("_")[2]
+                held.setdefault((pos_name, frames), set()).add(channel.lower())
+        self.unfinished = {
+            pos_name
+            for pos_name, (frames, channels) in wanted.items()
+            if pos_name in earlier
+            or not (have := held.get((pos_name, frames)))
+            or {c.strip().lower() for c in channels} - have
+        }
+        if self.unfinished or earlier:
+            self._save()
+
+    def _save(self, expected: Iterable[Path] = (), **merged: Any) -> None:
+        self._record = _merged_export_record(
+            self._record,
+            self._root,
+            expected,
+            params=self._params,
+            sources={self._stem: self._source},
+            unfinished={self._stem: self.unfinished},
+            **merged,
+        )
+        _save_export_record(self._root / EXPORT_RECORD_NAME, self._record)
+
+    def begin(self, pos_name: str, keys: Iterable[tuple[str, str]]) -> None:
+        """A position is about to write its first frame, its old TIFFs already gone."""
+        fresh = [
+            key
+            for key in keys
+            if key not in self._vouched and not _has_tiffs(self._root, key)
+        ]
+        if fresh:
+            with self._lock:
+                self.unfinished.add(pos_name)
+                self._save(begun=fresh)
+
+    def finish(self, pos_name: str, result: Mapping[str, Any]) -> None:
+        """A position is done. One that failed stays unfinished, except a refused one,
+        whose refusal is what the record says of it."""
+        if result["failures"] and not result.get("refused"):
+            return
+        with self._lock:
+            if pos_name not in self.unfinished:
+                return  # recorded in full before this run
+            self.unfinished.discard(pos_name)
+            self._save(
+                result["expected_outputs"],
+                refused=[result["refused"]] if result.get("refused") else [],
+                not_acquired=result.get("not_acquired_outputs", ()),
+            )
 
 
 def read_export_record(output_root: Path) -> dict[str, Any] | None:
@@ -1605,7 +1834,8 @@ def verify_bio2tiff_outputs(config: Mapping[str, Any]) -> dict[str, Any]:
     Called by ``friendchip verify bio2tiff``. The expected files come from the export's
     own record, ``_bio2tiff_export.json``, filtered to ``positions.selected``
     ([INV-11]). Only the record knows which channels and frames the export was for. A
-    folder listing would pass a position that holds one frame of one channel.
+    folder listing would pass a position that holds one frame of one channel. A
+    position the record lists as unfinished, after a killed or failed export, fails.
 
     Trees exported before the record existed have none. The check then scans the
     folders, which says less, and ``expected_from`` in the result states which was used.
@@ -1670,16 +1900,27 @@ def verify_bio2tiff_outputs(config: Mapping[str, Any]) -> dict[str, Any]:
                 refusals_by_pos.setdefault(str(refusal.get("position")), []).append(
                     dict(refusal)
                 )
-        wanted = positions or sorted(set(recorded) | set(refusals_by_pos))
+        unfinished_by_pos: dict[str, list[str]] = {}
+        for stem, names in (record.get(UNFINISHED_KEY) or {}).items():
+            for name in names:
+                unfinished_by_pos.setdefault(str(name), []).append(str(stem))
+        wanted = positions or sorted(
+            set(recorded) | set(refusals_by_pos) | set(unfinished_by_pos)
+        )
         for pos in wanted:
             pos_expected = recorded.get(pos) or []
+            missing.extend(
+                f"{tiff_root / pos}: the export of {stem} did not finish this "  # chamber-source-exempt: sources
+                "position; run bio2tiff again, it continues where it stopped"
+                for stem in unfinished_by_pos.get(pos, ())
+            )
             if refusals_by_pos.get(pos):
                 # The run refused it for planes that are not acquisitions:
                 # say why, not just that the directory is empty.
                 refused.extend(refusals_by_pos[pos])
                 missing.extend(plane_refusal_message(r) for r in refusals_by_pos[pos])
                 expected.extend(pos_expected)
-            elif not pos_expected:
+            elif not pos_expected and pos not in unfinished_by_pos:
                 # A selected position the export never recorded is a real gap —
                 # the same verdict the old listing gave an empty directory, and
                 # now it also fires when the directory holds someone else's file.
@@ -1856,6 +2097,7 @@ def _process_position_for_export(
     invalidated: frozenset[tuple[str, str]] = frozenset(),
     naming: NamingInputs | None = None,
     known_not_acquired: Mapping[tuple[str, str], frozenset[int]] | None = None,
+    running_record: _RunningExportRecord | None = None,
 ) -> dict[str, Any]:
     """Process one position: open a dedicated reader, extract all frames, write TIFFs.
 
@@ -1867,8 +2109,11 @@ def _process_position_for_export(
     * A TIFF already there is reused, unless ``force`` or its
       ``(dir, prefix)`` is in ``invalidated``: that channel is cleared and exported in
       full.
+      So is one whose TIFFs no record names, with contrast off
+      (`_presence_reuse_refused`).
     * ``known_not_acquired`` names frames a previous run recorded as not acquired;
       ``force`` or a cleared channel ignores it.
+    * ``running_record`` is told when the first frame is about to be written.
 
     Every fluorescence plane read is checked (`_plane_defect`). One BLANK
     plane refuses the position: all its TIFFs are removed and ``result["refused"]``
@@ -1928,17 +2173,27 @@ def _process_position_for_export(
         # would never match the just-written filenames, so every resume run
         # would treat its own output as stale and delete+rewrite it.
         redo: set[str] = set()
+        keys: list[tuple[str, str]] = []
+        recorded = running_record.recorded if running_record else frozenset()
+        params = _export_params(digitizer_bits, apply_contrast)
         for _idx, channel_name in channel_pairs:
             prefix = (
                 f"{base_filename}_{pos_name}_{group.start_frame}-{group.end_frame}_"
                 f"{channel_name}_"
             )
-            if (f"{pos_name}/{channel_name}", prefix) in invalidated:
+            key = (f"{pos_name}/{channel_name}", prefix)
+            keys.append(key)
+            unknown = _presence_reuse_refused(output_root, key, recorded, params)
+            if unknown or key in invalidated:
                 redo.add(channel_name)
+                why = (
+                    "TIFFs of unknown contrast, named by no export record"
+                    if unknown
+                    else "exported with another transform or source"
+                )
                 _emit(
                     progress_callback,
-                    f"  {pos_name}/{channel_name}: exported with another transform or "
-                    "source — re-exporting every frame",
+                    f"  {pos_name}/{channel_name}: {why} — re-exporting every frame",
                 )
             result["files_removed"] += _remove_stale_bio2tiff_files(
                 output_root,
@@ -1949,6 +2204,8 @@ def _process_position_for_export(
                 group.end_frame,
                 include_current=channel_name in redo,
             )
+        if running_record is not None:
+            running_record.begin(pos_name, keys)
         _emit(
             progress_callback,
             (
@@ -2396,16 +2653,7 @@ def run_bio2tiff_export(
     files_seen: list[str] = []
     groups_seen: list[dict[str, Any]] = []
     export_params = _export_params(digitizer_bits, apply_contrast)
-    # Frames already on disk with no record cannot be stamped raw.
-    reuse_force = force or _presence_reuse_refused(
-        read_export_record(output_root), export_params
-    )
-    if reuse_force and not force and next(output_root.glob("Pos*"), None):
-        _emit(
-            progress_callback,
-            "No export record: TIFFs already here are of unknown contrast and read as "
-            "stretched, so with contrast_adjustment off every frame is exported again",
-        )
+    running_records: dict[str, _RunningExportRecord] = {}
     sources: dict[str, dict[str, Any]] = {}
     refused_positions: list[dict[str, Any]] = []
     not_acquired_outputs: list[Path] = []
@@ -2547,7 +2795,7 @@ def run_bio2tiff_export(
                     base_filename,
                     export_params,
                     sources[base_filename],
-                    force=reuse_force,
+                    force=force,
                 )
             )
             known_not_acquired = _known_not_acquired(
@@ -2575,6 +2823,23 @@ def run_bio2tiff_export(
             # brings the dashboard, job-order results and failure accounting. Jobs
             # are the position labels, so the dashboard rows read as they always did.
             jobs_by_label = {f"Pos{p:02d}": (p, g) for p, g in pos_jobs}
+            running_record = running_records[base_filename] = _RunningExportRecord(
+                output_root,
+                base_filename,
+                params=export_params,
+                source=sources[base_filename],
+                invalidated=invalidated,
+                wanted={
+                    label: (
+                        f"{g.start_frame}-{g.end_frame}",
+                        set(selected_channel_names)
+                        - _absent_channels_for(
+                            declared_by_position, p, selected_channel_names
+                        ),
+                    )
+                    for label, (p, g) in jobs_by_label.items()
+                },
+            )
 
             def _dispatch(
                 label: str,
@@ -2584,6 +2849,7 @@ def run_bio2tiff_export(
                 invalidated: Any = invalidated,
                 selected_channel_names: Any = selected_channel_names,
                 known_not_acquired: Any = known_not_acquired,
+                running_record: Any = running_record,
             ) -> dict[str, Any]:
                 # Idempotent (WorkerTasksAreIdempotentTests): every frame is written
                 # atomically to its own path and skipped when present; under --force
@@ -2608,9 +2874,10 @@ def run_bio2tiff_export(
                     apply_contrast=apply_contrast,
                     read_batch=read_batch,
                     progress_callback=progress_callback,
-                    force=reuse_force,
+                    force=force,
                     invalidated=invalidated,
                     known_not_acquired=known_not_acquired,
+                    running_record=running_record,
                 )
 
             # Size → cap. With batched lazy reads a position's footprint is bounded by
@@ -2660,6 +2927,7 @@ def run_bio2tiff_export(
                 config=config,
                 backend="thread",
                 cap=pos_workers,
+                on_result=running_record.finish,
                 progress_callback=progress_callback,
                 dashboard_title=f"bio2tiff {microscopy_path.name}",
                 # A position reports its errors in result["failures"] rather than
@@ -2696,6 +2964,8 @@ def run_bio2tiff_export(
         sources=sources,
         refused=refused_positions,
         not_acquired=not_acquired_outputs,
+        # What is left is what failed: said until an export finishes it.
+        unfinished={stem: r.unfinished for stem, r in running_records.items()},
     )
     # When each frame was acquired, beside the export record and on
     # every run — a fully resumed export too — so growth fits can use the real
@@ -2704,7 +2974,7 @@ def run_bio2tiff_export(
     if files_seen:
         from friendchip.io.frame_times import FRAME_TIMES_NAME, write_frame_times
 
-        # The clock six later stages read: a first record, or a re-timed one, on
+        # The clock seven later stages read: a first record, or a re-timed one, on
         # a fully resumed export still changes their input.
         clock = output_root / FRAME_TIMES_NAME
 
@@ -2756,6 +3026,7 @@ def run_bio2tiff_export(
         )
     ]
 
+    frames_changed = bool(images_written or files_removed or failures)
     details = {
         "files_processed": files_processed,
         "files_seen": files_seen,
@@ -2767,10 +3038,11 @@ def run_bio2tiff_export(
         # written or removed, a failure (a refused position's TIFFs go), or a
         # `_frame_times.json` whose bytes differ from the one before. A
         # fully resumed export that rewrites the same record says False, so
-        # `friendchip status` does not call its readers stale.
-        "outputs_changed": bool(
-            images_written or files_removed or failures or clock_changed
-        ),
+        # `friendchip status` does not call its readers stale. The two parts are
+        # said apart too, because most readers read only one.
+        "outputs_changed": frames_changed or clock_changed,
+        "frames_changed": frames_changed,
+        "clock_changed": clock_changed,
         "output_directory": str(output_root),
         **verification,
     }
@@ -2895,7 +3167,7 @@ def preview_resume(
     selected = _selected_channels(config)
     declared_by_position = _declared_channels_by_position(config)
     record = read_export_record(output_root)
-    force = force or _presence_reuse_refused(record, params)
+    recorded = _recorded_keys(record)
 
     skip = redo = unknown = 0
     reasons: list[str] = []
@@ -2961,15 +3233,16 @@ def preview_resume(
                             f"{base_filename}_{pos_name}_"
                             f"{group.start_frame}-{group.end_frame}_{channel_name}_"
                         )
-                        is_redo = (f"{pos_name}/{channel_name}", prefix) in invalidated
+                        key = (f"{pos_name}/{channel_name}", prefix)
+                        is_redo = key in invalidated or _presence_reuse_refused(
+                            output_root, key, recorded, params
+                        )
                         # The run's seed: recorded not-acquired slots are neither
                         # expected nor missing.
                         gone = _unacquired_in_source(img, _idx) | (
                             frozenset()
                             if force or is_redo
-                            else known.get(
-                                (f"{pos_name}/{channel_name}", prefix), frozenset()
-                            )
+                            else known.get(key, frozenset())
                         )
                         frames = [
                             f

@@ -40,6 +40,7 @@ looks smaller than that. It does not refuse, because the figure is an estimate.
 | a filesystem root (`/`) | choose a directory |
 | the experiment directory itself, reached by entering its parent | choose a directory elsewhere |
 | a directory inside the experiment directory, or one that contains it | choose a directory elsewhere |
+| a directory you may not create there (**Use working directory** says so, not **Check**) | choose a parent you can write to |
 | a folder that already holds the working config of another experiment, or a config that names no origin or cannot be read | choose another parent |
 
 The last refusal protects two experiments with the **same folder name**, for example the same date on
@@ -54,11 +55,22 @@ moving it.
 |---|---|---|
 | Analysis results (`Growth_rates_analysis/`) | **on** | every table and figure |
 | Tracking + lineage tables (`Tracking/`) | **on** | per-cell data the analyses read; can be tens of GB |
+| Corrected masks (`Segmentation_training/`) | **on** | the frames you corrected by hand, which no run can make again |
 | Stage logs (`Logs/`) | **on** | the log of each stage's run |
 | Stage reports and notification state (`.friendchip/`) | **on** | the stage reports `friendchip status` reads, and the record of which notification thread belongs to the experiment |
 | Segmentation masks | off | can be made again by running segmentation |
 | Exported TIFFs (`paths.tiff_directory`, default `Tiff/`) | off | can be exported again from the raw image; can be about 100 GB |
-| Movies | off | can be rendered again, slowly |
+| Denoised images (`Denoised_images/`) | off | can be made again by running denoising |
+| Optical-flow fields (`Optical_flow_analysis/`) | off | can be made again by running `optical_flow` |
+| Optical-flow growth rates (`Optical_flow_GR/`) | off | can be made again by running `growth_of`, which reads the fields |
+| Movies (`Movies/`) | off | can be rendered again, slowly |
+
+The sets cover every folder a stage writes, with the `--test` previews inside it. They do not cover a folder
+you made yourself.
+
+Corrected masks also go the other way: starting to work locally copies those the experiment has into the
+working directory. To delete one, do it at the origin after you finish: the origin keeps one that you delete
+only in the working directory.
 
 A TIFF directory outside the working directory was never staged. It is skipped with a warning.
 
@@ -86,9 +98,10 @@ pipeline may still be reading those trees.
 If a copy fails, that tree is not deleted and the experiment stays staged. Press Finish again to carry on: it
 copies only what is missing at the origin.
 
-Finish removes only what it moved. Sets you did not tick stay in the working directory, and the closing
-message names them. The working config and the small sample files stay there too. Delete the directory by
-hand when you no longer need it.
+Finish removes only what it moved. The closing message names **every folder that still holds a file** in the
+working directory: the sets you did not tick, and any folder of your own. Finish
+did not copy these. The working config, the small sample files and any other file at the top level stay there too.
+Before you delete the directory by hand, copy whatever in it you want to keep.
 
 > **A newer file at the origin wins.** Neither button replaces a file at the origin that is newer than the
 > working copy. Finish still removes the working copy of that file.

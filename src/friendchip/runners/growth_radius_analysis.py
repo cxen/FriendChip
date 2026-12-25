@@ -90,6 +90,8 @@ from friendchip.runners._helpers import (
     CHANNEL_SPLIT_EXCLUDES,
     DENSITY_DEFINITION,
     DISTANCE_DIR,
+    JOB_MANIFEST_NAME,
+    PERIMETER_DEFINITION,
     PLOT_DPI,
     POOLED_AXIS,
     PROXIMITY_CSV_NAME,
@@ -125,8 +127,10 @@ from friendchip.runners._helpers import (
     axis_slug,
     build_group_map,
     chamber_anchors_record,
+    chamber_bounds,
     chamber_labels,
     chamber_window,
+    channel_color_map,
     channel_pair,
     channel_style,
     coverage_message,
@@ -139,6 +143,7 @@ from friendchip.runners._helpers import (
     experiment_cell_group,
     experiment_fluor_channels,
     factor_token,
+    fingerprint_params,
     fit_category_ticks,
     force_recompute,
     frame_index_inputs,
@@ -168,6 +173,8 @@ from friendchip.runners._helpers import (
     own_fraction_column,
     partner_effect_adjusted,
     partner_fraction_column,
+    perimeter_profile,
+    read_job_manifest,
     replicate_gate,
     replicate_gate_record,
     report_coupled,
@@ -180,6 +187,8 @@ from friendchip.runners._helpers import (
     sort_for_output,
     sparse_channel_pairs,
     split_lineage,
+    split_rate_tables,
+    split_view_params,
     stale_cut_refusal,
     stream_csv_atomic,
     style_or_blank,
@@ -209,6 +218,22 @@ _RAM_FALLBACK_PER_JOB_BYTES = 2048 * 2**20  # unstatable inputs: the old constan
 #: ``tracking``'s local ``_split_is_complete``. Kept honest by a
 #: rule in the maintainers' test suite.
 RESUMES_WORK = True
+
+#: The record of everything a split holds beside its sweep: the radius profiles,
+#: the range and nearest-donor tables, the distance bundles and the index, for a
+#: split a re-run may keep. Its own file: the sweep's record and the
+#: per-level views' decide whether the sweep, the slow part, is measured again, and widening either would
+#: measure every analysed experiment again. Without it the split is redrawn from
+#: its sweep, never measured.
+SPLIT_OUTPUTS_RECORD = "_split_outputs_job.json"
+
+#: Its key for the files in each ``distance/<condition>/`` folder.
+_BUNDLES = "bundles"
+
+#: What those outputs MEAN. A split whose record still matches is kept as it stands,
+#: so bump this with any change to what one of them holds or shows: without it the
+#: change reaches an analysed experiment only under ``--force``.
+_OUTPUT_DEFINITION = "per-split-resume-v1"
 
 #: How many redo reasons ``preview_resume`` returns — a summary line, not a log.
 _PREVIEW_REASON_SAMPLE = 3
@@ -394,6 +419,28 @@ NEIGHBOURHOOD_FRAME_STRIDE = 15
 #: Positions that must contribute at a radius for its mean annulus correlation to be
 #: the peak: one position is one chamber, not a replicate.
 MIN_PEAK_POSITIONS = 2
+
+# --- The interaction range, after Dal Co et al. (2020) ---------
+# Their estimator, and now the one this stage REPORTS as the interaction range:
+# growth against the partner's share of the biomass WITHIN a distance of the
+# cell's own outline, one point per cell. The ring profile above answers a
+# different question and keeps its own columns (on seven
+# acquisitions the ring peaks at 0.57 of this one, in 19 of 19 dosed groups).
+#: The distance ladder, in µm: fine, because the profile's top is flat and the
+#: 2.6 µm sweep rounds the peak by ~1.6 µm. Dal Co stepped 0.41 µm.
+PERIMETER_STEP_UM = 0.52
+PERIMETER_MAX_UM = 26.0
+#: Every Nth frame of the split enters this profile. Each cell is still one
+#: point: its frames are averaged first, as the authors' per-cell data is.
+#: Measured: against every frame the peak moves ≤ 2 µm and the
+#: profile by ≤ 0.03, while the cost falls fivefold.
+PERIMETER_FRAME_STRIDE = 5
+#: Cells a (position, channel, level) needs before its profile is measured.
+PERIMETER_MIN_CELLS = 20
+#: The key the per-position profiles travel under, with the A2 base extras.
+PERIMETER_EXTRAS_KEY = "perimeter_profile"
+#: The range table's columns for this estimator, beside the ring's.
+INTERACTION_RANGE_COLUMN = "interaction_range_microns"
 TEST_MAX_RADII = 5
 
 INTERACTION_INDEX_STEM = "interaction_index"
@@ -633,6 +680,15 @@ def _measurement_params(
         # counted in `self_fraction` before the shared density helper) is not
         # this one.
         "density_definition": DENSITY_DEFINITION,
+        # The reported interaction range is measured in the same pass,
+        # so a sweep cached before it, or under another ladder, is not this one.
+        "perimeter_definition": PERIMETER_DEFINITION,
+        "perimeter_profile": [
+            PERIMETER_STEP_UM,
+            PERIMETER_MAX_UM,
+            PERIMETER_FRAME_STRIDE,
+            PERIMETER_MIN_CELLS,
+        ],
         # The frames a position is read at: every frame EITHER channel holds
         # (a frame without a partner is a partner share of 0), not
         # only the frames both hold. A sweep cached under the old set is stale.
@@ -693,7 +749,9 @@ def _resolve_split_scope(
     split_text: str,
     pair: tuple[str, str],
     split_token: str | None = None,
+    quiet: bool = False,
 ) -> _SplitScope:
+    # ``quiet`` is the verifier's: the run named the positions it skipped.
     resources_by_pos: dict[int, dict[str, _ChannelResources]] = {}
     descriptor_by_pos: dict[int, str | None] = {}
     split_descriptors: list[str] = []
@@ -710,7 +768,13 @@ def _resolve_split_scope(
         except FileNotFoundError as exc:
             # No lineage resources for this position/split → no data, a skip
             # (not a failure), analogous to GA1's resolve_midap_like_dir None.
-            logger.warning("Skipping %s for %s: %s", pos_entry.label, split_text, exc)
+            logger.log(
+                logging.DEBUG if quiet else logging.WARNING,
+                "Skipping %s for %s: %s",
+                pos_entry.label,
+                split_text,
+                exc,
+            )
             skipped.add(str(pos_entry.label))
             continue
         resources_by_pos[pos_entry.number] = resources
@@ -822,6 +886,144 @@ def _sweep_reuse_decision(
         return _SweepReuse(measurement, csvs_present, views)
     moved = tuple(_levels_moved_since_measured(corr_path, level_map))
     return _SweepReuse(measurement, csvs_present, views, moved)
+
+
+def _split_outputs_params(
+    config: Mapping[str, Any],
+    settings: _RadiusSettings,
+    valid_positions: Sequence[_PositionEntry],
+    split_token: str,
+    *,
+    level_map: dict[str, Any],
+    sparse: SparseChannelPairs,
+) -> dict[str, Any]:
+    """What a split's outputs are drawn from beside its sweep's two tables: every
+    setting `_measurement_params` leaves out because it moves no measurement, and
+    what the split's levels, colours and gate RESOLVE to. One builder for run and
+    verify ([INV-11])."""
+    pair = channel_pair(config)
+    entries = [(pe.number, pe.path) for pe in valid_positions]
+    meta = _get_channel_metadata(settings.expt_config)
+    return {
+        "output_definition": _OUTPUT_DEFINITION,
+        "output_prefix": settings.output_prefix,
+        "density_radius_tolerance": settings.density_radius_tolerance,
+        "radius_step_um": settings.step_um,
+        "min_peak_correlation": settings.min_peak_correlation,
+        "distances_microns": list(settings.distances_microns),
+        "pixel_size_um": settings.pixel_size_um,
+        "channel_meta": {ch: meta.get(ch) for ch in pair},
+        **replicate_gate_record(settings.gate),
+        **split_view_params(
+            config,
+            entries=entries,
+            channels=pair,
+            handles=split_rate_tables(entries, pair, split_token),
+            sparse=sparse,
+            gate=settings.gate,
+            axis=group_axis(settings.source_directory, dict(config)),
+            levels={
+                number: _level_at_position_or_none(number, level_map)
+                for number, _ in entries
+            },
+            # Every view here is per channel, never per cell type.
+            identity=None,
+            palette=channel_color_map(settings.expt_config),
+        ),
+    }
+
+
+def _split_outputs_decision(
+    base_dir: Path,
+    sweep_tables: Sequence[Path],
+    params: Mapping[str, Any],
+    *,
+    force: bool,
+) -> ResumeDecision:
+    """Is everything a split holds beside its sweep what a run would write now?
+
+    Asked only of a split whose sweep is reusable (`_sweep_reuse_decision`). The
+    sweep's two tables are its inputs, by name, size and time. Verify asks the same
+    ([INV-11]).
+    """
+    decision = job_is_complete(
+        base_dir,
+        inputs=sweep_tables,
+        params=params,
+        check_inputs=True,
+        owns_dir=False,
+        name=SPLIT_OUTPUTS_RECORD,
+        require_params=True,
+        force=force,
+    )
+    if not decision.complete:
+        return decision
+    if not fingerprint_params(params):
+        # Their empty fingerprint compares with nothing, so every later change
+        # would pass unseen.
+        return ResumeDecision(False, "settings could not be fingerprinted")
+    # The record lists names, so a bundle's files are held apart, by their folder.
+    bundles = (read_job_manifest(base_dir, SPLIT_OUTPUTS_RECORD) or {}).get(_BUNDLES)
+    if not isinstance(bundles, Mapping):
+        return ResumeDecision(False, "record names no distance bundles")
+    gone = [
+        f"{name}/{file}"
+        for name, files in bundles.items()
+        for file in files
+        if not (base_dir / DISTANCE_DIR / name / file).is_file()
+    ]
+    if gone:
+        return ResumeDecision(
+            False, f"{len(gone)} recorded output(s) missing (e.g. {gone[0]})"
+        )
+    return decision
+
+
+def _clear_other_prefix_tables(
+    base_dir: Path,
+    prefix: str,
+    run_suffix: str,
+    *,
+    raw_path: Path,
+    corr_path: Path,
+    range_path: Path,
+    perimeter_path: Path,
+) -> None:
+    """Remove a split's tables under another ``output_prefix``, on a kept split too:
+    a reader globs them under any prefix, and one could be read first."""
+    # A range table under another `output_prefix` (or an older unsuffixed
+    # spelling) is a superseded one that interaction_model's glob could still
+    # read first: removed after the resume decision. This run's own table is
+    # written or dropped by the caller (user, 2026-12-10).
+    _clear_stale_outputs(
+        base_dir,
+        _RANGE_TABLE_GLOBS,
+        keep=lambda path: path in (range_path, perimeter_path),
+    )
+    # The sweep's raw and correlations tables under another prefix go the
+    # same way (the warehouse globs them under any prefix), in this split's
+    # spelling or in none; this prefix's own, in any spelling, are never
+    # touched (user, 2026-12-11).
+    if raw_path.is_file() and corr_path.is_file():
+        _clear_stale_outputs(
+            base_dir,
+            _SWEEP_TABLE_GLOBS,
+            keep=partial(
+                _not_an_old_prefix_sweep_table,
+                prefix=prefix,
+                run_suffix=run_suffix,
+            ),
+        )
+
+
+def _files_in(folder: Path) -> list[Path]:
+    """The outputs in one folder: its files but the records and hidden ones."""
+    records = {JOB_MANIFEST_NAME, LEVEL_VIEWS_RECORD, SPLIT_OUTPUTS_RECORD}
+    return sorted(
+        f
+        for f in folder.iterdir()
+        if f.is_file() and f.name not in records and not f.name.startswith(".")
+    )
 
 
 def _split_order(
@@ -1149,9 +1351,9 @@ def _read_cell_table(csv_path: Path) -> pd.DataFrame:
     never gets here (``_table_is_empty``).
 
     One exception: ``growth_analysis`` writes no growth column BY DESIGN when no track
-    reached the fit window (``_recompute_growth_table``); its provenance column
-    ``segment_index`` marks such a table. Those cells are real, so they are read with no
-    growth rate and still count as partners and own-strain neighbours.
+    reached the fit window; its provenance column ``segment_index`` marks such a
+    table. Those cells are real, so they are read with no growth rate and still count
+    as partners and own-strain neighbours.
     """
     table = pd.read_csv(csv_path)
     absent = sorted(set(_CELL_TABLE_KEYS).difference(table.columns))
@@ -1621,6 +1823,131 @@ def _measure_partner_occupancy(
     return emitted
 
 
+@dataclass
+class _CellSums:
+    """One cell's sums over the frames the perimeter profile read it in."""
+
+    partner: np.ndarray
+    both: np.ndarray
+    frames: int = 0
+    growth: float = 0.0
+
+
+def _perimeter_profile_rows(
+    chan_a_df: pd.DataFrame,
+    chan_b_df: pd.DataFrame,
+    chan_a_masks: np.ndarray,
+    chan_b_masks: np.ndarray,
+    pair: tuple[str, str],
+    position_id: str,
+    position_numeric: int | None,
+    level: float | None,
+    split_descriptor: str | None,
+    pixel_size_um: float,
+    *,
+    chan_a_index: FrameIndex | None = None,
+    chan_b_index: FrameIndex | None = None,
+    window: tuple[int, int, int, int] = (0, 0, 0, 0),
+    frames: Sequence[int] = (),
+) -> pd.DataFrame:
+    """One position's Spearman profile for the reported interaction range.
+
+    Dal Co et al.'s estimator: for each cell, the partner's share of the biomass within
+    a distance of its own outline (`_helpers.perimeter_profile`), averaged over the
+    frames read, against its mean growth rate; then Spearman over the cells of this
+    (channel, level) at each distance. One row per (channel, distance), so a position
+    costs a few hundred rows rather than one per cell-frame — the driver averages the
+    positions, as it does the ring profile.
+
+    Every ``PERIMETER_FRAME_STRIDE``-th frame of ``frames`` is read. A cell whose share
+    could not be measured at a distance is left out of that distance alone. A channel
+    with fewer than `PERIMETER_MIN_CELLS` cells writes no row.
+    """
+    step_px = PERIMETER_STEP_UM / pixel_size_um if pixel_size_um > 0 else 0.0
+    n_steps = int(round(PERIMETER_MAX_UM / PERIMETER_STEP_UM))
+    if step_px <= 0 or not len(frames):
+        return pd.DataFrame()
+    read = list(frames)[:: max(1, PERIMETER_FRAME_STRIDE)]
+    cells_by_side = (
+        _measurable_cells_by_frame(chan_a_df, read),
+        _measurable_cells_by_frame(chan_b_df, read),
+    )
+    stacks = (chan_a_masks, chan_b_masks)
+    lookups = (chan_a_index or FrameIndex(), chan_b_index or FrameIndex())
+    # Per side: the cell's sums over the frames it was read in.
+    totals: list[dict[int, _CellSums]] = [{}, {}]
+    for frame_number in read:
+        planes = [lookup.to_index(frame_number) for lookup in lookups]
+        if any(
+            plane < 0 or plane >= stack.shape[0]
+            for plane, stack in zip(planes, stacks, strict=True)
+        ):
+            continue
+        images = [stack[plane] for stack, plane in zip(stacks, planes, strict=True)]
+        bounds = chamber_bounds(window, images[0].shape)
+        for side in (0, 1):
+            here = cells_by_side[side].get(frame_number)
+            if here is None or here.empty:
+                continue
+            ids = label_stack_ids(here).to_numpy(dtype=np.int64)
+            partner, both = perimeter_profile(
+                images[side],
+                images[1 - side],
+                ids,
+                step_px=step_px,
+                n_steps=n_steps,
+                bounds=bounds,
+            )
+            rates = here["growth_rate"].to_numpy(dtype=np.float64)
+            for row, cell in enumerate(ids):
+                entry = totals[side].get(int(cell))
+                if entry is None:
+                    entry = _CellSums(
+                        np.zeros(n_steps, dtype=np.int64),
+                        np.zeros(n_steps, dtype=np.int64),
+                    )
+                    totals[side][int(cell)] = entry
+                entry.partner += partner[row]
+                entry.both += both[row]
+                entry.frames += 1
+                entry.growth += float(rates[row])
+    radii_um = (np.arange(n_steps) + 1) * PERIMETER_STEP_UM
+    out: list[dict[str, Any]] = []
+    for side in (0, 1):
+        if len(totals[side]) < PERIMETER_MIN_CELLS:
+            continue
+        shares = np.array(
+            [
+                np.where(e.both > 0, e.partner / np.maximum(e.both, 1), np.nan)
+                for e in totals[side].values()
+            ],
+            dtype=np.float64,
+        )
+        growth = np.array(
+            [e.growth / e.frames for e in totals[side].values()], dtype=np.float64
+        )
+        for k, radius in enumerate(radii_um):
+            column = shares[:, k]
+            usable = np.isfinite(column) & np.isfinite(growth)
+            n_cells = int(usable.sum())
+            rho = math.nan
+            if n_cells >= PERIMETER_MIN_CELLS:
+                rho = _corr(_ranks(column[usable]), _ranks(growth[usable]))
+            out.append(
+                {
+                    "position": position_id,
+                    "position_numeric": position_numeric,
+                    "channel": pair[side],
+                    "distance_microns": float(radius),
+                    "spearman_perimeter": rho,
+                    "n_cells": n_cells,
+                    "level": level,
+                    "split_descriptor": split_descriptor,
+                }
+            )
+    return pd.DataFrame(out)
+
+
 def _frames_held_by_either(
     first: pd.DataFrame, second: pd.DataFrame, lo: int, hi: int
 ) -> list[int]:
@@ -1629,7 +1956,7 @@ def _frames_held_by_either(
 
     A frame where one channel has no rows is a real partner share of 0 for the
     other channel's cells (its mask plane is there to say so), and the proximity
-    stage already measures it (``proximity._measure_pair`` takes the union, with
+    stage already measures it (``proximity.measure_pair()`` takes the union, with
     the plane check below), so the radius sweep reads the same frames
     (it intersected, a rule decided for the retired density filter). A channel with NO rows in the split is an absent channel, not a
     partner share of 0: nothing is measured, as before. A frame whose mask plane
@@ -1774,6 +2101,24 @@ def _measure_position_worker(
         pixel_size_um=pixel_size_um,
         window=window,
     )
+    # The reported interaction range's profile: per position, so the
+    # driver averages positions as it does the ring's. Travels with the A2 extras.
+    perimeter = _perimeter_profile_rows(
+        chan_a_df,
+        chan_b_df,
+        chan_a_masks,
+        chan_b_masks,
+        pair,
+        position_id,
+        pos_entry.number,
+        level,
+        split_descriptor,
+        pixel_size_um,
+        chan_a_index=load_frame_index(ch_res[pair[0]].h5_path),
+        chan_b_index=load_frame_index(ch_res[pair[1]].h5_path),
+        window=window,
+        frames=_frames_held_by_either(chan_a_df, chan_b_df, window_start, window_end),
+    )
     # Distance-INDEPENDENT A2 (nearest-donor) — computed once here at the base. Its
     # distance grid spans the widest swept radius
     # (the same scale the cumulative/annulus profiles probe). Best-effort.
@@ -1790,6 +2135,8 @@ def _measure_position_worker(
         frame_stride=NEIGHBOURHOOD_FRAME_STRIDE,
         split_descriptor=split_descriptor,
     )
+    if not perimeter.empty:
+        base_extras[PERIMETER_EXTRAS_KEY] = perimeter
     if not measurements:
         logger.warning("No measurements for %s in %s", pos_entry.label, split_text)
     return "ok", measurements, base_extras
@@ -2463,6 +2810,7 @@ def _plot_radius_profile(
     out_suffix: str = "spearman_correlation_radius",
     *,
     run_suffix: str = "",
+    xlabel: str = "Neighbourhood radius (µm)",
 ) -> None:
     """One figure per channel: ``corr_col`` vs neighbourhood radius, per level.
 
@@ -2530,7 +2878,7 @@ def _plot_radius_profile(
         ax.axhline(0.0, color="black", linewidth=0.8, linestyle="--", alpha=0.6)
         _apply_plot_style(
             ax,
-            xlabel="Neighbourhood radius (µm)",
+            xlabel=xlabel,
             ylabel=f"{y_label} (mean ± 95% CI)",
             title=f"{display} growth vs {partner_name} fraction",
         )
@@ -2548,6 +2896,122 @@ def _plot_radius_profile(
 # ---------------------------------------------------------------------------
 # Phase A1 — annulus-resolved interaction range (the peak radius)
 # ---------------------------------------------------------------------------
+
+
+def _perimeter_range_table(
+    profiles: pd.DataFrame,
+    *,
+    min_peak_correlation: float = DEFAULT_MIN_PEAK_CORRELATION,
+) -> pd.DataFrame:
+    """The REPORTED interaction range per (channel, level), from the perimeter profile.
+
+    Dal Co et al.'s estimator (`_perimeter_profile_rows`): the mean Spearman over the
+    positions at each distance, and the distance where that mean is highest, read
+    exactly as the ring's peak is (`_interaction_range_table`) so the two are read the
+    same way — at least `MIN_PEAK_POSITIONS` positions, and above
+    ``min_peak_correlation``, or the range is NaN and the status says why.
+
+    The range describes how far the partner's share still goes with growth. It is not a
+    diffusion length: `interaction_model`'s screening length answers that.
+    A single experiment's range is loose — its 95% interval is about 0.8 of its own
+    value — so quote a mean over acquisitions.
+
+    Args:
+        profiles: The per-position profiles, with ``spearman_perimeter`` and
+            ``distance_microns``; without them the table is empty.
+        min_peak_correlation: The mean correlation a group's range must exceed.
+    """
+    if profiles.empty or "spearman_perimeter" not in profiles.columns:
+        return pd.DataFrame()
+    has_level = "level" in profiles.columns and not profiles["level"].isna().all()
+    records: list[dict[str, Any]] = []
+    for channel in sorted(profiles["channel"].dropna().unique()):
+        ch_df = profiles[profiles["channel"] == channel]
+        groups = (
+            [
+                (c, ch_df[ch_df["level"] == c])
+                for c in sorted(ch_df["level"].dropna().unique())
+            ]
+            if has_level
+            else [(math.nan, ch_df)]
+        )
+        for level, grp in groups:
+            prof = (
+                grp.dropna(subset=["spearman_perimeter"])
+                .groupby("distance_microns", as_index=False)
+                .agg(
+                    corr=("spearman_perimeter", "mean"),
+                    n_positions=("position_numeric", "nunique"),
+                    cells=("n_cells", "sum"),
+                )
+                .sort_values("distance_microns")
+            )
+            if prof.empty:
+                continue
+            distances = prof["distance_microns"].to_numpy(dtype=float)
+            signed = prof["corr"].to_numpy(dtype=float)
+            n_pos = prof["n_positions"].to_numpy(dtype=int)
+            eligible = (n_pos >= MIN_PEAK_POSITIONS) & np.isfinite(signed)
+            best = math.nan
+            best_rho = math.nan
+            n_at = 0
+            if not eligible.any():
+                status = "too_few_positions"
+            else:
+                top = int(np.argmax(np.where(eligible, signed, -np.inf)))
+                if signed[top] > min_peak_correlation:
+                    status = "ok"
+                    best = float(distances[top])
+                    best_rho = float(signed[top])
+                    n_at = int(n_pos[top])
+                else:
+                    status = "no_positive_peak"
+            records.append(
+                {
+                    "channel": channel,
+                    "level": level,
+                    INTERACTION_RANGE_COLUMN: best,
+                    "interaction_range_spearman": best_rho,
+                    "interaction_range_status": status,
+                    "interaction_range_n_positions": n_at,
+                    "interaction_range_n_cells": int(prof["cells"].max()),
+                }
+            )
+    return pd.DataFrame(records)
+
+
+def _merge_range_tables(ring: pd.DataFrame, perimeter: pd.DataFrame) -> pd.DataFrame:
+    """One table: the reported interaction range and the ring's peak, side by side.
+
+    Outer on (channel, level), so a group only one estimator produced stays visible.
+    """
+    if perimeter.empty:
+        return ring
+    if ring.empty:
+        return perimeter
+    keys = [
+        k for k in ("channel", "level") if k in ring.columns and k in perimeter.columns
+    ]
+    if not keys:
+        return ring
+    left, right = ring.copy(), perimeter.copy()
+    for frame in (left, right):
+        if "level" in frame.columns:
+            frame["_key"] = frame["level"].map(_cm_key)
+    on = ["channel", "_key"] if "_key" in left.columns else ["channel"]
+    # The right's own level label is kept through the join, so a group only the
+    # reported estimator measured still names its level, the rule the ℓ_s
+    # cross-check follows. Where both sides have one they denote
+    # the same level, matched on `_cm_key`, and the ring's spelling wins.
+    right = right.rename(columns={"level": "_level_right"})
+    merged = left.merge(right, on=on, how="outer")
+    if "_level_right" in merged.columns:
+        merged["level"] = (
+            merged["level"].where(merged["level"].notna(), merged["_level_right"])
+            if "level" in merged.columns
+            else merged["_level_right"]
+        )
+    return merged.drop(columns=["_key", "_level_right"], errors="ignore")
 
 
 def _interaction_range_table(
@@ -3094,6 +3558,88 @@ def _level_title(level: Any) -> str:
     if isinstance(level, float) and math.isnan(level):
         return "ungrouped"
     return level_label(level, prefix="")
+
+
+def _perimeter_profile_table(
+    extras_by_key: Mapping[str, list[pd.DataFrame]],
+    path: Path,
+    reuse_existing: bool,
+    sparse_pairs: frozenset[tuple[int, str]] = frozenset(),
+) -> pd.DataFrame:
+    """The split's per-position profiles for the reported interaction range.
+
+    Written per position, every row kept; the range table and the figure leave out the
+    sparse (position, channel) pairs, as every other per-level view does. On a REUSE run
+    the workers did not measure, so the table on disk is read back instead of being
+    treated as one this run superseded.
+
+    Args:
+        extras_by_key: The workers' base extras, keyed by `PERIMETER_EXTRAS_KEY`.
+        path: Where the profile table is written (and read back from on a reuse).
+        reuse_existing: Whether this split reused its cached sweep.
+        sparse_pairs: The (position, channel) pairs the gate leaves out.
+    """
+    frames = [
+        f
+        for f in extras_by_key.get(PERIMETER_EXTRAS_KEY, [])
+        if f is not None and not f.empty
+    ]
+    if frames:
+        table = pd.concat(frames, ignore_index=True)
+        sort = [
+            c for c in ("position_numeric", "channel", "distance_microns") if c in table
+        ]
+        if sort:
+            table = table.sort_values(sort, ignore_index=True)
+        save_csv_atomic(path, sort_for_output(table), index=False)
+        logger.info("Saved the interaction-range profile to %s", path)
+    elif reuse_existing and path.is_file():
+        try:
+            table = pd.read_csv(path)
+        except (OSError, ValueError):
+            return pd.DataFrame()
+    else:
+        _drop_superseded_table(path, "interaction-range profile")
+        return pd.DataFrame()
+    return without_sparse_pairs(table, sparse_pairs)
+
+
+def _plot_perimeter_profile(
+    profiles: pd.DataFrame,
+    output_dir: Path,
+    prefix: str,
+    channel_meta: dict[str, dict[str, str]],
+    *,
+    run_suffix: str = "",
+    min_peak_correlation: float = DEFAULT_MIN_PEAK_CORRELATION,
+) -> None:
+    """One figure per channel: the reported interaction range's profile, per level.
+
+    Mean over positions with the 95% CI across them, the reported range marked. Drawn
+    like the ring's profiles (`_plot_radius_profile`) so the two are read side by side.
+    """
+    if profiles.empty or "spearman_perimeter" not in profiles.columns:
+        return
+    frame = profiles.rename(
+        columns={
+            "distance_microns": "circle_radius_microns",
+            "spearman_perimeter": "spearman_perimeter_profile",
+        }
+    )
+    frame["circle_radius"] = frame["circle_radius_microns"]
+    _plot_radius_profile(
+        frame,
+        output_dir,
+        prefix,
+        channel_meta,
+        corr_col="spearman_perimeter_profile",
+        y_label="Spearman correlation",
+        # NOT `*_interaction_range*`: the retired ξ figure's clear-out glob
+        # (`RETIRED_ANALYSES`) matches that and would delete this one.
+        out_suffix="interaction_profile",
+        run_suffix=run_suffix,
+        xlabel="Distance from the cell (µm)",
+    )
 
 
 def _emit_base_neighbourhood_outputs(
@@ -3842,7 +4388,7 @@ def _emit_condition_bundle(
 
     Writes the density panels and the partner-fraction bins (from the snapped
     raw_df) and the manifest. Every one is drawn from the raw table, which a
-    reuse run has too, so a reuse run redraws the whole bundle.
+    reuse run has too, so a split drawn again from its sweep redraws the whole bundle.
     """
     cond_dir = distance_dir / cond.name
     cond_dir.mkdir(parents=True, exist_ok=True)
@@ -4264,6 +4810,8 @@ def _run_single(
     if not test:
         measure_back_walls(config, [pe.label for pe in positions])
 
+    #: The splits kept whole: a reusable sweep and current outputs.
+    splits_reused: list[str] = []
     for split_token in split_order:
         split_label = describe_split_token(split_token)  # a key, not log text
         split_text = split_log_phrase(split_token)
@@ -4316,6 +4864,13 @@ def _run_single(
         )
         corr_path = apply_suffix_to_path(
             base_dir / f"{settings.output_prefix}_correlations.csv", run_suffix
+        )
+
+        range_path = apply_suffix_to_path(
+            base_dir / f"{settings.output_prefix}_interaction_range.csv", run_suffix
+        )
+        perimeter_path = apply_suffix_to_path(
+            base_dir / f"{settings.output_prefix}_interaction_profile.csv", run_suffix
         )
 
         # Distance-INDEPENDENT A2 base extras (per key from the workers),
@@ -4385,10 +4940,55 @@ def _run_single(
                 )
             log_resume_decision(f"radius measurement, {split_text}", decision)
         reuse_existing = reuse.reusable
+        outputs_params = _split_outputs_params(
+            config,
+            settings,
+            valid_positions,
+            split_token,
+            level_map=level_map,
+            sparse=sparse,
+        )
+        if reuse_existing:
+            logger.info("Reusing existing CSVs for %s", split_text)
+            # Everything else the split holds is drawn from its two sweep tables,
+            # and reading the raw one is minutes on a long split.
+            drawn = _split_outputs_decision(
+                base_dir,
+                [raw_path, corr_path],
+                outputs_params,
+                force=test or force_recompute(config),
+            )
+            log_resume_decision(f"radius figures and tables, {split_text}", drawn)
+            if drawn.complete:
+                kept_corr = _annotate_radius_table(
+                    pd.read_csv(corr_path), level_map, settings.pixel_size_um
+                )
+                _log_emptied_levels(
+                    kept_corr,
+                    without_sparse_pairs(kept_corr, sparse.pairs),
+                    f"Radius profile, {split_text}",
+                )
+                _clear_other_prefix_tables(
+                    base_dir,
+                    settings.output_prefix,
+                    run_suffix,
+                    raw_path=raw_path,
+                    corr_path=corr_path,
+                    range_path=range_path,
+                    perimeter_path=perimeter_path,
+                )
+                positions_ok += len(valid_positions)
+                positions_with_output.update(pe.number for pe in valid_positions)
+                splits_reused.append(split_label)
+                splits_with_data += 1
+                any_success = True
+                continue
+        # It goes before the first file it vouches for is replaced: a run killed
+        # part-way leaves a split the next run redraws.
+        job_manifest_path(base_dir, SPLIT_OUTPUTS_RECORD).unlink(missing_ok=True)
         # Set on the recompute path, written at the end of the split.
         record_measurement = record_views = False
         if reuse_existing:
-            logger.info("Reusing existing CSVs for %s", split_text)
             measure_index = _scan_measurement_index(raw_path, level_map)
             corr_df = _annotate_radius_table(
                 pd.read_csv(corr_path), level_map, settings.pixel_size_um
@@ -4593,37 +5193,40 @@ def _run_single(
                 )
             # Phase A1 — the peak radius of the annulus profile, per (channel,
             # level). Best-effort: empty when the annulus column is absent.
-            range_df = _interaction_range_table(
-                level_corr_df,
+            # The REPORTED interaction range: Dal Co's estimator,
+            # from the per-position profiles the workers measured. On a reuse run
+            # the workers did not run, so the previous profile table is read back
+            # rather than treated as superseded (as the A2 tables are).
+            perimeter_df = _perimeter_profile_table(
+                base_extras_by_key, perimeter_path, reuse_existing, sparse.pairs
+            )
+            range_df = _merge_range_tables(
+                _interaction_range_table(
+                    level_corr_df,
+                    min_peak_correlation=settings.min_peak_correlation,
+                ),
+                _perimeter_range_table(
+                    perimeter_df,
+                    min_peak_correlation=settings.min_peak_correlation,
+                ),
+            )
+            _plot_perimeter_profile(
+                perimeter_df,
+                base_dir,
+                plot_prefix,
+                channel_meta,
+                run_suffix=run_suffix,
                 min_peak_correlation=settings.min_peak_correlation,
             )
-            range_path = apply_suffix_to_path(
-                base_dir / f"{settings.output_prefix}_interaction_range.csv", run_suffix
-            )
-            # A range table under another `output_prefix` (or an older unsuffixed
-            # spelling) is a superseded one that interaction_model's glob could still
-            # read first: remove it on both paths, after the resume decision. This run's
-            # own table is written or dropped below (user, 2026-12-10).
-            _clear_stale_outputs(
+            _clear_other_prefix_tables(
                 base_dir,
-                _RANGE_TABLE_GLOBS,
-                keep=lambda path, own=range_path: path == own,
+                settings.output_prefix,
+                run_suffix,
+                raw_path=raw_path,
+                corr_path=corr_path,
+                range_path=range_path,
+                perimeter_path=perimeter_path,
             )
-            # The sweep's raw and correlations tables under another prefix go the
-            # same way (the warehouse globs them under any prefix), in this
-            # split's spelling or in none; this prefix's own, in any spelling,
-            # are never touched (user, 2026-12-11).
-            # Both own tables are on disk here on either path.
-            if raw_path.is_file() and corr_path.is_file():
-                _clear_stale_outputs(
-                    base_dir,
-                    _SWEEP_TABLE_GLOBS,
-                    keep=partial(
-                        _not_an_old_prefix_sweep_table,
-                        prefix=settings.output_prefix,
-                        run_suffix=run_suffix,
-                    ),
-                )
             if not range_df.empty:
                 save_csv_atomic(range_path, sort_for_output(range_df), index=False)
                 logger.info("Saved interaction-range summary to %s", range_path)
@@ -4732,6 +5335,7 @@ def _run_single(
                 base_dir,
                 stage="growth_radius_analysis",
                 job=f"split '{split_label}'",
+                stamp_code=True,
                 outputs=[raw_path, corr_path],
                 inputs=resume_inputs,
                 params=resume_params,
@@ -4744,6 +5348,24 @@ def _run_single(
                 outputs=[],
                 params=_level_views_params(config),
                 name=LEVEL_VIEWS_RECORD,
+            )
+        # Not over a sweep that lacks a position: that one has no record either.
+        if not test and (reuse_existing or record_measurement):
+            write_job_manifest(
+                base_dir,
+                stage="growth_radius_analysis",
+                job=f"figures and tables, split '{split_label}'",
+                stamp_code=True,
+                outputs=_files_in(base_dir),
+                inputs=[raw_path, corr_path],
+                params=outputs_params,
+                extra={
+                    _BUNDLES: {
+                        cond.name: [f.name for f in _files_in(distance_dir / cond.name)]
+                        for cond in conditions
+                    }
+                },
+                name=SPLIT_OUTPUTS_RECORD,
             )
 
         splits_with_data += 1
@@ -4864,6 +5486,11 @@ def _run_single(
         f"{len(positions_with_output)} position(s) OK "
         f"({positions_ok} position-split(s))"
     )
+    if splits_reused:
+        msg += (
+            f"; {len(splits_reused)} of {len(split_order)} split(s) unchanged since "
+            "the last run, outputs kept"
+        )
     if without_partner_data:
         msg += (
             f", {len(without_partner_data)} without partner data in any split "
@@ -4901,6 +5528,8 @@ def _run_single(
             "positions_without_partner_data": without_partner_data,
             "exec_failures": exec_failures,
             "splits_with_data": splits_with_data,
+            # The splits kept whole, neither measured nor drawn.
+            "splits_reused": splits_reused,
             "verification": verification,
             "key_plots": key_plots,
             "sparse_excluded": sparse_excluded,
@@ -5232,7 +5861,10 @@ _DENSITY_ADJUSTED_GLOBS = ("partner_effect*.csv", "partner_effect_*.png")
 #: retired xi figure is a PNG, the condition bundles are in `distance/`). Not
 #: named `_OUTPUT_GLOBS`: that name declares the stage's whole output family to
 #: the output-tree audit and the wiki rules, which this one table is not.
-_RANGE_TABLE_GLOBS: tuple[str, ...] = ("*_interaction_range.csv",)
+_RANGE_TABLE_GLOBS: tuple[str, ...] = (
+    "*_interaction_range.csv",
+    "*_interaction_profile.csv",
+)
 
 #: The sweep's raw and correlations tables under ANY `output_prefix`, cleared
 #: from each split's radius directory once this run's own two are on disk. The
@@ -5701,20 +6333,19 @@ def run(
 ) -> StageResult:
     """Run the interaction-distance analysis.
 
-    The correlation-vs-radius sweep + the A1 peak table + A2 are produced once at the
-    ``radius_analysis/`` base (distance-independent); every distance-dependent
-    output (density panels, partner-fraction bins) is produced per
-    *condition* under ``radius_analysis/distance/`` — one ``manual_<R>um`` per
-    ``growth_radius_analysis.distances_microns`` entry (the data-driven ``auto``
-    condition is retired, and an earlier run's ``distance/auto/`` is removed).
-    Without `growth_radius_analysis.selected_splits`, while `splits.split_ranges`
-    declares splits, a lineage folder of a split it does not declare (a renamed
-    split) and the unsplit root (from before splits were added) are named in the
-    message and `details["stale_split_folders"]`, not swept.
-    A real run that returns rc=0 removes the retired analyses' files
-    (`RETIRED_ANALYSES`) from every base directory and ``distance/<condition>/``
-    bundle on disk, those of a split left out of the selection and of a distance
-    no longer configured included, and lists them in
+    Writes the sweep over radii, its peak table and the nearest-donor tables per
+    split at the ``radius_analysis/`` base, and one ``distance/manual_<R>um/``
+    bundle per ``growth_radius_analysis.distances_microns`` entry.
+
+    A split whose sweep and other outputs are current is kept, and
+    `details["splits_reused"]` names it; one whose sweep alone is current is drawn
+    again from it. ``partner_effect`` reads every split, so it is fitted on every
+    run. ``--force`` and test mode keep nothing.
+
+    Without `growth_radius_analysis.selected_splits`, a lineage folder of an
+    undeclared split, and the unsplit root once splits are declared, are named in
+    `details["stale_split_folders"]`, not swept. A successful real run
+    removes the retired analyses' files (`RETIRED_ANALYSES`) and lists them in
     `details["retired_files_removed"]`.
 
     Args:
@@ -5750,6 +6381,20 @@ def verify_growth_radius_analysis_outputs(
     *,
     test: bool = False,
 ) -> dict[str, Any]:
+    """Check that the radius analysis wrote every output the current config asks for.
+
+    It covers the positions, splits and settings the run covers, and refuses outputs
+    left by a run with others. An experiment with one strain is a skip, never a
+    failure.
+
+    Args:
+        config: The experiment config.
+        test: Check the outputs of a ``--test`` run instead.
+
+    Returns:
+        ``ok``, the files ``found`` and ``missing``, and an ``error`` where there is
+        one.
+    """
     try:
         settings = _build_settings(config, quiet=True)
     except Exception as exc:  # noqa: BLE001 - besteffort
@@ -5787,6 +6432,8 @@ def verify_growth_radius_analysis_outputs(
     # Nor an earlier run's bundles for a split the config no longer declares (or
     # the pre-split flat one): run() left those folders alone.
     left_out: set[Path] = set()
+    order: list[str] = []
+    positions: list[_PositionEntry] = []
     tracking_root = _resolve_tracking_root(settings.source_directory)
     if tracking_root is not None:
         try:
@@ -5929,6 +6576,61 @@ def verify_growth_radius_analysis_outputs(
             "missing": [],
         }
 
+    # Everything beside the sweep, against the record of the run that drew it, as
+    # run() decides. A split without one was drawn before the record existed and is
+    # judged by the checks around this one.
+    drawn_current: set[Path] = set()
+    drawn_stale: list[str] = []
+    for base, split_token in (
+        [(split_output_dir(radius_dir, t), t) for t in order]
+        if level_map is not None
+        else []
+    ):
+        if (
+            base not in base_dirs
+            or not job_manifest_path(base, SPLIT_OUTPUTS_RECORD).is_file()
+        ):
+            continue
+        scope = _resolve_split_scope(
+            positions,
+            [split_token] if split_token else None,
+            split_text=split_log_phrase(split_token),
+            pair=channel_pair(config),
+            split_token=split_token,
+            quiet=True,
+        )
+        decision = _split_outputs_decision(
+            base,
+            [
+                apply_suffix_to_path(base / f"{prefix}_{table}.csv", scope.run_suffix)
+                for table in ("raw", "correlations")
+            ],
+            _split_outputs_params(
+                config,
+                settings,
+                scope.valid_positions,
+                split_token,
+                level_map=level_map or {},
+                sparse=sparse_channel_pairs(
+                    settings.source_directory / ANALYSIS_DIR_NAME,
+                    split_token,
+                    settings.gate,
+                ),
+            ),
+            force=False,
+        )
+        if decision.complete:
+            drawn_current.add(base)
+        else:
+            drawn_stale.append(f"{split_log_phrase(split_token)}: {decision.reason}")
+    if drawn_stale:
+        return {
+            "ok": False,
+            "error": "figures and tables: " + "; ".join(drawn_stale),
+            "found": [str(p) for p in found],
+            "missing": [],
+        }
+
     # [INV-11] Don't pass on stale output from a prior run with a different
     # position set: the per-position raw CSVs must fall within the configured
     # scope (a subset is fine — splits/skips legitimately drop positions).
@@ -5938,6 +6640,9 @@ def verify_growth_radius_analysis_outputs(
 
         csv_positions: set[int] = set()
         for raw_csv in _in_scope(_base_dir_glob(radius_dir, f"{prefix}_raw*.csv")):
+            if raw_csv.parent in drawn_current:
+                # Its record names this very table and the positions in it.
+                continue
             # ONE COLUMN, IN BOUNDED CHUNKS. This read is only ever asking which
             # position numbers appear, and `pd.read_csv(raw_csv)` materialised the
             # whole multi-gigabyte table to answer it. The analysis itself moved

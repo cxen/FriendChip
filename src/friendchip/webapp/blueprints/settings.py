@@ -64,6 +64,7 @@ def api_factors() -> ResponseReturnValue:
 
 @bp.route("/api/save", methods=["POST"])
 def api_save() -> ResponseReturnValue:
+    """Save the whole config from the raw JSON editor."""
     state = current_state()
     payload, refused = json_object()
     if refused:
@@ -90,6 +91,7 @@ def api_save() -> ResponseReturnValue:
 
 @bp.route("/api/source-dir", methods=["POST"])
 def api_source_dir() -> ResponseReturnValue:
+    """Open another experiment folder."""
     payload, refused = json_object()
     if refused:
         return jsonify({"error": refused}), 400
@@ -103,6 +105,9 @@ def api_source_dir() -> ResponseReturnValue:
 
 @bp.route("/api/validate", methods=["POST"])
 def api_validate() -> ResponseReturnValue:
+    """What stops each stage from running, for the config sent or, with none, the open
+    one.
+    """
     state = current_state()
     payload, refused = json_object()
     if refused:
@@ -115,6 +120,7 @@ def api_validate() -> ResponseReturnValue:
 
 @bp.route("/api/pipeline-settings", methods=["POST"])
 def api_pipeline_settings() -> ResponseReturnValue:
+    """Save the Pipeline Settings page; the answer names each value the save changed."""
     state = current_state()
     payload, refused = json_object()
     if refused:
@@ -149,11 +155,12 @@ def api_pipeline_settings() -> ResponseReturnValue:
 
 @bp.route("/api/optical-flow/settings", methods=["POST"])
 def api_optical_flow_settings() -> ResponseReturnValue:
+    """Save the optical-flow settings."""
     state = current_state()
     payload, refused = json_object()
     if refused:
         return jsonify({"error": refused}), 400
-    patch, error = _optical_flow_settings_patch(payload)
+    patch, error = _optical_flow_settings_patch(payload, state.config)
     if error:
         return jsonify({"error": error}), 400
     saved_path, save_error = srv.save_config_patch(state, patch)
@@ -169,11 +176,12 @@ def api_optical_flow_settings() -> ResponseReturnValue:
 
 @bp.route("/api/growth-of/settings", methods=["POST"])
 def api_growth_of_settings() -> ResponseReturnValue:
+    """Save the settings of the optical-flow growth rates."""
     state = current_state()
     payload, refused = json_object()
     if refused:
         return jsonify({"error": refused}), 400
-    patch, error = _growth_of_settings_patch(payload)
+    patch, error = _growth_of_settings_patch(payload, state.config)
     if error:
         return jsonify({"error": error}), 400
     saved_path, save_error = srv.save_config_patch(state, patch)
@@ -189,6 +197,7 @@ def api_growth_of_settings() -> ResponseReturnValue:
 
 @bp.route("/api/experiment", methods=["POST"])
 def api_experiment() -> ResponseReturnValue:
+    """Save the experiment's name and notes."""
     state = current_state()
     payload, refused = json_object()
     if refused:
@@ -204,11 +213,12 @@ def api_experiment() -> ResponseReturnValue:
 
 @bp.route("/api/acquisition", methods=["POST"])
 def api_acquisition() -> ResponseReturnValue:
+    """Save the acquisition settings."""
     state = current_state()
     payload, refused = json_object()
     if refused:
         return jsonify({"error": refused}), 400
-    patch, error = _acquisition_patch(payload)
+    patch, error = _acquisition_patch(payload, state.config)
     if error or patch is None:
         return jsonify({"error": error}), 400
     saved_path, save_error = srv.save_config_patch(state, patch)
@@ -224,6 +234,7 @@ def api_acquisition() -> ResponseReturnValue:
 
 @bp.route("/api/splits", methods=["POST"])
 def api_splits() -> ResponseReturnValue:
+    """Save the timelapse splits; the answer says what the save left out or changed."""
     state = current_state()
     payload, refused = json_object()
     if refused:
@@ -244,11 +255,12 @@ def api_splits() -> ResponseReturnValue:
 
 @bp.route("/api/notifications/settings", methods=["POST"])
 def api_notifications_settings() -> ResponseReturnValue:
+    """Save the notification settings."""
     state = current_state()
     payload, refused = json_object()
     if refused:
         return jsonify({"error": refused}), 400
-    patch, error = _notifications_settings_patch(payload)
+    patch, error = _notifications_settings_patch(payload, state.config)
     if error or patch is None:
         return jsonify({"error": error}), 400
     saved_path, save_error = srv.save_config_patch(state, patch)
@@ -264,6 +276,7 @@ def api_notifications_settings() -> ResponseReturnValue:
 
 @bp.route("/api/generate-slurm", methods=["POST"])
 def api_generate_slurm() -> ResponseReturnValue:
+    """Save the cluster settings and write the SLURM scripts."""
     from friendchip.config.adapters import source_directory as get_source_dir
     from friendchip.slurm import write_slurm_scripts
 
@@ -301,13 +314,13 @@ def api_generate_slurm() -> ResponseReturnValue:
         return jsonify(
             {
                 "error": (
-                    "hpc_experiment_path is required — set it, or set both share "
+                    "HPC experiment path is required — set it, or set both share "
                     f"roots so it can be derived ({how})"
                 )
             }
         ), 400
     if not merged_cfg.get("hpc_repo_dir"):
-        return jsonify({"error": "hpc_repo_dir is required"}), 400
+        return jsonify({"error": "HPC repo parent dir is required"}), 400
     src = get_source_dir(state.config)
     if not src:
         return jsonify({"error": "source_directory not set in config"}), 400

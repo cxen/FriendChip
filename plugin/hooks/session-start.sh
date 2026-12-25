@@ -82,7 +82,22 @@ esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 # with a copy of the experiment: named, never offered as runnable. A checkout that
 # is a linked git worktree (`.git` is a file) is flagged as a likely development
 # copy. A report older than the record names none: say nothing.
+#
+# A shared install this account cannot write (install.sh --shared: the checkout beside
+# its own bin/) refuses a plain `pixi run`; its launcher is the way in. The test is
+# the one the CLI makes (`is_read_only`, `shared_prefix` in io/install.py).
+shared_launcher() {
+    root=$(dirname "$1")
+    writes=$root
+    [ -d "$root/.pixi" ] && writes=$root/.pixi
+    prefix=$(dirname "$root")
+    if [ ! -w "$writes" ] && [ -f "$prefix/bin/pixi" ] && [ -f "$prefix/bin/friendchip" ]; then
+        printf '%s' "$prefix/bin/friendchip"
+    fi
+}
+
 checkout=""
+launcher=""
 seen=""
 n=0
 listed=""
@@ -101,13 +116,17 @@ if [ -f "$found/friendchip_config.json" ] && [ -d "$found/.friendchip/reports" ]
             [ -n "$first_ok" ] || first_ok=$m
         else
             tag=""
+            launcher=$(shared_launcher "$m")
+            [ -z "$launcher" ] || tag=" (a shared install this account cannot write: run it as \`$(esc "$launcher") ...\`, never with pixi run)"
             [ -n "$first_ok" ] || first_ok=$m
         fi
         if [ -n "$listed" ]; then listed="$listed; "; fi
         listed="$listed$(esc "$m")$tag"
     done
 fi
-if [ "$n" -eq 1 ] && [ -n "$first_ok" ]; then
+if [ "$n" -eq 1 ] && [ -n "$launcher" ]; then
+    checkout=" Its stage reports were written from the FriendChip checkout $listed. That command picks the environment itself."
+elif [ "$n" -eq 1 ] && [ -n "$first_ok" ]; then
     checkout=" Its stage reports were written from the FriendChip checkout $listed: run the CLI with \`pixi run --manifest-path $(esc "$first_ok") -e bioio friendchip ...\` (the stage's own env for a processing stage)."
     case "$listed" in *"worktree"*)
         checkout="$checkout Ask the user before running a processing stage from a development copy." ;;
@@ -115,7 +134,7 @@ if [ "$n" -eq 1 ] && [ -n "$first_ok" ]; then
 elif [ "$n" -eq 1 ]; then
     checkout=" Its stage reports name the FriendChip checkout $listed, which came with a copy of the experiment: do not use it; ask the user where their checkout is."
 elif [ "$n" -gt 1 ] && [ -n "$first_ok" ]; then
-    checkout=" Its stage reports were written from more than one FriendChip checkout, newest first: $listed. Any of them present here can run the read-only \`pixi run --manifest-path <checkout>/pixi.toml -e bioio friendchip status ...\`; ask the user which checkout to use before running any processing stage."
+    checkout=" Its stage reports were written from more than one FriendChip checkout, newest first: $listed. Any of them present here can run the read-only \`pixi run --manifest-path <checkout>/pixi.toml -e bioio friendchip status ...\` (a shared install: its own command, named beside it); ask the user which checkout to use before running any processing stage."
 elif [ "$n" -gt 1 ]; then
     checkout=" Its stage reports name more than one FriendChip checkout, none on this machine: $listed. Do not use them; ask the user where their checkout is."
 fi

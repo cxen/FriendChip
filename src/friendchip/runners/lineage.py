@@ -41,7 +41,12 @@ from typing import Any, TypeVar
 import numpy as np
 
 from friendchip.config.adapters import source_directory
-from friendchip.image.channels import derivation_channels, position_pair
+from friendchip.image.channels import (
+    NONFLUOR_CHANNEL,
+    derivation_channels,
+    image_folder,
+    position_pair,
+)
 from friendchip.io.discovery import is_real_data_file
 from friendchip.io.splits import (
     LAYOUT_KEY,
@@ -666,11 +671,13 @@ def _collect_raw_tiffs_by_stems(
     for mask_path in mask_files:
         stem = mask_path.stem  # already stripped of .tif extension
         tiff_stem = stem.removesuffix("_cp_masks")
+        stems = [tiff_stem]
+        head, held, tail = tiff_stem.rpartition(NONFLUOR_CHANNEL)
+        if held:  # derived from Phase and imaged in it alone
+            stems.append(head + tiff_channel_dir.name + tail)
         found: Path | None = None
-        for ext in (".tif", ".tiff"):
-            candidate = tiff_channel_dir / (  # chamber-source-exempt: a file
-                tiff_stem + ext
-            )
+        for name in (s + ext for s in stems for ext in (".tif", ".tiff")):
+            candidate = tiff_channel_dir / name  # chamber-source-exempt: a file
             if candidate.exists():
                 found = candidate
                 break
@@ -2164,7 +2171,10 @@ def _lineage_source_dirs(
     source_dir = Path(source_directory(config))
     return (
         source_dir / SEGMENTATION_DIR_NAME / pos_name / channel,
-        _tiff_root(config, source_dir) / source_position(config, pos_name) / channel,
+        # The non-fluorescent strain's images are Phase's.
+        image_folder(
+            _tiff_root(config, source_dir) / source_position(config, pos_name), channel
+        ),
     )
 
 
@@ -3500,7 +3510,7 @@ def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePr
     Read by ``friendchip plan``. Jobs come from
     ``_resolve_lineage_jobs`` — the same resolver ``run()`` and
     ``verify_lineage_outputs`` share ([INV-11]) — and the verdict from the same
-    ``job_is_complete`` call ``_process_one`` makes, ``owns_dir=False`` included.
+    ``job_is_complete`` call ``_process_lineage_task`` makes, ``owns_dir=False`` included.
     That flag is not incidental: ``lineage/`` is SHARED with ``growth_analysis``,
     so a whole-directory count reads 6 files against a manifest of 4 and refuses
     to resume on every real experiment while every fixture passes.

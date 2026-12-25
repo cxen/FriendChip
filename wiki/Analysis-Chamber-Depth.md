@@ -29,6 +29,12 @@ Then open, under `Growth_rates_analysis/whole_chamber/depth_analysis/`:
 Every file name ends `_<scope>[_<split>]` (*The outputs*, under Reference). Depth is in µm from the opening
 and assumes the chamber depth you set (`chamber.chamber_depth_microns`). The depth axis says so.
 
+![Mean growth rate against depth from the opening for one strain of the demo: about 0.5 per hour near the opening, falling below 0.1 per hour beyond about 47 µm](images/chamber-depth-profile.png)
+
+*`depth_profile_<channel>` of the demo experiment in `examples/`, one strain. Growth is highest near the opening and
+falls toward the closed end. The curve starts at about 13 µm because the crop leaves out the entrance. The demo has one
+position, so there is no band and no spread between chambers to judge the curve by.*
+
 | Figure | What it shows | How to read it |
 |---|---|---|
 | `depth_profile_<channel>` | Mean growth against depth, one line per level, per split. The band is the 95% CI across positions | The shape that a single correlation hides. A position's bin is drawn only on `MIN_CELLS_PER_BIN` cell-frames; the figure counts the bins it left out, and the table keeps them |
@@ -656,6 +662,44 @@ or no cell at the interface any more. Its earlier tables, figures and `_job.json
 too once empty. The stage message names the folder, and `details.cleared_split_outputs` lists the files per
 `<scope>/<split>`. A `--test` run clears nothing of this kind.
 
+### Which splits a re-run redoes
+
+A split whose outputs are current in every scope keeps its files, and only the others are written again. The log says
+which, and why:
+
+- `Skipping depth analysis, split 'starved' — complete`
+- `Running depth analysis, split 'starveddrug' — inputs changed`
+
+The stage message counts the kept splits (`1 of 2 split(s) unchanged since the last run, outputs kept`), and
+`details.splits_reused` names them. The message and the report cover a kept split as they did in the run that
+wrote it.
+
+**The maps, their edge tables and their figures are drawn from every split.** They are written again when any split is, and
+also when a steady interval `data_quality` recorded, a medium change in `movies.timelapse_labels`, a declared split's
+range or a reporter setting changed. A kept split's tables are then read once more for the maps, and its own folders stay
+as they are. The log line is `Skipping depth x time maps — complete` or `Running depth x time maps — …`.
+
+A split is redone when a file its record lists is gone, or when any of this differs:
+
+| What | When it changes |
+|---|---|
+| The split's own tables | A position's `_updated.csv` or, for an interface scope, its `proximity_strack.csv` was rewritten (by name, size and modification time), appeared or went |
+| The positions | Another `positions.selected`, or a position with new tracking output |
+| The levels | A position moved to another level, or the groups follow another column of the sample sheet |
+| What was left out | `growth_analysis.min_cells_per_frame`, `growth_analysis.excluded_positions` or its reasons, `analysis.factors.dose_splits`, or a chamber of **this** split that crossed the cell count |
+| The depth | The chamber depth, a crop or stabilisation rectangle, or a measured back wall |
+| The clock | The frame interval, or the acquisition times in `Tiff/_frame_times.json` |
+| The other settings | The bin width, the pixel size, the channels, an interface scope's threshold or the channel it keeps whole |
+| The figures' look | A strain's colour or name, or a chamber's shown name |
+
+These splits are redone too:
+
+- a split in which a position could not be read last time;
+- a split with a scope that had nothing to write, because it leaves no record there;
+- every split under `--test` and `--force`. Use `--force` after changing the code that writes these files.
+
+A change to another split's rows in the sample-wide tables does not redo this one.
+
 ### What `verify` actually proves
 
 Each split folder holds a record, `_job.json`, of what its tables were made from. The run-level record
@@ -666,7 +710,7 @@ Each split folder holds a record, `_job.json`, of what its tables were made from
 | A split stale | A position's lineage was built again, a crop was drawn again, or the pixel size, bin width, chamber depth, a back-wall buffer or a gate changed |
 | An interface scope's split stale | Also when `proximity` ran again |
 | A whole-chamber split stale | Also when the clock changed: `growth_analysis.time_between_images_min`, or the content of `Tiff/_frame_times.json` for the selected positions. Exporting the same times again changes nothing |
-| The maps stale | Any split's lineage tables, a setting or the clock changed |
+| The maps stale | Any split's lineage tables, a setting, the clock or anything else the maps show changed (*Which splits a re-run redoes*) |
 | A file missing | A file or map a record lists is gone, or the folder of a split the last run wrote |
 
 **A position that fails to read is reported.** Its rows are missing from that split's tables. The log, the
@@ -681,6 +725,6 @@ new `_job.json`. Re-run once the position reads.
 |---|---|
 | A `correlation_p` made row by row | It is far too small, and the table reads stale. Re-run `growth_depth_analysis` |
 | A `correlation_p_method` of `ols_cr1_track_t_ntracks_minus_1` in a table whose lineage has `source_trackID` | A track split by the jump gate was counted once per piece, and the p came out too small. The table reads stale; re-run the stage |
-| No `_job.json` or `_depth_run.json`, or a record without `proximity_fingerprinted` | `verify` checks only what the old record holds. Re-run the stage for the full check |
+| No `_job.json` or `_depth_run.json`, or a record without `proximity_fingerprinted` or `view` | `verify` checks only what the old record holds. The next run writes every split again, once, with the full record |
 | A steady-state record that names a non-`Cm` numeric panel `Cm <n>` | Nothing. It is still read, under the bare level |
 | A per-channel `pixel_size_um` map | Its first value is used |

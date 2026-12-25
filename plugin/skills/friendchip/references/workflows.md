@@ -1,6 +1,6 @@
 # Worked recipes
 
-All commands run from a FriendChip checkout. `C=<exp>/friendchip_config.json`.
+All commands run from a FriendChip checkout; on a shared install, see SKILL.md §1. `C=<exp>/friendchip_config.json`.
 
 ## "What state is this experiment in?"
 
@@ -25,6 +25,9 @@ pixi run -e bioio friendchip batch pipeline --list one.tsv --log pipeline.log
 pixi run -e bioio friendchip status --config "$C"
 pixi run -e bioio friendchip montage-review --config "$C"   # then look at every strip (SKILL.md §4)
 ```
+
+With only TIFFs and no raw file, `friendchip import-tiffs` replaces the first command and the export
+(`wiki/Guide-Start-from-TIFF-Files.md` in the checkout).
 
 The two `configure --config` steps start the webapp and block until the user finishes in the
 browser: hand them to the user rather than running them yourself.

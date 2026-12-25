@@ -74,6 +74,8 @@ from friendchip.stages.base import StageResult, disabled_result
 
 logger = logging.getLogger("friendchip.growth_of")
 
+_NO_SOURCE_DIRECTORY = "paths.source_directory is not set"
+
 # The output root, and — deliberately — the ONLY module-level `*_DIR_NAME` here:
 # the maintainers' output-tree audit pairs a runner's
 # `_OUTPUT_GLOBS` with its single directory constant and skips a module that
@@ -1408,6 +1410,23 @@ def _scaling_factor(config: Mapping[str, Any]) -> float | None:
     return 3600.0 / dt_s
 
 
+def _scaling_or_refusal(config: Mapping[str, Any]) -> float | str:
+    """`_scaling_factor`, or as text why the run refuses the interval behind it.
+
+    Run and `config_refusal` both ask here, so a plan gives the run's own words.
+    """
+    try:
+        scaling_factor = _scaling_factor(config)
+    except ConfigRefusedError as exc:
+        return str(exc)
+    if scaling_factor is None:
+        return (
+            "growth_of.frame_interval_seconds is required — set it to the acquisition "
+            "interval in seconds, or set growth_analysis.time_between_images_min."
+        )
+    return scaling_factor
+
+
 def _record_job(
     out_dir: Path,
     pos: str,
@@ -1941,7 +1960,7 @@ def verify_outputs(config: Mapping[str, Any], *, test: bool = False) -> dict[str
     result["positions_without_data"] = [p for p in positions if p not in covered]
     # A scope the run refuses is never a pass ([INV-11]): with no channel or no
     # position there is no job, and nothing missing.
-    refusal = _empty_scope_refusal(config, sc)
+    refusal = _empty_scope_refusal(config, sc.positions, sc.channels)
     if refusal is not None:
         result["error"] = refusal
         result["complete"] = False
@@ -2172,11 +2191,13 @@ def _resolve_jobs(config: Mapping[str, Any], *, test: bool) -> _GofScope:
     )
 
 
-def _empty_scope_refusal(config: Mapping[str, Any], sc: _GofScope) -> str | None:
+def _empty_scope_refusal(
+    config: Mapping[str, Any], positions: list[str], channels: list[str]
+) -> str | None:
     """Why run refuses a scope with no position or no channel, or `None`.
 
     Run and verify both ask here ([INV-11]), so a config the run refuses never
-    verifies complete over no job. Under
+    verifies complete over no job, and so does `config_refusal`. Under
     ``acquisition.fluorescence_is_expression`` `_resolve_channels` drops every
     reporter, so a ``channels.selected`` of reporters only leaves no channel; the
     refusal names them rather than calling the selection empty.
@@ -2184,11 +2205,12 @@ def _empty_scope_refusal(config: Mapping[str, Any], sc: _GofScope) -> str | None
     Args:
         config: The experiment config; `acquisition.fluorescence_is_expression` and
             `channels.selected` are read to name the reporters.
-        sc: The stage's resolved scope (`_resolve_jobs`).
+        positions: The positions in scope (`_resolve_jobs`).
+        channels: The channels in scope, the reporters already dropped.
     """
-    if not sc.positions:
+    if not positions:
         return "No positions selected (positions.selected)"
-    if sc.channels:
+    if channels:
         return None
     reporters = reporter_channels(config)
     if not reporters:
@@ -2199,6 +2221,42 @@ def _empty_scope_refusal(config: Mapping[str, Any], sc: _GofScope) -> str | None
         "measured and never a flow channel: no channel is left for growth_of. "
         "Add Phase to channels.selected."
     )
+
+
+def config_refusal(config: Mapping[str, Any]) -> str | None:
+    """Why the stage would refuse this config, or ``None``.
+
+    The stage has no ``preview_resume``, so ``friendchip plan`` reads this
+    instead and shows the refusal `run()` makes. It asks what
+    `run()` asks of the config, in its order: the switch, the source directory,
+    the positions and channels, the interval, the split names. A stage switched
+    off is never refused. No output tree is read: a missing input is the plan's
+    own check.
+
+    Args:
+        config: The experiment config; the `growth_of` section, the source directory,
+            the acquisition interval and the position, channel and split selections
+            are read.
+    """
+    try:
+        if not config_switch(config, "growth_of.enabled"):
+            return None
+        if not source_directory(config):
+            return _NO_SOURCE_DIRECTORY
+        refusal = _empty_scope_refusal(
+            config, _resolve_positions(config), _resolve_channels(config)
+        )
+        _names, unresolved = _resolve_split_names(
+            config, _resolve_split_ranges(config), test=False
+        )
+    except ValueError as exc:  # run() stops on it too
+        return str(exc)
+    if refusal is not None:
+        return refusal
+    scaling_factor = _scaling_or_refusal(config)
+    if isinstance(scaling_factor, str):
+        return scaling_factor
+    return _unresolved_splits_message(unresolved) if unresolved else None
 
 
 # ---------------------------------------------------------------------------
@@ -2324,14 +2382,14 @@ def run(
         )
 
     if not source_directory(config):
-        return StageResult("growth_of", 1, "paths.source_directory is not set")
+        return StageResult("growth_of", 1, _NO_SOURCE_DIRECTORY)
     # [INV-11] one scope for run() and verify_outputs(), test reduction included.
     sc = _resolve_jobs(config, test=test)
     source_dir, of_root, masks_root = sc.source_dir, sc.of_root, sc.masks_root
     if not source_dir.is_dir():
         return StageResult("growth_of", 1, f"Source directory not found: {source_dir}")
     positions, channels = sc.positions, sc.channels
-    refusal = _empty_scope_refusal(config, sc)
+    refusal = _empty_scope_refusal(config, sc.positions, sc.channels)
     if refusal is not None:
         return StageResult("growth_of", 1, refusal)
     if not of_root.is_dir():
@@ -2353,17 +2411,9 @@ def run(
         geo.margin,
         geo.depth_frac,
     )
-    try:
-        scaling_factor = _scaling_factor(config)
-    except ConfigRefusedError as exc:
-        return StageResult("growth_of", 1, str(exc))
-    if scaling_factor is None:
-        return StageResult(
-            "growth_of",
-            1,
-            "growth_of.frame_interval_seconds is required — set it to the acquisition "
-            "interval in seconds, or set growth_analysis.time_between_images_min.",
-        )
+    scaling_factor = _scaling_or_refusal(config)
+    if isinstance(scaling_factor, str):
+        return StageResult("growth_of", 1, scaling_factor)
     # The recorded acquisition times, read once: a job whose
     # every measured frame is timed scales each pair by its own interval; the
     # constant above is the fallback. No record -> {} -> the constant everywhere.

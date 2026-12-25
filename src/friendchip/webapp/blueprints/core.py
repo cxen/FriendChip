@@ -21,6 +21,7 @@ from friendchip.config.store import (
     load_config,
     migrate_config,
 )
+from friendchip.runners._helpers import DENOISING_METHOD_ALIASES
 from friendchip.stages.registry import stage_statuses
 from friendchip.stages.reports import montage_review_status, read_stage_reports
 from friendchip.webapp import server as srv
@@ -38,11 +39,15 @@ bp = Blueprint("core", __name__)
 @bp.route("/")
 @bp.route("/index.html")
 def root() -> ResponseReturnValue:
+    """The page itself."""
     return send_from_directory(srv._TEMPLATES_DIR, "index.html")
 
 
 @bp.route("/api/events")
 def api_events() -> ResponseReturnValue:
+    """The stream of progress messages the page listens to; refused when too many pages
+    are connected.
+    """
     state = current_state()
     client_q = state.register_sse_client()
     if client_q is None:
@@ -71,6 +76,9 @@ def api_events() -> ResponseReturnValue:
 
 @bp.route("/api/state")
 def api_state() -> ResponseReturnValue:
+    """Everything the page needs to draw itself: the config, the defaults, and the state
+    of each section and stage.
+    """
     state = current_state()
     config = state.config
     reports = read_stage_reports(config)
@@ -113,6 +121,8 @@ def api_state() -> ResponseReturnValue:
             # it, the table the settings patch sanitises against), so the page keeps
             # no copy.
             "denoisingParamDefaults": _DENOISING_PARAM_DEFAULTS,
+            # Every name a stored method may have, to the one its menu shows.
+            "denoisingMethodAliases": DENOISING_METHOD_ALIASES,
             # What the stored pipeline settings will do that the user may not expect
             # (distances sharing one radius bundle): the same list a pipeline save
             # answers with, so the line under the field shows on opening.
@@ -123,6 +133,7 @@ def api_state() -> ResponseReturnValue:
 
 @bp.route("/api/schema")
 def api_schema() -> ResponseReturnValue:
+    """The config sections, and what each stage requires."""
     return jsonify(schema_payload())
 
 
@@ -262,5 +273,6 @@ def api_update_dismiss() -> ResponseReturnValue:
 
 @bp.route("/finish", methods=["POST"])
 def finish() -> ResponseReturnValue:
+    """Close the webapp."""
     current_state().finished.set()
     return "Done", 200

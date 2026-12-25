@@ -799,10 +799,16 @@ PIPELINE_STAGE_ORDER: tuple[tuple[str, str], ...] = (
 
 
 def utc_now_iso() -> str:
+    """The current time in UTC, as ISO 8601 text."""
     return datetime.now(UTC).isoformat()
 
 
 def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
+    """A new config with every setting at its default.
+
+    Args:
+        source_dir: The experiment folder to record; ``None`` leaves it empty.
+    """
     source_value = str(Path(source_dir).expanduser()) if source_dir else ""
     return {
         "schema_version": SCHEMA_VERSION,
@@ -858,9 +864,15 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             # fluorescence is a measurement, not a strain label. Phase is the one
             # segmented and tracked channel; every other selected channel is
             # exported unstretched and read per cell by lineage
-            # (`intensity_mean_<channel>` and two `background_*_<channel>`). Overrides
+            # (`intensity_mean_<channel>` and four `background_*_<channel>`). Overrides
             # contrast_adjustment and both segmentation.derive_* keys.
             "fluorescence_is_expression": False,
+            # One strain of a co-culture has no fluorescence: the sample sheet's strain
+            # whose name spells no selected channel. Its masks are the Phase cells the
+            # other strain's one colour does not call, stored under the channel name
+            # `NonFluor`. A selected colour no strain names is then read by no stage
+            # after the export.
+            "nonfluorescent_strain": False,
             # [{"position": "Pos10", "reason": "<why>"}]: positions whose reporter
             # readout leaves every pooled reporter statistic, level summary and
             # per-level reporter figure, for a defect in fluorescence only.
@@ -1778,6 +1790,14 @@ def config_json_text(config: Mapping[str, Any]) -> str:
 def save_json_atomic(
     path: str | Path, data: Mapping[str, Any], *, sort_keys: bool = True
 ) -> None:
+    """Write ``data`` as JSON in one step: a reader sees the old file or the new one,
+    never a part.
+
+    Args:
+        path: The file to write; its folder is created.
+        data: What to write.
+        sort_keys: Write the keys in alphabetical order.
+    """
     config_path = Path(path).expanduser()
     config_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=config_path.parent, suffix=".tmp")
@@ -1877,6 +1897,19 @@ RUNTIME_ONLY_KEYS: tuple[str, ...] = ("_force_recompute", "_file_positions_selec
 
 
 def save_config(path: str | Path, config: Mapping[str, Any]) -> None:
+    """Write an experiment's config, stamped with the time and the FriendChip version.
+
+    The file is replaced in one step. Settings that belong to one run only are left
+    out.
+
+    Args:
+        path: The config file, which must be ``friendchip_config.json`` in the
+            experiment folder the config names.
+        config: The config to write.
+
+    Raises:
+        ValueError: ``path`` is not that file.
+    """
     payload = deepcopy(dict(config))
     for _runtime_key in RUNTIME_ONLY_KEYS:
         payload.pop(_runtime_key, None)
@@ -2176,6 +2209,11 @@ def migrate_config(
 
 
 def config_path_for_source(source_dir: str | Path) -> Path:
+    """Where the config of the experiment in ``source_dir`` lies.
+
+    Args:
+        source_dir: The experiment folder (``~`` is expanded).
+    """
     return Path(source_dir).expanduser() / DEFAULT_CONFIG_FILENAME
 
 
@@ -2315,8 +2353,9 @@ def generate_pipeline_script(
 #
 # HOW TO RUN
 # ----------
-# 1. Complete the manual steps below in order (they require the webapp
-#    or visual inspection before the automated job can proceed).
+# 1. Complete the manual steps below in order, leaving out one marked optional
+#    that you do not need (they require the webapp or visual inspection before
+#    the automated job can proceed).
 #
 # 2. Run the automated job (takes hours — keep it alive across a disconnect).
 #    This script is generated with executable permissions, so just run it:
@@ -2351,7 +2390,8 @@ MANIFEST={manifest_q}
 # 2. Set crop and stabilisation rectangles in the webapp (Crop/Stabilisation tab).
 #    Crop/stabilisation is applied on-the-fly from the config — no separate step needed.
 #
-# 3. Denoise:
+# 3. Optional: denoise. Nothing reads the denoised frames unless one of these settings
+#    says so: segmentation.use_denoised, movies.tiff_source, optical_flow.denoised_method.
 #    pixi run {run_flags}--manifest-path "$MANIFEST" -e bioio friendchip denoising --config "$CONFIG"
 #
 # 4. Generate preview movies and inspect the result before continuing:

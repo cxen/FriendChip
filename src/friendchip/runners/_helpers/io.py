@@ -42,6 +42,7 @@ from .scope import (
     member_tiff_root,
     name_list,
     reporter_columns,
+    splits_were_removed,
 )
 
 # save_json_atomic / _now_utc are re-exported from config.store so runners keep a
@@ -1214,7 +1215,8 @@ def growth_time_files(
     * the flat files of an unsplit run (`STALE_ROOT_FOLDER_LABEL`), even when the
       selection names the root.
 
-    With none declared, every folder is read. Two declared names that share a
+    With none declared, every folder is read, unless the config says there are
+    no splits and flat files stand beside them (`splits_were_removed`). Two declared names that share a
     folder are not refused here. The warehouse uses the same rule (`kept_split_tokens`).
 
     Args:
@@ -1240,7 +1242,9 @@ def growth_time_files(
         found = sorted(sub.glob("all_positions_*.csv"))
         if not found:
             continue
-        if kept is not None and sanitize_split_label(sub.name) not in kept:
+        if (flat and splits_were_removed(config)) or (
+            kept is not None and sanitize_split_label(sub.name) not in kept
+        ):
             stale.append(sub.name)
         else:
             files += [(sub.name, p) for p in found]

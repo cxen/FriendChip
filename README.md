@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://doi.org/10.5281/zenodo.24727731"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24727731-blue" alt="DOI"></a>
-  <a href="https://github.com/cxen/FriendChip/releases"><img src="https://img.shields.io/badge/version-1.5.1-informational" alt="version"></a>
+  <a href="https://github.com/cxen/FriendChip/releases"><img src="https://img.shields.io/badge/version-1.6.0-informational" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://www.python.org"><img src="https://img.shields.io/badge/python-3.11%2B-blue?logo=python&logoColor=white" alt="Python 3.11+"></a>
   <a href="#the-three-environments"><img src="https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey" alt="Platform: linux | macOS"></a>
@@ -33,7 +33,7 @@ varies, such as an antibiotic dose, a medium or a strain pairing.
 </p>
 
 ```
-bio2tiff → crop/stabilise → denoise → segment → track → lineage → growth → analyses
+bio2tiff → crop/stabilise → (denoise) → segment → track → lineage → growth → analyses
 ```
 
 **Why use it**
@@ -45,8 +45,9 @@ bio2tiff → crop/stabilise → denoise → segment → track → lineage → gr
   starts.
 - **It checks itself before the statistics.** A quality-control stage recomputes the geometry, the
   lineage links and the growth rates, and gives a TRUSTWORTHY or REVIEW NEEDED verdict.
-- **A second growth measure.** The optional optical-flow stage estimates the biomass flux without
-  segmenting a cell. Across 19 positions it gave 0.97× the biomass-weighted segmentation rate.
+- **A second growth measure.** The optional optical-flow stage estimates growth from the biomass
+  that leaves the chamber, without tracking a cell. On the Phase channel of one experiment (19
+  positions) it gave 1.07× the tracked rate of the same part of the chamber.
 - **An agent can drive it.** A Claude Code plugin teaches Claude to run the stages and read the
   outputs, and the CLI describes itself in JSON. See
   [Driving it with an agent](#driving-it-with-an-agent).
@@ -61,12 +62,12 @@ curl -fsSL https://raw.githubusercontent.com/cxen/FriendChip/main/install.sh | b
 The installer sets up [pixi](https://pixi.sh) if you do not have it and clones FriendChip's latest
 release to `~/.local/share/friendchip`. It then builds the three environments and puts a
 `friendchip` command on your PATH. FriendChip runs on Linux (x86-64) and on macOS with Apple
-silicon; the GPU path needs Linux and an NVIDIA card.
+silicon; the full GPU path needs Linux and an NVIDIA card.
 
 - **Updates.** `friendchip self-update` installs the latest release. The webapp says when a newer
   one exists; `FRIENDCHIP_NO_UPDATE_CHECK=1` turns that check off.
 - **A shared workstation.** `bash install.sh --shared <dir>` makes one install serve every account,
-  instead of about 30 GB each
+  instead of about 25 GB each
   ([Getting Started](wiki/Getting-Started.md#one-install-for-every-account-on-a-machine)).
 - **Notebooks.** `--with-notebooks` also sets up [uv](https://docs.astral.sh/uv/) and
   [marimo](https://marimo.io) as a global tool. If you already keep your own marimo, the installer
@@ -96,7 +97,7 @@ one for each stage.
 
 | Env | Python | Runs |
 |---|---|---|
-| `bioio` | 3.14 | bio2tiff · denoising · proximity · every `growth_*` analysis · movies · optical flow · the webapp · the database |
+| `bioio` | 3.14 | bio2tiff · denoising · every analysis · movies · optical flow · the webapp · the database |
 | `omnipose` | 3.11 | segmentation · accessory_masks |
 | `tracking` | 3.14 | tracking · lineage |
 
@@ -158,8 +159,9 @@ strip and recorded a verdict with `friendchip montage-review`
 ([how](wiki/Command-montage-review.md)).
 
 The expensive stages, `bio2tiff`, `segmentation`, `tracking`, `lineage`, `growth_analysis`,
-`growth_time_analysis`, `growth_radius_analysis`, `growth_significance`, `single_cell_analysis`,
-`interaction_model`, `data_quality`, `optical_flow`, `growth_movies` and `growth_radius_movies`,
+`growth_time_analysis`, `growth_radius_analysis`, `growth_depth_analysis`, `growth_significance`,
+`single_cell_analysis`, `interaction_model`, `lineage_selection`, `data_quality`, `optical_flow`,
+`growth_movies` and `growth_radius_movies`,
 resume from a manifest written beside their outputs. Delete one position's results and re-run, and
 only that position's work is done again.
 
@@ -185,10 +187,12 @@ computes, what it writes and how to read its figures.
 | [Reporter expression](wiki/Analysis-Reporter-Expression.md) | Each reporter minus four backgrounds over time, and the total each lineage holds |
 | [Lineage selection](wiki/Analysis-Lineage-Selection.md) | The Nozoe–Kussell–Wakamoto selection analysis |
 | [Dose response](wiki/Analysis-Growth-Model.md) | The Greulich 2015 fit per channel, with confidence intervals and the MIC |
-| [Optical flow](wiki/Analysis-Optical-Flow.md) | A segmentation-free biomass-flux growth rate |
+| [Optical flow](wiki/Analysis-Optical-Flow.md) | A growth rate from the biomass flux, without tracking |
 | [Data quality](wiki/Analysis-Data-Quality.md) | The TRUSTWORTHY / REVIEW NEEDED verdict and the montage |
 
-Fluorescence can label the strains, or, with one setting, [measure a reporter in each
+Fluorescence can label both strains, or [only one of the
+two](wiki/Segmentation-and-Identity.md#one-strain-with-no-fluorescence). With one setting it instead
+[measures a reporter in each
 cell](wiki/Pipeline-Stage-Commands.md#when-fluorescence-measures-expression).
 
 Across experiments, `friendchip growth-database` builds a DuckDB warehouse of every output, and
@@ -218,8 +222,8 @@ An AI agent can run FriendChip for you. Install the
 
 - **The CLI describes itself.** `friendchip describe --json` lists every stage with its environment
   and output root, every command, flag and config key. `friendchip status --json` says what each
-  stage's last run did. In these modes (and `plan`, `--print-plan`, `--dry-run`) stdout carries only
-  the JSON.
+  stage's last run did. In these modes (and `plan`, and a stage's `--print-plan` or
+  `--dry-run`) stdout carries only the JSON.
 - **Look before you run.** `--print-plan` and `--dry-run` show what a stage would do, and
   `--test` runs a reduced stage that writes only under `Verifications/`.
 - **No interpretation without your biology.** The plugin knows nothing about your strains or
@@ -281,7 +285,7 @@ separate `omnipose` environment and is not shipped with FriendChip.
 If FriendChip contributed to published work, please cite it. GitHub's **"Cite this repository"**
 button reads [`CITATION.cff`](CITATION.cff).
 
-> Xenophontos, C. (2026) *FriendChip* (version 1.5.1) [Computer program]. Zenodo. https://doi.org/10.5281/zenodo.24727731
+> Xenophontos, C. (2026) *FriendChip* (version 1.6.0) [Computer program]. Zenodo. https://doi.org/10.5281/zenodo.24727731
 
 Update the version to match the release you used. The DOI above resolves to the latest
 version; each release also has its own on [Zenodo](https://doi.org/10.5281/zenodo.24727731).

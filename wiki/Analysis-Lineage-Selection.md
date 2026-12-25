@@ -345,10 +345,11 @@ Visualization & Statistics* → *Lineage selection*.
 - **A position whose lineage table cannot be read.** The others are still analysed, and the split writes no
   `_job.json`. The message and `details.failed_positions_by_split` name the position.
 
-**The record.** Each split's `_job.json` lists the files written, every setting read, `output_definition` (a version
-of what the columns mean), and a fingerprint of each lineage table and mask stack (name, size, modification time).
-`verify` expects the summary, the strength figure on a numeric axis, and a record that still matches. A re-run of
-the lineage or of the growth fit makes the output stale.
+**The record.** Each split's `_job.json` lists the files written and holds a fingerprint of what they were made from
+(*Which splits a re-run redoes*, below). `verify` expects the summary, the strength figure on a numeric axis, and a
+record that still matches. A re-run of the lineage or of the growth fit makes the output stale. A record without
+the key `view`, from an older FriendChip version, is checked against what it holds, and the next run analyses its
+split once more.
 
 **`--positions` narrows this stage.** `positions.selected`, which `--positions` sets for one run, picks the
 positions read, and every table and figure is rebuilt from those alone.
@@ -360,6 +361,40 @@ positions read, and every table and figure is rebuilt from those alone.
   `lineage_selection._TEST_MIN_POSITIONS` contributing colonies.
 
 **One channel is enough.** A single-channel experiment gets that channel's numbers.
+
+### Which splits a re-run redoes
+
+A split whose outputs are current is kept, and only the others are analysed again. The log says which, and why:
+
+- `Skipping lineage selection, split 'starved' — complete`
+- `Running lineage selection, split 'starveddrug' — inputs changed`
+
+The stage message counts the kept splits (`1 of 2 split(s) unchanged since the last run, outputs kept`), and
+`details.splits_reused` names them. The message and the report cover a kept split as they did in the run that
+analysed it, its refused levels included.
+
+A split is redone when a file its record lists is gone, or when any of this differs:
+
+| What | When it changes |
+|---|---|
+| The split's own files | A position's `_updated.csv`, mask stack or track stack was rewritten (by name, size and modification time), appeared or went |
+| The positions | Another `positions.selected`, or a position with new tracking output |
+| The levels | A position moved to another level, or the groups follow another column of the sample sheet |
+| What was left out | `growth_analysis.min_cells_per_frame`, `growth_analysis.excluded_positions` or its reasons, `analysis.factors.dose_splits`, or a chamber of **this** split that crossed the cell count |
+| The clock | The frame interval, or the acquisition times in `Tiff/_frame_times.json` |
+| The chamber | A crop's size, the measured back wall, or a crop or stabilisation rectangle that moves the opening |
+| The other settings | Every `lineage_selection` key in the table above, the pixel size, the channels, the reporter exclusions |
+| The figures' look | A channel's colour or name, or a chamber's shown name |
+
+These splits are redone too:
+
+- a split in which a position could not be read last time;
+- a split without a row, because it leaves no record;
+- every split under `--test` and `--force`. Use `--force` after changing the code that writes these files.
+
+A change to another split's rows in the sample-wide tables does not redo this one.
+
+### Constants
 
 The fixed counts named above, checked against the code:
 

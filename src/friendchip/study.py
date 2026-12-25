@@ -86,6 +86,8 @@ AGGREGATE_INPUTS = (
 
 @dataclass
 class Study:
+    """A study's registry: which folders belong to it, which are left out and why."""
+
     name: str
     include: list[str] = field(default_factory=list)
     exclude: dict[str, str] = field(default_factory=dict)
@@ -102,10 +104,24 @@ class Study:
 
 
 def study_path(study_dir: str | Path) -> Path:
+    """Where a study's registry lies.
+
+    Args:
+        study_dir: The study folder.
+    """
     return Path(study_dir).expanduser().resolve() / STUDY_FILENAME
 
 
 def load_study(study_dir: str | Path) -> Study:
+    """Read a study's registry.
+
+    Args:
+        study_dir: The study folder.
+
+    Raises:
+        FileNotFoundError: The folder holds no registry.
+        ValueError: The registry is not a JSON object.
+    """
     path = study_path(study_dir)
     try:
         raw = json.loads(path.read_text())
@@ -131,6 +147,12 @@ def load_study(study_dir: str | Path) -> Study:
 
 
 def save_study(study_dir: str | Path, study: Study) -> Path:
+    """Write a study's registry and return its path.
+
+    Args:
+        study_dir: The study folder, created if needed.
+        study: The registry to write.
+    """
     path = study_path(study_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     save_json_atomic(path, study.to_json())
@@ -144,6 +166,10 @@ def save_study(study_dir: str | Path, study: Study) -> Path:
 
 @dataclass
 class Member:
+    """One experiment of a study: its folder, date, strains and microscope, and whether
+    it is analysed or left out, with the reason.
+    """
+
     experiment_dir: str
     date: str
     strain_condition: str
@@ -154,6 +180,12 @@ class Member:
 
 
 def raw_files(exp_dir: Path) -> list[Path]:
+    """The raw recordings directly inside an experiment folder, sorted; empty when it
+    cannot be read.
+
+    Args:
+        exp_dir: The experiment folder.
+    """
     try:
         return sorted(p for p in exp_dir.iterdir() if p.suffix.lower() in RAW_SUFFIXES)
     except OSError:
@@ -334,6 +366,12 @@ def bound_axis(exp_dir: Path, config: Mapping[str, Any] | None = None) -> str:
 
 
 def describe_member(exp_dir: Path, *, excluded_reason: str | None = None) -> Member:
+    """What a study records of one experiment folder, read from its path and its config.
+
+    Args:
+        exp_dir: The experiment folder.
+        excluded_reason: Why the study leaves it out; ``None`` keeps it in.
+    """
     config = _load_config_quiet(exp_dir)
     analysis = exp_dir / ANALYSIS_DIR_NAME
     # Identity (date, pair, instrument) is read from the ORIGIN under "work
@@ -408,6 +446,8 @@ def axis_disagreement(members: Iterable[Member]) -> dict[str, list[str]]:
 
 @dataclass
 class SyncReport:
+    """What `friendchip study sync` created, changed and could not read, study by study."""
+
     studies_root: str
     created: list[str] = field(default_factory=list)  # study names
     updated: list[str] = field(default_factory=list)
@@ -782,10 +822,21 @@ _FINGERPRINTS = {
 
 
 def manifest_path(study_dir: str | Path) -> Path:
+    """Where the record of what a study's outputs were built from lies.
+
+    Args:
+        study_dir: The study folder.
+    """
     return Path(study_dir).expanduser().resolve() / STUDY_MANIFEST_FILENAME
 
 
 def load_manifest(study_dir: str | Path) -> dict[str, Any]:
+    """The record of what a study's outputs were built from; empty when there is none or
+    it cannot be read.
+
+    Args:
+        study_dir: The study folder.
+    """
     path = manifest_path(study_dir)
     if not path.is_file():
         return {}
@@ -899,6 +950,10 @@ def record_output(
 
 @dataclass
 class OutputStatus:
+    """Whether one pooled output of a study still matches the experiments it was built
+    from, member by member.
+    """
+
     output: str
     exists: bool
     recorded: bool  # a manifest entry exists for it
@@ -940,6 +995,10 @@ class OutputStatus:
 
 @dataclass
 class StudyStatus:
+    """A study's members, its pooled outputs and the analyses made from them, as
+    `friendchip study status` prints them.
+    """
+
     study_dir: str
     name: str
     members: list[Member]

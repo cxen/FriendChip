@@ -11,7 +11,7 @@ Run the stages in this order:
 3. `growth_analysis`, which reads the lineage and proximity tables. It writes the two tables the other stages read:
    `growth_data.csv` per scope, and `track_output_strack_updated.csv` (each cell's growth rate per frame) beside each
    lineage table.
-4. Any other stage on this page.
+4. Any other stage on this page, with `growth_radius_analysis` before `interaction_model` and `growth_radius_movies`.
 
 The *Interpretation* column links the page that says what each analysis means and how to read it.
 
@@ -25,7 +25,7 @@ The *Interpretation* column links the page that says what each analysis means an
 | `growth_significance` | `<scope>/growth_data.csv` (+ `_updated.csv` for the whole chamber's per-cell views and for the violins, and `proximity_strack.csv` for the violins of interface cells) | `<scope>/significance/` | [[Analysis Growth Significance]] |
 | `single_cell_analysis` | `_updated.csv` + `segmentations_strack.h5` (+ `proximity_strack.csv` for the interface circularity and cell length) | `whole_chamber/single_cell/`; circularity and cell length also `<scope>/single_cell/` | [[Analysis Single-Cell Physiology]] |
 | `interaction_model` | `_updated.csv` + the radius range table | `whole_chamber/interaction_model/` | [[Analysis Interaction Model]] |
-| `lineage_selection` | `_updated.csv` | `whole_chamber/lineage_selection/` | [[Analysis Lineage Selection]] |
+| `lineage_selection` | `_updated.csv` + `segmentations_strack.h5` | `whole_chamber/lineage_selection/` | [[Analysis Lineage Selection]] |
 | `data_quality` | `track_output_strack.csv` + `_updated.csv` + `tracking_strack.h5` | `whole_chamber/data_quality/` | [[Analysis Data Quality]] |
 | `growth_movies` | `_updated.csv` + `tracking_strack.h5` | `whole_chamber/movies/<split>/` | (movie output) |
 | `growth_radius_movies` | `_updated.csv` + `tracking_strack.h5` + the proximity table + each condition's `manifest.json` + `growth_scopes.json` | `interface_both_<R>um/movies/[<split>/]` and, with a prototroph/auxotroph pair, `interface_<R>um/movies/[<split>/]` | (movie output; `growth_analysis` draws the interface figures) |
@@ -159,6 +159,15 @@ split the config no longer declares, in every scope. A `--test` run never does.
 - The message says how many went, and `details.undeclared_split_outputs_removed` lists them.
 - Tracking and lineage folders are never removed.
 
+**Removing every split.** To go back to one analysis of the whole movie, empty `splits.split_ranges` and run again from
+`tracking`. Tracking and lineage then hold one unsplit run, and each stage that follows writes its files without a split
+folder and removes the old split folders by the rules above. `growth_analysis` also removes the cuts.
+
+- Until tracking and lineage have run again, an experiment tracked split by split is still read split by split, and nothing is
+  removed. An old `Tracking/PosNN/<Channel>/<split>/` folder beside the new run is named in the stage message, not read.
+- A stage you do not run again keeps its old split folders. The database and the aggregate leave them out once that stage's
+  unsplit files stand beside them.
+
 **Files of an unsplit run.** `growth_time_analysis`, `lineage_selection` and `interaction_model` also remove the files an
 unsplit run wrote directly in the analysis folder, once a declared split's folder stands beside them.
 `details.unsplit_root_outputs_removed` lists them. Only names the stage writes, or once wrote, go:
@@ -240,7 +249,7 @@ pixi run -e bioio friendchip growth_radius_analysis --config <exp>/friendchip_co
 
 Correlates a cell's growth with the share of a disk of radius R around it that the partner strain covers. It sweeps R to find
 the **peak radius**, and adds a nearest-donor analysis. It writes a base bundle and one `distance/<condition>/` bundle per
-distance.
+distance. A re-run keeps the splits whose outputs are current.
 
 It also fits the `partner_effect` model at each distance, from the `_updated.csv` and `proximity` tables. Its files are at the
 `radius_analysis/` root, not per split:
@@ -260,7 +269,8 @@ pixi run -e bioio friendchip growth_depth_analysis --config <exp>/friendchip_con
 
 Correlates each cell's growth with its distance from the chamber opening (µm), and draws a growth-against-depth profile per
 dose. Depth counts from the true opening: the entrance that the crop leaves out is added back from the nominal
-`chamber.chamber_depth_microns`.
+`chamber.chamber_depth_microns`. A re-run writes again only the splits whose outputs are out of date, and the whole-movie
+maps when any split changed.
 → [[Analysis Chamber Depth]]
 
 ### `growth_significance`
@@ -313,7 +323,8 @@ pixi run -e bioio friendchip lineage_selection --config <exp>/friendchip_config.
 The Nozoe–Kussell–Wakamoto selection analysis. It compares chronological with retrospective phenotype distributions across each
 colony's genealogy to measure **selection strength** and the **fitness landscape** for growth. Fluorescence intensity is
 optional; when fluorescence measures expression, each reporter's expression is used instead. The stage works on one channel
-alone. It marks itself **non-applicable** on chambers that fill the field of view (its page explains the geometry).
+alone. It marks itself **non-applicable** on chambers that fill the field of view (its page explains the geometry). A
+re-run redoes only the splits whose outputs are out of date.
 → [[Analysis Lineage Selection]]
 
 ### `data_quality`
@@ -428,8 +439,8 @@ A cell's brightness is its growth rate placed in a window, which `growth_movies.
 - **A cell without a growth rate on a frame is a neutral dark ghost**, not a cell with zero growth. A channel with no rate at all
   is drawn as ghosts throughout.
 - The windows are logged and recorded in the manifest, so a changed scale renders the movies again.
-- In the webapp (Pipeline Settings → Growth Movies), the hint beside *Range low* / *Range high* names the unit the mode reads
-  (`percentile`, `h⁻¹`, or `not read` under `legacy`). In `absolute` mode a line below names the window drawn while Range is still
+- In the webapp (Pipeline Settings → Growth Visualization & Statistics), the hint beside *Range low* / *Range high* names
+  the unit the mode reads (`percentile`, `h⁻¹`, or `not read` under `legacy`). In `absolute` mode a line below names the window drawn while Range is still
   the default pair.
 
 | Constant | Value |

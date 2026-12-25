@@ -82,7 +82,9 @@ pixi run -e bioio friendchip configure --config <exp>/friendchip_config.json   #
 size and frame interval, starting from the defaults or, with `--template`, from another
 experiment's analysis settings. It refuses when a config already exists. Plain `configure` reads
 nothing from the raw file (the webapp's Scan and Detect buttons do) and starts the webapp, which
-blocks until the user finishes in the browser, so do not run it as an unattended step. A config
+blocks until the user finishes in the browser, so do not run it as an unattended step. With only TIFFs
+and no raw file, `friendchip import-tiffs` writes the config instead (`wiki/Guide-Start-from-TIFF-Files.md`).
+A config
 is only ever written at
 `<exp>/friendchip_config.json`, by FriendChip. The design decisions in it, each set in the webapp
 (read each key's meaning from `describe --json` → `parameter_help`: an entry's `text` says what
@@ -91,9 +93,10 @@ the setting does and its `why` why it is there, which is what to tell the user b
 | Decision | Keys | Ask the user |
 |---|---|---|
 | Channel names | `acquisition.channel_names` | what each fluorescence channel is called (never a microscope filter label) |
+| What fluorescence means | `acquisition.fluorescence_is_expression`, `acquisition.nonfluorescent_strain` | does each colour mark a strain, or report a gene in every cell? Does one of the strains have no colour? Every later stage depends on the answer |
 | Time segments | `splits.split_ranges` (analysis windows), `movies.timelapse_labels` (the condition timeline) | when each condition started, by frame; which frames to analyse in each |
 | What is compared | `analysis.factors.group_by`, `dose`, `dose_splits` | which factor is the treatment; in which segments the dose applies |
-| Positions left out | `growth_analysis.excluded_positions` (each with a `reason`) | which chambers failed, and why |
+| Positions left out | `growth_analysis.excluded_positions` (each with a `reason`); `acquisition.reporter_excluded_positions` for a reporter reading alone | which chambers failed, and why |
 | Grouping above the pair | `general.experiment_group` | which question this experiment belongs to, if the folder name does not say |
 | Crop / stabilisation regions | the Crop/Stab tab | (needs the exported TIFFs: run `bio2tiff` first) |
 

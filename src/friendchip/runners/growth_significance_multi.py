@@ -89,6 +89,7 @@ from friendchip.runners._helpers import (
     axis_slug,
     axis_title_suffix,
     axis_vs_phrase,
+    cell_type_kept_whole,
     cell_type_of,
     cell_type_token,
     channel_color_map,
@@ -99,6 +100,7 @@ from friendchip.runners._helpers import (
     drop_untrustworthy_acquisitions,
     dunnett_against_level_zero,
     find_level_column,
+    follow_recorded_colours,
     has_cell_identity,
     has_positive_baseline,
     left_out_items,
@@ -138,9 +140,10 @@ def _with_cell_type(frame: pd.DataFrame) -> pd.DataFrame:
 
 def _cell_type_colours(frame: pd.DataFrame, expt_config: str | None) -> dict[str, str]:
     """Cell type -> colour: the identity record's (`CELL_TYPE_COLOUR_COLUMN`,
-    from ``identity_colour``) where the rows carry one, else the preset's colour
-    for the type's channel. A type nothing colours is left to matplotlib.
-    Several members' records are reconciled by `study_type_colours`.
+    from ``identity_colour``, which `follow_recorded_colours` has set to the
+    colour the members' own figures use) where the rows carry one, else the
+    preset's colour for the type's channel. A type nothing colours is left to
+    matplotlib. Several members' records are reconciled by `study_type_colours`.
 
     A type the record does not bind (``identity_label`` blank on every row: the
     ``<channel> (role not declared)`` type) on a fluorescence channel takes its
@@ -1651,6 +1654,10 @@ def run_significance_multi(
             "removed_outputs": [str(p) for p in removed],
         }
 
+    # A caller's own frame; `run_from_paths` has already resolved its table's.
+    df = follow_recorded_colours(df, "growth_significance_multi")
+    # Asked of every row, before any gate: a study has no scope record to say it.
+    kept_whole = cell_type_kept_whole(df, scope)
     dq = drop_untrustworthy_acquisitions(df)
     if dq.dropped:
         logger.warning(
@@ -1860,11 +1867,10 @@ def run_significance_multi(
             f"{m_cm} {axis_title_suffix(axis)} group(s)",
         )
         # Every figure here is per level: each names what it leaves out, and an
-        # interface scope's says so on its face, as one experiment's do. A study
-        # has no scope record to name the cell type the scope keeps whole, so
-        # the caption calls it the partner.
+        # interface scope's says so on its face, naming the cell type it keeps
+        # whole, as one experiment's do.
         with (
-            active_scope(scope),
+            active_scope(scope, whole=kept_whole),
             active_exclusions(declared, left_out_items(sparse, gate)),
         ):
             written += _run_one_metric(
@@ -2027,6 +2033,8 @@ def run_from_paths(
     df = read_csv_keeping_text(
         data_path, (LEVEL_COLUMN, AXIS_FACTOR_COLUMN, *LEGACY_LEVEL_COLUMNS)
     )
+    # Over the whole table, so a cell type has one colour in every scope and split.
+    df = follow_recorded_colours(df, "growth_significance_multi")
 
     # Never pooled across analysis scopes: one analysis per
     # scope of the aggregate, into `<study>/<scope>/significance_multi/`. The whole chamber's result is the headline; each

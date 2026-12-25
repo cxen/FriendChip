@@ -44,6 +44,10 @@ strain's name, and `Culture` gives the roles **in the same order**. In row 03 ab
 (GFP) is the first role (prototroph). A position whose numbers of strains and roles differ is not
 bound to any role.
 
+A strain with no fluorescence is written without a fluorophore. With `acquisition.nonfluorescent_strain` on,
+it takes its role in the same way, on the channel `NonFluor` ([[Segmentation and Identity]] → *One
+strain with no fluorescence*).
+
 The binding is recorded as the experiment type:
 
 | Type | Prototroph | Auxotroph |
@@ -311,7 +315,7 @@ fitted to five medium names has no meaning. With no numeric `dose` that varies:
 |---|---|
 | A sheet in the legacy layout `Position;Sample;Treatment;Carbon` | It is still read. `growth_analysis` also writes `cm_concentrations.csv` for it |
 | A `cm_concentrations.csv` beside a sheet in the current layout | The next `growth_analysis` run removes a copy that an older FriendChip version wrote (a hand-authored one is left alone, and is read). `growth_model` takes its doses from a hand-authored copy before the sample sheet ([[Analysis Growth Model]]) |
-| A config that still holds `analysis.factors.group_by_2` or `.order` | Nothing reads them. `friendchip migrate`, or **Update config** in the webapp, drops them |
+| A config that still holds `analysis.factors.group_by_2` or `.order` | Nothing reads them. Run `friendchip migrate` to drop them. **Update config** in the webapp drops them too, but its banner does not appear for these keys alone |
 | A config with an empty `group_by` or `dose` | Read as `"auto"`. `friendchip migrate` writes it as `"auto"` |
 | A `strains.csv` column headed `cm` | It is an ordinary property, not a legacy `Cm` column |
 

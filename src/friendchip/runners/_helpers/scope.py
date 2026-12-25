@@ -31,7 +31,9 @@ from friendchip.config.store import (
     legacy_interface_threshold,
     legacy_pixel_size_disagreement,
     legacy_pixel_size_um,
+    save_json_atomic,
 )
+from friendchip.image.channels import NONFLUOR_CHANNEL, is_nonfluor_channel
 
 from .allocation import _effective_cpu_count
 
@@ -1091,6 +1093,20 @@ def fluorescence_is_expression(
     )
 
 
+def nonfluorescent_strain(
+    config: Mapping[str, Any] | None, *, invalid: bool | None = None
+) -> bool:
+    """``acquisition.nonfluorescent_strain``: one strain of a co-culture has no
+    fluorescence, and is what the labelled strain's marker does not call.
+
+    Args:
+        config: The experiment config; absent or null means False.
+        invalid: As in `fluorescence_is_expression`: the value for anything but a JSON
+            bool, for a reader that must never raise. `None` refuses.
+    """
+    return config_switch(config, "acquisition.nonfluorescent_strain", invalid=invalid)
+
+
 def reporter_channels(config: Mapping[str, Any]) -> list[str]:
     """The selected channels that are reporters to MEASURE, never strains to track.
 
@@ -1796,6 +1812,18 @@ def _resolve_channels(config: Mapping[str, Any], stage: str | None = None) -> li
         # Exported (bio2tiff and movies read channels.selected themselves) and
         # measured by lineage, but no stage works on them as a channel.
         selected = [c for c in selected if c.lower() not in reporters]
+    elif nonfluorescent_strain(config):
+        # As the reporters: `channels.selected` is what is exported; what a stage works
+        # on is the marker and the strain it does not label. A colour no
+        # strain carries, acquired for the light exposure alone, is not one of them.
+        # A back-edge in the helper order, lazy as in `growth_channels`.
+        from .factors import marker_channel
+
+        marker, _why = marker_channel(config)
+        if marker is not None:
+            selected = [
+                c for c in selected if c == marker or c.lower() in NON_STRAIN_CHANNELS
+            ] + [NONFLUOR_CHANNEL]
     if not stage:
         return selected
     default = selected
@@ -1828,6 +1856,11 @@ def _resolve_channels(config: Mapping[str, Any], stage: str | None = None) -> li
             ", ".join(default) or "nothing",
         )
         return default
+    if NONFLUOR_CHANNEL in selected and NONFLUOR_CHANNEL not in kept:
+        # A narrowing is written in colours (a template's `[GFP, mCherry]`), so it
+        # cannot name this strain: left out, the partner was never
+        # tracked, at rc=0.
+        kept.append(NONFLUOR_CHANNEL)
     return kept
 
 
@@ -3521,7 +3554,7 @@ DEFAULT_FLUOR_CHANNELS: tuple[str, ...] = (
 )  # acquisition-level: what to open when nothing is selected
 #: Subdirectories under a channel dir that are NOT split directories: io.splits'
 #: one set, re-exported.
-from friendchip.io.splits import CHANNEL_SPLIT_EXCLUDES  # noqa: E402, F401 - re-exported
+from friendchip.io.splits import CHANNEL_SPLIT_EXCLUDES  # noqa: E402 - re-exported
 
 #: Channels that hold no strain: the transmitted-light references. They carry no
 #: strain identity on a co-culture, so a growth analysis drops them — but they are
@@ -4606,6 +4639,144 @@ def figure_colour_overrides(config: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
+#: The colours `figure_colour_overrides` gave an experiment's figures, recorded at its
+#: analysis root by a real `growth_analysis` run. Appearance, never
+#: analysis: no study hash and no resume record covers it.
+FIGURE_COLOURS_RECORD = "figure_colours.json"
+#: The same record as JSON text, on each row of a study's aggregate and in the
+#: warehouse's ``experiments`` table (`member_figure_colours`).
+FIGURE_COLOURS_COLUMN = "figure_colours"
+
+
+def write_figure_colours(config: Mapping[str, Any], analysis_dir: Path) -> Path:
+    """Record the colours this experiment's figures draw its channels in.
+
+    Writes `figure_colour_overrides`'s answer to ``figure_colours.json``, atomically.
+    An experiment that draws every channel in its usual colour records ``{}``, so
+    "none" is told apart from "not recorded". Study figures follow the record.
+
+    Args:
+        config: The experiment config.
+        analysis_dir: The experiment's ``Growth_rates_analysis/`` directory.
+    """
+    path = Path(analysis_dir) / FIGURE_COLOURS_RECORD
+    save_json_atomic(path, figure_colour_overrides(config))
+    return path
+
+
+def _recorded_colours(text: Any) -> dict[str, str] | None:
+    """``{lower-cased channel: #RRGGBB}`` from a figure-colour record's JSON
+    *text*; None when it holds no record."""
+    try:
+        record = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    return {
+        str(ch).lower(): c.upper()
+        for ch, c in record.items()
+        if isinstance(c, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", c)
+    }
+
+
+def member_figure_colours(config: Mapping[str, Any] | None, analysis_dir: Path) -> str:
+    """A study member's figure colours as JSON text, for `FIGURE_COLOURS_COLUMN`.
+
+    The member's ``figure_colours.json`` when it has one. A member analysed before
+    that file existed is resolved from its config now, through
+    `figure_colour_overrides`. ``"{}"`` means its figures use the usual colours, and
+    ``""`` that nothing says.
+
+    Args:
+        config: The member's experiment config; None or empty resolves nothing.
+        analysis_dir: The member's ``Growth_rates_analysis/`` directory.
+    """
+    colours = None
+    try:
+        path = Path(analysis_dir) / FIGURE_COLOURS_RECORD
+        colours = _recorded_colours(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    if colours is None and config:
+        try:
+            colours = figure_colour_overrides(config)
+        except Exception as exc:  # noqa: BLE001 - besteffort: a colour must not fail a build
+            logger.debug("figure colours unreadable for %s: %s", analysis_dir, exc)
+    return "" if colours is None else json.dumps(colours, sort_keys=True)
+
+
+def recorded_group_colours(
+    votes: Iterable[tuple[Any, Any, Any]],
+) -> tuple[dict[str, str], str]:
+    """``({group: #RRGGBB}, note)``: the colours a study draws its groups in where
+    its members' own figures use one the usual tables do not give.
+
+    A group takes a recorded colour only when every member that says anything records
+    that one. A member recording ``{}`` drew the group in its usual colour, which
+    counts as a different one; a blank record says nothing. Where members differ no
+    colour is picked: the group keeps its usual one, and the note, ``""`` otherwise,
+    names it and the colours.
+
+    Args:
+        votes: ``(group, channel, record)`` per member: the study's group, the
+            member's channel for it and its `FIGURE_COLOURS_COLUMN` text.
+    """
+    seen: dict[str, set[str]] = {}
+    for group, channel, text in votes:
+        record = _recorded_colours(text)
+        if record is not None:
+            seen.setdefault(str(group), set()).add(record.get(str(channel).lower(), ""))
+    agreed = {g: c for g, cs in seen.items() if len(cs) == 1 for c in cs if c}
+    differ = "; ".join(
+        f"{g} ({', '.join(c or 'the usual colour' for c in sorted(cs))})"
+        for g, cs in sorted(seen.items())
+        if len(cs) > 1
+    )
+    if not differ:
+        return agreed, ""
+    return agreed, (
+        f"Members record different figure colours, so the usual one is drawn: {differ}."
+    )
+
+
+#: The disagreements already logged, as ``(stage, note)``: a study is read once per
+#: metric.
+_COLOURS_DIFFER_STATED: set[tuple[str, str]] = set()
+
+
+def follow_recorded_colours(frame: Any, stage: str) -> Any:
+    """A study's rows with each group's recorded colour as its ``identity_colour``.
+
+    The one place a study runner turns `FIGURE_COLOURS_COLUMN` into the colour it
+    draws (`recorded_group_colours` over the cell types, `factors.cell_type_of`).
+    Call it on the whole table, before any scope, split or gate, so that a group has
+    one colour in every figure. The record column is dropped; a table without it, or
+    whose members all use the usual colours, keeps every other column as it is.
+    Members that differ are logged once.
+
+    Args:
+        frame: The study's rows (a pandas DataFrame); not modified.
+        stage: The stage's name, for the log line.
+    """
+    if not {FIGURE_COLOURS_COLUMN, "channel"} <= set(frame.columns):
+        return frame
+    from .factors import cell_type_of
+
+    groups = cell_type_of(frame)
+    agreed, note = recorded_group_colours(
+        set(zip(groups, frame["channel"], frame[FIGURE_COLOURS_COLUMN], strict=True))
+    )
+    if note and (stage, note) not in _COLOURS_DIFFER_STATED:
+        _COLOURS_DIFFER_STATED.add((stage, note))
+        logger.warning("%s: %s", stage, note)
+    out = frame.drop(columns=[FIGURE_COLOURS_COLUMN])
+    if agreed:
+        own = out["identity_colour"] if "identity_colour" in out.columns else ""
+        out["identity_colour"] = groups.map(agreed).fillna(own)
+    return out
+
+
 class ChannelPalette(dict):
     """Channel -> colour (a plain ``dict`` to every reader) that also carries
     each channel's LEGEND label, so a figure handed only the colour map can
@@ -5451,6 +5622,8 @@ def _is_fluor_channel(name: str) -> bool:
     lowered = name.lower()
     if lowered in {"lineage", "meta", "tracking_output"}:
         return False
+    if is_nonfluor_channel(name):
+        return True  # it holds a strain, which is what every caller asks
     # A numbered channel (``GFP2``) is its fluorophore's: the one rule.
     unnumbered = without_channel_number(lowered)
     words = [w for w in re.split(r"[^0-9a-z]+", unnumbered) if w]
@@ -5766,13 +5939,60 @@ def _declared_split_tokens(config: Mapping[str, Any]) -> tuple[set[str], set[str
     _resolve_split_ranges(config)  # raises on a collision, as the stages do
     tokens = kept_split_tokens(config, "")
     if tokens is None:
-        return set(), set()
+        return set(), _selected_split_tokens(config)
     declared = set(tokens)
     kept = set(declared)
     for name, section in config.items():
         if isinstance(section, Mapping):
             kept |= kept_split_tokens(config, str(name)) or frozenset()
     return declared, kept
+
+
+def _selected_split_tokens(config: Mapping[str, Any]) -> set[str]:
+    """The splits any section's ``selected_splits`` names: with none declared, a split
+    a stage selects is one it may just have written."""
+    from friendchip.io.splits import normalize_selected_splits, sanitize_split_label
+
+    return {
+        token
+        for section in config.values()
+        if isinstance(section, Mapping)
+        for name in normalize_selected_splits(section.get("selected_splits"))
+        if (token := sanitize_split_label(name))
+    }
+
+
+def splits_were_removed(config: Any) -> bool:
+    """Whether *config* says the experiment has no splits, for a reader of its outputs.
+
+    True for a config whose ``splits.split_ranges`` is an empty list; False when it
+    lists any, an entry with an unusable range included, and when there is no such list
+    to say (a member with no config). A split
+    folder standing beside an unsplit run's own files is then an earlier run's.
+
+    Args:
+        config: The experiment config, or anything else for none.
+    """
+    return (
+        isinstance(config, Mapping)
+        and isinstance(config.get("splits"), Mapping)
+        and config["splits"].get("split_ranges") == []
+        and not _selected_split_tokens(config)
+    )
+
+
+def _removed_every_split(config: Mapping[str, Any], source: Path) -> bool:
+    """With no split declared, whether the split outputs are an earlier run's.
+
+    Only once the tree is tracked without splits (`io.splits.tracked_unsplit`): until
+    then its split folders are the splits every stage reads."""
+    from friendchip.io.splits import tracked_unsplit
+
+    return _section(config, "splits").get("split_ranges") == [] and tracked_unsplit(
+        _resolve_tracking_root(source),
+        channels=growth_channels(config),
+        excludes=CHANNEL_SPLIT_EXCLUDES,
+    )
 
 
 def _literal_suffix(glob: str) -> bool:
@@ -5806,15 +6026,15 @@ def clear_undeclared_split_outputs(
     """Remove the analysis outputs of splits that ``splits.split_ranges`` no longer
     declares.
 
-    Readers that glob a stage's folders would read them. Each root is a
+    Each root is a
     stage's declared output root in a scope under ``Growth_rates_analysis/``:
     ``[<split>/]`` names split folders, and ``<split>`` in a file name names split
     files. A test tree under ``Verifications/`` is never reached.
 
     A folder goes only when all of this holds:
 
-    * splits are declared, and no declared split or ``selected_splits`` entry has its
-      name;
+    * no declared split or ``selected_splits`` entry has its name; with none declared,
+      every channel is tracked unsplit;
     * its name is a split token as `sanitize_split_label` spells it;
     * its top-level files are all the split's own (`*_<token>.<ext>`) or records
       (``_*``), with at least one of its own.
@@ -5838,7 +6058,7 @@ def clear_undeclared_split_outputs(
 
     ranges, declared = _declared_split_tokens(config)
     source = source_directory(config)
-    if not ranges or not source:
+    if not source or (not ranges and not _removed_every_split(config, Path(source))):
         return []
     # A stage's own split list is taken as it stands, declared or not: a split it
     # names may be one this run just wrote (`<section>.selected_splits`), so

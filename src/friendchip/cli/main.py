@@ -54,6 +54,7 @@ from friendchip.stages.base import StagePlan, StageResult, config_patch_to_save
 from friendchip.stages.registry import (
     ALIASES,
     STAGES,
+    SWITCHED_STAGES,
     get_stage,
     normalize_stage_name,
     plan_stage,
@@ -199,6 +200,17 @@ def _print_init_report(report: Any) -> None:
 
 
 def configure(args: argparse.Namespace) -> int:
+    """`friendchip configure`: write the experiment's config and open the webapp on it.
+
+    With ``--template`` or ``--init-only`` the config is first made from a template or
+    the defaults; ``--init-only`` stops there.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when the webapp closed or the config was written, 1 when it was refused.
+    """
     source_dir = args.source_dir.expanduser().resolve() if args.source_dir else None
     template = getattr(args, "template", None)
     init_only = bool(getattr(args, "init_only", False))
@@ -1462,6 +1474,17 @@ def describe_command(args: argparse.Namespace) -> int:
 
 
 def validate(args: argparse.Namespace) -> int:
+    """`friendchip validate`: name what stops a stage from running, without running it.
+
+    It also reports how far the config is behind the installed version and what the
+    sample sheet leaves unclear.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when nothing stops the stages asked about, non-zero otherwise.
+    """
     path = _config_path(args.config)
     if not path.exists():
         print_error(f"Config not found: {path}")
@@ -1743,6 +1766,14 @@ def _resume_payload(plan: StagePlan) -> dict[str, Any]:
 
 @_stdout_is_json(lambda args: True)
 def print_plan(args: argparse.Namespace) -> int:
+    """`friendchip plan`: print, as JSON, what each stage would check and run, and what a
+    re-run would skip.
+
+    The summary for a person goes to stderr. Nothing is run or written.
+
+    Args:
+        args: The parsed command line.
+    """
     path = _config_path(args.config)
     if not path.exists():
         print_error(f"Config not found: {path}")
@@ -1933,6 +1964,16 @@ def _positions_flag_refusal(stage: Any, args: argparse.Namespace) -> str | None:
     )
 )
 def run_stage_command(args: argparse.Namespace) -> int:
+    """Run one pipeline stage, the command behind `friendchip <stage>`.
+
+    With ``--interactive`` a missing config is created first.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        The stage's return code; 1 when the command was refused before it ran.
+    """
     _apply_progress_flag(args)
     stage = get_stage(args.stage)
     # Before anything reads or writes: an interactive run would create the config
@@ -2116,6 +2157,15 @@ def _run_stage_in_scope(
 
 
 def run_movies_command(args: argparse.Namespace) -> int:
+    """`friendchip movies`: render the timelapse movies the config's ``movies`` section
+    describes.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        The renderer's return code; 1 when there is no config.
+    """
     source_dir: Path | None = getattr(args, "source_dir", None)
     path = _config_path(args.config, source_dir)
     if not path.exists():
@@ -2156,6 +2206,15 @@ def run_movies_command(args: argparse.Namespace) -> int:
 
 
 def run_single_track_movie_command(args: argparse.Namespace) -> int:
+    """`friendchip single-track-movie`: draw one cell's track as a two-panel movie, or
+    three tracks as images with ``--multi-track``.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        The renderer's return code; 1 when there is no config.
+    """
     source_dir: Path | None = getattr(args, "source_dir", None)
     path = _config_path(args.config, source_dir)
     if not path.exists():
@@ -2199,6 +2258,18 @@ def run_single_track_movie_command(args: argparse.Namespace) -> int:
 
 
 def generate_slurm_command(args: argparse.Namespace) -> int:
+    """`friendchip generate-slurm`: write the cluster scripts beside the experiment's
+    config.
+
+    A flag wins over the config's ``slurm`` section. The cluster path is worked out
+    from the two share roots when it is not given.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when the scripts were written, 1 with the reason otherwise.
+    """
     path = _config_path(args.config)
     if not path.exists():
         print_error(f"Config not found: {path}")
@@ -2394,6 +2465,16 @@ def _reanalyse_post_flight(config: dict) -> None:
 
 
 def run_reanalyse_command(args: argparse.Namespace) -> int:
+    """`friendchip reanalyse`: run every growth analysis in order on one experiment.
+
+    It stops at the first stage that fails unless ``--keep-going`` is given.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when every stage succeeded, non-zero otherwise.
+    """
     _apply_progress_flag(args)
     path = _config_path(args.config)
     if not path.exists():
@@ -2762,6 +2843,15 @@ def _print_macos_junk(junk: Any, *, apply: bool) -> None:
 
 
 def run_verify_command(args: argparse.Namespace) -> int:
+    """`friendchip verify`: check that a stage's outputs are on disk and belong to the
+    current settings.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when they are, 1 with what is missing or stale otherwise.
+    """
     path = _config_path(args.config)
     if not path.exists():
         print_error(f"Config not found: {path}")
@@ -2910,6 +3000,17 @@ def _as_mic(record: object, key: str) -> float:
 
 
 def run_growth_model_command(args: argparse.Namespace) -> int:
+    """`friendchip growth-model`: fit the dose-response curve to a pooled table or to one
+    experiment's growth table.
+
+    Each scope the table holds is fitted on its own.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when the fits were written or no dose applies, non-zero otherwise.
+    """
     from friendchip.runners._helpers import fit_usability, resolve_expt_config
     from friendchip.runners.growth_model import (
         OUTPUT_DIR_NAME,
@@ -3256,6 +3357,15 @@ def run_growth_model_command(args: argparse.Namespace) -> int:
 
 
 def run_growth_significance_multi_command(args: argparse.Namespace) -> int:
+    """`friendchip growth-significance-multi`: test growth across the experiments of a
+    pooled table, one scope at a time.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when the tests were written, non-zero otherwise.
+    """
     from friendchip.runners.growth_significance_multi import (
         OUTPUT_DIR_NAME,
         UNIFIED_CSV_NAME,
@@ -3397,6 +3507,17 @@ def run_growth_significance_multi_command(args: argparse.Namespace) -> int:
 
 
 def run_aggregate_command(args: argparse.Namespace) -> int:
+    """`friendchip aggregate`: pool the growth tables of several experiments into one
+    CSV.
+
+    The experiments come from ``--base-dir``, ``--study`` or ``--roots``.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when the table was written, 1 with the reason otherwise.
+    """
     from friendchip.runners.growth_aggregate import aggregate
 
     base_dir = args.base_dir.expanduser().resolve() if args.base_dir else None
@@ -3721,6 +3842,17 @@ def _study_status_command(args: argparse.Namespace) -> int:
 
 
 def run_growth_database_command(args: argparse.Namespace) -> int:
+    """`friendchip growth-database`: build the DuckDB database of several analysed
+    experiments.
+
+    It prints the tables and views made, and names every output it left out.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when the database was built, 1 with the reason otherwise.
+    """
     from friendchip.runners.growth_database import build_database
 
     console.rule("[friendchip.stage]Growth Database[/]", style="friendchip.stage")
@@ -3811,6 +3943,15 @@ def run_growth_database_command(args: argparse.Namespace) -> int:
 
 
 def run_explore_command(args: argparse.Namespace) -> int:
+    """`friendchip explore`: put the notebook of one experiment in its folder and print
+    the commands that open it.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when the notebook was installed, 1 with the reason otherwise.
+    """
     path = _config_path(args.config)
     config = load_config(path) if path.exists() else {}
     source_dir = _source_dir_from_config(config)
@@ -3964,6 +4105,15 @@ def _chat_from_update(update: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def run_notify_command(args: argparse.Namespace) -> int:
+    """`friendchip notify`: find a Telegram chat id, send a test message, or report a
+    finished cluster array.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        0 when the subcommand did its work, 1 otherwise.
+    """
     subcommand = args.notify_subcommand
 
     if subcommand == "discover":
@@ -4177,13 +4327,14 @@ def _add_config_arg(
     parser.add_argument("--config", type=Path, default=default, help=help)
 
 
-#: One string for every command that takes --force, so they cannot drift. Every
+#: One string for every stage command and `reanalyse`, so they cannot drift. Every
 #: stage that resumes honours it (the eight that did not were fixed).
 _FORCE_HELP = (
     "Redo every job, ignoring existing output. Resumable stages: bio2tiff, "
     "segmentation, tracking, lineage, optical_flow, data_quality, growth_analysis, "
-    "growth_time_analysis, growth_radius_analysis, growth_significance, "
-    "single_cell_analysis, interaction_model, growth_movies, growth_radius_movies."
+    "growth_time_analysis, growth_radius_analysis, growth_depth_analysis, "
+    "growth_significance, single_cell_analysis, interaction_model, "
+    "lineage_selection, growth_movies, growth_radius_movies."
 )
 
 
@@ -4224,7 +4375,7 @@ class _VersionAction(argparse.Action):
 
 #: One line per stage for the top-level help, in plain words.
 STAGE_SUMMARIES: dict[str, str] = {
-    "bio2tiff": "export the frames of a .lif or .nd2 recording to TIFFs",
+    "bio2tiff": "export a .lif or .nd2 recording, or imported TIFFs, frame by frame",
     "denoising": "denoise frames before segmentation (optional)",
     "segmentation": "outline every cell (Omnipose)",
     "tracking": "follow each cell from frame to frame",
@@ -4258,11 +4409,12 @@ OTHER_COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("configure", "open the webapp to set up an experiment's config"),
             ("import-tiffs", "start from TIFFs when the .lif or .nd2 file is gone"),
             ("status", "what each stage did, and what looks wrong"),
-            ("plan", "print the stages a run would execute"),
+            ("plan", "the stages in running order, and what a re-run would redo"),
             ("validate", "check a config"),
             ("migrate", "add config keys introduced since the experiment was set up"),
             ("montage-review", "look at data_quality's montage and record it"),
             ("cleanup", "remove what a killed run left behind"),
+            ("explore", "install the notebook that reads one experiment's results"),
         ),
     ),
     (
@@ -4282,7 +4434,6 @@ OTHER_COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("growth-database", "a DuckDB database of many experiments"),
             ("growth-significance-multi", "statistics across replicates"),
             ("growth-model", "dose-response fit across replicates"),
-            ("explore", "install the marimo notebooks that read the results"),
         ),
     ),
     (
@@ -4291,7 +4442,7 @@ OTHER_COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("movies", "timelapse movies of the raw channels"),
             ("single-track-movie", "a movie of one tracked cell"),
             ("notify", "set up and test notifications"),
-            ("describe", "stages, commands and settings, as text or JSON"),
+            ("describe", "stages, commands and settings, as JSON"),
             ("completion", "a shell completion script"),
             ("self-update", "move this install to the latest release"),
         ),
@@ -4302,7 +4453,7 @@ OTHER_COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
 def _command_groups() -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
     """Every group of the top-level help, the stages placed by pipeline order."""
     analyses = tuple(stage for _env, stage in GROWTH_ANALYSIS_STAGE_ORDER)
-    optional = ("optical_flow", "accessory_masks", "growth_of")
+    optional = tuple(name for name in STAGES if name in SWITCHED_STAGES)
     processing = tuple(
         name for name in STAGES if name not in analyses and name not in optional
     )
@@ -4335,6 +4486,7 @@ def _top_level_help() -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """The command-line parser of `friendchip`, with every command and flag."""
     from friendchip.io.splits import VERIFICATIONS_DIR_NAME
 
     parser = argparse.ArgumentParser(
@@ -4454,7 +4606,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_import.add_argument(
         "--json", action="store_true", help="With --dry-run: the mapping as JSON."
     )
-    p_import.add_argument("--force", action="store_true", help=_FORCE_HELP)
+    p_import.add_argument(
+        "--force",
+        action="store_true",
+        help="Export every image again, for an image changed under the same name.",
+    )
     p_import.set_defaults(func=_import_tiffs_command)
 
     p_cleanup = sub.add_parser(
@@ -4694,7 +4850,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_plan = sub.add_parser(
         "plan",
-        help=("Print the stages a run would execute, and what a re-run would redo"),
+        help=("Print the stages in running order, and what a re-run would redo"),
     )
     _add_config_arg(p_plan, default=Path(DEFAULT_CONFIG_FILENAME))
     p_plan.add_argument(
@@ -5371,6 +5527,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run one `friendchip` command and return its exit status.
+
+    A config that is not JSON stops any command with one line and status 1.
+
+    Args:
+        argv: The words after ``friendchip``; ``None`` reads the process's own.
+    """
     setup_logging()
     parser = build_parser()
     args = parser.parse_args(argv)

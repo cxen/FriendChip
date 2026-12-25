@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from friendchip.io.names import parse_position_index
@@ -714,6 +715,53 @@ def newly_named_channels(
     return out
 
 
+#: The stored channel of a co-culture strain with no fluorescence
+#: (``acquisition.nonfluorescent_strain``): its masks are the Phase cells the labelled
+#: strain's marker does not call. The ONE spelling: it names folders and
+#: fills the tables' ``channel`` column. It has no images of its own (`image_folder`).
+NONFLUOR_CHANNEL = "NonFluor"
+
+
+def is_nonfluor_channel(name: str) -> bool:
+    """Is *name* the non-fluorescent strain's stored channel, whatever its case?
+
+    Args:
+        name: A stored channel name.
+    """
+    return str(name).strip().casefold() == NONFLUOR_CHANNEL.casefold()
+
+
+def strain_channel(strain: str, channels: Iterable[str]) -> list[str]:
+    """The channels a sheet's strain name spells, among *channels*.
+
+    A name that spells none is the non-fluorescent strain's when *channels* holds
+    `NONFLUOR_CHANNEL`: the one rule every reader of the sheet asks.
+
+    Args:
+        strain: One strain of the sheet's species cell.
+        channels: The experiment's channel names.
+    """
+    text = str(strain).lower()
+    names = [str(c) for c in channels]
+    spelt = [c for c in names if c.lower() in text]
+    return spelt or [c for c in names if is_nonfluor_channel(c)]
+
+
+def image_folder(pos_dir: Path, channel: str) -> Path:
+    """The folder of *pos_dir* that holds *channel*'s images: its own, or Phase's for
+    the non-fluorescent strain, which is imaged in Phase alone.
+
+    Args:
+        pos_dir: One position's export directory.
+        channel: The stored channel name.
+    """
+    if is_nonfluor_channel(channel) and pos_dir.is_dir():
+        for child in sorted(pos_dir.iterdir()):
+            if child.is_dir() and is_phase_channel(child.name):
+                return child
+    return pos_dir / channel
+
+
 #: The Phase-geometry identity derivation's two roles, by spectral family:
 #: the TARGET is derived from Phase (it was "the GFP channel"), the
 #: SOURCE is Omnipose-segmented and decides which Phase cells are its strain (it
@@ -814,6 +862,20 @@ def derivation_channels(
     fluor = [
         str(c) for c in channels if str(c).strip() and not is_phase_channel(str(c))
     ]
+    dark = next((c for c in fluor if is_nonfluor_channel(c)), None)
+    if dark is not None:
+        # One marker, either colour: it is the source, whatever its family.
+        markers = [c for c in fluor if c != dark]
+        if len(markers) == 1:
+            return DerivationChannels(dark, markers[0], ())
+        return DerivationChannels(
+            dark,
+            None,
+            (
+                f"{len(markers)} fluorescence channels beside the non-fluorescent strain "
+                f"({', '.join(markers) or 'none'}); it needs exactly one",
+            ),
+        )
     by_family: dict[str, list[str]] = {}
     unplaced: list[str] = []
     placed: list[str] = []

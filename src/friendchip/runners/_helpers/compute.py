@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import math
 import os
+import platform
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from friendchip.config.store import DEFAULT_MAX_GPU_JOBS, default_config
@@ -243,6 +244,23 @@ def _compute_number(
             f"{used:g}",
         )
         return used
+
+
+def _fraction_as_one_job(ceiling: float, section: str) -> float:
+    """*ceiling*, with a value between 0 and 1 read as 1 and named in the log.
+
+    ``int()`` cut 0.5 to 0, which means unset, so a config asking for less than
+    one job got the default count. 0 keeps its meaning.
+    """
+    if not 0 < ceiling < 1:
+        return ceiling
+    logger.warning(
+        "[compute] %s.max_gpu_jobs is %g, which is less than one job: "
+        "reading it as 1 job per GPU",
+        section,
+        ceiling,
+    )
+    return 1.0
 
 
 def _finite_or(
@@ -736,6 +754,8 @@ class GpuExecutionPlan:
     cpu_threads: int | None
     ram_per_job_bytes: int | None
     init_gpu_in_worker: bool
+    #: torch's own threads per job, set by ``_give_torch_the_cores`` alone.
+    torch_threads: int | None = None
 
 
 def _plan_gpu_execution(
@@ -796,7 +816,7 @@ def _plan_gpu_execution(
     # reads as the shipped default, a per-stage key inherits the global. A
     # negative, NaN or infinite value reads as unset too, and the log names
     # it. Read the sign before `int()`, which truncates
-    # -0.5 to 0.
+    # -0.5 to 0; a value between 0 and 1 reads as 1 (`_fraction_as_one_job`).
     ceiling_raw = _compute_number(compute_cfg, "max_gpu_jobs", DEFAULT_MAX_GPU_JOBS)
     if not math.isfinite(ceiling_raw) or ceiling_raw < 0:
         logger.warning(
@@ -806,7 +826,7 @@ def _plan_gpu_execution(
             DEFAULT_MAX_GPU_JOBS,
         )
         ceiling_raw = 0.0
-    ceiling_cfg = int(ceiling_raw)
+    ceiling_cfg = int(_fraction_as_one_job(ceiling_raw, "compute"))
     if ceiling_cfg <= 0:
         ceiling_cfg = DEFAULT_MAX_GPU_JOBS
     if budget.stage:
@@ -822,7 +842,7 @@ def _plan_gpu_execution(
                 ceiling_cfg,
             )
             stage_raw = 0.0
-        stage_ceiling = int(stage_raw)
+        stage_ceiling = int(_fraction_as_one_job(stage_raw, budget.stage))
         if stage_ceiling > 0:
             ceiling_cfg = stage_ceiling
     ceiling = _effective_gpu_ceiling(ceiling_cfg, config)
@@ -945,8 +965,40 @@ def _plan_gpu_execution(
     )
 
 
+def _give_torch_the_cores(
+    plan: GpuExecutionPlan, config: Mapping[str, Any], *, n_jobs: int
+) -> GpuExecutionPlan:
+    """``plan`` with the allocated cores shared among its jobs, on a Mac's processor.
+
+    Omnipose sets ``OMP_NUM_THREADS`` to 1 on Apple silicon when it is imported, so its
+    network would run on one core. A plan for the GPU, and any plan on
+    another machine, is returned as it is.
+
+    The number of jobs is fixed here, by RAM too, so that ``run_jobs_parallel`` starts
+    no more than the cores were shared among.
+
+    Args:
+        plan: The stage's plan.
+        config: The experiment config, with the CPU and RAM limits.
+        n_jobs: How many jobs there are; 1 when they run one after another.
+    """
+    if plan.on_gpu or (platform.system(), platform.machine()) != ("Darwin", "arm64"):
+        return plan
+    headroom, reserve = _ram_admission(config)
+    jobs = _auto_ram_jobs(
+        plan.ram_per_job_bytes,
+        ceiling=plan.cap,
+        n_jobs=n_jobs,
+        headroom_frac=headroom,
+        reserve_bytes=reserve,
+        available_bytes=_host_available_bytes(config),
+    )
+    jobs, threads = _cpu_pack(jobs, cores=_effective_cpu_count(config))
+    return replace(plan, cap=jobs, torch_threads=threads)
+
+
 def _apply_worker_caps(plan: GpuExecutionPlan) -> None:
-    """Apply a GPU worker's real-VRAM + CPU-thread caps from its plan.
+    """Apply a worker's real-VRAM and CPU-thread caps from its plan.
 
     Call once at the top of every ``num_gpus>0`` ``*_job`` adapter — [INV-14] (VRAM)
     and [INV-17] (CPU threads) in a single call, so a runner can't apply one and
@@ -956,3 +1008,9 @@ def _apply_worker_caps(plan: GpuExecutionPlan) -> None:
         _cap_worker_vram(plan.vram_fraction)
     if plan.cpu_threads is not None:
         _cap_worker_cpu_threads(plan.cpu_threads)
+    if plan.torch_threads is not None:
+        # torch alone, and no environment variable: Omnipose keeps PARLAY_NUM_THREADS
+        # at 1 on Apple silicon because more is unstable there.
+        import torch  # ty: ignore[import-not-found]
+
+        torch.set_num_threads(plan.torch_threads)

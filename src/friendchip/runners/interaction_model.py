@@ -2116,9 +2116,9 @@ def _length_cross_check_table(summary: pd.DataFrame, a1: pd.DataFrame) -> pd.Dat
     sublinearly with ℓ_s and shifts with the patch scale. Agreement within 2× does not
     discriminate at the real ℓ_s range.
 
-    ``agree_with_peak_within_2x`` has a value only where ``peak_comparable`` is 1: the
-    model passed its own gate and the group has a peak. The other rows are kept and
-    flagged, because a refused fit is a result.
+    ``peak_comparable`` is 1 only where the model passed its own gate and the group has
+    a peak; the other rows are kept and flagged, because a refused fit is a result. The
+    RATIO is reported and no row is called agreement.
 
     Every row names its level, including a group that only one side measured. Only the
     peak is read from a range table that still holds the columns of the retired
@@ -2195,17 +2195,13 @@ def _length_cross_check_table(summary: pd.DataFrame, a1: pd.DataFrame) -> pd.Dat
         else model.notna() & (model > 0)
     )
     # Gated on the MODEL's flag alone — the peak carries no fit and so no fit
-    # quality. Within a factor of two is the bar: order-of-magnitude length
-    # scales through different routes, not the same estimator twice.
+    # quality. The RATIO is reported and nothing is called agreement: a peak is
+    # expected to exceed ℓ_s by a factor that itself moves with ℓ_s, so a verdict
+    # on it passes by construction. The retired `agree_with_peak_within_2x` said
+    # 1 between 0.5 and 2 (the user's decision of 2026-12-24).
     peak = pd.to_numeric(merged["peak_radius_microns"], errors="coerce")
     merged["length_ratio_screening_over_peak"] = model / peak
     merged["peak_comparable"] = (model_ok & peak.notna() & (peak > 0)).astype(int)
-    peak_ratio = merged["length_ratio_screening_over_peak"]
-    merged["agree_with_peak_within_2x"] = np.where(
-        merged["peak_comparable"] > 0,
-        ((peak_ratio >= 0.5) & (peak_ratio <= 2.0)).astype(float),
-        np.nan,
-    )
     return merged
 
 
@@ -2476,16 +2472,13 @@ def _emit_length_cross_check(
         out / name, name_axis_columns(sort_for_output(cross), axis), index=False
     )
     n_pairs = int((cross["peak_comparable"] > 0).sum())
-    n_agree = int(
-        pd.to_numeric(cross["agree_with_peak_within_2x"], errors="coerce")
-        .fillna(0)
-        .sum()
-    )
+    ratio = pd.to_numeric(
+        cross["length_ratio_screening_over_peak"], errors="coerce"
+    ).dropna()
     logger.info(
-        "ℓ_s cross-check: %d (channel, level) pair(s) comparable with the peak "
-        "radius, %d agreeing within 2×",
+        "ℓ_s beside the peak radius: %d (channel, level) pair(s), ℓ_s / peak median %s",
         n_pairs,
-        n_agree,
+        f"{ratio.median():.2f}" if len(ratio) else "not measurable",
     )
     return [name] + _plot_length_cross_check(cross, out, color_map, suffix)
 

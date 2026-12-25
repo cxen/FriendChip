@@ -35,6 +35,13 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from friendchip.config.store import save_text_atomic
+from friendchip.image.channels import (
+    NONFLUOR_CHANNEL,
+    image_folder,
+    is_nonfluor_channel,
+    is_phase_channel,
+    strain_channel,
+)
 from friendchip.io.names import parse_position_index, position_name
 
 from .scope import (
@@ -527,7 +534,7 @@ def bind_strains_to_channels(
     """
     chans: list[str] = []
     for part in strains:
-        named = [c for c in acquired if c.lower() in str(part).lower()]
+        named = strain_channel(part, acquired)
         if len(named) != 1:
             return None
         chans.append(named[0])
@@ -1177,11 +1184,7 @@ def load_factors(
     positions: list[int] = []
     source = ""
 
-    channel_hint = [
-        c
-        for c in ((config or {}).get("channels") or {}).get("selected", [])
-        if isinstance(c, str) and c.lower() != "phase"
-    ]
+    channel_hint = [c for c in _sheet_channels(config) if c.lower() != "phase"]
 
     for name in SAMPLE_SHEET_NAMES:
         sheet = source_dir / name
@@ -1529,6 +1532,39 @@ def cell_type_of(frame: Any) -> Any:
     return labels.where(labels != "", fallback)
 
 
+def cell_type_kept_whole(df: Any, scope: str) -> str | None:
+    """The cell type every row of a study's ``interface_<R>um`` table says the
+    scope keeps over the whole chamber, as the figures' legends name it, or
+    None (the scope line then says "partner").
+
+    A study has no scope record to ask, as one experiment's figures do, but
+    growth_analysis keeps the prototroph whole, so it is the cell type of the
+    rows declared prototroph, whichever channel carries it in a member. None
+    when nothing says (an aggregate without the identity columns, or any strain
+    row its member's record does not bind, whose kept channel is unknown) and
+    when the members name different types.
+
+    Args:
+        df: The scope's rows of the study's table, before any gate.
+        scope: The scope's name.
+    """
+    from friendchip.io.scopes import is_interface_scope, selects_both_channels
+
+    from .scope import _is_fluor_channel
+
+    if not is_interface_scope(scope) or selects_both_channels(scope):
+        return None
+    if not {"channel", "identity_role", "identity_label"} <= set(df.columns):
+        return None
+    strains = df[df["channel"].astype(str).map(_is_fluor_channel)]
+    named = strains["identity_label"].fillna("").astype(str).str.strip()
+    if not len(strains) or named.eq("").any():
+        return None
+    role = strains["identity_role"].fillna("").astype(str).str.strip().str.lower()
+    kept = set(cell_type_of(strains)[role == "prototroph"])
+    return kept.pop() if len(kept) == 1 else None
+
+
 def cell_type_token(cell_type: Any) -> str:
     """A cell type as it appears in a file name: ``Prototroph``,
     ``Auxotroph_1``, ``GFP_role_not_declared`` — readable, case kept, like the
@@ -1848,11 +1884,9 @@ def build_group_map(
 ) -> dict[int, Any]:
     """``{position: value}`` for the bound ``group_by`` factor.
 
-    The single replacement for the four identical ``_build_cm_map`` copies in
-    single_cell_analysis / growth_depth_analysis / interaction_model /
-    lineage_selection (growth_time_analysis imported a fifth). Each parsed
-    ``cm_concentrations.csv`` and did ``float(row.Cm)``, so a categorical axis
-    came back empty and the runner grouped everything together in silence.
+    The one reader of that mapping, for every runner. A runner never parses
+    ``cm_concentrations.csv`` itself: a ``float()`` over its levels empties a
+    categorical axis, and everything is then grouped together in silence.
 
     Values may be numeric OR categorical — they are group KEYS. A caller that
     needs numbers (a dose-response plot) must check ``is_numeric_map`` first;
@@ -4687,6 +4721,95 @@ _SPECIES_COLUMNS = ("Species", "Strains", "Strain")
 # Provenance: one study's experiments mix monoculture and
 # co-culture positions — the 2026-07-01 experiment is 15 co-culture and 5 monoculture,
 # the 2026-08-04 experiment the other way round.
+def _sheet_channels(config: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """The channels the sheet's strains are looked for in: ``channels.selected``, and
+    with ``acquisition.nonfluorescent_strain`` on the non-fluorescent strain's."""
+    from .scope import nonfluorescent_strain
+
+    selected = tuple(
+        str(c)
+        for c in (_section(config or {}, "channels").get("selected") or ())
+        if isinstance(c, str)
+    )
+    if selected and nonfluorescent_strain(config, invalid=False):
+        return (*selected, NONFLUOR_CHANNEL)
+    return selected
+
+
+def _part_channels(part: Any, channels: tuple[str, ...]) -> list[str]:
+    """`strain_channel` of one packed part; a blank part is no strain."""
+    return strain_channel(part, channels) if str(part or "").strip() else []
+
+
+#: (experiment, selection, sheet stamp, chambers) -> `marker_channel`'s answer. Every
+#: stage's channel scope asks it, so the sheet is not read each time.
+_MARKER_CACHE: dict[tuple, tuple[str | None, str | None]] = {}
+
+
+def marker_channel(config: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """``(marker, None)``: the one colour the sheet's strains name beside an
+    non-fluorescent strain (``acquisition.nonfluorescent_strain``), or ``(None, reason)``.
+
+    A selected colour no strain names is not the marker: GFP acquired only to give the
+    cells the same light exposure changes nothing. Read from the sheet and
+    never from the folders on disk.
+
+    Args:
+        config: The experiment config: its source directory locates the sample sheet
+            and ``channels.selected`` names the colours.
+    """
+    from friendchip.config.adapters import source_directory
+
+    src = source_directory(config)
+    channels = _sheet_channels(config)
+    if not src or NONFLUOR_CHANNEL not in channels:
+        return None, "no source directory, no selected channel, or the switch is off"
+    key = (str(src), channels, _sheet_stamp(Path(src)), _chamber_stamp(config))
+    if key not in _MARKER_CACHE:
+        named = {c for held in sheet_channel_declaration(config).values() for c in held}
+        markers = [
+            c
+            for c in channels
+            if c in named and not is_nonfluor_channel(c) and not is_phase_channel(c)
+        ]
+        if NONFLUOR_CHANNEL not in named:
+            answer = (
+                None,
+                "the sample sheet names no strain without a selected channel's name, "
+                "so there is no non-fluorescent strain",
+            )
+        elif len(markers) != 1:
+            answer = (
+                None,
+                "the sample sheet's strains name "
+                + (" and ".join(markers) or "no selected fluorescence channel")
+                + "; a non-fluorescent strain is told apart by exactly one",
+            )
+        else:
+            answer = (markers[0], None)
+        _MARKER_CACHE[key] = answer
+    return _MARKER_CACHE[key]
+
+
+def nonfluorescent_strain_refusal(config: Mapping[str, Any]) -> str | None:
+    """Why a run with ``acquisition.nonfluorescent_strain`` on cannot start, or None.
+
+    Args:
+        config: The experiment config; None with the switch off.
+    """
+    from .scope import fluorescence_is_expression, nonfluorescent_strain
+
+    if not nonfluorescent_strain(config):
+        return None
+    if fluorescence_is_expression(config):
+        return (
+            "acquisition.nonfluorescent_strain and acquisition.fluorescence_is_expression "
+            "are both on: fluorescence either labels a strain or measures one"
+        )
+    _marker, why = marker_channel(config)
+    return f"acquisition.nonfluorescent_strain is on, but {why}" if why else None
+
+
 def declared_channels(
     source_dir: Path, config: dict | None = None, *, quiet: bool = False
 ) -> dict[int, tuple[str, ...]]:
@@ -4712,11 +4835,10 @@ def declared_channels(
             selected the answer is empty.
         quiet: Passed to `load_factors`: True keeps the sheet's warnings out of the log.
     """
-    channels = tuple(
-        str(c) for c in (_section(config or {}, "channels").get("selected") or ())
-    )
+    channels = _sheet_channels(config)
     if not channels:
         return {}
+    dark = any(is_nonfluor_channel(c) for c in channels)
     table = load_factors(source_dir, config, quiet=quiet)
     out: dict[int, tuple[str, ...]] = {}
     for name in _SPECIES_COLUMNS:
@@ -4726,6 +4848,11 @@ def declared_channels(
         for pos, value in factor.values.items():
             text = str(value).lower()
             found = tuple(c for c in channels if c.lower() in text)
+            if dark:
+                held = {
+                    c for p in _split_packed(value) for c in _part_channels(p, channels)
+                }
+                found = tuple(c for c in channels if c in held)
             if found:
                 out[int(pos)] = found
         if out:
@@ -4916,6 +5043,8 @@ def channel_roles(
         tuple(c for c in channels if c in _FLUOROPHORE_CHANNELS)
         or _FLUOROPHORE_CHANNELS
     )
+    if NONFLUOR_CHANNEL in _sheet_channels(config):
+        fluoro = (*fluoro, NONFLUOR_CHANNEL)
     key = (str(source_dir), fluoro, _sheet_stamp(source_dir), _chamber_stamp(config))
     cached = _CHANNEL_ROLES_CACHE.get(key)
     if cached is not None:
@@ -4935,6 +5064,9 @@ def channel_roles(
                 (text.find(c.lower()), c) for c in fluoro if c.lower() in text
             )
             roles = _troph_roles(str(culture.values.get(pos, "")))
+            if NONFLUOR_CHANNEL in fluoro:
+                bound = bind_strains_to_channels(_split_packed(value), fluoro) or []
+                found = list(enumerate(bound))
             if found and len(found) == len(roles):
                 out[int(pos)] = {c: r for (_, c), r in zip(found, roles, strict=True)}
     _CHANNEL_ROLES_CACHE[key] = out
@@ -4984,6 +5116,8 @@ def channel_strains(
         tuple(c for c in channels if c in _FLUOROPHORE_CHANNELS)
         or _FLUOROPHORE_CHANNELS
     )
+    if NONFLUOR_CHANNEL in _sheet_channels(config):
+        fluoro = (*fluoro, NONFLUOR_CHANNEL)
     key = (str(source_dir), fluoro, _sheet_stamp(source_dir), _chamber_stamp(config))
     cached = _CHANNEL_STRAINS_CACHE.get(key)
     if cached is not None:
@@ -5001,7 +5135,7 @@ def channel_strains(
             per_channel: dict[str, str] = {}
             ambiguous = False
             for part in _split_packed(text):
-                named = [c for c in fluoro if c.lower() in part.lower()]
+                named = strain_channel(part, fluoro)
                 if len(named) != 1:
                     ambiguous = True
                     continue
@@ -5251,11 +5385,7 @@ _CHANNEL_COLUMN_FIX = (
 def _identity_channels(config: dict | None) -> tuple[str, ...]:
     """The acquired fluorescence channels the door binds strains to."""
     return (
-        tuple(
-            str(c)
-            for c in (_section(config or {}, "channels").get("selected") or ())
-            if str(c).lower() != "phase"
-        )
+        tuple(c for c in _sheet_channels(config) if c.lower() != "phase")
         or _FLUOROPHORE_CHANNELS
     )
 
@@ -5330,9 +5460,7 @@ def _bind_cells(
     elif strains:
         bound = bind_strains_to_channels(strains, acquired)
         if bound is None:
-            named = {
-                s: [c for c in acquired if c.lower() in s.lower()] for s in strains
-            }
+            named = {s: strain_channel(s, acquired) for s in strains}
             bad = next((s for s, cs in named.items() if len(cs) != 1), None)
             if bad is not None:
                 what = "no" if not named[bad] else "more than one"
@@ -5823,7 +5951,7 @@ def position_has_channel(tiff_root: Path, pos: str, channel: str) -> bool:
     pos_dir = tiff_root / pos  # chamber-source-exempt: given the acquired position
     if not pos_dir.is_dir():
         return True
-    ch_dir = pos_dir / channel
+    ch_dir = image_folder(pos_dir, channel)
     if not ch_dir.is_dir():
         return False
     return any(p.is_file() for p in ch_dir.iterdir())
@@ -5852,6 +5980,52 @@ def sheet_channel_declaration(
     except Exception as exc:  # noqa: BLE001 - besteffort: metadata must never fail a run
         logger.debug("Could not read the strain declaration: %s", exc)
         return {}
+
+
+def strains_without_channel(config: Mapping[str, Any]) -> dict[int, tuple[str, ...]]:
+    """``{position: strains whose name spells no selected channel}``, from the sheet.
+
+    Only a position whose cell packs two or more strains, one of them naming a
+    selected channel, is listed: there the sheet says a second strain shares the
+    chamber with the labelled one, and no image can tell the two apart. The names are
+    read as `declared_channels` reads them. Empty for a single strain, for a cell
+    naming no channel at all (a label-free experiment), with no sheet, and when the
+    fluorescence is a reporter and labels no strain.
+
+    Args:
+        config: The experiment config: its source directory locates the sample sheet,
+            ``channels.selected`` names the channels, and
+            ``acquisition.fluorescence_is_expression`` turns the question off.
+    """
+    # every cell of both strains was called the labelled one, rc=0.
+    from friendchip.config.adapters import source_directory
+
+    from .scope import fluorescence_is_expression, nonfluorescent_strain
+
+    src = source_directory(config)
+    channels = [
+        str(c).lower() for c in (_section(config, "channels").get("selected") or ())
+    ]
+    if not src or not channels or fluorescence_is_expression(config):
+        return {}
+    # Declared non-fluorescent: one such strain is a channel of its own; two in
+    # one chamber cannot be told apart.
+    allowed = 1 if nonfluorescent_strain(config) else 0
+    try:
+        table = load_factors(Path(src), dict(config), quiet=True)
+    except Exception as exc:  # noqa: BLE001 - besteffort: metadata must never fail a run
+        logger.debug("Could not read the strain names: %s", exc)
+        return {}
+    species = next(
+        (f for n in _SPECIES_COLUMNS if (f := table.get(n)) is not None), None
+    )
+    out: dict[int, tuple[str, ...]] = {}
+    for pos, cell in species.values.items() if species is not None else ():
+        strains = [part for p in _split_packed(cell) if (part := str(p).strip())]
+        dark = tuple(s for s in strains if not any(c in s.lower() for c in channels))
+        if len(dark) > allowed and (allowed or len(dark) < len(strains)):
+            out[int(pos)] = dark
+    return out
 
 
 def declared_multi_strain(source_dir: Path, config: Mapping[str, Any]) -> set[int]:

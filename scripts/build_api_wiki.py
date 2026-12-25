@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
+import importlib
 import re
 import sys
 from collections.abc import Iterable, Iterator
@@ -738,6 +740,194 @@ def docstring_parameter_problems(src: Path = SRC) -> list[str]:
 
 
 # --------------------------------------------------------------------------------
+# Code names a docstring writes
+#
+# A docstring that names a function which is gone describes the old code. What marks
+# a code name is how it is WRITTEN: as a call (`name()`), with a leading underscore
+# (`_name`), or in a Sphinx role (:func:`name`). A bare `name` cannot be told from a
+# column, a config key or a file, so it is not read. A name so written must be spelled
+# by the code: an identifier of src/ or scripts/, a function or class of the test suite,
+# a JavaScript or installer function, a library's own name, or (a column, an SQL or CSS
+# function, a file-name piece) a word of a string that src/ code holds. Docstrings,
+# comments and a test's strings never count: they are what goes stale.
+# --------------------------------------------------------------------------------
+
+_CODE_ROLES = "func|meth|class|data|attr|exc|const|mod|obj"
+_DOC_SPAN = re.compile(rf"(:(?:{_CODE_ROLES}):)?(`+)(.+?)\2", re.S)
+_DOTTED = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
+_CALL_SPAN = re.compile(rf"({_DOTTED})\(\)")
+#: With arguments only a snake_case name is read: `f(x)` and `K0(d / r)` are formulas.
+_ARGS_CALL_SPAN = re.compile(rf"({_DOTTED})\(.+\)", re.S)
+_PRIVATE = re.compile(r"_[A-Za-z]\w*")
+_JS_COMMENT = re.compile(r"/\*.*?\*/|(?<!:)//[^\n]*", re.S)
+_WORD = re.compile(r"\w+")
+
+
+@dataclass
+class CodeNames:
+    """What the code spells: its identifiers, and the words of its strings."""
+
+    names: set[str] = field(default_factory=set)
+    words: set[str] = field(default_factory=set)
+
+    def spells(self, name: str) -> bool:
+        """True for an identifier or a string's word; for ``_name`` also the tail of
+        a longer word (a column or file name is put together from such pieces)."""
+        if name in self.names or name in self.words:
+            return True
+        return bool(_PRIVATE.fullmatch(name)) and any(
+            f"_{word}".endswith(name) for word in self.words
+        )
+
+
+def _python_files(root: Path) -> list[Path]:
+    return [
+        p
+        for p in sorted(root.rglob("*.py"))
+        if not {"__pycache__", "__marimo__"} & set(p.parts)
+        and not p.name.startswith("._")
+    ]
+
+
+def _bare_strings(tree: ast.Module) -> list[ast.Constant]:
+    """Every string that is a statement: docstrings, an attribute's included."""
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    ]
+
+
+def _add_python_names(tree: ast.Module, code: CodeNames, *, strings: bool) -> None:
+    docs = {id(node) for node in _bare_strings(tree)}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            code.names.add(node.name)
+        elif isinstance(node, ast.Name):
+            code.names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            code.names.add(node.attr)
+        elif isinstance(node, (ast.arg, ast.keyword)):
+            code.names.add(node.arg or "")
+        elif isinstance(node, ast.alias):
+            code.names.update(f"{node.name}.{node.asname or ''}".split("."))
+        elif (
+            strings
+            and isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docs
+        ):
+            code.words.update(_WORD.findall(node.value))
+
+
+def read_code_names(root: Path = REPO) -> CodeNames:
+    """Every name the tree at ``root`` defines or uses (see the section comment)."""
+    code = CodeNames()
+    for top in ("src", "scripts"):
+        for path in _python_files(root / top):
+            code.names.add(path.parent.name if path.stem == "__init__" else path.stem)
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            _add_python_names(tree, code, strings=top == "src")
+    for path in _python_files(root / "tests"):
+        code.names.add(path.stem)
+        text = path.read_text(encoding="utf-8")
+        # At a line's start in class or module scope: a fixture's toy source, inside a
+        # string, is mostly deeper, and a name it adds can only hide a finding.
+        code.names.update(re.findall(r"^(?: {4})?(?:def|class) (\w+)", text, re.M))
+    for path in (root / "src").rglob("*.js"):
+        if "vendor" not in path.parts:
+            text = path.read_text(encoding="utf-8")
+            code.names.update(_WORD.findall(_JS_COMMENT.sub("", text)))
+    for path in root.glob("*.sh"):
+        text = path.read_text(encoding="utf-8")
+        code.names.update(re.findall(r"^(\w+)\(\) *\{", text, re.M))
+    return code
+
+
+def written_code_names(doc: str) -> list[tuple[int, str, list[str]]]:
+    """``(offset, span, names)`` for every code name ``doc`` writes as one: the last
+    part of a call or a role's target, and every underscore part of a dotted name."""
+    out: list[tuple[int, str, list[str]]] = []
+    for match in _DOC_SPAN.finditer(doc):
+        text = match.group(3).strip()
+        if text.endswith(".py"):
+            continue  # a file, perhaps a library's
+        dotted = text.lstrip("~").removesuffix("()")
+        names: list[str] = []
+        if match.group(1) or _CALL_SPAN.fullmatch(text):
+            names = [dotted.split(".")[-1]]
+        elif call := _ARGS_CALL_SPAN.fullmatch(text):
+            dotted = call.group(1)
+            last = dotted.split(".")[-1]
+            names = [last] if "_" in last else []
+        if re.fullmatch(_DOTTED, dotted):
+            parts = dotted.split(".")
+            names += [p for p in parts if _PRIVATE.fullmatch(p) and p not in names]
+        if names:
+            out.append((match.start(3), text, names))
+    return out
+
+
+def _imported_modules(tree: ast.Module) -> set[str]:
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            out.add(node.module)
+    return out
+
+
+def _library_defines(name: str, span: str, imported: set[str]) -> bool:
+    """Whether a builtin, a standard-library module the file imports, or the library
+    module the span itself spells (``scipy.stats.norm()``) has ``name``."""
+    if hasattr(builtins, name):
+        return True
+    modules = {m for m in imported if m.split(".")[0] in sys.stdlib_module_names}
+    prefix = span.lstrip("~").split("(")[0].rpartition(".")[0]
+    if prefix and prefix.split(".")[0] in {m.split(".")[0] for m in imported}:
+        modules.add(prefix)
+    for module in sorted(modules):
+        if module.split(".")[0] == PACKAGE:
+            continue
+        try:
+            if hasattr(importlib.import_module(module), name):
+                return True
+        except ImportError:
+            continue
+    return False
+
+
+def dead_docstring_names(root: Path = REPO) -> list[str]:
+    """Every code name a docstring (or a ``#:`` comment) under ``src/`` writes that the
+    code no longer spells, as ``path:line: `span```."""
+    code = read_code_names(root)
+    found: list[str] = []
+    for path in _python_files(root / "src"):
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        docs = [(node.lineno, str(node.value)) for node in _bare_strings(tree)]
+        docs += [
+            (n, line.strip())
+            for n, line in enumerate(source.splitlines(), 1)
+            if line.strip().startswith("#:")
+        ]
+        for first_line, doc in docs:
+            for offset, span, names in written_code_names(doc):
+                if all(
+                    code.spells(n)
+                    or _library_defines(n, span, _imported_modules(tree))
+                    for n in names
+                ):
+                    continue
+                line = first_line + doc.count("\n", 0, offset)
+                found.append(f"{path.relative_to(root).as_posix()}:{line}: `{span}`")
+    return sorted(found)
+
+
+# --------------------------------------------------------------------------------
 # Rendering
 # --------------------------------------------------------------------------------
 
@@ -1133,6 +1323,34 @@ def _needs_args(obj: griffe.Object | griffe.Alias) -> bool:
         and bool(signature_parameters(obj))
         and documented_parameters(obj.docstring) is None
     )
+
+
+def published_callables(src: Path = SRC) -> set[str]:
+    """The dotted path, where it is defined, of every function and method the
+    reference prints a docstring for."""
+    out: set[str] = set()
+    package = load_package(src)
+    shown: list[griffe.Object | griffe.Alias] = []
+    for griffe_module in iter_griffe_modules(package):
+        module = module_from_griffe(griffe_module)
+        if is_private_module(module) or _page_for(module) is None:
+            continue
+        shown += [griffe_module.members[e.name] for e in api_entries(module)]
+    shown += helpers_targets(package, helpers_surface(src, package)).values()
+    for obj in shown:
+        if isinstance(obj, griffe.Function):
+            out.add(obj.path)
+        elif isinstance(obj, griffe.Class):
+            out |= {
+                f"{obj.path}.{name}"
+                for name, member in obj.members.items()
+                if not name.startswith("_")
+                and (
+                    isinstance(member, griffe.Function)
+                    or (isinstance(member, griffe.Attribute) and _is_property(member))
+                )
+            }
+    return out
 
 
 def unplaced_modules(src: Path = SRC) -> list[str]:

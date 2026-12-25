@@ -203,34 +203,78 @@ def make_runner_callbacks(
 
 
 def print_info(message: str) -> None:
+    """Print a message to the console, in its colour.
+
+    Args:
+        message: The text.
+    """
     console.print(message, style="friendchip.info", markup=False)
 
 
 def print_success(message: str) -> None:
+    """Print a success to the console, in its colour.
+
+    Args:
+        message: The text.
+    """
     console.print(message, style="friendchip.success", markup=False)
 
 
 def print_warning(message: str) -> None:
+    """Print a warning to the console, in its colour.
+
+    Args:
+        message: The text.
+    """
     console.print(message, style="friendchip.warning", markup=False)
 
 
 def print_error(message: str) -> None:
+    """Print an error to stderr, in its colour.
+
+    Args:
+        message: The text.
+    """
     error_console.print(message, style="friendchip.error", markup=False)
 
 
 def log_info(label: str, message: str) -> None:
+    """Write a message to the console, with the time and a label in front.
+
+    Args:
+        label: Who is speaking, such as the stage.
+        message: The text.
+    """
     console.log(f"[{label}]", message, style="friendchip.info", markup=False)
 
 
 def log_success(label: str, message: str) -> None:
+    """Write a success to the console, with the time and a label in front.
+
+    Args:
+        label: Who is speaking, such as the stage.
+        message: The text.
+    """
     console.log(f"[{label}]", message, style="friendchip.success", markup=False)
 
 
 def log_warning(label: str, message: str) -> None:
+    """Write a warning to the console, with the time and a label in front.
+
+    Args:
+        label: Who is speaking, such as the stage.
+        message: The text.
+    """
     console.log(f"[{label}]", message, style="friendchip.warning", markup=False)
 
 
 def log_error(label: str, message: str) -> None:
+    """Write an error to stderr, with the time and a label in front.
+
+    Args:
+        label: Who is speaking, such as the stage.
+        message: The text.
+    """
     error_console.log(f"[{label}]", message, style="friendchip.error", markup=False)
 
 

@@ -34,6 +34,8 @@ from matplotlib.figure import Figure
 
 from friendchip.config.adapters import source_directory
 from friendchip.config.store import DEFAULT_TIME_BETWEEN_IMAGES_MIN
+from friendchip.image.channels import image_folder, is_phase_channel
+from friendchip.io.discovery import is_real_data_file
 from friendchip.io.names import parse_position_index
 from friendchip.io.splits import (
     VERIFICATIONS_DIR_NAME,
@@ -47,14 +49,25 @@ from friendchip.runners._helpers import (
     ProgressCallback,
     SplitLineage,
     _apply_plot_style,
+    _apply_shift_and_crop,
+    _as_exported,
+    _crop_roi_from_config,
     _discover_positions,
     _emit,
     _encode_frames_to_mp4,
+    _first_listed_frame,
     _fit_title,
+    _frame_number_from_name,
     _gpu_encode_setting,
+    _load_image,
+    _read_stab_shifts_cached,
     _resolve_positions,
     _resolve_split_ranges,
+    _rotation_from_config,
     _save_figure_atomic,
+    _shift_for_frame,
+    _stab_rect_from_config,
+    _tiff_root,
     channel_lineages,
     frame_interval_min,
     friendchip_tempdir,
@@ -62,7 +75,9 @@ from friendchip.runners._helpers import (
     label_stack_ids,
     lineage_files,
     load_frame_index,
+    restore_export_contrast,
     skipped_cell_props_refusal,
+    source_position,
     stale_cut_refusal,
 )
 from friendchip.stages.base import StageResult
@@ -98,6 +113,8 @@ _FILL_ALPHA = 0.35
 _FILL_RGB = np.array([1.0, 0.12, 0.04], dtype=np.float64)
 _OUTLINE_RGB = np.array([1.0, 0.86, 0.0], dtype=np.float64)
 _GREY_PERCENTILES = (1.0, 99.5)
+# The gamma of the export's Phase stretch (`image.contrast.adjust_contrast`).
+_PHASE_GAMMA = 0.6
 
 
 @dataclass
@@ -585,6 +602,108 @@ def _choose_track(
 # ---------------------------------------------------------------------------
 
 
+def _shown_images(
+    config: Mapping[str, Any] | None,
+    position: str,
+    channel: str,
+    frames: list[int],
+    slices: list[np.ndarray],
+) -> list[np.ndarray]:
+    """The pictures to draw for ``slices``, the lineage stack's images at ``frames``.
+
+    The stack holds the TIFFs as they are, so on a raw export (no contrast stretch)
+    its Phase lacks the stretch's gamma and looks darker than a stretched
+    experiment's. There the frames are read again from the TIFFs and
+    stretched before the crop, as the other stages read them
+    (`restore_export_contrast`). When they cannot be, every stored crop gets the
+    gamma on its own percentiles instead: closer to that look, never a mix of the two
+    in one movie. The log says which.
+
+    Untouched otherwise: on a stretched export, in a reporter experiment, and for a
+    fluorescence channel, whose stretch is linear and so is already undone by
+    `_grey_level` (measured on two raw exports: under 1% of the grey range).
+    """
+    if config is None:
+        return slices
+    tiff_root = _tiff_root(config, Path(source_directory(config)))
+    folder = image_folder(tiff_root / source_position(config, position), channel)
+    if not is_phase_channel(folder.name) or not restore_export_contrast(
+        config, tiff_root, position, folder.name
+    ):
+        return slices
+    shown = _stretched_from_tiffs(config, tiff_root, folder, position, frames, slices)
+    if not isinstance(shown, str):
+        logger.info(
+            "%s/%s: raw export, contrast restored from the TIFFs", position, channel
+        )
+        return shown
+    logger.warning(
+        "%s/%s: raw export, and its TIFFs cannot be used (%s): the stored crops are "
+        "brightened instead, still a little darker than a stretched export's",
+        position,
+        channel,
+        shown,
+    )
+    # Not the export's own stretch of the crop: that takes its percentiles from the
+    # centre third, which in a chamber's crop is not the frame's, and it clipped.
+    return [_grey_level(s) ** _PHASE_GAMMA for s in slices]
+
+
+def _stretched_from_tiffs(
+    config: Mapping[str, Any],
+    tiff_root: Path,
+    folder: Path,
+    position: str,
+    frames: list[int],
+    slices: list[np.ndarray],
+) -> list[np.ndarray] | str:
+    """Each frame as a stretched export's stack would hold it, or why it cannot be.
+
+    The TIFF, turned, shifted and cropped as the config says now, must be the
+    picture the stack holds (which lineage divided by one number): a crop redrawn
+    or a channel exported again since would put the cell's outline on another
+    image. Reads the stabilisation cache only; it never computes shifts. A slice
+    with no image (a loop the channel was not acquired on) stays blank.
+    """
+    try:
+        rotation = _rotation_from_config(config, position)
+    except ValueError as exc:
+        return str(exc)
+    shifts = None
+    if _stab_rect_from_config(config, position) is not None:
+        cached = _read_stab_shifts_cached(config, position, tiff_root)
+        if cached.shifts is None:
+            return f"no stabilisation cache: {cached.reason}"
+        shifts = cached.shifts
+    roi = _crop_roi_from_config(config, position)
+    first = _first_listed_frame(folder)
+    paths = {
+        _frame_number_from_name(p): p
+        for p in sorted(folder.glob("*.tif*"))
+        if is_real_data_file(p)
+    }
+    shown: list[np.ndarray] = []
+    for frame, stored in zip(frames, slices, strict=True):
+        peak = float(stored.max())
+        if peak <= 0:
+            shown.append(stored)
+            continue
+        raw = _load_image(paths[frame]) if frame in paths else None
+        if raw is None:
+            return f"frame {frame} is not there or not readable"
+        tx, ty = _shift_for_frame(shifts, frame, first)
+        plain, stretched = (
+            _apply_shift_and_crop(image, tx, ty, roi, rotation_deg=rotation)
+            for image in (raw, _as_exported(raw, folder.name, restore_contrast=True))
+        )
+        if plain.shape != stored.shape or not np.allclose(
+            stored * (float(plain.max()) / peak), plain, rtol=1e-4, atol=0.5
+        ):
+            return f"frame {frame} is no longer the image lineage read"
+        shown.append(stretched)
+    return shown
+
+
 def _grey_level(image: np.ndarray) -> np.ndarray:
     """Per-frame grey stretch to [0, 1] between the 1st and 99.5th percentiles."""
     values = np.asarray(image).astype(np.float64)
@@ -763,6 +882,13 @@ def _write_track_movie(
 
     minutes, log_area = _trajectory_series(rows, time_between_images_min)
     y_range = _padded_range(log_area)
+    shown = _shown_images(
+        config,
+        choice.position,
+        choice.channel,
+        [int(f) for f in rows["frame"]],
+        [images[i] for i in slice_of],
+    )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     scratch = friendchip_tempdir(SCRATCH_KIND)
@@ -779,7 +905,7 @@ def _write_track_movie(
                 log_area,
                 k,
                 y_range,
-                images[stack_slice],
+                shown[k],
                 labels[stack_slice],
                 Path(scratch) / f"frame_{k:05d}.png",
             )
@@ -1317,7 +1443,10 @@ def _draw_frame_figure(
 
 
 def _write_triple_figures(
-    triple: _TrackTriple, out_dir: Path, interval_min: float
+    triple: _TrackTriple,
+    out_dir: Path,
+    interval_min: float,
+    config: Mapping[str, Any] | None = None,
 ) -> tuple[list[Path], int]:
     """Write the log-area figure and the two frame figures; (paths, masks missing).
 
@@ -1352,11 +1481,20 @@ def _write_triple_figures(
                     f"({images.shape[0]} slice(s))."
                 )
             slices[kind] = (frame, np.asarray(images[index]), np.asarray(labels[index]))
+    shown = _shown_images(
+        config,
+        triple.position,
+        triple.channel,
+        [int(frame) for frame, _image, _labels in slices.values()],
+        [image for _frame, image, _labels in slices.values()],
+    )
 
     log_path = _triple_path(out_dir, triple, "log_area")
     _draw_log_area_figure(triple, interval_min, log_path)
     written.append(log_path)
-    for kind, (frame, image, label_slice) in slices.items():
+    for (kind, (frame, _image, label_slice)), image in zip(
+        slices.items(), shown, strict=True
+    ):
         path = _triple_path(out_dir, triple, f"{kind}_frame{frame}")
         found = _draw_frame_figure(triple, int(frame), image, label_slice, path)
         n_missing += found.count(False)
@@ -1417,7 +1555,9 @@ def _run_multi_track(
         "final_frame": triple.last_shared,
     }
     try:
-        written, n_missing = _write_triple_figures(triple, out_dir, interval_min)
+        written, n_missing = _write_triple_figures(
+            triple, out_dir, interval_min, config
+        )
     except Exception as exc:  # the render reports its own failure
         logger.error("Render failed: %s", exc, exc_info=True)
         return StageResult(STAGE, 1, f"Render failed: {exc}", details)

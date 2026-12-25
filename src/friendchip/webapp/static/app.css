@@ -195,6 +195,7 @@ h1 {
   align-items: center;
   gap: 2px;
   min-width: 0;
+  flex: 0 9999 auto;   /* the path gives way before the title does */
   max-width: 46vw;
   padding: 2px 2px 2px 8px;
   border-radius: 999px;
@@ -1160,7 +1161,34 @@ pre {
 .preview-column { display: grid; gap: 12px; align-content: start; }
 .preview-card { border: none; border-radius: var(--radius-lg); padding: 10px; background: var(--surface-2); }
 .preview-box { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-.preview-box canvas { display: block; width: 100%; height: auto; background: var(--field); }
+.preview-box :is(canvas, img) { display: block; width: 100%; height: auto; background: var(--field); }
+/* The segmentation preview beside the saved mask; one above the other when narrow. */
+.seg-preview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--space-4); max-width: 1100px; }
+#segPreviewRun { justify-self: start; }
+.seg-preview .preview-card button { margin-top: var(--space-3); }
+#segCorrectionsField { margin-top: var(--space-5); }
+.seg-corrections { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; max-width: 560px; }
+.seg-corrections li { display: flex; align-items: center; gap: var(--space-3); }
+.seg-corrections span { flex: 1; font-variant-numeric: tabular-nums; }
+
+/* The dialogs float over the page: shadow, no border. */
+dialog { border: none; border-radius: var(--radius-lg); background: var(--surface); color: var(--text); box-shadow: var(--shadow-pop); }
+dialog::backdrop { background: rgba(0, 0, 0, .55); }
+.ask-dialog { max-width: 440px; padding: var(--space-6); }
+.ask-dialog p { margin: 0 0 var(--space-5); text-wrap: pretty; }
+.ask-dialog .section-actions { justify-content: flex-end; }
+/* The mask editor: the canvas takes what the bars above and below it leave. */
+.seg-editor { width: min(1500px, 96vw); height: 94vh; max-width: none; max-height: none; padding: var(--space-5); }
+.seg-editor[open] { display: flex; flex-direction: column; gap: var(--space-3); }
+.seg-editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); }
+.seg-tools { display: flex; align-items: center; gap: var(--space-1); }
+.seg-tools button.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.seg-zoom { min-width: 5ch; text-align: center; font-variant-numeric: tabular-nums; }
+.seg-editor .field-help { max-width: none; }
+.seg-editor #segEditorBrush { width: 64px; }
+.seg-editor canvas { flex: 1; width: 100%; min-height: 0; border-radius: var(--radius); cursor: crosshair; }
+.seg-editor canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.seg-editor-status { margin: 0; min-height: 1.4em; }
 
 .picker-side { padding: 12px; overflow: auto; }
 /* minmax(0, 1fr): equal columns whatever the labels, so stacked rows line up
@@ -1340,6 +1368,13 @@ canvas { max-width: 100%; border: 1px solid var(--border); background: #000; tou
 }
 
 /* ── Responsive ────────────────────────────────────────────────────────────── */
+/* Too narrow for the title beside the buttons: the experiment has its own row. */
+@media (max-width: 800px) {
+  header { flex-wrap: wrap; row-gap: 8px; }
+  .header-left { flex: 1 1 100%; }
+  .header-right { flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
+}
+
 @media (max-width: 1100px) {
   body { overflow: auto; }
   /* minmax(0, …): a bare 1fr track grows to its widest unbreakable child (a

@@ -26,7 +26,7 @@ import math
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import matplotlib
 
@@ -55,13 +55,18 @@ from friendchip.runners._helpers import (
     ANY_CHANNEL,
     BLEED_THROUGH_NOTE,
     CHANNEL_SPLIT_EXCLUDES,
+    CLOCK_PARAM,
     DIVISION_COUNT_COLUMNS,
     DIVISION_LINEAGE_COLUMNS,
     PLOT_DPI,
     REPORTER_BACKGROUNDS,
     GroupAxis,
     GroupingUnavailable,
+    PositionSelection,
     ProgressCallback,
+    ReplicateGate,
+    ResumeDecision,
+    SparseChannelPairs,
     _apply_plot_style,
     _ci95_across_positions,
     _clear_stale_outputs,
@@ -86,6 +91,7 @@ from friendchip.runners._helpers import (
     channel_color_map,
     channel_colour,
     channel_legend,
+    clock_record,
     config_switch,
     coupled_pairs_of,
     coverage_message,
@@ -97,6 +103,7 @@ from friendchip.runners._helpers import (
     expression_column,
     expression_columns,
     expression_value_column,
+    force_recompute,
     frame_interval_min,
     group_map_or_pooled,
     growth_channels,
@@ -109,6 +116,7 @@ from friendchip.runners._helpers import (
     lineage_files,
     log_declared_exclusions,
     log_reporter_exclusions,
+    log_resume_decision,
     manifest_contradicts_disk,
     name_axis_columns,
     note_sparse,
@@ -135,26 +143,44 @@ from friendchip.runners._helpers import (
     sparse_channel_pairs,
     split_input_files,
     split_lineage,
+    split_rate_tables,
+    split_record_decision,
+    split_view_params,
+    splits_preview,
     stale_cut_refusal,
     validate_divisions,
     wrap_footnote,
     write_job_manifest,
 )
-from friendchip.stages.base import StageResult
+from friendchip.stages.base import ResumePreview, StageResult
 
 logger = logging.getLogger("friendchip.lineage_selection")
+
+#: A re-run skips a split whose outputs are current. Read by
+#: ``friendchip plan``; the decision is `_split_decision`.
+RESUMES_WORK = True
 
 # Runner-local: single use, no cross-runner duplication to centralise.
 LINEAGE_SELECTION_DIR_NAME = "lineage_selection"
 #: Every name under ``whole_chamber/lineage_selection/`` carries the scope token.
 _SCOPE_SUFFIX = scope_file_suffix(WHOLE_CHAMBER)
 
-#: The marker a split's record carries once it fingerprints the lineage tables
-#: the split read (`split_input_files`). A record written before carries none: it
-#: was written with no inputs, so it is read against that narrower contract
-#: (its settings), and a processed experiment does not turn stale on the
-#: upgrade.
+#: The marker a split's record carries: it fingerprints the files the split read
+#: as well as what decided its numbers.
 PROVENANCE_SCOPE = "inputs+params"
+
+#: What a kept split cannot say without building its forests again, in its record:
+#: the positions that gave one, how many summary rows it has, and its division
+#: verdicts, whose refusals the run logs again.
+_WITH_DATA = "positions_with_data"
+_N_GROUPS = "n_groups"
+_DIVISIONS = "division_status"
+
+#: Marks a record that holds what the split's levels, looks, crops, clock and gate
+#: resolved to (`_split_job`). One without it is redone by `run`, and verified
+#: against the settings and tables it was written with, so an upgrade turns no
+#: analysed experiment stale.
+_VIEW = "view"
 
 #: What the summary and landscape MEAN, recorded in each split's ``_job.json``
 #: beside the settings, so a record from before a change of definition reads
@@ -166,8 +192,11 @@ PROVENANCE_SCOPE = "inputs+params"
 #: ``n_positions_excluded_sparse``. v3: a (channel, level) whose
 #: forest links fail division validation by single_cell_analysis's rule has its
 #: scalars blank and no landscape, its colonies counted in
-#: ``n_positions_excluded_divisions``. Bump it with the next change
-#: to what an existing column means.
+#: ``n_positions_excluded_divisions``. A split whose record still
+#: matches is kept as it stands, so bump this with any change to what a file here
+#: holds or shows, the division validation's constants (`_helpers/divisions.py`)
+#: included: without it the change reaches an analysed experiment only under
+#: ``--force``.
 _OUTPUT_DEFINITION = "empty-bin-nan.student-t-ci95.coupled-apart.division-refusal-v3"
 
 
@@ -1837,25 +1866,13 @@ def _cell_props_refusal(
     ) or stale_cut_refusal(config, handles)
 
 
-def _report_division_status(
-    status: pd.DataFrame,
-    split: str,
-    axis: GroupAxis | None,
-    verdicts: dict[str, list[dict[str, Any]]],
-    refused: dict[str, list[str]],
-    unvalidated: dict[str, list[str]],
-) -> None:
-    """Record one split's division verdicts for the details, and log the refusals.
-
-    Fills ``verdicts[split]`` with every (channel, level)'s status and reason,
-    and ``refused`` / ``unvalidated`` with the levels named as
-    ``<channel> <level>``. A split without counts records nothing.
-    """
-    if status.empty:
-        return
+def _division_status_rows(
+    status: pd.DataFrame, axis: GroupAxis | None
+) -> list[dict[str, Any]]:
+    """Every (channel, level)'s division verdict and its reason, as the details
+    and the split's record hold them."""
     rows: list[dict[str, Any]] = []
     for r in status.to_dict("records"):
-        name = f"{r['channel']} {level_text(r['level'], axis)}"
         keep = r["division_keep_fraction"]
         rows.append(
             {
@@ -1869,6 +1886,27 @@ def _report_division_status(
                 "division_status_reason": r["division_status_reason"],
             }
         )
+    return rows
+
+
+def _report_division_status(
+    rows: Sequence[Mapping[str, Any]],
+    split: str,
+    verdicts: dict[str, list[dict[str, Any]]],
+    refused: dict[str, list[str]],
+    unvalidated: dict[str, list[str]],
+) -> None:
+    """Record one split's division verdicts for the details, and log the refusals.
+
+    ``rows`` are `_division_status_rows`, of this run or, for a kept split, of its
+    record. Fills ``verdicts[split]`` with them, and ``refused`` /
+    ``unvalidated`` with the levels named as ``<channel> <level>``. A
+    split without counts records nothing.
+    """
+    if not rows:
+        return
+    for r in rows:
+        name = f"{r['channel']} {r['level']}"
         if r["division_metrics_status"] == "refused":
             refused.setdefault(split, []).append(name)
             logger.warning(
@@ -1878,7 +1916,7 @@ def _report_division_status(
             )
         elif r["division_metrics_status"] == "unvalidated":
             unvalidated.setdefault(split, []).append(name)
-    verdicts[split] = rows
+    verdicts[split] = [dict(r) for r in rows]
 
 
 def _in_split(split: str, name: str) -> str:
@@ -1936,6 +1974,124 @@ def _split_order(
     )
 
 
+class _RunInputs(NamedTuple):
+    """What one run analyses, resolved once for every split: for `run`, its
+    preview and the verifier alike ([INV-11])."""
+
+    entries: list[tuple[int, Path]]
+    channels: tuple[str, ...]
+    settings: Mapping[str, Any]
+    axis: GroupAxis | None
+    levels: Mapping[int, Any]
+    palette: dict[str, str]
+    gate: ReplicateGate
+    clock: Mapping[str, Any]
+    crop_sizes: dict[str, tuple[int, int]]
+    analysis_dir: Path
+
+
+class _SplitJob(NamedTuple):
+    """One split: its directory, what its ``_job.json`` must match, and what the
+    gate says of it."""
+
+    output_dir: Path
+    inputs: list[Path]
+    params: dict[str, Any]
+    sparse: SparseChannelPairs
+    #: False when no analysed position holds a rate table for the split.
+    has_tables: bool
+
+
+def _run_inputs(
+    config: Mapping[str, Any],
+    source_dir: Path,
+    settings: Mapping[str, Any],
+    selection: PositionSelection,
+    axis: GroupAxis | None,
+    levels: Mapping[int, Any],
+    gate: ReplicateGate,
+    *,
+    test: bool,
+) -> _RunInputs:
+    entries = selection.entries[: _TEST_MAX_POSITIONS if test else None]
+    return _RunInputs(
+        entries=entries,
+        channels=tuple(growth_channels(config)),
+        settings=settings,
+        axis=axis,
+        levels=levels,
+        palette=channel_color_map(
+            resolve_expt_config(config, source_dir, "lineage_selection")
+        ),
+        gate=gate,
+        # The population growth rate is timed on each position's recorded minutes.
+        clock=clock_record(source_dir, config, [pos for pos, _ in entries]),
+        crop_sizes=_crop_dims(config, entries),
+        # The sparse gate reads the production table, in test mode too.
+        analysis_dir=source_dir / ANALYSIS_DIR_NAME,
+    )
+
+
+def _split_job(
+    config: Mapping[str, Any],
+    run_inputs: _RunInputs,
+    base_out: Path,
+    split_token: str,
+) -> _SplitJob:
+    """One split's gate verdict and the record its outputs must match: the files
+    it reads, and what its positions, levels, looks, crops and gate RESOLVE to.
+
+    The resolved values, never the files they come from: the sample sheet, the
+    config and ``growth_data.csv`` describe every split, and a change to another
+    split's must not redo this one.
+    """
+    gate, entries, channels = run_inputs.gate, run_inputs.entries, run_inputs.channels
+    sparse = sparse_channel_pairs(run_inputs.analysis_dir, split_token, gate)
+    handles = split_rate_tables(entries, channels, split_token)
+    params = {
+        **run_inputs.settings,
+        CLOCK_PARAM: dict(run_inputs.clock),
+        **split_view_params(
+            config,
+            entries=entries,
+            channels=channels,
+            handles=handles,
+            sparse=sparse,
+            gate=gate,
+            axis=run_inputs.axis,
+            levels=run_inputs.levels,
+            # Every view here is per channel, never per cell type.
+            identity=None,
+            palette=run_inputs.palette,
+            more_named=reporter_exclusions(config),
+        ),
+        # The boundary window tests every edge of the crop, its width too.
+        "crop_sizes": {
+            pos: list(run_inputs.crop_sizes[pos])
+            for pos in sorted(run_inputs.crop_sizes)
+        },
+    }
+    return _SplitJob(
+        split_output_dir(base_out, split_token),
+        [
+            # The rate tables, the mask stack the division validation reads beside
+            # each, and the track stack its frame numbers come from.
+            *split_input_files(entries, channels, split_token, masks=True),
+            *(lin.tracks_h5 for lin in handles.values()),
+        ],
+        params,
+        sparse,
+        bool(handles),
+    )
+
+
+def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
+    """May this split be skipped? The one decision `run` and `preview_resume`
+    take; the verifier asks the same of the record. A split that gave no group
+    leaves no record, so it is redone every time."""
+    return split_record_decision(job.output_dir, job.inputs, job.params, force=force)
+
+
 def run(
     config: Mapping[str, Any],
     *,
@@ -1948,6 +2104,11 @@ def run(
     declares splits, a lineage folder of a split it does not declare (a renamed
     split) and the unsplit root (from before splits were added) are named in the
     message and `details["stale_split_folders"]`, not analysed.
+
+    A split whose record matches what it would be computed from now is skipped and
+    its files stay untouched; `details["splits_reused"]` names it, and
+    every other entry of `details` covers it as if it had run. ``--force`` and test
+    mode skip nothing.
 
     A position whose lineage table could not be read is named per split in
     `details["failed_positions_by_split"]` and the message, its split keeps no
@@ -1989,9 +2150,6 @@ def run(
         _tiff_root(config, source_dir), chamber_aliases(config)
     )
     pixel_size_um = float(settings["pixel_size_um"])
-    expt_config: str | None = resolve_expt_config(
-        config, source_dir, "lineage_selection"
-    )
 
     analysis_dir = source_dir / ANALYSIS_DIR_NAME
     # A genealogy is a whole-chamber object: whole chamber only.
@@ -2053,10 +2211,8 @@ def run(
             coverage_message(coverage, axis),
         )
 
-    crop_dims = _crop_dims(config, pos_entries)
     min_tracks_eff = _TEST_MIN_TRACKS_PER_GROUP if test else min_tracks
     min_positions = _TEST_MIN_POSITIONS if test else _MIN_POSITIONS
-    color_map = channel_color_map(expt_config)
     _emit(
         progress_callback,
         f"Lineage selection: pixel={pixel_size_um} µm/px, "
@@ -2127,31 +2283,54 @@ def run(
     #: {split: positions whose lineage tables could not be read}.
     failed_by_split: dict[str, list[int]] = {}
     failed_words: list[str] = []
+    run_inputs = _run_inputs(
+        config, source_dir, settings, selection, axis, cm_map, gate, test=test
+    )
+    color_map = run_inputs.palette
+    redo_all = test or force_recompute(config)
+    splits_reused: list[str] = []
     for split_token in split_order:
         split_label = split_label_or_none(split_token)
-        out_dir = split_output_dir(base_out, split_token)
+        split_key = split_label or "root"
         # Both halves of the one split output layout: the
         # subdirectory for globs, the filename suffix so a figure still
         # names its medium once it leaves that directory.
         suffix = _SCOPE_SUFFIX + split_file_suffix(split_token)
         if split_label:
             _emit(progress_callback, f"── lineage-selection split '{split_label}' ──")
-        forest, read_failures = _load_forests(
-            source_dir,
-            cm_map,
-            channels,
-            pixel_size_um,
-            dt_h,
-            crop_dims,
-            boundary_margin_um,
-            analysis_end_frame,
-            config,
-            progress_callback,
-            max_positions=max_positions,
-            split_token=split_token,
-            frame_minutes=frame_minutes,
-            reporters=reporters,
+        # Decided before any work, from what the split would be computed from now
+        # ([INV-21]).
+        job = _split_job(config, run_inputs, base_out, split_token)
+        decision = _split_decision(job, force=redo_all)
+        log_resume_decision(
+            f"lineage selection, {split_log_phrase(split_label)}", decision
         )
+        out_dir, sparse = job.output_dir, job.sparse
+        record: Mapping[str, Any] = {}
+        forest = pd.DataFrame()
+        read_failures: list[int] = []
+        if decision.complete:
+            # What its forests gave, from the record they left; the rest of the
+            # report below is worked out the same way as for a split that ran.
+            record = read_job_manifest(out_dir) or {}
+            splits_reused.append(split_key)
+        else:
+            forest, read_failures = _load_forests(
+                source_dir,
+                cm_map,
+                channels,
+                pixel_size_um,
+                dt_h,
+                run_inputs.crop_sizes,
+                boundary_margin_um,
+                analysis_end_frame,
+                config,
+                progress_callback,
+                max_positions=max_positions,
+                split_token=split_token,
+                frame_minutes=frame_minutes,
+                reporters=reporters,
+            )
         if read_failures:
             # Missing from this split's estimates, never "no forest".
             failed_by_split[split_label or "root"] = read_failures
@@ -2166,19 +2345,21 @@ def run(
                 len(read_failures),
                 display_position_list(config, read_failures),
             )
-        if forest.empty:
+        if not decision.complete and forest.empty:
             continue
         any_forest = True
-        positions_with_data.update(
-            int(p) for p in position_numbers(forest["position"]).dropna()
+        with_data = (
+            {int(p) for p in record.get(_WITH_DATA, ())}
+            if decision.complete
+            else {int(p) for p in position_numbers(forest["position"]).dropna()}
         )
+        positions_with_data |= with_data
 
         # The sparse-channel gate for this split, decided once from
         # growth_analysis's whole-chamber count. The PRODUCTION table in test
         # mode too: the forests are built from the production lineage tables,
         # and a test-mode growth_data.csv covers growth_analysis's own test
         # positions, not necessarily these.
-        sparse = sparse_channel_pairs(analysis_dir, split_token, gate)
         # The log names the split as every stage's log does ("the unsplit run",
         # never split 'root'); the details keep the "root" key.
         gate_where = f"Lineage selection, {split_log_phrase(split_label)}"
@@ -2211,176 +2392,193 @@ def run(
         # The division verdict per (channel, level), by single_cell_analysis's
         # rule over the links these forests use, before any estimate.
         div_status = _division_status(forest, sparse.pairs)
-        split_key = split_label or "root"
+        div_rows = (
+            record.get(_DIVISIONS, ())
+            if decision.complete
+            else _division_status_rows(div_status, axis)
+        )
         _report_division_status(
-            div_status,
+            div_rows,
             split_key,
-            axis,
             division_verdicts,
             division_refused,
             division_unvalidated,
         )
 
-        _emit(progress_callback, "Computing per-colony selection statistics")
-        summary, landscape = _analyse_groups(
-            forest,
-            channels,
-            n_bins=n_bins,
-            min_tracks=min_tracks_eff,
-            min_positions=min_positions,
-            intensity_phenotype=intensity_phenotype,
-            sparse_pairs=sparse.pairs,
-            phenotypes=phenotypes,
-            reporter_excluded=reporter_out,
-            axis=axis,
-            division_status=div_status,
-        )
-        if summary.empty:
-            continue
-        any_summary = True
-
-        out_dir.mkdir(parents=True, exist_ok=True)
-        # Clear this runner's prior outputs before writing the new set, so a re-run that
-        # produces fewer files (e.g. intensity phenotype now off, or an all-N/A verdict
-        # that yields no landscape/distribution plots) never leaves stale files that
-        # misrepresent the current result. Only files matching the runner's own output
-        # patterns are removed — done after the summary.empty guard so a failed run never
-        # wipes a prior good run.
-        _clear_stale_outputs(out_dir, _OUTPUT_GLOBS)
-        summary_name = f"lineage_selection_summary{suffix}.csv"
-        save_csv_atomic(
-            out_dir / summary_name, name_axis_columns(summary, axis), index=False
-        )
-        written = [summary_name]
-        if not landscape.empty:
-            landscape_name = f"lineage_selection_landscape{suffix}.csv"
-            save_csv_atomic(
-                out_dir / landscape_name,
-                name_axis_columns(landscape, axis),
-                index=False,
-            )
-            written.append(landscape_name)
+        if decision.complete:
+            written = [str(name) for name in record["outputs"]]
+            n_groups = int(record.get(_N_GROUPS, 0))
         else:
-            # h(s) = ln(p_retro/p_chrono) is accumulated only for an `applicable`
-            # group, so a wholly non-applicable split writes no landscape CSV and no
-            # landscape/distribution plots. That is correct — but it must not be
-            # SILENT: three output families simply not appearing is exactly what
-            # [INV-23] says a walk of the tree should never have to guess at.
-            n_na = (
-                int((~summary["applicable"].astype(bool)).sum())
-                if ("applicable" in summary.columns)
-                else 0
-            )
-            reasons = {
-                str(r)
-                for r in summary.get("na_reason", pd.Series(dtype=str))
-                .dropna()
-                .unique()
-                if str(r)
-            }
-            if "division_metrics_status" in summary.columns:
-                n_refused = int(
-                    (
-                        summary["applicable"].astype(bool)
-                        & summary["division_metrics_status"].eq("refused")
-                    ).sum()
-                )
-                if n_refused:
-                    reasons.add(f"{n_refused} refused for their division links")
-            logger.info(
-                "No fitness landscape for %s — %d of %d group(s) are not applicable "
-                "(%s); skipping the landscape CSV and the landscape/distribution "
-                "plots.",
-                split_token,
-                n_na,
-                len(summary),
-                ", ".join(sorted(reasons)) or "no usable group",
-            )
-
-        # Every figure here is per level: each names the declared exclusions, and
-        # (each holding an expression panel in reporter mode) the reporter-only
-        # ones.
-        with (
-            active_exclusions(gate, left_out_items(sparse, gate)),
-            active_reporter_exclusions(reporter_out, gate.labels),
-            active_footnote(None, left_out=_division_refused_entries(summary, axis)),
-        ):
-            # Dose-response plots need a DOSE. With a categorical axis the x has no
-            # order and no zero; the per-level CSVs above stand either way.
-            if not is_numeric_map(cm_map):
-                logger.info("Categorical grouping axis — skipping the vs-dose plots")
-            else:
-                _emit(progress_callback, "Selection strength vs dose")
-                written += _plot_scalar_vs_cm(
-                    axis,
-                    summary,
-                    "selection_strength_kl",
-                    "selection_strength_kl_ci95",
-                    ylabel="Selection strength  D_KL(retro ‖ chrono)",
-                    title=f"Selection strength{axis_vs_phrase(axis)}",
-                    fname=f"lineage_selection_strength_vs_{axis_slug(axis)}.png",
-                    out=out_dir,
-                    color_map=color_map,
-                    suffix=suffix,
-                    phenotypes=phenotypes,
-                )
-                _emit(progress_callback, "Selection differential vs dose")
-                written += _plot_scalar_vs_cm(
-                    axis,
-                    summary,
-                    "selection_differential",
-                    "selection_differential_ci95",
-                    ylabel="Selection differential  ⟨s⟩_retro − ⟨s⟩_chrono",
-                    title=f"Selection differential{axis_vs_phrase(axis)}",
-                    fname=f"lineage_selection_differential_vs_{axis_slug(axis)}.png",
-                    out=out_dir,
-                    color_map=color_map,
-                    zero_line=True,
-                    suffix=suffix,
-                    phenotypes=phenotypes,
-                )
-            _emit(progress_callback, "Fitness landscape")
-            written += _plot_fitness_landscape(
-                landscape,
-                out_dir,
-                suffix,
-                palette=color_map,
+            _emit(progress_callback, "Computing per-colony selection statistics")
+            summary, landscape = _analyse_groups(
+                forest,
+                channels,
+                n_bins=n_bins,
+                min_tracks=min_tracks_eff,
+                min_positions=min_positions,
+                intensity_phenotype=intensity_phenotype,
+                sparse_pairs=sparse.pairs,
                 phenotypes=phenotypes,
+                reporter_excluded=reporter_out,
                 axis=axis,
+                division_status=div_status,
             )
-            _emit(progress_callback, "Chronological vs retrospective distributions")
-            written += _plot_distributions(
-                landscape,
-                out_dir,
-                suffix,
-                palette=color_map,
-                phenotypes=phenotypes,
-                axis=axis,
-            )
+            if summary.empty:
+                continue
 
-        # The record THIS run wrote, beside what it describes: the
-        # verifier could only ask whether the summary exists, which an earlier
-        # run with other settings answers just as well. `owns_dir=False`: the
-        # landscape and distribution plots are conditional. None over a position
-        # that could not be read, as it would vouch for estimates that lack
-        # it.
-        if read_failures:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            # Clear this runner's prior outputs before writing the new set, so a re-run that
+            # produces fewer files (e.g. intensity phenotype now off, or an all-N/A verdict
+            # that yields no landscape/distribution plots) never leaves stale files that
+            # misrepresent the current result. Only files matching the runner's own output
+            # patterns are removed — done after the summary.empty guard so a failed run never
+            # wipes a prior good run. The record goes first: a run killed part-way leaves
+            # a split the next run redoes.
             job_manifest_path(out_dir).unlink(missing_ok=True)
-        else:
-            write_job_manifest(
-                out_dir,
-                stage="lineage_selection",
-                job=split_token,
-                outputs=[out_dir / f for f in written],
-                # The tables this split read, by the verifier's door,
-                # and the mask stacks the division validation read.
-                inputs=split_input_files(
-                    pos_entries[:max_positions], channels, split_token, masks=True
-                ),
-                params=settings,
-                extra={"provenance": PROVENANCE_SCOPE},
+            _clear_stale_outputs(out_dir, _OUTPUT_GLOBS)
+            summary_name = f"lineage_selection_summary{suffix}.csv"
+            save_csv_atomic(
+                out_dir / summary_name, name_axis_columns(summary, axis), index=False
             )
-        total_groups += int(len(summary))
+            written = [summary_name]
+            if not landscape.empty:
+                landscape_name = f"lineage_selection_landscape{suffix}.csv"
+                save_csv_atomic(
+                    out_dir / landscape_name,
+                    name_axis_columns(landscape, axis),
+                    index=False,
+                )
+                written.append(landscape_name)
+            else:
+                # h(s) = ln(p_retro/p_chrono) is accumulated only for an `applicable`
+                # group, so a wholly non-applicable split writes no landscape CSV and no
+                # landscape/distribution plots. That is correct — but it must not be
+                # SILENT: three output families simply not appearing is exactly what
+                # [INV-23] says a walk of the tree should never have to guess at.
+                n_na = (
+                    int((~summary["applicable"].astype(bool)).sum())
+                    if ("applicable" in summary.columns)
+                    else 0
+                )
+                reasons = {
+                    str(r)
+                    for r in summary.get("na_reason", pd.Series(dtype=str))
+                    .dropna()
+                    .unique()
+                    if str(r)
+                }
+                if "division_metrics_status" in summary.columns:
+                    n_refused = int(
+                        (
+                            summary["applicable"].astype(bool)
+                            & summary["division_metrics_status"].eq("refused")
+                        ).sum()
+                    )
+                    if n_refused:
+                        reasons.add(f"{n_refused} refused for their division links")
+                logger.info(
+                    "No fitness landscape for %s — %d of %d group(s) are not applicable "
+                    "(%s); skipping the landscape CSV and the landscape/distribution "
+                    "plots.",
+                    split_token,
+                    n_na,
+                    len(summary),
+                    ", ".join(sorted(reasons)) or "no usable group",
+                )
+
+            # Every figure here is per level: each names the declared exclusions, and
+            # (each holding an expression panel in reporter mode) the reporter-only
+            # ones.
+            with (
+                active_exclusions(gate, left_out_items(sparse, gate)),
+                active_reporter_exclusions(reporter_out, gate.labels),
+                active_footnote(
+                    None, left_out=_division_refused_entries(summary, axis)
+                ),
+            ):
+                # Dose-response plots need a DOSE. With a categorical axis the x has no
+                # order and no zero; the per-level CSVs above stand either way.
+                if not is_numeric_map(cm_map):
+                    logger.info(
+                        "Categorical grouping axis — skipping the vs-dose plots"
+                    )
+                else:
+                    _emit(progress_callback, "Selection strength vs dose")
+                    written += _plot_scalar_vs_cm(
+                        axis,
+                        summary,
+                        "selection_strength_kl",
+                        "selection_strength_kl_ci95",
+                        ylabel="Selection strength  D_KL(retro ‖ chrono)",
+                        title=f"Selection strength{axis_vs_phrase(axis)}",
+                        fname=f"lineage_selection_strength_vs_{axis_slug(axis)}.png",
+                        out=out_dir,
+                        color_map=color_map,
+                        suffix=suffix,
+                        phenotypes=phenotypes,
+                    )
+                    _emit(progress_callback, "Selection differential vs dose")
+                    written += _plot_scalar_vs_cm(
+                        axis,
+                        summary,
+                        "selection_differential",
+                        "selection_differential_ci95",
+                        ylabel="Selection differential  ⟨s⟩_retro − ⟨s⟩_chrono",
+                        title=f"Selection differential{axis_vs_phrase(axis)}",
+                        fname=f"lineage_selection_differential_vs_{axis_slug(axis)}.png",
+                        out=out_dir,
+                        color_map=color_map,
+                        zero_line=True,
+                        suffix=suffix,
+                        phenotypes=phenotypes,
+                    )
+                _emit(progress_callback, "Fitness landscape")
+                written += _plot_fitness_landscape(
+                    landscape,
+                    out_dir,
+                    suffix,
+                    palette=color_map,
+                    phenotypes=phenotypes,
+                    axis=axis,
+                )
+                _emit(progress_callback, "Chronological vs retrospective distributions")
+                written += _plot_distributions(
+                    landscape,
+                    out_dir,
+                    suffix,
+                    palette=color_map,
+                    phenotypes=phenotypes,
+                    axis=axis,
+                )
+
+            n_groups = int(len(summary))
+            # The record THIS run wrote, beside what it describes: the
+            # verifier could only ask whether the summary exists, which an earlier
+            # run with other settings answers just as well. `owns_dir=False`: the
+            # landscape and distribution plots are conditional. None over a position
+            # that could not be read, as it would vouch for estimates that lack
+            # it.
+            if not read_failures:
+                write_job_manifest(
+                    out_dir,
+                    stage="lineage_selection",
+                    job=split_token,
+                    stamp_code=True,
+                    outputs=[out_dir / f for f in written],
+                    inputs=job.inputs,
+                    params=job.params,
+                    extra={
+                        "provenance": PROVENANCE_SCOPE,
+                        _VIEW: True,
+                        # Not known without building the forests; read back when the
+                        # split is kept.
+                        _WITH_DATA: sorted(with_data),
+                        _N_GROUPS: n_groups,
+                        _DIVISIONS: div_rows,
+                    },
+                )
+        any_summary = True
+        total_groups += n_groups
         prefix = f"{split_label}/" if split_label else ""
         all_written += [prefix + f for f in written]
         key_plots += [str(out_dir / f) for f in written if f.endswith(".png")]
@@ -2438,6 +2636,11 @@ def run(
         f"Lineage selection complete: {total_groups} (channel, level, phenotype) group(s), "
         f"{len(all_written)} file(s) in {base_out}."
     )
+    if splits_reused:
+        msg += (
+            f" {len(splits_reused)} of {len(split_order)} split(s) unchanged since "
+            "the last run, outputs kept."
+        )
     msg += failed_note + selection.note()
     if positions_missing:
         msg += (
@@ -2537,6 +2740,9 @@ def run(
             # The positions read, when positions.selected narrowed the run, and
             # those asked for that gave no forest.
             **selection_details,
+            # The splits whose outputs were current and kept.
+            "splits_reused": splits_reused,
+            "outputs_changed": len(splits_reused) < len(split_order),
             "outputs": all_written,
             "verification": verification,
             "key_plots": key_plots,
@@ -2547,6 +2753,80 @@ def run(
             "notify_paths": [["Lineage selection", str(base_out)]],
         },
     )
+
+
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
+    """How many splits a re-run would KEEP, and how many it would redo, for
+    ``friendchip plan``: the decision `run` takes on each split. A
+    split with no rate table yet is counted as unknown.
+
+    Args:
+        config: The experiment config (the loaded `friendchip_config.json`).
+        test: Preview the test-mode run, which never resumes: the answer is a note that
+            every split is recomputed, not a count.
+    """
+    stage = "lineage_selection"
+    if test or force_recompute(config):
+        return ResumePreview(
+            stage, note="test/force runs recompute by construction, never resuming"
+        )
+    try:
+        src_str = source_directory(config)
+        if not src_str:
+            return ResumePreview(stage, note="source_directory not set in config")
+        source_dir = Path(src_str)
+        settings = _measurement_params(config, quiet=True)
+        tracking_root = _resolve_tracking_root(source_dir)
+        if tracking_root is None:
+            return ResumePreview(stage, note="no tracking output to analyse yet")
+        selection = analysis_positions(config, tracking_root)
+        split_order, _stale = _split_order(config, tracking_root)
+        reporters = tuple(settings.get("reporter_channels", ()))
+        refusal = (
+            selection.refusal(tracking_root)
+            or (
+                reporter_table_refusal(
+                    [d for _, d in selection.entries],
+                    growth_channels(config),
+                    split_order,
+                    reporters,
+                )
+                if reporters
+                else None
+            )
+            or _cell_props_refusal(config, tracking_root, split_order, test=False)
+        )
+        if refusal:
+            return ResumePreview(stage, note=refusal)
+        axis, levels = group_map_or_pooled(source_dir, dict(config), selection.numbers)
+        coverage = level_coverage(selection.numbers, levels)
+        if coverage.status == "partial":
+            return ResumePreview(stage, note=coverage_message(coverage, axis))
+        run_inputs = _run_inputs(
+            config,
+            source_dir,
+            settings,
+            selection,
+            axis,
+            levels,
+            replicate_gate(config, quiet=True),
+            test=False,
+        )
+        base_out = analysis_output_dir(
+            run_inputs.analysis_dir, WHOLE_CHAMBER, LINEAGE_SELECTION_DIR_NAME
+        )
+        jobs = {
+            token: _split_job(config, run_inputs, base_out, token)
+            for token in split_order
+        }
+    except Exception as exc:  # noqa: BLE001 - besteffort: plan must not raise
+        return ResumePreview(stage, note=f"cannot be previewed: {exc}")
+    decisions = [
+        (split_log_phrase(token), _split_decision(job, force=force_recompute(config)))
+        for token, job in jobs.items()
+        if job.has_tables
+    ]
+    return splits_preview(stage, decisions, unknown=len(jobs) - len(decisions))
 
 
 # ---------------------------------------------------------------------------
@@ -2630,15 +2910,31 @@ def verify_lineage_selection_outputs(
     found: list[str] = []
     missing: list[str] = []
     stale: list[str] = []
-    # The positions whose tables run() read (the first `_TEST_MAX_POSITIONS` under
-    # ``test``).
-    read_entries = (
-        analysis_positions(config, tracking_root).entries[
-            : _TEST_MAX_POSITIONS if test else None
-        ]
-        if tracking_root is not None
-        else []
-    )
+    # Each split's record is the one run() would write now, from the same builder
+    # its resume decision reads ([INV-11]). With no Tracking tree there
+    # is nothing to build it from: the record is then held to its files.
+    run_inputs: _RunInputs | None = None
+    settings: Mapping[str, Any] | None = None
+    refused = ""
+    try:
+        settings = _measurement_params(config, quiet=True)
+        if tracking_root is not None:
+            selection = analysis_positions(config, tracking_root)
+            run_axis, levels = group_map_or_pooled(
+                source_dir, dict(config), selection.numbers
+            )
+            run_inputs = _run_inputs(
+                config,
+                source_dir,
+                settings,
+                selection,
+                run_axis,
+                levels,
+                replicate_gate(config, quiet=True),
+                test=test,
+            )
+    except (GroupingUnavailable, ValueError, OSError) as exc:  # run() refused it too
+        refused = str(exc)
     for split_token in split_order:
         split_label = split_label_or_none(split_token)
         out_dir = split_output_dir(base_out, split_token)
@@ -2655,35 +2951,28 @@ def verify_lineage_selection_outputs(
                 found.append(str(p.relative_to(source_dir)))
             else:
                 missing.append(str(p.relative_to(source_dir)))
-        # Written by THIS run, with these settings. No record, or
-        # one without a parameter fingerprint, is an output from before the
-        # record existed and reads stale until the stage re-runs (user, 2026-10-18).
-        try:
-            params = _measurement_params(config, quiet=True)
-        except ValueError as exc:  # run() refused it too
-            stale.append(f"{split_log_phrase(split_label, capital=True)}: {exc}")
-            continue
-        # The tables the split read, against the record of a run that
-        # fingerprinted them; one from before is read as it was written, and
-        # with no Tracking tree there are no tables to compare.
+        # Written by THIS run, from what it would read now. No record,
+        # or one without a parameter fingerprint, reads stale until the stage
+        # re-runs (user, 2026-10-18).
+        params: Mapping[str, Any] | None = None
+        inputs: list[Path] | None = None
         record = read_job_manifest(out_dir)
-        tables_recorded = (
-            tracking_root is not None
-            and record is not None
-            and record.get("provenance") == PROVENANCE_SCOPE
-        )
-        reason = manifest_contradicts_disk(
+        if record is not None and not record.get(_VIEW):
+            params = settings
+            # One from before the tables joined is read as it was written.
+            if run_inputs is not None and record.get("provenance") == PROVENANCE_SCOPE:
+                inputs = split_input_files(
+                    run_inputs.entries, run_inputs.channels, split_token, masks=True
+                )
+        elif run_inputs is not None:
+            job = _split_job(config, run_inputs, base_out, split_token)
+            params, inputs = job.params, job.inputs
+        reason = refused or manifest_contradicts_disk(
             out_dir,
             owns_dir=False,
             params=params,
-            inputs=(
-                split_input_files(
-                    read_entries, growth_channels(config), split_token, masks=True
-                )
-                if tables_recorded
-                else None
-            ),
-            check_inputs=tables_recorded,
+            inputs=inputs,
+            check_inputs=inputs is not None,
             require_params=True,
             require_manifest=True,
         )

@@ -7,6 +7,7 @@ The summary figures that used to be drawn here are growth_analysis's.
 Reads from:
   <source_dir>/Tracking/PosNN/<Channel>/lineage/tracking_strack.h5
   <source_dir>/Tracking/PosNN/<Channel>/lineage/track_output_strack_updated.csv
+    (with splits declared, each split's own table: lineage/splits/<split>/)
 
 Writes to (every name ends ``_<scope>[_<split>]``, in ``<split>/`` when split):
   Growth_rates_analysis/whole_chamber/movies/  — MP4 growth movies per position

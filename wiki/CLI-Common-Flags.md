@@ -17,9 +17,7 @@ the environment variables, `friendchip --version` and `friendchip cleanup`.
 | `--interactive` | Open the config webapp when the stage's config is incomplete (below). |
 | `--progress {auto,on,off}` | The live progress display. `auto` (default) shows it only on a real terminal, `on` always, and `off` prints a plain log. |
 
-These commands have flags of their own, and some of them share a name: `configure`, `validate`, `plan`, `reanalyse`,
-`verify`, `movies`, `single-track-movie`, `generate-slurm`, `growth-model`, `growth-significance-multi`, `aggregate`,
-`explore` and `notify`.
+Any other command has flags of its own, and a shared name can mean something else there: see its page.
 
 ### Which experiment a command works on
 
@@ -150,15 +148,17 @@ Beneath `Verifications/` the layout is the real one:
 
 | Stage | Test output |
 |---|---|
-| `tracking` | `Tracking/Verifications/PosNN/<Channel>/[<split>/]tracking_output/` |
-| `lineage` | `Tracking/PosNN/<Channel>/[<split>/]Verifications/lineage/` |
-| `proximity` | `Tracking/PosNN/<Channel>/[<split>/]lineage/Verifications/proximity_strack.csv`, with `_proximity_job.json` |
+| `tracking` | `Tracking/Verifications/PosNN/<Channel>/tracking_output/` |
+| `lineage` | `Tracking/PosNN/<Channel>/Verifications/lineage/` |
+| `proximity` | `Tracking/PosNN/<Channel>/lineage/Verifications/proximity_strack.csv`, with `_proximity_job.json` |
 | `growth_analysis` | `Growth_rates_analysis/Verifications/<scope>/growth_data.csv` |
 | `growth_time_analysis` | `Growth_rates_analysis/Verifications/<scope>/time_analysis/` |
 | `growth_radius_analysis` | `Growth_rates_analysis/Verifications/whole_chamber/radius_analysis/` |
 | `single-track-movie` | `Movies/single_track/Verifications/` |
 | `accessory_masks` | **in place**, beside the segmentation masks |
 
+- On an experiment that an older version tracked split by split, `lineage` and `proximity` write inside each
+  `<Channel>/<split>/` folder instead.
 - `growth_analysis --test` empties `Growth_rates_analysis/Verifications/` first.
 - You can delete any `Verifications/` folder. Only the three test runs above read one, and no stage resumes from one.
 - `accessory_masks --test` can write in place because each mask depends on one input mask and on no setting. The
@@ -231,7 +231,7 @@ stage's outputs changed, a plain re-run keeps the old files and still reports su
 - Every stage that resumes then redoes every job, and the log says `forced: recomputing regardless of any record`.
 - `growth_analysis` fits its growth windows again, even with `growth_analysis.calculate_growth` off.
 - These stages never skip work, so the flag changes nothing: `denoising`, `accessory_masks`, `proximity`,
-  `growth_of`, `growth_depth_analysis`, `lineage_selection` and `growth_model`.
+  `growth_of` and `growth_model`.
 - `friendchip plan --force` previews the forced run.
 
 **`bio2tiff --force`** reads the whole raw file again and exports every frame, which is slow over a network share:
@@ -283,8 +283,8 @@ Reports carry the full stage's name.
 
 **Stage names have underscores** (`growth_analysis`, `data_quality`).
 With a hyphen, `friendchip growth-analysis`, the name is refused (`invalid choice`). The hyphenated commands are separate tools: `growth-model` (not the stage
-`growth_model`), `growth-significance-multi`, `single-track-movie`, `generate-slurm`, `growth-database` and
-`montage-review`.
+`growth_model`), `growth-significance-multi`, `growth-database`, `single-track-movie`, `generate-slurm`,
+`import-tiffs`, `montage-review` and `self-update`.
 
 ## `friendchip --version`
 

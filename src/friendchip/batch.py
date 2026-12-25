@@ -75,6 +75,8 @@ def batch_targets() -> list[str]:
 
 @dataclass(frozen=True)
 class Experiment:
+    """One experiment of a batch: the name a line of its output shows, and its folder."""
+
     label: str
     source_dir: Path
 

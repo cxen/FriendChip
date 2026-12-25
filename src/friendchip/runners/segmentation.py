@@ -10,8 +10,9 @@ import re
 import time
 import warnings
 from collections import Counter, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -28,8 +29,12 @@ from friendchip.config.store import (
 from friendchip.image.channels import (
     DERIVATION_SOURCE_FAMILY,
     DERIVATION_TARGET_FAMILY,
+    NONFLUOR_CHANNEL,
     DerivationChannels,
     derivation_channels,
+    fluorophore_words,
+    image_folder,
+    is_nonfluor_channel,
     is_phase_channel,
 )
 from friendchip.image.channels import channel_has_no_strain as _channel_has_no_strain
@@ -57,6 +62,7 @@ from friendchip.runners._helpers import (
     _emit,
     _filter_by_frame_range,
     _frame_number_from_name,  # re-exported for tests
+    _give_torch_the_cores,
     _list_tiff_files,
     _load_image,
     _load_stab_shifts,
@@ -64,6 +70,7 @@ from friendchip.runners._helpers import (
     _parse_position_index,
     _plan_gpu_execution,
     _position_frame_shape,
+    _read_stab_shifts_cached,
     _resolve_backend,
     _resolve_channels,
     _resolve_choice,
@@ -75,6 +82,7 @@ from friendchip.runners._helpers import (
     _section,
     _shift_for_frame,
     _stab_rect_from_config,
+    _stab_shifts_from_config,
     _test_reduce_positions,
     _tiff_root,
     config_switch,
@@ -90,6 +98,8 @@ from friendchip.runners._helpers import (
     log_resume_decision,
     manifest_contradicts_disk,
     name_list,
+    nonfluorescent_strain,
+    nonfluorescent_strain_refusal,
     not_acquired_frames,
     phase_frame_numbers,
     presence_window,
@@ -102,6 +112,7 @@ from friendchip.runners._helpers import (
     save_tiff_atomic,
     sheet_channel_declaration,
     source_position,
+    strains_without_channel,
     uses_legacy_cropped_tree,
     without_position_prefix,
     write_job_manifest,
@@ -159,7 +170,8 @@ def _resolve_seg_config(config: Mapping[str, Any]) -> tuple[bool, bool]:
         config, "segmentation.derive_gfp_from_phase", default=False
     ) and not fluorescence_is_expression(config)
     use_denoised = config_switch(config, "segmentation.use_denoised", default=False)
-    return derive_gfp, use_denoised
+    # A strain with no colour has masks only through the derivation.
+    return derive_gfp or nonfluorescent_strain(config), use_denoised
 
 
 def _segmentation_switch_refusal(config: Mapping[str, Any]) -> str | None:
@@ -173,9 +185,10 @@ def _segmentation_switch_refusal(config: Mapping[str, Any]) -> str | None:
     try:
         _resolve_seg_config(config)
         config_switch(config, "segmentation.derive_mcherry_from_phase", default=True)
+        refusal = nonfluorescent_strain_refusal(config)
     except ValueError as exc:
         return str(exc)
-    return omnipose_setting_refusal(config)
+    return refusal or omnipose_setting_refusal(config)
 
 
 def _reporters_only_refusal(config: Mapping[str, Any]) -> str | None:
@@ -207,8 +220,10 @@ def _derive_mcherry_enabled(config: Mapping[str, Any]) -> bool:
     mCherry masks too.
     """
     derive_gfp, _ = _resolve_seg_config(config)
-    return derive_gfp and config_switch(
-        config, "segmentation.derive_mcherry_from_phase", default=True
+    # One marker decides both strains' cells, so both take the Phase outlines.
+    return derive_gfp and (
+        nonfluorescent_strain(config)
+        or config_switch(config, "segmentation.derive_mcherry_from_phase", default=True)
     )
 
 
@@ -496,6 +511,9 @@ def _resolve_gfp_derivation_config(config: Mapping[str, Any]) -> dict[str, Any]:
         "validated",
         setting="segmentation.gfp_derivation.identity_rule",
     )
+    if nonfluorescent_strain(config):
+        # Every configurable rule compares two colours; there is one.
+        rule = SINGLE_MARKER_RULE
     validated = rule == "validated"
     floor = raw.get("plane_floor")
     corroborated = raw.get("min_corroborated_cells")
@@ -504,8 +522,9 @@ def _resolve_gfp_derivation_config(config: Mapping[str, Any]) -> dict[str, Any]:
         "overlap_threshold": OVERLAP_CONFIRMED,
         # The restore pass (A1) is gone: `validated` reads the mCherry image
         # through its ratio pass alone. False here moves every validated record once,
-        # with the GFP evidence that moves it anyway.
-        "intensity_verify": False,
+        # with the GFP evidence that moves it anyway. True makes the derivation read
+        # the marker's image, which the one-marker rule asks beside its mask.
+        "intensity_verify": rule == SINGLE_MARKER_RULE,
         "mcherry_percentile": MCHERRY_RESTORE_PERCENTILE,
         "ratio_verify": validated,
         "ratio_threshold": float(raw.get("calibrated_ratio_threshold", 0.75)),
@@ -721,7 +740,7 @@ OMNIPOSE_MIN_SIZE_PX = 30
 #: `segmentation.omnipose` — the eval knobs that shape the Phase masks, and the values
 #: every run used before they were keys (2026-09-07). The resume record folds
 #: them in ONLY when they differ from these, so every manifest written before the key
-#: existed stays valid; see `_resume_params`.
+#: existed stays valid; see `_segmentation_job_params`.
 #:
 #: ``presmooth_sigma`` (2026-09-25) is a Gaussian blur in pixels applied to
 #: the Omnipose INPUT only, before ``normalize99``. 0 = no filter call at all, the
@@ -1079,6 +1098,7 @@ def _segment_channel(
     flow_threshold: float = OMNIPOSE_DEFAULTS["flow_threshold"],
     model_name: str | None = None,
     off_settings: dict[int, str] | None = None,
+    load_model: Callable[..., Any] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """Run Omnipose on a list of pre-normalised images. Returns (masks, flows).
 
@@ -1090,6 +1110,9 @@ def _segment_channel(
     ``off_settings``, when given, is filled with ``{frame index: what it ran with}``
     for every frame that did NOT run at the configured settings (a fallback rung, or
     a blank mask), so the caller can record them.
+
+    ``load_model`` replaces `_load_omnipose_model` (same arguments) for a caller that
+    keeps the network between calls; `None` loads it for this call.
 
     ``presmooth_sigma`` > 0 blurs each image (Gaussian, in pixels) before
     ``normalize99``. It reaches Omnipose's input only: the callers keep their own
@@ -1112,7 +1135,7 @@ def _segment_channel(
             )
         images[k] = normalize99(images[k])
 
-    model = _load_omnipose_model(
+    model = (load_model or _load_omnipose_model)(
         model_name or _resolve_model_name(channel), use_gpu=use_gpu
     )
 
@@ -1263,8 +1286,22 @@ def _clean_boundary(mask: np.ndarray) -> np.ndarray:
     )
 
 
-def _clean_masks(masks: list[np.ndarray]) -> list[np.ndarray]:
-    return [_clean_boundary(m) for m in masks]
+def _finish_masks(
+    masks: list[np.ndarray], *, evidence: bool
+) -> tuple[list[np.ndarray], int]:
+    """Omnipose's masks as the stage saves them, and how many labels were dropped.
+
+    Edge-cleaned unless they are the derivation's ``evidence`` (`_is_evidence_dir`),
+    then without any label covering the field, which is never a cell: dropped
+    before the save, so neither tracking nor the derivation can read it as one.
+    """
+    finished = []
+    n_dropped = 0
+    for mask in masks:
+        mask, dropped = _drop_field_labels(mask if evidence else _clean_boundary(mask))
+        finished.append(mask)
+        n_dropped += dropped
+    return finished, n_dropped
 
 
 # ---------------------------------------------------------------------------
@@ -1282,6 +1319,20 @@ def _split_from_path(path: Path, channel_name: str) -> str | None:
     return None
 
 
+def _saved_labels(mask: np.ndarray) -> np.ndarray:
+    """``mask`` as the mask file holds it: two axes of 16-bit labels."""
+    if mask.ndim > 2:
+        mask = mask[..., 0]
+    return mask.astype(np.uint16, copy=False)
+
+
+def _label_outlines(labels: np.ndarray) -> np.ndarray:
+    """``labels`` on each cell's outline and 0 elsewhere."""
+    from skimage.segmentation import find_boundaries
+
+    return np.where(find_boundaries(labels, mode="inner"), labels, np.uint16(0))
+
+
 def _save_channel_masks(
     output_dir: Path,
     masks: list[np.ndarray],
@@ -1292,12 +1343,8 @@ def _save_channel_masks(
     output_dir.mkdir(parents=True, exist_ok=True)
     total = 0
     for idx, src_path in enumerate(source_files):
-        mask = masks[idx]
-        if mask.ndim > 2:
-            mask = mask[..., 0]
         save_tiff_atomic(
-            output_dir / f"{src_path.stem}_cp_masks.tif",
-            mask.astype(np.uint16, copy=False),
+            output_dir / f"{src_path.stem}_cp_masks.tif", _saved_labels(masks[idx])
         )
         total += 1
     return total
@@ -1312,20 +1359,12 @@ def _save_channel_outlines(
 
     Each outline pixel carries the cell label index; non-boundary pixels are 0.
     """
-    from skimage.segmentation import find_boundaries
-
     output_dir.mkdir(parents=True, exist_ok=True)
     total = 0
     for idx, src_path in enumerate(source_files):
-        mask = masks[idx]
-        if mask.ndim > 2:
-            mask = mask[..., 0]
-        mask_u16 = mask.astype(np.uint16, copy=False)
-        boundary = find_boundaries(mask_u16, mode="inner")
-        outlines = np.where(boundary, mask_u16, np.uint16(0))
         save_tiff_atomic(
             output_dir / f"{src_path.stem}_cp_outlines.tif",
-            outlines,
+            _label_outlines(_saved_labels(masks[idx])),
         )
         total += 1
     return total
@@ -1457,6 +1496,20 @@ NO_EVIDENCE_BAND = (0.5, 0.9)
 # shape does not move; nothing reads it.
 MCHERRY_RESTORE_PERCENTILE = 75.0
 IDENTITY_RULES = CONFIG_CHOICES["segmentation.gfp_derivation.identity_rule"]
+#: The rule of a co-culture whose other strain has no fluorescence
+#: (``acquisition.nonfluorescent_strain``), never a value of ``identity_rule``: a Phase
+#: cell is the labelled strain's when the marker's Omnipose mask covers
+#: `MASK_MAJORITY_OVERLAP` of it, or its marker signal is above
+#: `SINGLE_MARKER_SIGNAL` of a confirmed cell's; every other cell is the non-fluorescent
+#: strain's. Signal: the cell's mean above the frame's `SINGLE_MARKER_FLOOR_PCT`
+#: percentile. Confirmed: the mask covers it above `OVERLAP_CONFIRMED`; below
+#: `SINGLE_MARKER_MIN_CONFIRMED` of them the frame is called by the masks alone.
+#: The blob guard is off: it drops a mask fused over several cells, which only a
+#: second colour could then call.
+SINGLE_MARKER_RULE = "single_marker"
+SINGLE_MARKER_SIGNAL = 0.6
+SINGLE_MARKER_FLOOR_PCT = 1.0
+SINGLE_MARKER_MIN_CONFIRMED = 5
 # identity_rule "plane", identity assignment v2: a cell
 # carries a colour when its background-subtracted signal in that channel clears this
 # fraction of the position's bright-cell reference. The number is what the dim-cell
@@ -1580,6 +1633,36 @@ def _derived_frame_targets(
 #: also reads, so it re-derives once — what every run did before.
 #: 2 = the masks + the fluorescence the rule read; params include the registration.
 DERIVED_INPUT_SCHEMA = 2
+
+
+def _single_marker_call(
+    overlap: np.ndarray,
+    phase_mask: np.ndarray,
+    phase_labels: np.ndarray,
+    marker_image: np.ndarray | None,
+) -> tuple[np.ndarray, int, int]:
+    """``(is the labelled strain's, confirmed cells, cells the signal added)`` of one
+    frame, by `SINGLE_MARKER_RULE`.
+
+    ``overlap`` is each label's share under the marker's masks, in ``phase_labels``'
+    order. With no marker image, or too few confirmed cells to say what a labelled cell
+    looks like, the masks decide alone.
+    """
+    from scipy import ndimage as ndi
+
+    masked = overlap >= MASK_MAJORITY_OVERLAP
+    confirmed = overlap > OVERLAP_CONFIRMED
+    n_confirmed = int(confirmed.sum())
+    if marker_image is None or n_confirmed < SINGLE_MARKER_MIN_CONFIRMED:
+        return masked, n_confirmed, 0
+    means = np.atleast_1d(ndi.mean(marker_image, labels=phase_mask, index=phase_labels))
+    signal = np.clip(
+        means - np.percentile(marker_image, SINGLE_MARKER_FLOOR_PCT), 0.0, None
+    )
+    # At least one count: a dark reference would call every cell labelled.
+    reference = max(float(np.median(signal[confirmed])), 1.0)
+    bright = signal / reference > SINGLE_MARKER_SIGNAL
+    return masked | bright, n_confirmed, int((bright & ~masked).sum())
 
 
 def _derived_mask_input(
@@ -1778,6 +1861,20 @@ def _derivation_record_key(
                 }
             }
             if gfp_mask_dir_name and not plane and not mcherry_absent
+            else {}
+        ),
+        # Present only under the one-marker rule, so no two-colour record moves.
+        **(
+            {
+                "single_marker": {
+                    "mask_cover": MASK_MAJORITY_OVERLAP,
+                    "confirmed_cover": OVERLAP_CONFIRMED,
+                    "signal": SINGLE_MARKER_SIGNAL,
+                    "floor_percentile": SINGLE_MARKER_FLOOR_PCT,
+                    "min_confirmed": SINGLE_MARKER_MIN_CONFIRMED,
+                }
+            }
+            if identity_rule == SINGLE_MARKER_RULE
             else {}
         ),
         "derive_mcherry": bool(derive_mcherry),
@@ -2403,6 +2500,7 @@ def _derive_gfp_masks(
             mcherry_map[(split_key, fn)] = _mask_path(src, mcherry_channel)
             mcherry_src_map[(split_key, fn)] = src
 
+    single_marker = identity_rule == SINGLE_MARKER_RULE
     plane = identity_rule == "plane"
     if plane:
         # The plane needs both magnitudes on every frame; v1's toggles are the
@@ -2418,7 +2516,8 @@ def _derive_gfp_masks(
     needs_gfp_signal = bool(ratio_verify) and not mcherry_absent
     # The identity confidence is measured whenever the rule reads fluorescence;
     # `mask_only` reads none, so its sidecar says so instead of carrying a number.
-    measure_confidence = bool(intensity_verify or ratio_verify)
+    # One marker has no second colour to take a share of.
+    measure_confidence = bool(intensity_verify or ratio_verify) and not single_marker
     gfp_src_map: dict[tuple[str, int], Path] | None = None
     if ratio_verify and gfp_source_files:
         gfp_src_map = {}
@@ -2642,7 +2741,10 @@ def _derive_gfp_masks(
         mcherry_mask, _ = _drop_field_labels(mcherry_mask)
         # A label calling several Phase cells is a blob, not a red cell.
         unguarded = mcherry_mask
-        mcherry_mask, n_blobs = _drop_blob_labels(mcherry_mask, phase_mask)
+        # With one marker the second colour that could call those cells is missing.
+        n_blobs = 0
+        if not single_marker:
+            mcherry_mask, n_blobs = _drop_blob_labels(mcherry_mask, phase_mask)
         if n_blobs:
             blobs_dropped[key] = n_blobs
             blob_pixels[key] = (unguarded > 0) & ~(mcherry_mask > 0)
@@ -2997,6 +3099,26 @@ def _derive_gfp_masks(
                     classification[lab] = 1 if frac > overlap_threshold else 0
                     overlap_by_label[lab] = frac
 
+            marker_counts: dict[str, int] = {}
+            if single_marker and phase_labels.size and not mcherry_absent:
+                labels_list = phase_labels.tolist()
+                labelled, n_confirmed, n_signal = _single_marker_call(
+                    np.array([overlap_by_label[lab] for lab in labels_list]),
+                    phase_mask,
+                    phase_labels,
+                    raw_mc_img,
+                )
+                classification = {
+                    lab: MCH_CLASS if is_marked else GFP_CLASS
+                    for lab, is_marked in zip(
+                        labels_list, labelled.tolist(), strict=True
+                    )
+                }
+                marker_counts = {
+                    "marker_confirmed": n_confirmed,
+                    "marker_by_signal": n_signal,
+                }
+
             plane_cls: np.ndarray | None = None
             # This frame's calibration (`_calibration_references`), set by the ratio
             # pass when it runs and otherwise computed for the identity confidence.
@@ -3333,6 +3455,11 @@ def _derive_gfp_masks(
                     else {}
                 ),
             }
+            # One marker: `mcherry` counts the labelled strain, `gfp` the
+            # non-fluorescent one. Cells the masks confirm, and cells the signal alone
+            # called; below SINGLE_MARKER_MIN_CONFIRMED confirmed, the signal is not
+            # read.
+            frame_record.update(marker_counts)
             if not rule_applied:
                 frame_record["missing_signal"] = [
                     name
@@ -3434,6 +3561,9 @@ def _derive_gfp_masks(
                 "measured": measure_confidence,
                 "reason": None
                 if measure_confidence
+                else "one marker: there is no second colour to take a share of; every "
+                "label is unmeasured"
+                if single_marker
                 else (
                     f"identity_rule {identity_rule!r} reads no fluorescence, so there "
                     "is nothing to be confident about; every label is unmeasured"
@@ -3476,7 +3606,9 @@ def _derive_gfp_masks(
             ),
             "presence": _presence_windows(frames_rec, min_corroborated_cells),
             # The blob guard that ran; per-frame: `evidence_blobs_dropped`.
-            "evidence_blob_guard": {
+            "evidence_blob_guard": None
+            if single_marker
+            else {
                 "min_phase_cells": EVIDENCE_BLOB_MIN_CELLS,
                 "role_ratio": BLOB_ROLE_RATIO,
                 "red_is_prototroph": bool(red_is_prototroph),
@@ -4165,6 +4297,32 @@ def _remove_orphaned_evidence_dir(
     return n, name
 
 
+def _load_channel_frame(
+    path: Path,
+    channel: str,
+    *,
+    restore_contrast: bool,
+    roi: tuple[int, int, int, int] | None,
+    shifts: list[tuple[float, float]] | None,
+    rotation: float,
+    first_frame_number: int,
+) -> np.ndarray | None:
+    """One frame as Omnipose is given it, or None when it cannot be read.
+
+    The stage's loop and `preview_frame` both read a frame here. ``roi``, ``shifts``
+    and ``rotation`` are empty for a source already cut (`_resolve_channel_source`).
+    """
+    img = _as_exported(_load_image(path), channel, restore_contrast=restore_contrast)
+    if img is None:
+        return None
+    # warn_context=None: segmentation silently falls back to no shift for an
+    # out-of-range frame (it does not flood a warning per frame).
+    tx, ty = _shift_for_frame(shifts, _frame_number_from_name(path), first_frame_number)
+    if tx != 0.0 or ty != 0.0 or roi is not None or rotation:
+        img = _apply_shift_and_crop(img, tx, ty, roi, rotation_deg=rotation)
+    return img
+
+
 def _process_position(
     pos: str,
     tiff_root: Path,
@@ -4182,6 +4340,7 @@ def _process_position(
     derive_gfp, _ = _resolve_seg_config(config)
     # The sheet, read once for the position (it was re-read per question).
     declared = sheet_channel_declaration(config)
+    dark_strains = strains_without_channel(config)
 
     pos_dir = tiff_root / source_position(config, pos)
     if not pos_dir.is_dir():
@@ -4194,13 +4353,7 @@ def _process_position(
     # holds frames and none in it.
     frame_range = None if test else _resolve_frame_range_for_position(config, pos)
 
-    channel_dirs = [
-        d
-        for d in sorted(pos_dir.iterdir())
-        if d.is_dir()
-        and d.name != "meta"
-        and (not selected_channels or d.name in selected_channels)
-    ]
+    channel_dirs = _position_channel_dirs(pos_dir, selected_channels)
     if not channel_dirs:
         return {"pos": pos, "ok": False, "error": "no matching channel directories"}
     experiment_pair = _derivation_pair(config, (d.name for d in channel_dirs))
@@ -4259,6 +4412,7 @@ def _process_position(
         ((src, apply, files) for src, apply, files, _fn in resolved.values()),
         tiff_root=tiff_root,
         denoised_root=denoised_root,
+        dark_strains=dark_strains,
     )
     if refusal is not None:
         return {"pos": pos, "ok": False, "error": refusal}
@@ -4410,21 +4564,21 @@ def _process_position(
         restore = apply_transform and restore_export_contrast(
             config, tiff_root, pos, channel
         )
-        for _frame_idx, src_path in enumerate(files):
-            img = _as_exported(_load_image(src_path), channel, restore_contrast=restore)
+        for src_path in files:
+            img = _load_channel_frame(
+                src_path,
+                channel,
+                restore_contrast=restore,
+                roi=roi,
+                shifts=shifts,
+                rotation=rotation,
+                first_frame_number=first_fn_for_shifts,
+            )
             if img is None:
                 # Skipped, as always — but COUNTED and named: a
                 # transient share error used to leave a hole no run would refill.
                 unreadable.append(src_path.name)
                 continue
-            if apply_transform and (roi is not None or shifts is not None or rotation):
-                # warn_context=None: segmentation silently falls back to no shift
-                # for an out-of-range frame (it does not flood a warning per frame).
-                tx, ty = _shift_for_frame(
-                    shifts, _frame_number_from_name(src_path), first_fn_for_shifts
-                )
-                if tx != 0.0 or ty != 0.0 or roi is not None or rotation:
-                    img = _apply_shift_and_crop(img, tx, ty, roi, rotation_deg=rotation)
             images.append(img)
             loaded.append(src_path)
 
@@ -4477,19 +4631,11 @@ def _process_position(
         # The tracked copy of an evidence directory is cleaned from the uncleaned
         # masks BEFORE anything else touches them.
         tracked_masks: list[np.ndarray] | None = (
-            _clean_masks([m.copy() for m in masks]) if twin else None
+            _finish_masks([m.copy() for m in masks], evidence=False)[0]
+            if twin
+            else None
         )
-        if not evidence:
-            masks = _clean_masks(masks)
-        # A label covering the field is never a cell: drop it before it is
-        # saved, so neither tracking nor the derivation can ever read it as one.
-        field_dropped = 0
-        for i, m in enumerate(masks):
-            masks[i], dropped = _drop_field_labels(m)
-            field_dropped += dropped
-        if tracked_masks is not None:
-            for i, m in enumerate(tracked_masks):
-                tracked_masks[i], _dropped = _drop_field_labels(m)
+        masks, field_dropped = _finish_masks(masks, evidence=evidence)
         if field_dropped:
             _emit(
                 progress_callback,
@@ -4752,6 +4898,31 @@ def _process_position(
 # ---------------------------------------------------------------------------
 
 
+def _segmentation_plan(
+    config: Mapping[str, Any], positions: list[str], *, gpu_detected: bool
+) -> GpuExecutionPlan:
+    """Device, concurrency and caps for ``positions``: `run`'s, and the preview's for one.
+
+    Centralised probe->size->cap (`_plan_gpu_execution`, shared with tracking). GPU
+    path: multi-process, concurrency = min(VRAM, cores, RAM) bounded by
+    ``compute.max_gpu_jobs``, each worker capping real VRAM ([INV-14]). CPU fallback:
+    in-process at half the ALLOCATED cores ([INV-20]), at most 4; a backend that stays
+    in this process never takes the GPU. On a Mac the fallback also says how many
+    threads the network gets (`_give_torch_the_cores`).
+    """
+    backend = _resolve_backend(None, _section(config, "compute"))
+    plan = _plan_gpu_execution(
+        config,
+        on_gpu=gpu_detected and backend in ("native", "process"),
+        n_jobs=len(positions),
+        positions=positions,
+        budget=SEGMENTATION_BUDGET,
+        cpu_fallback_cap=max(1, min(_effective_cpu_count(config) // 2, 4)),
+    )
+    n_jobs = 1 if backend == "serial" else len(positions)
+    return _give_torch_the_cores(plan, config, n_jobs=n_jobs)
+
+
 def _segment_position_job(
     pos: str,
     *,
@@ -4917,6 +5088,25 @@ def _resolve_source_mode(
     return tiff_root, force_skip_transform, denoised_root, None
 
 
+def _position_channel_dirs(pos_dir: Path, selected: Sequence[str]) -> list[Path]:
+    """One position's channel folders in scope, for run, the preview and verify.
+
+    The non-fluorescent strain's is named here though no export writes it: its images are
+    Phase's (`_resolve_channel_source`), so every loop meets it as a channel whose
+    masks are derived."""
+    dirs = [
+        d
+        for d in pos_dir.iterdir()
+        if d.is_dir()
+        and d.name != "meta"
+        and not is_nonfluor_channel(d.name)
+        and (not selected or d.name in selected)
+    ]
+    if NONFLUOR_CHANNEL in selected:
+        dirs.append(pos_dir / NONFLUOR_CHANNEL)
+    return sorted(dirs)
+
+
 def _resolve_channel_source(
     config: Mapping[str, Any],
     pos: str,
@@ -4938,6 +5128,7 @@ def _resolve_channel_source(
     are keyed by absolute frame number). Returning it from here rather than recomputing
     it at the call site is what keeps that true for every caller.
     """
+    channel_dir = image_folder(channel_dir.parent, channel_dir.name)
     channel = channel_dir.name
     if force_skip_transform:
         src_dir, apply_transform = channel_dir, False
@@ -4966,6 +5157,37 @@ def _resolve_channel_source(
     return src_dir, apply_transform, files, first_fn_for_shifts
 
 
+def _dark_strain_refusal(
+    config: Mapping[str, Any], dark: Mapping[int, tuple[str, ...]], pos: str
+) -> str | None:
+    """Why ``pos`` is refused for a strain no selected channel shows, or None.
+
+    ``dark`` is `strains_without_channel` of the config, read once by the caller. The
+    non-fluorescent strain's cells were called the labelled strain's, or neither got
+    masks, at rc=0. With the derivation off, a strain that names a
+    fluorophore whose channel is not selected is left to the user's selection: the
+    other strain is segmented from its own images.
+    """
+    number = _parse_position_index(pos)
+    strains = dark.get(number, ()) if number is not None else ()
+    if not _derives_gfp(config) and not nonfluorescent_strain(config):
+        strains = tuple(s for s in strains if not fluorophore_words(s))
+    if not strains:
+        return None
+    if nonfluorescent_strain(config):
+        return (
+            f"{pos}: the sample sheet names {len(strains)} strains with no selected "
+            f"channel ({' and '.join(strains)}); acquisition.nonfluorescent_strain tells "
+            "one non-fluorescent strain from a labelled one, not two from each other"
+        )
+    return (
+        f"{pos}: the sample sheet names {' and '.join(strains)}, whose name spells no "
+        "channel in channels.selected, so its cells cannot be told from the labelled "
+        "strain's. Select its channel, write its fluorophore as the channel is named, "
+        "or, if it has no fluorescence, turn on acquisition.nonfluorescent_strain."
+    )
+
+
 def _position_source_refusal(
     config: Mapping[str, Any],
     pos: str,
@@ -4973,6 +5195,7 @@ def _position_source_refusal(
     *,
     tiff_root: Path,
     denoised_root: Path | None,
+    dark_strains: Mapping[int, tuple[str, ...]],
 ) -> str | None:
     """Why ``run()`` refuses ``pos`` before segmenting any channel of it, or None.
 
@@ -4985,8 +5208,12 @@ def _position_source_refusal(
     the config holds now is refused, so masks are never made in the old
     coordinates; segmentation's own resume record does not carry
     the geometry, so a set still current re-segments nothing. The legacy
-    pre-cropped tree has no record to ask.
+    pre-cropped tree has no record to ask. A strain of the sheet that no selected
+    channel shows is asked first (``dark_strains``, `_dark_strain_refusal`).
     """
+    refusal = _dark_strain_refusal(config, dark_strains, pos)
+    if refusal is not None:
+        return refusal
     sources = [(src, apply, files) for src, apply, files in sources if files]
     if any(apply for _src, apply, _files in sources):
         pos_dir = tiff_root / source_position(config, pos)
@@ -5219,20 +5446,7 @@ def run(
 
     compute_cfg = _section(config, "compute")
     requested_backend = _resolve_backend(None, compute_cfg)
-    out_of_process = requested_backend in ("native", "process")
-
-    # Centralised probe->size->cap (`_plan_gpu_execution`, shared with tracking).
-    # GPU path: multi-process, concurrency = min(VRAM, cores, RAM) bounded by
-    # ``compute.max_gpu_jobs``, each worker capping real VRAM ([INV-14]). CPU
-    # fallback: in-process at half the ALLOCATED cores ([INV-20]), at most 4.
-    plan = _plan_gpu_execution(
-        config,
-        on_gpu=gpu_detected and out_of_process,
-        n_jobs=len(pos_names),
-        positions=pos_names,
-        budget=SEGMENTATION_BUDGET,
-        cpu_fallback_cap=max(1, min(_effective_cpu_count(config) // 2, 4)),
-    )
+    plan = _segmentation_plan(config, pos_names, gpu_detected=gpu_detected)
     # The device is the PLAN's, never the probe's: the fallback (a thread/serial
     # backend, or an allocation naming 0 GPUs) sizes and caps no VRAM, so a job may
     # touch the GPU only when the plan put it there.
@@ -5446,6 +5660,243 @@ def run(
     )
 
 
+@dataclass(frozen=True)
+class SegmentationFrame:
+    """One frame as the stage reads it for Omnipose, and the mask last saved for it.
+
+    ``saved`` is ``mask_path`` as it is now, None when that is no mask of this frame's
+    size. ``evidence`` says that Omnipose's masks of the channel only help to colour the
+    cells.
+    """
+
+    number: int
+    path: Path
+    image: np.ndarray
+    mask_path: Path
+    saved: np.ndarray | None
+    evidence: bool
+    notes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SegmentationPreview:
+    """One frame segmented as the stage would, and the mask the stage last saved for it.
+
+    ``labels`` equals the mask file a run with the same config writes for the frame;
+    ``saved`` is that file as it is now, None when there is none to compare.
+    """
+
+    frame_number: int
+    image: np.ndarray
+    labels: np.ndarray
+    saved: np.ndarray | None
+    notes: tuple[str, ...]
+
+
+def _recorded_off_settings(mask_dir: Path) -> dict[str, str]:
+    """``{frame file: what it ran with}`` for the frames a run could not segment at its
+    own settings, from the record beside the masks; empty without one."""
+    try:
+        record = json.loads(job_manifest_path(mask_dir).read_text())
+    except (OSError, ValueError):
+        return {}
+    return record.get("off_settings_frames") or {}
+
+
+def read_segmentation_frame(
+    config: Mapping[str, Any],
+    pos_name: str,
+    channel: str,
+    frame_number: int | None = None,
+) -> SegmentationFrame:
+    """One frame of one channel as a run reads it for Omnipose; saves nothing.
+
+    The scope, the refusals and the reading are the stage's own. The one difference is
+    the stabilisation. A run measures and stores the shifts of the whole position; this
+    reads that store when it is current, else it measures this frame's shift and keeps
+    it to itself.
+
+    Raises `ValueError`, with the reason, when a run would not segment this channel
+    with Omnipose at this position.
+
+    Args:
+        config: The experiment config.
+        pos_name: The position, one of the selected ones.
+        channel: The channel, one of the selected ones.
+        frame_number: The frame; one with no image becomes the nearest, with a note.
+            `None` takes the middle one.
+    """
+    tiff_root, force_skip_transform, denoised_root, refusal = _resolve_source_mode(
+        config
+    )
+    if refusal is not None or tiff_root is None:
+        raise ValueError(refusal or "no TIFF source")
+    output_root, selected, positions = _resolve_scope(config, test=False)
+    if pos_name not in positions:
+        raise ValueError(f"{pos_name} is not one of the selected positions.")
+    pos_dir = tiff_root / source_position(config, pos_name)
+    channel_dirs = _position_channel_dirs(pos_dir, selected) if pos_dir.is_dir() else []
+    names = [d.name for d in channel_dirs]
+    if channel not in names:
+        raise ValueError(f"{pos_name}: {channel} has no exported images.")
+
+    declared = sheet_channel_declaration(config)
+    if _channel_has_no_strain(declared, pos_name, channel):
+        raise ValueError(
+            f"{pos_name}: the sample sheet declares no {channel} strain here, so a "
+            "run segments nothing in it."
+        )
+    pair = _position_pair(_derivation_pair(config, names), declared, pos_name)
+    if (
+        _derives_gfp(config)
+        and channel == pair.target
+        and not _gfp_evidence_here(config, declared, pos_name, pair)
+    ):
+        raise ValueError(
+            f"{pos_name}: the {channel} masks are derived from Phase, and Omnipose "
+            "never runs on this channel. Preview Phase."
+        )
+
+    sources = {
+        d.name: _resolve_channel_source(
+            config,
+            pos_name,
+            d,
+            force_skip_transform=force_skip_transform,
+            denoised_root=denoised_root,
+            test=False,
+        )
+        for d in channel_dirs
+    }
+    refusal = _position_source_refusal(
+        config,
+        pos_name,
+        ((src, apply, files) for src, apply, files, _fn in sources.values()),
+        tiff_root=tiff_root,
+        denoised_root=denoised_root,
+        dark_strains=strains_without_channel(config),
+    )
+    if refusal is not None:
+        raise ValueError(refusal)
+    src_dir, apply_transform, files, first_frame_number = sources[channel]
+    if not files:
+        why = _why_no_frames(
+            src_dir, _resolve_frame_range_for_position(config, pos_name)
+        )
+        raise ValueError(f"{pos_name}/{channel}: {why}")
+
+    notes: list[str] = []
+    path = files[len(files) // 2]
+    if frame_number is not None:
+        path = min(files, key=lambda p: abs(_frame_number_from_name(p) - frame_number))
+        if _frame_number_from_name(path) != frame_number:
+            notes.append(f"Frame {frame_number} has no image: this is the nearest.")
+    shown = _frame_number_from_name(path)
+
+    shifts = None
+    if apply_transform:
+        shifts = _read_stab_shifts_cached(config, pos_name, tiff_root).shifts
+        if shifts is None:
+            shifts = _stab_shifts_from_config(
+                config, pos_name, tiff_root, only_frame=shown
+            )
+    image = _load_channel_frame(
+        path,
+        channel,
+        restore_contrast=apply_transform
+        and restore_export_contrast(config, tiff_root, pos_name, channel),
+        roi=_crop_roi_from_config(config, pos_name) if apply_transform else None,
+        shifts=shifts,
+        rotation=_rotation_from_config(config, pos_name) if apply_transform else 0.0,
+        first_frame_number=first_frame_number,
+    )
+    if image is None:
+        raise ValueError(f"{pos_name}/{channel}: {path.name} could not be read.")
+
+    # The directory that is tracked when the channel has two.
+    mask_dir, evidence = _mask_job_dirs(output_root, pos_name, channel, config, pair)[
+        -1
+    ]
+    saved_path = mask_dir / f"{path.stem}_cp_masks.tif"
+    saved = _load_image(saved_path) if saved_path.is_file() else None
+    if saved is not None and saved.shape != image.shape[:2]:
+        saved = None
+        notes.append("The saved mask has another frame size, so it is not shown.")
+    if saved is not None:
+        # A run evaluates a whole channel at once, and one frame can move them all.
+        why = _recorded_off_settings(mask_dir).get(path.name)
+        if why:
+            notes.append(
+                f"The run that saved the mask could not use its settings: {why}."
+            )
+    return SegmentationFrame(
+        shown, path, image, saved_path, saved, evidence, tuple(notes)
+    )
+
+
+def preview_frame(
+    config: Mapping[str, Any],
+    pos_name: str,
+    channel: str,
+    *,
+    use_gpu: bool,
+    frame_number: int | None = None,
+    load_model: Callable[..., Any] | None = None,
+) -> SegmentationPreview:
+    """Segment one frame of one channel exactly as a run would, and save nothing.
+
+    Every step is the stage's own: its scope, its refusals, the frame as it reads it
+    (`read_segmentation_frame`), its Omnipose call and its cleaning.
+
+    Where Omnipose's masks of a channel are only evidence for the cell colours, those
+    are what is previewed; the masks derived from Phase are not.
+
+    Raises `ValueError`, with the reason, when a run would not segment this channel
+    with Omnipose at this position.
+
+    Args:
+        config: The experiment config, with the segmentation settings to try.
+        pos_name: The position, one of the selected ones.
+        channel: The channel, one of the selected ones.
+        use_gpu: Whether Omnipose runs on the GPU.
+        frame_number: The frame; one with no image becomes the nearest, with a note.
+            `None` takes the middle one.
+        load_model: Loads the network in place of `_load_omnipose_model`, for a caller
+            that keeps it between previews.
+    """
+    frame = read_segmentation_frame(config, pos_name, channel, frame_number)
+    off_settings: dict[int, str] = {}
+    masks, _flows = _segment_channel(
+        [frame.image.copy()],
+        channel,
+        use_gpu=use_gpu,
+        off_settings=off_settings,
+        model_name=_omnipose_model(config, channel),
+        load_model=load_model,
+        **_omnipose_eval_settings(config, channel),
+    )
+    masks, field_dropped = _finish_masks(masks, evidence=frame.evidence)
+
+    notes = list(frame.notes)
+    if not _omnipose_applies_to(config, channel):
+        notes.append(
+            f"The Omnipose settings apply to {', '.join(_omnipose_channels(config))} "
+            f"only, so {channel} ran at the defaults."
+        )
+    if frame.evidence:
+        notes.append(
+            f"These masks only help to colour the cells: the tracked {channel} masks "
+            "are derived from Phase."
+        )
+    if off_settings:
+        notes.append(f"Omnipose could not run as set and used {off_settings[0]}.")
+    if field_dropped:
+        notes.append("A label covering the whole field was dropped.")
+    return SegmentationPreview(
+        frame.number, frame.image, _saved_labels(masks[0]), frame.saved, tuple(notes)
+    )
+
+
 def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
     """How many (position, channel) jobs a re-run would skip, and how many it would
     redo.
@@ -5479,6 +5930,7 @@ def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePr
     output_root, selected_channels, pos_names = _resolve_scope(config, test=test)
     derive_gfp, _ = _resolve_seg_config(config)
     declared = sheet_channel_declaration(config)
+    dark_strains = strains_without_channel(config)
 
     skip = redo = unknown = 0
     reasons: list[str] = []
@@ -5487,13 +5939,7 @@ def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePr
         if not pos_dir.is_dir():
             unknown += 1
             continue
-        channel_dirs = [
-            d
-            for d in sorted(pos_dir.iterdir())
-            if d.is_dir()
-            and d.name != "meta"
-            and (not selected_channels or d.name in selected_channels)
-        ]
+        channel_dirs = _position_channel_dirs(pos_dir, selected_channels)
         pair = _position_pair(  # as run() resolves it ([INV-11])
             _derivation_pair(config, (d.name for d in channel_dirs)), declared, pos
         )
@@ -5522,6 +5968,7 @@ def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePr
             ),
             tiff_root=tiff_root,
             denoised_root=denoised_root,
+            dark_strains=dark_strains,
         )
         if refusal is not None:
             # A redo per channel run would segment, as any refused job is; one the
@@ -5818,6 +6265,7 @@ def verify_segmentation_outputs(
     output_root, selected_channels, check_positions = _resolve_scope(config, test=test)
     derive_gfp, _ = _resolve_seg_config(config)
     declared = sheet_channel_declaration(config)
+    dark_strains = strains_without_channel(config)
 
     # With no output tree nothing is checked beyond what run() refuses, which is
     # still named: a run that refused every position wrote no tree.
@@ -5849,13 +6297,7 @@ def verify_segmentation_outputs(
             None if test else _resolve_frame_range_for_position(config, pos_name)
         )
         expected_before_pos = expected
-        channel_dirs = [
-            d
-            for d in sorted(pos_dir.iterdir())
-            if d.is_dir()
-            and d.name != "meta"
-            and (not selected_channels or d.name in selected_channels)
-        ]
+        channel_dirs = _position_channel_dirs(pos_dir, selected_channels)
         # One resolve per channel, through run()'s own door: which directory this
         # channel is actually read from (raw, denoised or the legacy tree), the file
         # list after the frame-range/test reduction, and whether the crop/stab is
@@ -5886,6 +6328,7 @@ def verify_segmentation_outputs(
             ),
             tiff_root=tiff_root,
             denoised_root=denoised_root,
+            dark_strains=dark_strains,
         )
         if refusal is not None:
             refused.append(refusal)

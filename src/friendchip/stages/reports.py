@@ -10,7 +10,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from friendchip.config.adapters import source_directory
 from friendchip.config.store import save_json_atomic, utc_now_iso
@@ -48,6 +48,11 @@ def _jsonable(value: Any) -> Any:
 
 
 def report_directory(config: Mapping[str, Any]) -> Path | None:
+    """Where an experiment's stage reports lie, or ``None`` with no source directory.
+
+    Args:
+        config: The experiment config.
+    """
     source_dir_text = source_directory(config)
     if not source_dir_text:
         return None
@@ -55,6 +60,12 @@ def report_directory(config: Mapping[str, Any]) -> Path | None:
 
 
 def legacy_report_directory(config: Mapping[str, Any]) -> Path | None:
+    """Where older versions kept an experiment's stage reports, or ``None`` with no
+    source directory. Read, never written.
+
+    Args:
+        config: The experiment config.
+    """
     source_dir_text = source_directory(config)
     if not source_dir_text:
         return None
@@ -111,9 +122,9 @@ def _array_task_id() -> int | None:
     return _env_int("SLURM_ARRAY_TASK_ID")
 
 
-#: The scope key each SLURM array variable is recorded under, on a task-keyed
-#: shard only. Task ids need not start at 0 or 1, and `--array=0-12:4` steps, so
-#: the bounds and the step are kept beside the count.
+#: The scope key each SLURM array variable is recorded under. Task ids need not
+#: start at 0 or 1, and `--array=0-12:4` steps, so the bounds and the step are kept
+#: beside the count.
 _ARRAY_SIZE_ENV = (
     ("array_job_id", "SLURM_ARRAY_JOB_ID"),
     ("array_task_count", "SLURM_ARRAY_TASK_COUNT"),
@@ -128,9 +139,9 @@ def current_run_scope() -> dict[str, Any] | None:
 
     An array task with no declared positions is STILL partial — SLURM_ARRAY_TASK_ID
     is proof that siblings exist, even if this task never learned their names.
-    Such a task also records its array's size, so `status` can name a sibling
-    that never wrote a report; a variable that is unset or not an
-    integer is left out.
+    Every array task also records its array's size, with or without
+    ``--positions``, so `status` can name a sibling that never wrote a report and tell one array from another; a variable that is
+    unset or not an integer is left out.
     """
     task_id = _array_task_id()
     if _RUN_SCOPE is None and task_id is None:
@@ -138,12 +149,49 @@ def current_run_scope() -> dict[str, Any] | None:
     scope: dict[str, Any] = {"positions": list(_RUN_SCOPE or ())}
     if task_id is not None:
         scope["array_task_id"] = task_id
-        if _RUN_SCOPE is None:
-            for key, env in _ARRAY_SIZE_ENV:
-                value = _env_int(env)
-                if value is not None:
-                    scope[key] = value
+        for key, env in _ARRAY_SIZE_ENV:
+            value = _env_int(env)
+            if value is not None:
+                scope[key] = value
     return scope
+
+
+#: The report key naming the array tasks whose reports this shard replaced. A
+#: re-run writes over the shard of the same positions (or task number), and with it
+#: went the proof that the first array's task had reported, and how it ended:
+#: `status` would call that task lost, and a complete array incomplete.
+EARLIER_ARRAY_TASKS = "earlier_array_tasks"
+
+
+def _earlier_array_tasks(path: Path, scope: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The array tasks whose reports a write of *scope* to *path* replaces.
+
+    Those the report there names already, and the task that wrote it. A task's own
+    first ("started") record is not an earlier one.
+    """
+    data = _read_report(path)
+    if data is None:
+        return []
+    listed = data.get(EARLIER_ARRAY_TASKS)
+    earlier = (
+        [dict(e) for e in listed if isinstance(e, Mapping)]
+        if isinstance(listed, list)
+        else []
+    )
+    replaced = data.get("scope")
+    if isinstance(replaced, Mapping) and replaced.get("array_job_id") is not None:
+        keys = ("array_task_id", *(key for key, _env in _ARRAY_SIZE_ENV))
+        entry = {key: replaced[key] for key in keys if key in replaced}
+        for key in ("return_code", "checkpoint", "updated_at"):
+            entry[key] = data.get(key)
+        proc = data.get("process")
+        if isinstance(proc, Mapping) and "started_at" in proc:
+            entry["started_at"] = proc["started_at"]
+        earlier.append(entry)
+    own = (scope.get("array_job_id"), scope.get("array_task_id"))
+    return [
+        e for e in earlier if (e.get("array_job_id"), e.get("array_task_id")) != own
+    ]
 
 
 def _scope_slug(scope: Mapping[str, Any]) -> str:
@@ -394,6 +442,15 @@ def _git_state(source_dir: Path) -> tuple[str | None, bool | None]:
     return sha, (None if status is None else bool(status.strip()))
 
 
+#: The two parts of an export that later stages read, as its report says them
+#: apart: bio2tiff's ``details`` flag to the report's time field.
+#: The frames are everything in ``Tiff/`` but the clock, ``Tiff/_frame_times.json``.
+EXPORT_PART_TIMES = {
+    "frames_changed": "frames_changed_at",
+    "clock_changed": "clock_changed_at",
+}
+
+
 def write_stage_checkpoint(
     config: Mapping[str, Any],
     stage: str,
@@ -404,6 +461,7 @@ def write_stage_checkpoint(
     details: Mapping[str, Any] | None = None,
     ran_at: str | None = None,
     outputs_changed_at: str | None = None,
+    export_part_times: Mapping[str, str] | None = None,
     process: Mapping[str, Any] | None = None,
 ) -> Path | None:
     """Write one stage report atomically; a write error is logged, never raised.
@@ -423,6 +481,8 @@ def write_stage_checkpoint(
             ``verify`` passes the run's time.
         outputs_changed_at: When the outputs last changed, overriding the
             ``outputs_changed`` rule; ``verify`` passes the run's value.
+        export_part_times: ``bio2tiff`` only: the run's ``frames_changed_at`` and
+            ``clock_changed_at``, passed by ``verify``; default from the details.
         process: The ``process`` block to record instead of this process's own, as
             ``verify`` passes the producing run's. An empty mapping
             records none.
@@ -464,6 +524,12 @@ def write_stage_checkpoint(
     )
     if changed_at:
         payload["outputs_changed_at"] = changed_at
+    if stage == "bio2tiff":
+        payload.update(
+            _export_part_times(path, details or {}, return_code, now)
+            if export_part_times is None
+            else export_part_times
+        )
     # A partial record SAYS it is partial. Without this, {"return_code": 0,
     # "message": "1 position(s) OK"} reads exactly like a whole-experiment run
     # that happened to process one position — the reader has no way to tell, and
@@ -471,6 +537,9 @@ def write_stage_checkpoint(
     scope = current_run_scope()
     if scope is not None:
         payload["scope"] = scope
+        earlier = _earlier_array_tasks(path, scope)
+        if earlier:
+            payload[EARLIER_ARRAY_TASKS] = earlier
     try:
         save_json_atomic(path, payload)
     except Exception as exc:  # noqa: BLE001 - besteffort
@@ -498,6 +567,47 @@ def _previous_outputs_changed_at(path: Path) -> str | None:
         # for a status reader, for whom a killed run may have written.
         return str(data.get("outputs_changed_at") or "") or None
     return _recorded_change_time(data) or None
+
+
+def _export_part_times(
+    path: Path, details: Mapping[str, Any], return_code: int | None, now: str
+) -> dict[str, str]:
+    """When each part of an export last changed (`EXPORT_PART_TIMES`), for the
+    record about to replace the one at ``path``; a part not known is left out, and
+    a reader takes ``outputs_changed_at`` for it (`_recorded_part_time`).
+
+    A start record, and a run that changed nothing, carry both times forward; a
+    run that changed one part dates that one now and carries the other. A finished
+    report from before the parts were recorded gives its one time for both. A run
+    that never finished may have written either part, so a start record over one
+    carries neither: the next export's other part is then dated with its outputs.
+    """
+    previous = _read_report(path)
+    carried: dict[str, str] = {}
+    if previous is not None:
+        finished = previous.get("return_code") is not None
+        for field in EXPORT_PART_TIMES.values():
+            if finished:
+                carried[field] = _recorded_part_time(previous, field)
+            elif return_code is not None:
+                # The start record of the run now reporting its result.
+                carried[field] = str(previous.get(field) or "")
+    if return_code is None or details.get("outputs_changed") is False:
+        times = carried
+    else:
+        times = {
+            field: now if details[flag] else carried.get(field, "")
+            for flag, field in EXPORT_PART_TIMES.items()
+            if flag in details
+        }
+    return {field: when for field, when in times.items() if when}
+
+
+def _recorded_part_time(data: Mapping[str, Any], field: str) -> str:
+    """When a report says one part of its stage's outputs last changed: ``field``
+    (a value of `EXPORT_PART_TIMES`), else the time of its last change of any kind
+    (`_recorded_change_time`), which no part's change is later than."""
+    return str(data.get(field) or "") or _recorded_change_time(data)
 
 
 def _recorded_change_time(data: Mapping[str, Any]) -> str:
@@ -581,6 +691,19 @@ def write_stage_result(
     *,
     checkpoint: str | None = None,
 ) -> Path | None:
+    """Record how a stage ended, for `friendchip status`.
+
+    A run that succeeded while its own check found outputs missing is recorded as
+    partial.
+
+    Args:
+        config: The experiment config.
+        result: What the stage returned.
+        checkpoint: The word to record; ``None`` works it out from the result.
+
+    Returns:
+        The report file, or ``None`` with no source directory.
+    """
     # A runner that self-verifies puts the verifier's dict in details["verification"].
     # rc alone would label a run "verified" while that dict says ok=false (e.g. a
     # position silently skipped: the runner's failure counter never saw it, but the
@@ -613,25 +736,25 @@ def write_verification_result(
     A verification rebuilds no output. Its report has its own verdict and
     ``updated_at``, and keeps the rest of the whole-stage report:
 
-    - after a run that succeeded: ``ran_at``, ``outputs_changed_at``, the ``process``
-      block and every detail. A run that recorded no details is marked
-      ``RUN_RECORDED_NO_DETAILS``;
+    - after a run that succeeded: ``ran_at``, ``outputs_changed_at`` (with an export's
+      part times), the ``process`` block and every detail. A run that recorded no
+      details is marked ``RUN_RECORDED_NO_DETAILS``;
     - after a run that failed: ``ran_at``, ``outputs_changed_at`` and ``process``, not
       the details. A failed verification of a skip keeps them too;
     - after a run that never finished (``return_code: null``): ``ran_at`` and
-      ``process``. ``outputs_changed_at`` is dated now, because nothing records when the
-      killed run last wrote.
+      ``process``. ``outputs_changed_at`` is dated now: nothing records when the
+      killed run wrote.
 
     A missing ``process`` block stays absent.
 
     With no readable whole-stage report, or with a newer or unreadable ``--positions``
     report, the verification is a fresh record dated now. Its ``process`` block is the
-    one every report on record agrees on (``_agreed_producer``), else absent.
+    one every report agrees on (``_agreed_producer``), else absent.
 
     Args:
         config: The experiment config; the report is read from and written under
-            its ``source_directory`` (the previous report from the legacy
-            location when only that one exists).
+            its ``source_directory`` (from the legacy location when only that one
+            exists).
         result: The verification's result; its ``details`` hold only
             ``verification``.
     """
@@ -652,10 +775,15 @@ def write_verification_result(
     process = block if isinstance(block, Mapping) else {}
     run_time = str(previous.get("ran_at") or previous.get("updated_at") or "")
     changed_at = _recorded_change_time(previous)
+    part_times = {
+        field: str(previous[field])
+        for field in EXPORT_PART_TIMES.values()
+        if previous.get(field)
+    }
     details = dict(result.details)
     if previous.get("return_code") is None:
-        # The start record's value predates the run that was killed.
-        changed_at = ""
+        # The start record's values predate the run that was killed.
+        changed_at, part_times = "", {}
     elif (
         previous["return_code"] != 0
         and isinstance(previous.get("details"), Mapping)
@@ -686,6 +814,7 @@ def write_verification_result(
         details=details,
         ran_at=run_time or None,
         outputs_changed_at=changed_at or None,
+        export_part_times=part_times,
         process=process,
     )
 
@@ -762,8 +891,8 @@ def _reports_on_record(
 
     The whole-stage report when there is one, with every shard written after it
     (all shards when there is none), less the ``--positions`` shards a complete
-    task-keyed array replaced (``_shards_on_record``). The whole-stage report is
-    left out when those shards speak for every requested position, as
+    array replaced (``_shards_on_record``). The whole-stage report is left out
+    when those shards speak for every requested position, as
     `_aggregate_row` leaves it out: no output it describes is left.
     Shared by the verify's producer (`_agreed_producer`), the warehouse's
     (`producing_checkout`) and the declaration check (`declaration_status`), so
@@ -789,9 +918,9 @@ def _reports_on_record(
         # whole report describes outputs the whole run made again.
         if cutoff is None or str(data.get("updated_at") or "") > cutoff:
             shards.append(data)
-    # ...and one older than a complete task-keyed array.
+    # ...less those a later complete array replaced.
     requested = _requested_positions(config)
-    kept = [dict(d) for d in _shards_on_record(stage, shards, requested)]
+    kept = [dict(d) for d in _shards_on_record(shards, requested)]
     covered = {pos for data in kept for pos in _shard_positions(data, requested)}
     if whole_record is None or (requested and set(requested) <= covered):
         return kept
@@ -1031,124 +1160,252 @@ def _array_size(scope: Mapping[str, Any]) -> tuple[Any, ...] | None:
     return (values["array_job_id"], count, first, last, step)
 
 
+def _named_positions(data: Mapping[str, Any]) -> list[str]:
+    """The positions a shard's ``--positions`` scope names, [] for a task-keyed one."""
+    scope = data.get("scope")
+    if not isinstance(scope, Mapping):
+        return []
+    return [str(p) for p in scope.get("positions") or ()]
+
+
+def _array_ids(size: tuple[Any, ...]) -> set[int] | None:
+    """The task ids an array's recorded size enumerates, or None for an irregular
+    list (``--array=1,3,7``), whose bounds and step do not give its count."""
+    _job, count, first, last, step = size
+    if first is None or last is None:
+        return None
+    ids = range(first, last + 1, step or 1)
+    return set(ids) if len(ids) == count else None
+
+
+class _ReportTime(NamedTuple):
+    """When a report's process started (None when not recorded), and when the
+    report was written."""
+
+    started: float | None
+    written: str
+
+
+def _report_time(started: Any, written: Any) -> _ReportTime:
+    """The two times of one report, each checked for its type."""
+    known = isinstance(started, (int, float)) and not isinstance(started, bool)
+    return _ReportTime(float(started) if known else None, str(written or ""))
+
+
+def _shard_time(data: Mapping[str, Any]) -> _ReportTime:
+    """A shard's own times."""
+    proc = data.get("process")
+    started = proc.get("started_at") if isinstance(proc, Mapping) else None
+    return _report_time(started, data.get("updated_at"))
+
+
+def _later_than_array(report: _ReportTime, array: Sequence[_ReportTime]) -> bool:
+    """Did *report*'s run begin after the array whose reports are *array* began?
+
+    Process starts are compared when every report has one: a repair can finish
+    before a long task of the array it repairs. Else the times written are. A tie,
+    or a report with no time, is not later, so the caller keeps its warning.
+    """
+    starts = [t.started for t in array if t.started is not None]
+    if report.started is not None and len(starts) == len(array):
+        return report.started > min(starts)
+    return report.written > min(t.written for t in array)
+
+
+class _ArrayReports:
+    """What the shards on disk say of one array: its tasks, whether every one of
+    them reads ``ok``, its times and its positions."""
+
+    def __init__(self) -> None:
+        self.tasks: set[int] = set()
+        self.all_ok = True
+        self.times: list[_ReportTime] = []
+        self.positions: set[str] = set()
+
+
+def _arrays_on_disk(
+    shards: Sequence[Mapping[str, Any]], since: str
+) -> dict[tuple[bool, tuple[Any, ...]], _ArrayReports]:
+    """Every array the shards record, keyed by (ran with ``--positions``, size).
+
+    A task counts for its array from its own shard, and from the shard that
+    replaced it (``EARLIER_ARRAY_TASKS``). Reports written up to *since*, the
+    whole-stage report's time, are left out: that run replaced them.
+    """
+    arrays: dict[tuple[bool, tuple[Any, ...]], _ArrayReports] = {}
+    for data in shards:
+        positions = _named_positions(data)
+        scope = data.get("scope")
+        records: list[tuple[Mapping[str, Any], Mapping[str, Any], _ReportTime]] = []
+        if isinstance(scope, Mapping):
+            records.append((scope, data, _shard_time(data)))
+        earlier = data.get(EARLIER_ARRAY_TASKS)
+        for entry in earlier if isinstance(earlier, list) else ():
+            if isinstance(entry, Mapping):
+                when = _report_time(entry.get("started_at"), entry.get("updated_at"))
+                records.append((entry, entry, when))
+        for ran, report, when in records:
+            task = _size_int(ran.get("array_task_id"))
+            size = _array_size(ran)
+            if task is None or size is None or (since and when.written <= since):
+                continue
+            if positions and size[0] is None:
+                # Without a job id two arrays of `--positions` look like one.
+                continue
+            array = arrays.setdefault((bool(positions), size), _ArrayReports())
+            array.tasks.add(task)
+            if _status_row("", dict(report))["status"] != STATUS_OK:
+                array.all_ok = False
+            array.times.append(when)
+            array.positions.update(positions)
+    return arrays
+
+
+class _SilentTasks(NamedTuple):
+    """The array tasks that never wrote a report (``_silent_array_tasks``)."""
+
+    named: list[int]
+    unnamed: int
+    #: The size of the arrays the unnamed are counted in.
+    unnamed_of: int
+    #: Selected positions whose report is older than a `--positions` array that
+    #: lost a task: the lost task may have been theirs.
+    older_positions: list[str]
+
+
 def _silent_array_tasks(
     shards: Sequence[Mapping[str, Any]],
-) -> tuple[list[int], int, int]:
-    """The array tasks that never wrote a report.
+    requested: Sequence[str],
+    silent: Sequence[str],
+    since: str,
+) -> _SilentTasks:
+    """The array tasks that never wrote a report, from the recorded array sizes.
 
-    Returns ``(named ids, unnamed count, size of the arrays the unnamed are
-    counted in)``.
+    Ids are named when the bounds and step enumerate exactly the recorded count; an
+    irregular ``--array=1,3,7`` cannot be enumerated, and its shortfall is counted.
 
-    Read from the task-keyed shards (no positions) that record their array's size. A task counts as reported when ANY array wrote its
-    ``scope-task<N>`` shard: there is one file per task number, so a task
-    re-submitted as its own array replaces the shard its first try left. Ids are
-    named when the bounds and step enumerate exactly the recorded count; an
-    irregular ``--array=1,3,7`` cannot be enumerated, and its shortfall is
-    counted instead.
+    A report left by an older run does not stand for a lost task:
+
+    - Task-keyed array: task N counts as reported when the ``scope-task<N>`` shard is
+      this array's, or began later (the task submitted again as its own array).
+    - ``--positions`` array: a lost task's positions are not known. It is not named
+      when every selected position has a report from this array or a later run, or has
+      no report at all (*silent*, which the row names itself). With no selection
+      nothing says which positions the task had: it is named until a later run with
+      no ``--positions``.
+
+    Args:
+        shards: The stage's shards, those a complete array replaced included.
+        requested: The selected positions, [] when the config names none.
+        silent: The selected positions with no report at all.
+        since: When the whole-stage report was written, "" without one.
     """
-    reported: set[int] = set()
-    arrays: dict[tuple[Any, ...], set[int]] = {}
+    by_task: dict[int, _ReportTime] = {}
     for data in shards:
         scope = data.get("scope")
-        if not isinstance(scope, Mapping) or scope.get("positions"):
-            continue
-        task = _size_int(scope.get("array_task_id"))
-        if task is None:
-            continue
-        reported.add(task)
-        size = _array_size(scope)
-        if size is not None:
-            arrays.setdefault(size, set()).add(task)
+        if isinstance(scope, Mapping) and not _named_positions(data):
+            task = _size_int(scope.get("array_task_id"))
+            if task is not None:
+                by_task[task] = _shard_time(data)
 
-    expected: set[int] = set()
+    named: set[int] = set()
+    older: set[str] = set()
     unnamed = unnamed_of = 0
-    for (_job, count, first, last, step), seen in arrays.items():
-        ids = (
-            range(first, last + 1, step or 1)
-            if first is not None and last is not None
-            else range(0)
-        )
-        if len(ids) == count and seen <= set(ids):
-            expected.update(ids)
+    for (by_position, size), array in _arrays_on_disk(shards, since).items():
+        ids = _array_ids(size)
+        enumerable = ids is not None and array.tasks <= ids
+        lost = ids - array.tasks if ids is not None and enumerable else set()
+        missing = len(lost) if enumerable else max(0, size[1] - len(array.tasks))
+        if not missing:
+            continue
+        if by_position:
+            later = [
+                data
+                for data in shards
+                if _later_than_array(_shard_time(data), array.times)
+            ]
+            if not all(_named_positions(data) for data in later):
+                continue  # a later task-keyed run went over every position
+            fresh = array.positions.union(silent, *map(_named_positions, later))
+            left = [p for p in requested if p not in fresh]
+            if requested and not left:
+                continue
+            older.update(left)
         else:
-            unnamed += max(0, count - len(seen))
-            unnamed_of += count
-    return sorted(expected - reported), unnamed, unnamed_of
+            lost = {
+                t
+                for t in lost
+                if t not in by_task or not _later_than_array(by_task[t], array.times)
+            }
+        if enumerable:
+            named |= lost
+        else:
+            unnamed += missing
+            unnamed_of += size[1]
+    return _SilentTasks(sorted(named), unnamed, unnamed_of, sorted(older))
 
 
-def _complete_array_cutoff(stage: str, shards: Sequence[Mapping[str, Any]]) -> str:
-    """When the newest complete task-keyed array began reporting, else ``""``.
+def _complete_arrays(
+    shards: Sequence[Mapping[str, Any]],
+) -> list[tuple[str, set[str]]]:
+    """Every complete array as ``(when it began reporting, the positions its
+    ``--positions`` named)``; no positions for a task-keyed array, which ran the
+    stage over the whole selection.
 
-    A task-keyed array (no ``--positions``) runs the stage over the whole selection.
-    Once complete, it replaces older ``--positions`` shards as a whole-stage report does.
+    Once complete, an array replaces the older ``--positions`` shards it covers, as a
+    whole-stage report does.
 
     An array is one recorded size with its job id. It is complete when every task id has
-    a shard and every shard reads ``ok``. An irregular ``--array`` list needs as many
-    shards as its count. A task submitted again as its own array completes that one-task
-    array, and the first array is then incomplete. A shard without a recorded size
-    completes nothing.
+    a report and every report reads ``ok``. An irregular ``--array`` list needs as many
+    reports as its count. A report written over since counts as it read then: a failed
+    task submitted again as its own array completes that one-task array and not the
+    first. A shard without a recorded size completes nothing.
 
-    The cutoff is the array's earliest report, because no task records when it started.
-    A shard written between two of its reports is therefore kept.
+    The time is the array's earliest report. A shard written between two of its reports
+    is therefore kept.
     """
-    arrays: dict[tuple[Any, ...], list[Mapping[str, Any]]] = {}
-    for data in shards:
-        scope = data.get("scope")
-        if not isinstance(scope, Mapping) or scope.get("positions"):
-            continue
-        if _size_int(scope.get("array_task_id")) is None:
-            continue
-        size = _array_size(scope)
-        if size is not None and size[0] is not None:
-            arrays.setdefault(size, []).append(data)
-
-    cutoff = ""
-    for (_job, count, first, last, step), members in arrays.items():
-        seen = {data["scope"]["array_task_id"] for data in members}
-        ids = (
-            range(first, last + 1, step or 1)
-            if first is not None and last is not None
-            else range(0)
-        )
-        complete = seen == set(ids) if len(ids) == count else len(seen) == count
-        if not complete or any(
-            _status_row(stage, dict(data))["status"] != STATUS_OK for data in members
-        ):
-            continue
-        times = [str(data.get("updated_at") or "") for data in members]
-        if all(times):
-            cutoff = max(cutoff, min(times))
-    return cutoff
+    complete: list[tuple[str, set[str]]] = []
+    for (_by_position, size), array in _arrays_on_disk(shards, "").items():
+        ids = _array_ids(size)
+        whole = array.tasks == ids if ids is not None else len(array.tasks) == size[1]
+        began = min(t.written for t in array.times)
+        if size[0] is not None and whole and array.all_ok and began:
+            complete.append((began, array.positions))
+    return complete
 
 
 def _shards_on_record(
-    stage: str,
     shards: Sequence[Mapping[str, Any]],
     requested: Sequence[str],
 ) -> list[Mapping[str, Any]]:
-    """*shards* without the ``--positions`` shards a complete array replaced.
+    """*shards* without the ``--positions`` shards complete arrays replaced.
 
-    See ``_complete_array_cutoff``. A position shard is dropped when it
-    was written strictly before the array's earliest report, and only when the
-    array stood for every position it names: the task-keyed array ran
-    ``positions.selected``, and ``--positions`` can name one outside it. With no
-    selection the array ran every position. Task-keyed shards are never dropped.
+    See ``_complete_arrays``. A position shard is dropped only when every
+    position it names was run again by a complete array whose earliest report is
+    strictly later than the shard. A task-keyed array ran ``positions.selected``, or
+    every position with no selection; ``--positions`` can name one outside it. An
+    array with ``--positions`` ran the positions its own shards name.
+    Task-keyed shards are never dropped.
     """
-    cutoff = _complete_array_cutoff(stage, shards)
-    if not cutoff:
-        return list(shards)
     wanted = set(requested)
+    selection = ""
+    by_position: dict[str, str] = {}
+    for when, covered in _complete_arrays(shards):
+        if not covered:
+            selection = max(selection, when)
+        for pos in covered:
+            by_position[pos] = max(by_position.get(pos, ""), when)
+
+    def _run_again_at(pos: str) -> str:
+        """When the latest complete array that ran *pos* began reporting, or ""."""
+        whole = selection if not wanted or pos in wanted else ""
+        return max(whole, by_position.get(pos, ""))
+
     kept: list[Mapping[str, Any]] = []
     for data in shards:
-        scope = data.get("scope")
-        positions = (
-            [str(p) for p in scope.get("positions") or ()]
-            if isinstance(scope, Mapping)
-            else []
-        )
-        older = str(data.get("updated_at") or "") < cutoff
-        covered = not wanted or set(positions) <= wanted
-        if positions and older and covered:
+        positions = _named_positions(data)
+        written = str(data.get("updated_at") or "")
+        if positions and all(written < _run_again_at(pos) for pos in positions):
             continue
         kept.append(data)
     return kept
@@ -1159,9 +1416,7 @@ def _shard_positions(data: Mapping[str, Any], requested: Sequence[str]) -> list[
     else, for an array task, every requested position; with no selection, a
     ``task N`` (or ``?``) key of its own."""
     scope = data.get("scope")
-    positions: list[str] = []
-    if isinstance(scope, Mapping):
-        positions = [str(p) for p in scope.get("positions") or ()]
+    positions = _named_positions(data)
     if positions:
         return positions
     task = scope.get("array_task_id") if isinstance(scope, Mapping) else None
@@ -1194,6 +1449,7 @@ def _aggregate_row(
     subtraction, and it is the one worth catching.
     """
     whole_row = _status_row(stage, whole) if whole is not None else None
+    cutoff = ""
     if whole_row is not None:
         # A whole-stage run SUPERSEDES every shard written before it: the stage was
         # run again over all of its positions, so an older shard is a record of a
@@ -1205,9 +1461,11 @@ def _aggregate_row(
         cutoff = whole_row["updated_at"] or ""
         shards = [d for d in shards if str(d.get("updated_at") or "") > cutoff]
     requested = _requested_positions(config)
-    # A complete task-keyed array supersedes an older `--positions` shard the
-    # same way.
-    shards = [dict(d) for d in _shards_on_record(stage, shards, requested)]
+    # A complete array supersedes the older `--positions` shards it covers the
+    # same way. What it replaced may still show that another array lost
+    # a task, so the lost tasks are read from every shard.
+    all_shards = shards
+    shards = [dict(d) for d in _shards_on_record(shards, requested)]
     if not shards:
         return _status_row(stage, whole)
 
@@ -1240,16 +1498,17 @@ def _aggregate_row(
     ok_positions = sorted(p for p, s in covered.items() if s == STATUS_OK)
     bad_positions = sorted(p for p, s in covered.items() if s != STATUS_OK)
     silent = sorted(p for p in requested if p not in covered)
-    # A task-keyed array names no positions, so a sibling that never reported
-    # leaves none silent; its recorded size names the task instead.
-    silent_tasks, unnamed_tasks, unnamed_of = _silent_array_tasks(shards)
+    # A lost array task can leave no position silent: a task-keyed one names no
+    # positions, and an older report can stand where the lost one should. The
+    # array's recorded size names the task instead.
+    lost = _silent_array_tasks(all_shards, requested, silent, cutoff)
     unfinished_elsewhere = (
         _unfinished_elsewhere(whole_row, shard_rows) if whole_row is not None else []
     )
 
     worst = max(per_shard, key=lambda r: _WORSE[r["status"]])
     status = worst["status"]
-    if status == STATUS_OK and (silent or silent_tasks or unnamed_tasks):
+    if status == STATUS_OK and (silent or lost.named or lost.unnamed):
         # Every shard that spoke says OK, and a requested position (or an array
         # task) produced no report at all. That is precisely the OOM-killed task
         # this command exists to surface, and it is NOT an ok stage.
@@ -1263,12 +1522,17 @@ def _aggregate_row(
         parts.append(f"{len(bad_positions)} not OK: {', '.join(bad_positions[:6])}")
     if silent:
         parts.append(f"{len(silent)} produced NO report: {', '.join(silent[:6])}")
-    if silent_tasks:
-        named = ", ".join(f"task {t}" for t in silent_tasks[:6])
-        parts.append(f"{len(silent_tasks)} array task(s) produced NO report: {named}")
-    if unnamed_tasks:
+    if lost.named:
+        named = ", ".join(f"task {t}" for t in lost.named[:6])
+        parts.append(f"{len(lost.named)} array task(s) produced NO report: {named}")
+    if lost.unnamed:
         parts.append(
-            f"{unnamed_tasks} of {unnamed_of} array task(s) produced NO report"
+            f"{lost.unnamed} of {lost.unnamed_of} array task(s) produced NO report"
+        )
+    if lost.older_positions:
+        parts.append(
+            f"{len(lost.older_positions)} with only a report older than that array: "
+            f"{', '.join(lost.older_positions[:6])}"
         )
     return {
         "stage": stage,
@@ -1276,7 +1540,10 @@ def _aggregate_row(
         "checkpoint": worst["checkpoint"],
         "updated_at": newest["updated_at"],
         "ran_at": newest["ran_at"],
-        "outputs_changed_at": max(r.get("outputs_changed_at") or "" for r in per_shard),
+        **{
+            field: max(r.get(field) or "" for r in per_shard)
+            for field in ("outputs_changed_at", *EXPORT_PART_TIMES.values())
+        },
         "message": "; ".join(parts),
         "return_code": worst["return_code"],
         "pid": worst["pid"],
@@ -1289,8 +1556,8 @@ def _aggregate_row(
         "positions_ok": ok_positions,
         "positions_not_ok": bad_positions,
         "positions_silent": silent,
-        "tasks_silent": silent_tasks,
-        "tasks_silent_unnamed": unnamed_tasks,
+        "tasks_silent": lost.named,
+        "tasks_silent_unnamed": lost.unnamed,
         "disabled": all(r.get("disabled") for r in per_shard),
         "wrote_nothing": all(r.get("wrote_nothing") for r in per_shard),
         "unfinished_elsewhere": unfinished_elsewhere,
@@ -1367,6 +1634,7 @@ def _status_row(stage: str, data: dict[str, Any] | None) -> dict[str, Any]:
             "updated_at": "",
             "ran_at": "",
             "outputs_changed_at": "",
+            **dict.fromkeys(EXPORT_PART_TIMES.values(), ""),
             "message": "",
             "return_code": None,
             "pid": None,
@@ -1417,6 +1685,12 @@ def _status_row(stage: str, data: dict[str, Any] | None) -> dict[str, Any]:
         # A report from before `ran_at` was written ran when it was written.
         "ran_at": str(data.get("ran_at") or data.get("updated_at") or ""),
         "outputs_changed_at": _recorded_change_time(data),
+        # An export's two parts apart, for `stale_downstream`; any
+        # other stage's read as its one time. Not in `status --json`.
+        **{
+            field: _recorded_part_time(data, field)
+            for field in EXPORT_PART_TIMES.values()
+        },
         "message": str(data.get("message") or ""),
         "return_code": rc,
         "pid": proc.get("pid") if isinstance(proc, Mapping) else None,
@@ -1566,6 +1840,46 @@ STAGE_CONSUMES: dict[str, tuple[str, ...]] = {
     # staleness is `friendchip study status`'s.
     "movies": ("bio2tiff",),
 }
+
+
+# Which part of the export a stage with a `bio2tiff` edge reads,
+# beside the map, whose edge stands for either. A stage in neither set reads the
+# frames alone. `TheConsumerMapFollowsWhatTheRunnersReadTests` derives both sets
+# from the runners' source.
+#: The stages that read the export's clock (``Tiff/_frame_times.json``) and
+#: nothing else of it: a change of the frames reaches them through lineage or
+#: optical_flow.
+CLOCK_ONLY_READERS = frozenset({"growth_time_analysis", "growth_of"})
+#: The stages that read the clock and the frames. data_quality re-registers the
+#: masks on the frames and draws them; lineage_selection's records hold each
+#: chamber's wall as it was measured on the Phase frames; the other three measure
+#: it where no reading is recorded (`measure_back_walls`).
+CLOCK_AND_FRAMES_READERS = frozenset(
+    {
+        "growth_analysis",
+        "growth_depth_analysis",
+        "single_cell_analysis",
+        "lineage_selection",
+        "data_quality",
+    }
+)
+
+
+def _input_changed_at(stage: str, upstream: str, row: Mapping[str, Any]) -> str:
+    """When what *stage* reads of *upstream* last changed, from *upstream*'s status
+    row: for an export, the part the stage reads (`CLOCK_ONLY_READERS`,
+    `CLOCK_AND_FRAMES_READERS`, else the frames), and the later of the two for a
+    reader of both, which is the export's last change."""
+    field = "outputs_changed_at"
+    if upstream == "bio2tiff" and stage not in CLOCK_AND_FRAMES_READERS:
+        clock = stage in CLOCK_ONLY_READERS
+        field = EXPORT_PART_TIMES["clock_changed" if clock else "frames_changed"]
+    # "" on a reader's row is "not known" (`_recorded_change_time`), which is
+    # never stale; a row without the key is from a caller's own table.
+    for key in (field, "outputs_changed_at", "updated_at"):
+        if key in row:
+            return str(row[key] or "")
+    return ""
 
 
 #: The enumerated setting that turns the movies' cell paint on: a channel of
@@ -2005,7 +2319,7 @@ def _lineage_glow_verdicts(
         if (data := _read_report(path)) is not None
         and (cutoff is None or str(data.get("updated_at") or "") > cutoff)
     ]
-    records.extend(_shards_on_record("lineage", shards, _requested_positions(config)))
+    records.extend(_shards_on_record(shards, _requested_positions(config)))
     records.sort(key=lambda d: str(d.get("updated_at") or ""), reverse=True)
 
     decided: set[tuple[str, str]] = set()  # (position, reporter)
@@ -2332,6 +2646,10 @@ def stale_downstream(
     For reporting only. No runner may read this ([INV-21]), and it starts no re-run: the
     user decides what to recompute.
 
+    An export is judged by the part the stage reads: a re-run that changed only the
+    clock (``Tiff/_frame_times.json``) names the stages that read it, and one that
+    changed only the frames names the stages that read those.
+
     A stage with no timestamp on either side gives no row, because nothing can be said
     about it.
 
@@ -2359,14 +2677,8 @@ def stale_downstream(
                 continue
             # Stale against when the upstream's OUTPUTS last changed, not when it
             # last ran: a fully-resumed re-run changes nothing.
-            # "" on a reader's row is "not known" (`_recorded_change_time`),
-            # which is never stale; a row without the key is from a caller's
-            # own table.
-            theirs = str(
-                up["outputs_changed_at"]
-                if "outputs_changed_at" in up
-                else up.get("updated_at") or ""
-            )
+            # Of an export, the part this stage reads.
+            theirs = _input_changed_at(stage, upstream, up)
             if theirs and theirs > mine:
                 out.append((stage, upstream))
     return out
@@ -2511,12 +2823,16 @@ def report_checkouts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 #: The stages that keep a split whose record still matches its inputs and
 #: settings, and the record each keeps per split. The two movie stages keep one
-#: record per split folder, an entry per movie in it.
+#: record per split folder, an entry per movie in it. The radius
+#: sweep's is the record of what was drawn from it, the last a split is given.
 SPLIT_RESUME_RECORDS: dict[str, str] = {
     "growth_time_analysis": "_job.json",
+    "growth_radius_analysis": "_split_outputs_job.json",
+    "growth_depth_analysis": "_job.json",
     "growth_significance": "_job.json",
     "single_cell_analysis": "_job.json",
     "interaction_model": "_job.json",
+    "lineage_selection": "_job.json",
     "growth_movies": "_movies_manifest.json",
     "growth_radius_movies": "_movies_manifest.json",
 }
@@ -2590,7 +2906,7 @@ def splits_from_other_code(config: Mapping[str, Any]) -> list[dict[str, Any]]:
                 if here.is_relative_to(analysis)
                 else here.relative_to(source)
             ).as_posix()
-            if record_name == "_job.json":
+            if record_name.endswith("_job.json"):
                 found.append((where, _stamped_version(record)))
                 continue
             items = record.get("items")

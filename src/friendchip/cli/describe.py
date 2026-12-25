@@ -6,7 +6,7 @@ written list would. The Claude Code plugin reads it.
 - ``stages``: each stage's environment, its place in the pipeline and ``reanalyse``, the
   stages it reads (``reads_when`` for those read only under a setting), and where it
   writes (``output_root``).
-- ``commands``: the argparse tree.
+- ``commands``: the argparse tree, a command's own ``subcommands`` included.
 - ``config_keys``: every key of ``default_config()`` with its default and its help.
 - ``parameter_help``: the webapp's help texts, keyed by control: what it does
   (``text``), why (``why``) and the ``config_keys`` it writes. ``index.html`` joins the
@@ -171,6 +171,9 @@ def config_keys() -> list[dict[str, Any]]:
 
 
 def stages() -> list[dict[str, Any]]:
+    """One entry per registered stage: its title, environment, config section, what it
+    reads, where it writes, and its place in the pipeline and in `reanalyse`.
+    """
     from friendchip.config.store import (
         GROWTH_ANALYSIS_STAGE_ORDER,
         PIPELINE_STAGE_ORDER,
@@ -202,13 +205,18 @@ def stages() -> list[dict[str, Any]]:
     ]
 
 
+def _help(text: str | None) -> str | None:
+    """An argparse help text as ``--help`` prints it: ``%%`` is a percent sign."""
+    return None if text is None else text.replace("%%", "%")
+
+
 def _argument(action: argparse.Action) -> dict[str, Any]:
     default = action.default
     if default is argparse.SUPPRESS or isinstance(default, Path):
         default = None if default is argparse.SUPPRESS else str(default)
     return {
         "flags": list(action.option_strings) or [action.dest],
-        "help": action.help if action.help is not argparse.SUPPRESS else None,
+        "help": _help(action.help if action.help is not argparse.SUPPRESS else None),
         "required": bool(action.required),
         "choices": list(action.choices) if action.choices else None,
         "default": default,
@@ -217,23 +225,40 @@ def _argument(action: argparse.Action) -> dict[str, Any]:
 
 
 def commands(parser: argparse.ArgumentParser) -> list[dict[str, Any]]:
-    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
-    helps = {a.dest: a.help for a in sub._choices_actions}
-    return [
-        {
-            "name": name,
-            "help": helps.get(name),
-            "arguments": [
-                _argument(a)
-                for a in p._actions
-                if not isinstance(a, argparse._HelpAction)
-            ],
-        }
-        for name, p in sub.choices.items()
-    ]
+    """Every command of ``parser`` as ``{name, help, arguments}``.
+
+    A command with commands of its own (``study``, ``notify``) also has
+    ``subcommands``, a list of the same shape.
+
+    Args:
+        parser: The command-line parser to walk; one without subcommands gives ``[]``.
+    """
+    out: list[dict[str, Any]] = []
+    for sub in parser._actions:
+        if not isinstance(sub, argparse._SubParsersAction):
+            continue
+        helps = {a.dest: a.help for a in sub._choices_actions}
+        for name, p in sub.choices.items():
+            entry: dict[str, Any] = {
+                "name": name,
+                "help": _help(helps.get(name)),
+                "arguments": [
+                    _argument(a)
+                    for a in p._actions
+                    if not isinstance(a, argparse._HelpAction)
+                ],
+            }
+            nested = commands(p)
+            if nested:
+                entry["subcommands"] = nested
+            out.append(entry)
+    return out
 
 
 def layout() -> dict[str, Any]:
+    """Where an experiment's files lie: the config, the analysis folders and tables, the
+    names of the scopes at the default distances, and the rules for reading them.
+    """
     from friendchip.config.store import DEFAULT_CONFIG_FILENAME, default_config
     from friendchip.io import scopes, splits
     from friendchip.runners._helpers.scope import ANALYSIS_DIR_NAME
@@ -266,6 +291,12 @@ def layout() -> dict[str, Any]:
 
 
 def describe(parser: argparse.ArgumentParser) -> dict[str, Any]:
+    """Everything `friendchip describe --json` prints: the stages, the commands and their
+    flags, the config keys, the help of the settings and the output layout.
+
+    Args:
+        parser: The command-line parser, read for the commands and their flags.
+    """
     from friendchip import __version__
 
     return {

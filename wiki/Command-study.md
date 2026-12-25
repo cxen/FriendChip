@@ -187,6 +187,7 @@ rebuild the aggregate yourself, because it still reads `CURRENT`:
 | `general.experiment_group`, or the sample sheet's culture composition | `experiment_group` |
 | `Growth_rates_analysis/cell_identity.json`, or the sample sheet without it | the `identity_*` columns |
 | `experiment.microscope` | `microscope` |
+| `Growth_rates_analysis/figure_colours.json`, or the config's Movies colours without it | `figure_colours` |
 
 A database does compare the first and the fourth.
 

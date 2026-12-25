@@ -17,7 +17,7 @@
 # On a terminal it asks whether to update pixi, and uv and marimo when this installer
 # installed them (recommended: Enter means yes), and, when no marimo is found, whether
 # to install it for the notebooks (Enter means no). With no terminal it asks nothing,
-# updates none of them and installs no marimo.
+# updates none of them, and installs marimo only with --with-notebooks.
 #
 # Environment overrides:
 #   FRIENDCHIP_INSTALL_DIR   installation directory (default: ~/.local/share/friendchip)

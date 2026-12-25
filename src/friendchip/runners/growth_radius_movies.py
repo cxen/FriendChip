@@ -7,8 +7,9 @@ unmeasured (`GHOST_UNMEASURED`).
 A cell is at the interface when its ``partner_fraction_<R>um`` reaches the cut at R
 (``_helpers.interface_verdicts``), as in every scope. R comes from the condition's
 ``manifest.json``, under
-``whole_chamber/radius_analysis/[<split>/]distance/manual_<R>um/``. The rates and label
-stacks come from ``Tracking/PosNN/<Channel>/[<split>/]lineage/``.
+``whole_chamber/radius_analysis/[<split>/]distance/manual_<R>um/``. The label
+stacks come from ``Tracking/PosNN/<Channel>/lineage/``, and the rates from the lineage
+table beside them or, with splits declared, from ``lineage/splits/<split>/``.
 
 The movies go to ``Growth_rates_analysis/interface[_both]_<R>um/movies/[<split>/]``,
 with ``_movies_manifest.json`` beside them. Each movie spans only its own split's
@@ -493,6 +494,30 @@ def _unloaded_note(
     """Why ``channel`` has no label stack, naming the file(s) that did not load."""
     files = sorted({str(lin.tracks_h5.relative_to(tracking_root)) for lin in lineages})
     return f"{channel}'s label stack could not be loaded ({', '.join(files)})"
+
+
+#: What to do about a split tracked on frames of another size, said once per split.
+_RESIZED_ADVICE = (
+    "frames of two sizes mean that the crop was redrawn and only some splits were "
+    "tracked again. Run tracking and lineage again for this position"
+)
+
+
+def _resized_note(
+    channel: str,
+    lineage: SplitLineage,
+    tracking_root: Path,
+    size: tuple[int, ...],
+    first_size: tuple[int, ...],
+) -> str:
+    """Why ``channel``'s split is not on the stack: its frames are another size."""
+    height, width = size
+    first_height, first_width = first_size
+    return (
+        f"{channel}'s frames are {height} x {width} px (height x width), the first "
+        f"split's {first_height} x {first_width} px "
+        f"({lineage.tracks_h5.relative_to(tracking_root)})"
+    )
 
 
 def _interface_dicts(
@@ -1928,12 +1953,13 @@ def run(
     # an empty span (a skip owes nothing), so an exception leaves them in.
     owed_by_condition: dict[str, set[str]] = {}
     # {condition_dir: [{position, movie, reason}]} - the owed movies lost with a
-    # label stack, for the directory's manifest: verify reads them there, so it
+    # split's stack, for the directory's manifest: verify reads them there, so it
     # fails what this run failed ([INV-11]).
     stack_losses: dict[str, list[dict[str, str]]] = {}
 
     def _lose_with_stack(pos: str, items: Iterable[_PendingMovie], why: str) -> None:
-        """``items`` of ``pos`` are owed and not drawn: a label stack did not load."""
+        """``items`` of ``pos`` are owed and not drawn: a label stack did not load,
+        or its frames are another size than the first split's."""
         for target, _whole in items:
             name = partner_movie_name(pos, target.split, target.radius, target.view)
             key = str(target.mdir)
@@ -2036,12 +2062,13 @@ def run(
             # applied to both channels' interface keys.
             per_channel: dict[str, ChannelStack] = {}
             loader_mapped: dict[str, bool] = {}
-            omitted_splits: list[str] = []
             # The pair's channels with a lineage output whose stack does not load.
             unloaded: list[str] = []
-            # {split token: why}, where one split's stack does not load and the
-            # channel's others do (a tree tracked per split).
+            # {split token: why}, where one split is not on the channel's stack and
+            # the others are (a tree tracked per split): it does not load, or its
+            # frames are another size (the tokens in `resized_splits`).
             unloaded_splits: dict[str | None, list[str]] = {}
+            resized_splits: set[str | None] = set()
 
             for channel in channel_list:
                 # Which member of the resolved pair this directory IS — by
@@ -2061,7 +2088,6 @@ def run(
                 loaded = _load_stitched_lineage(midap_dirs, split_ranges)
                 labels, sw, fmap = loaded
                 frames, omitted = _stitched_identity(loaded)
-                omitted_splits.extend(o for o in omitted if o not in omitted_splits)
 
                 # No test-mode truncation HERE. Truncating the head of the
                 # stitched stack put all 10 frames inside whichever split sorted
@@ -2076,14 +2102,24 @@ def run(
                     unloaded.append(_unloaded_note(channel, midap_dirs, tracking_root))
                     continue
                 for lin in midap_dirs:
+                    if str(lin.lineage_dir) not in omitted:
+                        continue
                     # Left out of the stitched stack: asked alone, a split whose
-                    # frames are another size still loads, and is named below.
-                    if str(lin.lineage_dir) in omitted and (
-                        _load_stitched_lineage([lin], split_ranges)[0] is None
-                    ):
-                        unloaded_splits.setdefault(
-                            sanitize_split_label(lin.split) if lin.split else None, []
-                        ).append(_unloaded_note(channel, [lin], tracking_root))
+                    # frames are another size still loads.
+                    token = sanitize_split_label(lin.split) if lin.split else None
+                    alone = _load_stitched_lineage([lin], split_ranges)[0]
+                    if alone is None:
+                        note = _unloaded_note(channel, [lin], tracking_root)
+                    else:
+                        note = _resized_note(
+                            channel,
+                            lin,
+                            tracking_root,
+                            alone.shape[1:],
+                            labels.shape[1:],
+                        )
+                        resized_splits.add(token)
+                    unloaded_splits.setdefault(token, []).append(note)
                 per_channel[role] = ChannelStack(
                     labels,
                     sw,
@@ -2115,6 +2151,7 @@ def run(
 
             lost_by_split = {
                 split: "; ".join(why)
+                + (f"; {_RESIZED_ADVICE}" if split in resized_splits else "")
                 for split, why in unloaded_splits.items()
                 if any(m.target.split == split for m in pending)
             }
@@ -2139,12 +2176,6 @@ def run(
                     gc.collect()
                     continue
 
-            if omitted_splits:
-                logger.warning(
-                    "%s: split(s) left out of the stitched stack: %s",
-                    pos,
-                    ", ".join(omitted_splits),
-                )
             alignment = _align_channel_stacks(per_channel)
             refused = alignment.refused
             if (
@@ -2305,12 +2336,6 @@ def run(
                             "the proximity table holds no cell of this split on the "
                             f"stack at {cond_radius:g} µm"
                         )
-                        if omitted_splits:
-                            # Its data may be in a split that is not on the stack.
-                            reason += (
-                                "; split(s) left out of the stitched stack: "
-                                + ", ".join(omitted_splits)
-                            )
                         logger.warning("%s/%s: skipping — %s", cond_name, pos, reason)
                         skipped.append((key, pos, reason))
                         continue
@@ -2567,7 +2592,7 @@ def run(
                     + positions_without_labels,
                     # This condition's cut (one per distance).
                     "partner_fraction_threshold": threshold.get(target.radius),
-                    # Owed and lost with a label stack: demanded by verify, unlike
+                    # Owed and lost with a split's stack: demanded by verify, unlike
                     # `skipped`. Present only when there is one.
                     **(
                         {"movies_lost": lost}
@@ -2861,8 +2886,9 @@ def verify_growth_radius_movies_outputs(
                     n_movies += 1
                 else:
                     missing.append(f"{rel}/{name}")
-            # Owed and not drawn, its label stack unreadable: run() failed it, so
-            # it is missing here too, at the positions in scope ([INV-11]).
+            # Owed and not drawn, its label stack unreadable or of another frame
+            # size: run() failed it, so it is missing here too, at the positions in
+            # scope ([INV-11]).
             missing += [
                 f"{rel}/{entry.get('movie')} ({entry.get('reason')})"
                 for entry in data.get("movies_lost") or []

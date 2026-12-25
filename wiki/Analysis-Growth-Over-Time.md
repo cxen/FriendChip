@@ -28,6 +28,11 @@ Then open the pooled curves of the whole chamber, one split at a time, in
 Every figure has the frame number on its x axis and the growth rate (h⁻¹) on its y axis. A pooled figure draws one line
 per channel. Each split has its own folder and its own figures. Never read two splits as one curve.
 
+![Growth rate against frame for the two strains of the demo, two curves at about 0.25 and 0.10 per hour](images/growth-over-time-pooled.png)
+
+*`pooled_all_windows_whole_chamber.png` of the demo experiment in `examples/`: 27 frames, no splits. Type A grows faster
+throughout, and neither strain changes its rate for good. The demo has one position, so no band is drawn.*
+
 | Figure | What it shows | How to read it |
 |---|---|---|
 | `pooled_<metric>_<scope>[_<split>].png` | On each frame, the mean of the per-position means, over all positions | The band is **± 1 SD across positions**. The curve mixes every level of the grouping factor |

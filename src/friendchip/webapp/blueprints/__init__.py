@@ -16,6 +16,7 @@ from friendchip.webapp.blueprints import (
     crop,
     fs,
     movies,
+    segmentation,
     settings,
     staging,
     tracking,
@@ -31,6 +32,7 @@ _BLUEPRINTS = (
     movies.bp,
     crop.bp,
     tracking.bp,
+    segmentation.bp,
     settings.bp,
     staging.bp,
 )
@@ -49,5 +51,10 @@ QUERY_TOKEN_ENDPOINTS = frozenset(
 
 
 def register_blueprints(app: Flask) -> None:
+    """Add every page and request of the webapp to the application.
+
+    Args:
+        app: The Flask application.
+    """
     for bp in _BLUEPRINTS:
         app.register_blueprint(bp)

@@ -1,13 +1,13 @@
 """How growth varies with depth in the chamber.
 
-Depth is the distance from the chamber's one exit, in µm. The exit is the crop edge that
+Depth is the distance from the chamber's one opening, in µm. The opening is the crop edge that
 faces away from the stabilisation rectangle (``_helpers.scope._chamber_orientation``); a
 position where this cannot be decided is left out. Depth is fixed to
 ``chamber.chamber_depth_microns`` at the back wall. Bins start at depth 0.
 
 Writes ``Growth_rates_analysis/<scope>/depth_analysis/[<split>/]``: the correlation of
 growth with depth per position, and the binned profile. For the whole chamber it also
-writes the speed toward the exit, and over the whole movie the depth x time maps and
+writes the speed toward the opening, and over the whole movie the depth x time maps and
 their edges. The wiki page lists the files.
 
 The figures per level leave out a channel with too few cells at a position, by name. The tables keep every row.
@@ -26,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import matplotlib
 
@@ -95,6 +95,8 @@ from friendchip.runners._helpers import (
     GroupingUnavailable,
     ProgressCallback,
     ReplicateGate,
+    ResumeDecision,
+    SparseChannelPairs,
     _apply_plot_style,
     _chamber_depth_um,
     _ci95_across_positions,
@@ -136,6 +138,8 @@ from friendchip.runners._helpers import (
     experiment_cell_groups,
     expression_columns,
     expression_value_column,
+    fingerprint_params,
+    force_recompute,
     frame_interval_min,
     group_depth_time_median,
     group_map_or_pooled,
@@ -146,6 +150,7 @@ from friendchip.runners._helpers import (
     interface_thresholds,
     interface_verdicts,
     is_numeric_map,
+    job_is_complete,
     job_manifest_path,
     label_stack_ids,
     left_out_items,
@@ -157,6 +162,7 @@ from friendchip.runners._helpers import (
     lineage_files,
     log_declared_exclusions,
     log_reporter_exclusions,
+    log_resume_decision,
     manifest_contradicts_disk,
     map_activity_value,
     map_activity_values,
@@ -191,6 +197,10 @@ from friendchip.runners._helpers import (
     sparse_row_mask,
     split_input_files,
     split_lineage,
+    split_rate_tables,
+    split_record_decision,
+    split_view_params,
+    splits_preview,
     stale_cut_refusal,
     steady_state_depth,
     track_clustered_slope_p,
@@ -200,9 +210,32 @@ from friendchip.runners._helpers import (
 from friendchip.runners._helpers import (
     depth_offset_um as _depth_offset_um,
 )
-from friendchip.stages.base import StageResult
+from friendchip.stages.base import ResumePreview, StageResult
 
 logger = logging.getLogger("friendchip.growth_depth_analysis")
+
+#: A re-run keeps a split whose outputs are current. Read by
+#: ``friendchip plan``; the decision is `_split_decision`.
+RESUMES_WORK = True
+
+#: What the tables and figures MEAN, the maps included. A split whose record still
+#: matches is kept as it stands, so bump this with any change to what a file here
+#: holds or shows: without it the change reaches an analysed experiment only under
+#: ``--force``.
+_OUTPUT_DEFINITION = "per-split-resume-v1"
+
+#: The whole chamber's run-level record's key for `_maps_view`; absent (an older
+#: record, or maps that lack a position) the maps are drawn again.
+_MAPS_VIEW = "maps_view_sha256"
+
+#: The key of a split record's parameters that holds what its view resolves to
+#: (`_split_job`), and of the record that says so. A record without it is redone by
+#: `run`, and verified against the narrower contract it was written under.
+_VIEW = "view"
+
+#: `_gather_split_rows`' key for the interface scopes a split lacked, and its
+#: record's.
+_SKIPPED = "skipped"
 
 # Runner-local output dir (single use — no cross-runner centralisation).
 DEPTH_DIR_NAME = "depth_analysis"
@@ -2256,6 +2289,17 @@ def _wrap(text: str, width_in: float, fontsize: float) -> str:
     return "\n".join(textwrap.fill(line, chars) for line in text.split("\n"))
 
 
+#: The size of a depth-time figure's title, in points.
+_TITLE_PT = 10.0
+
+
+def _wrapped_title(title: str, width_in: float) -> tuple[str, float]:
+    """*title* wrapped to a figure *width_in* inches wide, and the height in inches
+    its lines after the first need."""
+    wrapped = _wrap(title, width_in - 0.2, _TITLE_PT)
+    return wrapped, wrapped.count("\n") * 1.25 * _TITLE_PT / 72.0
+
+
 def _label_the_axes_block(
     fig: Any, axes: np.ndarray, label: str, *, width: float
 ) -> None:
@@ -2396,7 +2440,9 @@ def _draw_depth_time_figure(
         + (16.0 if intervals else 0.0)
         + (22.0 if bracketed else 0.0)
     )
-    height = 2.5 * nrows + 1.6 + nrows * head_pt / 72.0
+    # A one-panel figure is narrower than its title: wrapped, with room of its own.
+    title, title_room = _wrapped_title(title, width)
+    height = 2.5 * nrows + 1.6 + nrows * head_pt / 72.0 + title_room
     fig, axes = plt.subplots(
         nrows,
         ncols,
@@ -2409,7 +2455,7 @@ def _draw_depth_time_figure(
     # Fixed margins in inches: the suptitle and the first panel's head above,
     # the x label and the bottom captions below, so they never collide.
     fig.subplots_adjust(
-        top=1.0 - (0.55 + head_pt / 72.0) / height,
+        top=1.0 - (0.55 + title_room + head_pt / 72.0) / height,
         bottom=0.75 / height,
         left=0.9 / width,
         right=1.0 - 1.5 / width,
@@ -2554,7 +2600,7 @@ def _draw_depth_time_figure(
     )
     lines.append(STATUS_LEGEND if intervals else "steady state: not assessed")
     lines = ["; ".join(lines)]
-    fig.suptitle(title, fontsize=10, y=1.0 - 0.12 / height)
+    fig.suptitle(title, fontsize=_TITLE_PT, y=1.0 - 0.12 / height)
     # Through the shared foot caption, stacked with the scope and exclusion
     # captions and given its own room below the axes: placed by hand it was
     # overprinted by the x label and collided with the exclusion caption.
@@ -2796,7 +2842,8 @@ def _draw_edges_figure(
     ncols = int(math.ceil(math.sqrt(n))) if grid else 1
     nrows = int(math.ceil(n / ncols))
     width = 10.0 if not grid else 3.4 * ncols + 1.6
-    height = 2.4 * nrows + 2.7
+    title, title_room = _wrapped_title(title, width)
+    height = 2.4 * nrows + 2.7 + title_room
     fig, axes = plt.subplots(
         nrows,
         ncols,
@@ -2808,7 +2855,7 @@ def _draw_edges_figure(
     # Fixed margins in inches: the title and the legend above, the tick labels and
     # x label below; the foot caption adds its own room under that.
     fig.subplots_adjust(
-        top=1.0 - 1.25 / height,
+        top=1.0 - (1.25 + title_room) / height,
         bottom=0.75 / height,
         left=0.9 / width,
         right=1.0 - 0.3 / width,
@@ -2941,9 +2988,9 @@ def _draw_edges_figure(
         fontsize=7,
         frameon=False,
         ncol=3,
-        bbox_to_anchor=(0.5, 1.0 - 0.45 / height),
+        bbox_to_anchor=(0.5, 1.0 - (0.45 + title_room) / height),
     )
-    fig.suptitle(title, fontsize=10, y=1.0 - 0.12 / height)
+    fig.suptitle(title, fontsize=_TITLE_PT, y=1.0 - 0.12 / height)
     # One paragraph wrapped to the width, never a line per part.
     footer = "; ".join(part for part in note.split("; ") if part)
     # Through the shared foot caption (room added below the axes, stacked with
@@ -3632,6 +3679,246 @@ def _resolve_jobs(config: Mapping[str, Any], *, test: bool = False) -> _DepthSco
     return _DepthScope(tracking_root, positions, channels, split_order, tuple(stale))
 
 
+class _RunInputs(NamedTuple):
+    """What one run analyses, resolved once for every split: for `run`, its
+    preview and the verifier alike ([INV-11])."""
+
+    scope: _DepthScope
+    analysis_scopes: list[str]
+    #: ``{distance µm: partner-fraction cut}`` of the interface scopes.
+    threshold: Mapping[float, float]
+    axis: GroupAxis | None
+    levels: Mapping[int, Any]
+    identity: Mapping[str, Any] | None
+    palette: dict[str, str]
+    gate: ReplicateGate
+    #: Everything that changes a depth number (`_measurement_params`).
+    measurement: dict[str, Any]
+    source_dir: Path
+
+
+class _SplitRecord(NamedTuple):
+    """One (scope, split) directory and what its ``_job.json`` must match."""
+
+    output_dir: Path
+    inputs: list[Path]
+    params: dict[str, Any]
+
+
+class _SplitJob(NamedTuple):
+    """One split: what the gate says of it, and its records by scope."""
+
+    sparse: SparseChannelPairs
+    records: dict[str, _SplitRecord]
+    #: False when no analysed position holds a rate table for the split.
+    has_tables: bool
+
+
+def _run_inputs(
+    config: Mapping[str, Any],
+    source_dir: Path,
+    scope: _DepthScope,
+    axis: GroupAxis | None,
+    levels: Mapping[int, Any],
+    orientations: dict[int, ChamberAnchor],
+    gate: ReplicateGate,
+) -> _RunInputs:
+    analysis_dir = source_dir / ANALYSIS_DIR_NAME
+    analysis_scopes = scopes_available(analysis_dir)
+    identity, _source = member_cell_identity(source_dir, dict(config), analysis_dir)
+    return _RunInputs(
+        scope=scope,
+        analysis_scopes=analysis_scopes,
+        # One cut per interface distance, from the one resolver.
+        threshold=interface_thresholds(
+            config,
+            sorted(
+                {
+                    interface_distance(s)
+                    for s in analysis_scopes
+                    if is_interface_scope(s)
+                }
+            ),
+        ),
+        axis=axis,
+        levels=levels,
+        identity=identity,
+        palette=channel_color_map(
+            resolve_expt_config(config, source_dir, "growth_depth_analysis")
+        ),
+        gate=gate,
+        measurement=_measurement_params(
+            pixel_size_um=_resolve_pixel_size_um(config),
+            bin_um=_resolve_bin_um(config),
+            chamber_depth_um=_chamber_depth_um(config),
+            channels=scope.channels,
+            positions=scope.positions,
+            orientations=orientations,
+            gate=gate,
+            clock=clock_record(source_dir, config, [p for p, _d in scope.positions]),
+        ),
+        source_dir=source_dir,
+    )
+
+
+def _split_job(
+    config: Mapping[str, Any], run_inputs: _RunInputs, split_token: str, *, test: bool
+) -> _SplitJob:
+    """One split's gate verdict and the record each scope must match: the files it
+    reads, and what its positions, levels, looks and gate RESOLVE to.
+
+    The resolved values, never the files they come from: the sample sheet, the
+    config and ``growth_data.csv`` describe every split, and a change to another
+    split's must not redo this one.
+    """
+    scope, source_dir = run_inputs.scope, run_inputs.source_dir
+    # From growth_analysis's whole-chamber count (it serves every scope). The
+    # PRODUCTION table in test mode too: the inputs here are the production
+    # lineage tables, and a test-mode growth_data.csv covers growth_analysis's own
+    # test positions, not necessarily these.
+    sparse = sparse_channel_pairs(
+        source_dir / ANALYSIS_DIR_NAME, split_token, run_inputs.gate
+    )
+    handles = split_rate_tables(scope.positions, scope.channels, split_token)
+    view = {
+        "output_definition": _OUTPUT_DEFINITION,
+        **split_view_params(
+            config,
+            entries=scope.positions,
+            channels=scope.channels,
+            handles=handles,
+            sparse=sparse,
+            gate=run_inputs.gate,
+            axis=run_inputs.axis,
+            levels=run_inputs.levels,
+            identity=run_inputs.identity,
+            palette=run_inputs.palette,
+        ),
+    }
+    numbers = [pos for pos, _dir in scope.positions]
+    records = {
+        analysis_scope: _SplitRecord(
+            split_output_dir(
+                _scope_base_out(source_dir, analysis_scope, test=test), split_token
+            ),
+            # The tables this split reads, and the proximity tables that
+            # cut an interface scope's cells.
+            split_input_files(
+                scope.positions,
+                scope.channels,
+                split_token,
+                proximity=is_interface_scope(analysis_scope),
+            ),
+            {
+                # What the split's positions resolve to; the measurement's own keys
+                # (its ``positions`` and ``channels`` among them) win.
+                _VIEW: view,
+                **_scope_params(
+                    run_inputs.measurement,
+                    analysis_scope,
+                    run_inputs.threshold,
+                    source_dir,
+                    numbers,
+                ),
+            },
+        )
+        for analysis_scope in run_inputs.analysis_scopes
+    }
+    return _SplitJob(sparse, records, bool(handles))
+
+
+def _split_decision(job: _SplitJob, *, force: bool) -> ResumeDecision:
+    """May this split's tables and figures be kept? Only when every scope's record
+    is current: one pass over the positions fills every scope. A scope with
+    nothing to write in the split leaves no record, so that split is redone every
+    time. The one decision `run` and `preview_resume` take; the verifier asks the
+    same of each scope's record."""
+    for analysis_scope, record in job.records.items():
+        decision = split_record_decision(
+            record.output_dir, record.inputs, record.params, force=force
+        )
+        if not decision.complete:
+            return (
+                decision
+                if analysis_scope == WHOLE_CHAMBER
+                else ResumeDecision(False, f"{analysis_scope}: {decision.reason}")
+            )
+    return ResumeDecision(True, "complete")
+
+
+def _maps_view(
+    config: Mapping[str, Any],
+    run_inputs: _RunInputs,
+    jobs: Mapping[str, _SplitJob],
+    *,
+    test: bool,
+) -> str:
+    """The hash of what the whole-movie maps and their edges resolve to beside
+    their tables and `_measurement_params`: every split's view, the
+    reporters, the declared splits and medium changes they mark, the frames
+    tracked, and the steady intervals data_quality recorded, by value. Empty when
+    it cannot be hashed, which never matches."""
+    scope = run_inputs.scope
+    return fingerprint_params(
+        {
+            "splits": {
+                token: job.records[WHOLE_CHAMBER].params[_VIEW]
+                for token, job in jobs.items()
+            },
+            "reporters": list(reporter_channels(config)),
+            "reporter_excluded": sorted(reporter_exclusions(config).items()),
+            "split_ranges": [list(r) for r in _resolve_split_ranges(config)],
+            "timeline": [list(t) for t in condition_timeline(config)],
+            "tracked": sorted(
+                [pos, ch, min(frames), max(frames), len(frames)]
+                for (pos, ch), frames in _whole_movie_spans(
+                    scope.positions, scope.channels
+                ).items()
+            ),
+            "steady_state": recorded_steady_state(run_inputs.source_dir, test=test),
+        }
+    )
+
+
+def _maps_decision(
+    base_out: Path,
+    inputs: Sequence[Path],
+    measurement: Mapping[str, Any],
+    view: str,
+    *,
+    force: bool,
+) -> ResumeDecision:
+    """May the whole-movie maps be kept? Asked only when every split
+    is: they are drawn from all of them. Their record is the whole chamber's
+    run-level one."""
+    decision = job_is_complete(
+        base_out,
+        inputs=inputs,
+        params=measurement,
+        check_inputs=True,
+        owns_dir=False,
+        name=RUN_RECORD_NAME,
+        require_params=True,
+        force=force,
+    )
+    if not decision.complete:
+        return decision
+    record = read_job_manifest(base_out, RUN_RECORD_NAME) or {}
+    if not view or record.get(_MAPS_VIEW) != view:
+        return ResumeDecision(False, "what the maps show changed")
+    written = record.get("maps_written")
+    gone = [
+        str(name)
+        for name in (written if isinstance(written, list) else [])
+        if not (base_out / str(name)).is_file()
+    ]
+    if gone:
+        return ResumeDecision(
+            False, f"{len(gone)} recorded output(s) missing (e.g. {gone[0]})"
+        )
+    return decision
+
+
 # ---------------------------------------------------------------------------
 # Runner entry point
 # ---------------------------------------------------------------------------
@@ -3645,9 +3932,12 @@ def run(
 ) -> StageResult:
     """Compute chamber-depth growth correlations + profiles from lineage tables.
 
-    Without `growth_analysis.selected_splits`, while `splits.split_ranges` declares
-    splits, a lineage folder of a split it does not declare (a renamed split) and
-    the unsplit root (from before splits were added) are named in the message and
+    A split whose records match what it would be computed from now keeps its files, and `details["splits_reused"]` names it. The depth x time maps and
+    their edges are drawn from every split, so any changed split draws them again.
+    ``--force`` and test mode keep nothing.
+
+    Without `growth_analysis.selected_splits`, a lineage folder of an undeclared
+    split, and the unsplit root once splits are declared, are named in
     `details["stale_split_folders"]`, not analysed.
 
     Args:
@@ -3676,9 +3966,6 @@ def run(
         )
     chamber_depth_um = _chamber_depth_um(config)
     pixel_size_um = _resolve_pixel_size_um(config)
-    expt_config: str | None = resolve_expt_config(
-        config, source_dir, "growth_depth_analysis"
-    )
 
     # One tree per analysis scope growth_analysis wrote; the
     # whole chamber's is `base_out`, the one the run is reported against.
@@ -3694,8 +3981,6 @@ def run(
         for s in scopes
         if is_interface_scope(s)
     )
-    # One cut per interface distance, from the one resolver.
-    threshold = interface_thresholds(config, sorted({d for _s, d, _u in interface}))
     base_outs = {s: _scope_base_out(source_dir, s, test=test) for s in scopes}
     base_out = base_outs[WHOLE_CHAMBER]
 
@@ -3782,7 +4067,6 @@ def run(
         f"nominal depth axis={chamber_depth_um} µm, "
         f"{len(orientations)}/{len(positions)} positions oriented",
     )
-    color_map = channel_color_map(expt_config)
     # The replicate gate — the sparse threshold and the declared exclusions —
     # through its one resolver.
     try:
@@ -3801,16 +4085,34 @@ def run(
 
     all_written: list[str] = []
     key_plots: list[str] = []
-    measurement_params = _measurement_params(
-        pixel_size_um=pixel_size_um,
-        bin_um=bin_um,
-        chamber_depth_um=chamber_depth_um,
-        channels=scope.channels,
-        positions=positions,
-        orientations=orientations,
-        gate=gate,
-        clock=clock_record(source_dir, config, [p for p, _d in positions]),
+    run_inputs = _run_inputs(
+        config, source_dir, scope, axis, cm_map, orientations, gate
     )
+    color_map, threshold = run_inputs.palette, run_inputs.threshold
+    measurement_params, identity = run_inputs.measurement, run_inputs.identity
+    # Decided for every split before any is worked on ([INV-21]): the maps are
+    # drawn from all of them, so they are kept only when every split is.
+    redo_all = test or force_recompute(config)
+    jobs = {
+        token: _split_job(config, run_inputs, token, test=test) for token in split_order
+    }
+    decisions = {t: _split_decision(job, force=redo_all) for t, job in jobs.items()}
+    for token, decision in decisions.items():
+        log_resume_decision(f"depth analysis, {split_log_phrase(token)}", decision)
+    splits_reused = [
+        split_label_or_none(t) or _UNSPLIT_KEY
+        for t, d in decisions.items()
+        if d.complete
+    ]
+    maps_view = _maps_view(config, run_inputs, jobs, test=test)
+    map_inputs = _map_input_csvs(positions, scope.channels, split_order)
+    maps_kept = len(splits_reused) == len(split_order)
+    if maps_kept:
+        decision = _maps_decision(
+            base_out, map_inputs, measurement_params, maps_view, force=redo_all
+        )
+        log_resume_decision("depth x time maps", decision)
+        maps_kept = decision.complete
     #: {analysis scope: splits this run produced output for} against the ones it
     #: was asked for — the run-level record the verifier needs to tell a DELETED
     #: split directory from a split that legitimately had no lineage data.
@@ -3830,9 +4132,6 @@ def run(
     #: selected channel had no proximity verdict at that distance (the table
     #: deleted, or re-run with other distances, after growth_analysis).
     skipped_scopes: dict[str, list[dict[str, str]]] = {}
-    identity, _source = member_cell_identity(
-        source_dir, dict(config), source_dir / ANALYSIS_DIR_NAME
-    )
     # The depth x time maps: the growth rate always; each reporter
     # minus each background only in expression mode, and only from tables that
     # carry the reporter columns (refused by name otherwise, never Phase
@@ -3867,23 +4166,30 @@ def run(
         # The log names the split as every stage's log does ("the unsplit run",
         # never split 'root'); the details keep the "root" key.
         split_where = f"Depth analysis, {split_log_phrase(split_label)}"
-        data = _gather_split_rows(
-            positions,
-            cm_map,
-            orientations,
-            scope.channels,
-            pixel_size_um,
-            chamber_depth_um,
-            bin_um,
-            config,
-            progress_callback,
-            split_token=split_token,
-            interface=interface,
-            threshold=threshold,
-            reporters=reporters,
-            # Promoter activity's and the speed's time steps come from each
-            # position's own clock, read in the worker.
-            clock=(source_dir, dict(config)),
+        job, kept = jobs[split_token], decisions[split_token].complete
+        # A kept split's tables are read again only for the maps, which are drawn
+        # from every split: its own folders stay as they are.
+        data: dict[str, Any] = (
+            {}
+            if kept and maps_kept
+            else _gather_split_rows(
+                positions,
+                cm_map,
+                orientations,
+                scope.channels,
+                pixel_size_um,
+                chamber_depth_um,
+                bin_um,
+                config,
+                progress_callback,
+                split_token=split_token,
+                interface=() if kept else interface,
+                threshold=threshold,
+                reporters=reporters,
+                # Promoter activity's and the speed's time steps come from each
+                # position's own clock, read in the worker.
+                clock=(source_dir, dict(config)),
+            )
         )
         # A per-level figure's group is (channel, cell type): a channel carrying
         # two cell types (a plate mixing orientations) splits.
@@ -3907,7 +4213,15 @@ def run(
             failed_by_split[split_label or _UNSPLIT_KEY] = split_failed
             # The maps name the read on these positions' panels.
             map_failed += [(int(p), split_token) for p in split_failed]
-        split_skipped = list(data.get("skipped") or [])
+        # What a kept split's interface scopes lacked, from the run that wrote it.
+        split_skipped = list(
+            (
+                read_job_manifest(job.records[WHOLE_CHAMBER].output_dir) or {}
+                if kept
+                else data
+            ).get(_SKIPPED)
+            or []
+        )
         if split_skipped:
             by_scope: dict[tuple[str, str], list[str]] = {}
             for item in split_skipped:
@@ -3926,12 +4240,8 @@ def run(
                     else "",
                 )
             skipped_scopes[split_label or _UNSPLIT_KEY] = split_skipped
-        # The sparse-channel gate for this split's per-level figures, decided
-        # once from growth_analysis's whole-chamber count (it serves every
-        # scope). The PRODUCTION table in test mode too: the inputs here are the
-        # production lineage tables, and a test-mode growth_data.csv covers
-        # growth_analysis's own test positions, not necessarily these.
-        sparse = sparse_channel_pairs(source_dir / ANALYSIS_DIR_NAME, split_token, gate)
+        # The sparse-channel gate for this split's per-level figures (`_split_job`).
+        sparse = job.sparse
         report_coupled(
             logger,
             split_where,
@@ -3985,6 +4295,27 @@ def run(
         else:
             split_speed = pd.DataFrame()
         for analysis_scope in scopes:
+            if kept:
+                record = job.records[analysis_scope]
+                names = (read_job_manifest(record.output_dir) or {})["outputs"]
+                splits_written[analysis_scope].append(split_token)
+                prefix = f"{analysis_scope}/" + (
+                    f"{split_label}/" if split_label else ""
+                )
+                all_written += [prefix + f for f in names]
+                if analysis_scope == WHOLE_CHAMBER:
+                    key_plots += [
+                        str(record.output_dir / f) for f in names if f.endswith(".png")
+                    ]
+                continue
+            # Its record goes before the first file it vouches for is replaced: a
+            # run killed part-way leaves a split the next run redoes.
+            if (data["scopes"].get(analysis_scope) or {}) and not all(
+                f.empty for f in data["scopes"][analysis_scope].values()
+            ):
+                job_manifest_path(job.records[analysis_scope].output_dir).unlink(
+                    missing_ok=True
+                )
             # Stamped on its figures, naming the channel kept whole as the
             # legends do.
             with active_scope(
@@ -4074,30 +4405,19 @@ def run(
                     out,
                     stage="growth_depth_analysis",
                     job=split_label or ROOT_SPLIT_TOKEN,
+                    stamp_code=True,
                     outputs=[out / f for f in written],
-                    # The tables this split actually read, and everything that
-                    # moves a depth number; an interface scope's
-                    # cells are cut by the proximity tables, fingerprinted
-                    # beside them.
-                    inputs=split_input_files(
-                        positions,
-                        scope.channels,
-                        split_token,
-                        proximity=is_interface_scope(analysis_scope),
-                    ),
-                    params=_scope_params(
-                        measurement_params,
-                        analysis_scope,
-                        threshold,
-                        source_dir,
-                        [p for p, _d in positions],
-                    ),
+                    inputs=job.records[analysis_scope].inputs,
+                    params=job.records[analysis_scope].params,
                     extra={
                         "provenance": PROVENANCE_SCOPE,
+                        _VIEW: True,
                         **(
                             {PROXIMITY_FINGERPRINTED: True}
                             if is_interface_scope(analysis_scope)
-                            else {}
+                            # Not known without reading the tables; read back when
+                            # the split is kept.
+                            else {_SKIPPED: split_skipped}
                         ),
                     },
                 )
@@ -4146,6 +4466,19 @@ def run(
             )
 
     maps_written: list[str] = []
+    if maps_kept:
+        maps_written = [
+            str(name)
+            for name in (read_job_manifest(base_out, RUN_RECORD_NAME) or {}).get(
+                "maps_written"
+            )
+            or ()
+        ]
+        all_written += [f"{WHOLE_CHAMBER}/{f}" for f in maps_written]
+        key_plots += [str(base_out / f) for f in maps_written if f.endswith(".png")]
+    else:
+        # As for a split: no record over maps being replaced.
+        job_manifest_path(base_out, RUN_RECORD_NAME).unlink(missing_ok=True)
     if map_parts and WHOLE_CHAMBER in scopes:
         map_table = pd.concat(map_parts, ignore_index=True)
         # The bracket shows the split's name as the user typed it (`starvedDrug`), the
@@ -4191,7 +4524,7 @@ def run(
     # The run-level record, written last: which of the requested splits produced
     # output, and which produced nothing. Its absence is what left a deleted
     # split directory indistinguishable from an empty one.
-    for analysis_scope in scopes:
+    for analysis_scope in scopes if not maps_kept else ():
         written_here = splits_written[analysis_scope]
         if not written_here and not base_outs[analysis_scope].is_dir():
             continue  # this scope produced nothing at all; nothing to describe
@@ -4204,15 +4537,13 @@ def run(
             stage="growth_depth_analysis",
             job="__run__",
             outputs=[],
-            inputs=(
-                _map_input_csvs(positions, scope.channels, split_order)
-                if maps_here
-                else []
-            ),
+            inputs=map_inputs if maps_here else [],
             params=measurement_params if maps_here else None,
             extra={
                 "provenance": PROVENANCE_SCOPE,
                 **({MAPS_FINGERPRINTED: True} if maps_here else {}),
+                # Not over a map that lacks a position.
+                **({_MAPS_VIEW: maps_view} if maps_here and not map_failed else {}),
                 "splits_written": written_here,
                 "splits_empty": [t for t in split_order if t not in written_here],
                 # Read in full with nothing to write, the folder's earlier
@@ -4229,6 +4560,11 @@ def run(
         f"Depth analysis complete: {len(all_written)} file(s) over "
         f"{len(scopes)} scope(s) ({', '.join(scopes)})."
     )
+    if splits_reused:
+        msg += (
+            f" {len(splits_reused)} of {len(split_order)} split(s) unchanged since "
+            "the last run, outputs kept."
+        )
     # Report the losses, not just the survivors (per-item counters).
     # A failed read used to look exactly like a position with nothing to
     # contribute: fewer rows, rc=0, and a message counting files.
@@ -4327,6 +4663,9 @@ def run(
             # The whole-movie depth x time maps, and why any were not drawn.
             "depth_time_maps": maps_written,
             "depth_time_map_notes": map_notes,
+            # The splits whose outputs were current and kept.
+            "splits_reused": splits_reused,
+            "outputs_changed": not maps_kept,
             "outputs": all_written,
             "scopes": list(scopes),
             "verification": verification,
@@ -4452,6 +4791,63 @@ def _write_split_scope(
     return written
 
 
+def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePreview:
+    """How many splits a re-run would KEEP, and how many it would redo, for
+    ``friendchip plan``: the decision `run` takes on each split. A
+    split with no rate table yet is counted as unknown. The whole-movie maps are
+    not counted.
+
+    Args:
+        config: The experiment config (the loaded `friendchip_config.json`).
+        test: Preview the test-mode run, which never resumes: the answer is a note that
+            every split is recomputed, not a count.
+    """
+    stage = "growth_depth_analysis"
+    if test or force_recompute(config):
+        return ResumePreview(
+            stage, note="test/force runs recompute by construction, never resuming"
+        )
+    try:
+        src_str = source_directory(config)
+        if not src_str:
+            return ResumePreview(stage, note="source_directory not set in config")
+        source_dir = Path(src_str)
+        scope = _resolve_jobs(config)
+        if scope.tracking_root is None:
+            return ResumePreview(stage, note="no tracking output to analyse yet")
+        if not scope.positions:
+            return ResumePreview(stage, note="no positions available")
+        refusal = _cell_props_refusal(config, scope)
+        if refusal:
+            return ResumePreview(stage, note=refusal)
+        numbers = [p for p, _d in scope.positions]
+        axis, levels = group_map_or_pooled(source_dir, dict(config), numbers)
+        coverage = level_coverage(numbers, levels)
+        if coverage.status == "partial":
+            return ResumePreview(stage, note=coverage_message(coverage, axis))
+        run_inputs = _run_inputs(
+            config,
+            source_dir,
+            scope,
+            axis,
+            levels,
+            _oriented_positions(config, scope.positions),
+            replicate_gate(config, quiet=True),
+        )
+        jobs = {
+            token: _split_job(config, run_inputs, token, test=False)
+            for token in scope.split_order
+        }
+    except Exception as exc:  # noqa: BLE001 - besteffort: plan must not raise
+        return ResumePreview(stage, note=f"cannot be previewed: {exc}")
+    decisions = [
+        (split_log_phrase(token), _split_decision(job, force=force_recompute(config)))
+        for token, job in jobs.items()
+        if job.has_tables
+    ]
+    return splits_preview(stage, decisions, unknown=len(jobs) - len(decisions))
+
+
 # ---------------------------------------------------------------------------
 # Verification
 # ---------------------------------------------------------------------------
@@ -4488,13 +4884,38 @@ def verify_growth_depth_analysis_outputs(
         return {"ok": False, "error": str(exc), "found": [], "missing": []}
     if refusal:
         return {"ok": False, "error": refusal, "found": [], "missing": []}
-    # [INV-11] the scopes run() analysed: the same record, the same order.
+    # [INV-11] what run() would analyse and record now, from its own builders
+    #: the same scopes in the same order, each split's record, the
+    # maps'. No measurement is repeated here (`_oriented_positions` reads the
+    # crop/stab rectangles, nothing under Tracking/).
     try:
+        scope = _resolve_jobs(config, test=test)
+        # The same door run() resolved through: a pooled run names its files
+        # `_vs_pooled`, which the empty axis would slug as `cm`.
+        try:
+            axis, levels = group_map_or_pooled(
+                source_dir, dict(config), [p for p, _d in scope.positions]
+            )
+        except (GroupingUnavailable, OSError):
+            axis, levels = None, {}
+        run_inputs = _run_inputs(
+            config,
+            source_dir,
+            scope,
+            axis,
+            levels,
+            _oriented_positions(config, scope.positions),
+            replicate_gate(config, quiet=True),  # run() printed the notes
+        )
+        jobs = {
+            token: _split_job(config, run_inputs, token, test=test)
+            for token in scope.split_order
+        }
         parts = [
-            _verify_scope(config, source_dir, s, test=test)
-            for s in scopes_available(source_dir / ANALYSIS_DIR_NAME)
+            _verify_scope(config, run_inputs, jobs, s, test=test)
+            for s in run_inputs.analysis_scopes
         ]
-    except DeclaredExclusionError as exc:  # run() refused the same declaration
+    except ValueError as exc:  # a DeclaredExclusionError, or splits run() refused
         return {"ok": False, "error": str(exc), "found": [], "missing": []}
     found = [f for r in parts for f in r.get("found") or []]
     missing = [m for r in parts for m in r.get("missing") or []]
@@ -4509,39 +4930,19 @@ def verify_growth_depth_analysis_outputs(
 
 def _verify_scope(
     config: Mapping[str, Any],
-    source_dir: Path,
+    run_inputs: _RunInputs,
+    jobs: Mapping[str, _SplitJob],
     analysis_scope: str,
     *,
     test: bool,
 ) -> dict[str, Any]:
     """One scope's depth tree against the records its run wrote."""
+    source_dir, scope = run_inputs.source_dir, run_inputs.scope
     base_out = _scope_base_out(source_dir, analysis_scope, test=test)
     if not base_out.is_dir():
         return {"ok": False, "missing": [str(base_out)], "found": []}
 
-    # [INV-11] the same scope resolver run() used — never re-derived here. A
-    # verifier that re-discovered every on-disk split reported a run narrowed to
-    # one split as missing the others' summaries.
-    try:
-        scope = _resolve_jobs(config, test=test)
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc), "found": [], "missing": []}
     split_order = scope.split_order
-
-    # The same parameter set run() records, rebuilt from the same config reads —
-    # no measurement is repeated here (`_oriented_positions` reads the crop/stab
-    # rectangles, nothing on disk under Tracking/).
-    orientations = _oriented_positions(config, scope.positions)
-    measurement_params = _measurement_params(
-        pixel_size_um=_resolve_pixel_size_um(config),
-        bin_um=_resolve_bin_um(config),
-        chamber_depth_um=_chamber_depth_um(config),
-        channels=scope.channels,
-        positions=scope.positions,
-        orientations=orientations,
-        gate=replicate_gate(config, quiet=True),  # run() printed the notes
-        clock=clock_record(source_dir, config, [p for p, _d in scope.positions]),
-    )
     # Which splits did the last run write? Without this a split directory that
     # was DELETED reads exactly like one that legitimately had no lineage data,
     # and both were skipped — so a surviving split satisfied the whole check.
@@ -4564,12 +4965,7 @@ def _verify_scope(
     # literally named "Cm" (measured on the 2026-04-23 experiment, axis `Antibiotic_uM`: all six
     # `_vs_antibiotic_` figures present, all six `_vs_cm_` names reported missing).
     core = ["depth_correlations.csv"]
-    try:
-        # The same door run() resolved through ([INV-11]): a pooled run names
-        # its files `_vs_pooled`, which the empty axis would slug as `cm`.
-        axis, cm_map = group_map_or_pooled(source_dir, dict(config), ())
-    except (GroupingUnavailable, ValueError, OSError):
-        axis, cm_map = None, {}
+    axis, cm_map = run_inputs.axis, dict(run_inputs.levels)
     if is_numeric_map(cm_map):
         core += [
             f"depth_{method}_correlation_vs_{axis_slug(axis)}.png"
@@ -4602,37 +4998,25 @@ def _verify_scope(
         # against the narrower contract it was written under.
         record = read_job_manifest(out_dir)
         current = record is not None and record.get("provenance") == PROVENANCE_SCOPE
+        inputs: list[Path] | None = None
+        params: dict[str, Any] | None = None
+        if record is not None and current:
+            now = jobs[split_token].records[analysis_scope]
+            params = {
+                k: v for k, v in now.params.items() if k != _VIEW or record.get(_VIEW)
+            }
+            # One from before the proximity tables joined, against the lineage
+            # tables alone, so a processed experiment does not turn stale on the
+            # upgrade.
+            inputs = (
+                now.inputs
+                if record.get(PROXIMITY_FINGERPRINTED)
+                else split_input_files(scope.positions, scope.channels, split_token)
+            )
         reason = manifest_contradicts_disk(
             out_dir,
-            # A record that fingerprints the proximity tables is checked against
-            # them too; one from before, against the lineage tables alone, so a
-            # processed experiment does not turn stale on the upgrade.
-            inputs=(
-                split_input_files(
-                    scope.positions,
-                    scope.channels,
-                    split_token,
-                    proximity=bool(record and record.get(PROXIMITY_FINGERPRINTED)),
-                )
-                if current
-                else None
-            ),
-            params=(
-                _scope_params(
-                    measurement_params,
-                    analysis_scope,
-                    interface_thresholds(
-                        config,
-                        [interface_distance(analysis_scope)]
-                        if is_interface_scope(analysis_scope)
-                        else [],
-                    ),
-                    source_dir,
-                    [p for p, _d in scope.positions],
-                )
-                if current
-                else None
-            ),
+            inputs=inputs,
+            params=params,
             check_inputs=current,
             owns_dir=False,
         )
@@ -4664,14 +5048,25 @@ def _verify_scope(
         and maps_written
         and (run_record or {}).get(MAPS_FINGERPRINTED)
     ):
+        map_inputs = _map_input_csvs(scope.positions, scope.channels, split_order)
         reason = manifest_contradicts_disk(
             base_out,
-            inputs=_map_input_csvs(scope.positions, scope.channels, split_order),
-            params=measurement_params,
+            inputs=map_inputs,
+            params=run_inputs.measurement,
             check_inputs=True,
             owns_dir=False,
             name=RUN_RECORD_NAME,
         )
+        # A record from before what the maps show joined it is read as written.
+        if not reason and _MAPS_VIEW in (run_record or {}):
+            decision = _maps_decision(
+                base_out,
+                map_inputs,
+                run_inputs.measurement,
+                _maps_view(config, run_inputs, jobs, test=test),
+                force=False,
+            )
+            reason = "" if decision.complete else decision.reason
         if reason:
             stale.append(f"{WHOLE_CHAMBER}, the depth x time maps: {reason}")
     return {

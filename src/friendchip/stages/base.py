@@ -13,6 +13,8 @@ ProgressCallback = Callable[[str], None]
 
 @dataclass(frozen=True)
 class ConfigIssue:
+    """One reason a stage cannot run with this config, and the key it concerns."""
+
     stage: str
     message: str
     severity: str = "error"
@@ -73,6 +75,8 @@ def not_counted_note(cost: str) -> str:
 
 @dataclass(frozen=True)
 class StagePlan:
+    """What a stage would run and check, and whether a re-run skips finished work."""
+
     stage: str
     title: str
     source_directory: Path | None
@@ -90,6 +94,8 @@ class StagePlan:
 
 @dataclass(frozen=True)
 class StageResult:
+    """How a stage ended: its return code (0 is success), its message and its details."""
+
     stage: str
     return_code: int
     message: str = ""

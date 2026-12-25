@@ -42,6 +42,7 @@ from friendchip.runners._helpers import (
     DECLARED_REASON_COLUMN,
     DOSE_FACTOR_COLUMN,
     DOSE_LEVEL_COLUMN,
+    FIGURE_COLOURS_COLUMN,
     LEVEL_COLUMN,
     DeclaredExclusionError,
     ProgressCallback,
@@ -57,6 +58,7 @@ from friendchip.runners._helpers import (
     growth_time_tags,
     member_cell_identity,
     member_config,
+    member_figure_colours,
     pooled_table_refusal,
     position_number_of,
     read_csv_keeping_text,
@@ -648,6 +650,11 @@ def aggregate(
         frame["microscope"] = member.microscope
         frame["dq_trustworthy"] = _trustworthy_of(analysis_root)
         frame["expt_config"] = _expt_config_of(exp_dir) or ""
+        # The preset's name alone loses the colours a label-free or reporter member
+        # draws its cells in; they ride beside it.
+        frame[FIGURE_COLOURS_COLUMN] = member_figure_colours(
+            _member_config(exp_dir), analysis_root
+        )
         frame["experiment_group"] = _experiment_group_of(exp_dir, pair)
         # The member's declared exclusions, re-stamped from its
         # CURRENT config — the flag on its rows is what the table was analysed

@@ -9,6 +9,8 @@ from friendchip.config.adapters import source_directory
 
 @dataclass(frozen=True)
 class FieldDefinition:
+    """One setting of a config section: its key, label, kind, default and help."""
+
     name: str
     label: str
     kind: str = "text"
@@ -19,6 +21,8 @@ class FieldDefinition:
 
 @dataclass(frozen=True)
 class SectionDefinition:
+    """One section of the config: its key, title, description and settings."""
+
     name: str
     title: str
     description: str
@@ -27,6 +31,8 @@ class SectionDefinition:
 
 @dataclass(frozen=True)
 class RequiredSetting:
+    """A setting a stage cannot run without, by its dotted config key."""
+
     path: str
     label: str
     help_text: str = ""
@@ -97,7 +103,7 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
     "splits": SectionDefinition(
         "splits",
         "Splits",
-        "Metadata-only timelapse split definitions.",
+        "The frame ranges the analyses are run over, one per medium or phase.",
     ),
     "bio2tiff": SectionDefinition(
         "bio2tiff",
@@ -233,7 +239,7 @@ SECTION_DEFINITIONS: dict[str, SectionDefinition] = {
                 "Skip cell property calculation",
                 kind="boolean",
                 default=False,
-                help_text="Skip regionprops calculation entirely. Produces lighter output; downstream runners that need area/centroid will have missing columns.",
+                help_text="Skip the per-cell measurements (area, centroid and the rest). The table is smaller, and every analysis that reads those columns refuses it.",
             ),
         ),
     ),
@@ -503,6 +509,11 @@ STAGE_REQUIREMENTS: dict[str, tuple[RequiredSetting, ...]] = {
 
 
 def requirement_payload(requirement: RequiredSetting) -> dict[str, Any]:
+    """One required setting as the webapp receives it.
+
+    Args:
+        requirement: The setting to describe.
+    """
     return {
         "path": requirement.path,
         "label": requirement.label,
@@ -521,6 +532,16 @@ def stage_requirements(stage_name: str) -> tuple[RequiredSetting, ...]:
 
 
 def config_value(config: Mapping[str, Any], dotted_path: str) -> Any:
+    """The value a dotted key holds in ``config``, or ``None`` when any part of it is
+    absent.
+
+    ``paths.source_directory`` is read as the stages read it, so a setting reported as
+    present is the one a run uses.
+
+    Args:
+        config: The experiment config.
+        dotted_path: The key, such as ``tracking.max_distance``.
+    """
     if dotted_path == "paths.source_directory":
         # Validation asks the resolver execution uses, so "is it set?" and
         # "where does the run go?" cannot disagree.
@@ -535,6 +556,12 @@ def config_value(config: Mapping[str, Any], dotted_path: str) -> Any:
 
 
 def value_is_missing(value: Any) -> bool:
+    """True for ``None`` and for an empty text, list or mapping; 0 and ``False`` are
+    values.
+
+    Args:
+        value: The value a setting holds.
+    """
     return value is None or value == "" or value == [] or value == {}
 
 
@@ -542,6 +569,12 @@ def missing_stage_requirements(
     config: Mapping[str, Any],
     stage_name: str,
 ) -> tuple[RequiredSetting, ...]:
+    """The settings ``stage_name`` needs that ``config`` leaves empty.
+
+    Args:
+        config: The experiment config.
+        stage_name: The stage asked about.
+    """
     return tuple(
         requirement
         for requirement in stage_requirements(stage_name)
@@ -550,6 +583,7 @@ def missing_stage_requirements(
 
 
 def schema_payload() -> dict[str, Any]:
+    """Every config section, and what each stage requires, as the webapp receives them."""
     sections: list[dict[str, Any]] = []
     for section in SECTION_DEFINITIONS.values():
         sections.append(
@@ -584,6 +618,12 @@ def schema_payload() -> dict[str, Any]:
 
 
 def section_statuses(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """For each config section: its title, whether it holds anything, and which required
+    settings are empty.
+
+    Args:
+        config: The experiment config.
+    """
     statuses: dict[str, dict[str, Any]] = {}
     for name, definition in SECTION_DEFINITIONS.items():
         section = config.get(name)

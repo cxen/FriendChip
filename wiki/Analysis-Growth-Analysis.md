@@ -219,7 +219,8 @@ is an error. A window belongs to the interface when the cell-frame it is stored 
 
 `cells_per_frame_median` and the presence window still describe the whole channel, because they say whether the
 chamber is a replicate. The interface summary figures and the biomass-weighted agreement figure carry a caption
-saying that an interface scope is a partner-rich subset.
+naming the cells, such as "interface scope: cells within 5 µm of the partner; Prototroph: whole chamber". Its second
+part is the strain `interface_<R>um` keeps whole. An `interface_both_<R>um` caption has none.
 
 **Which strain is kept whole.** `interface_<R>um` keeps the prototroph whole, position by position, as the sample
 sheet binds it. A plate whose positions swap the fluorophores keeps the right strain at each. A position the sheet
@@ -268,6 +269,14 @@ Every growth stage reads `Tracking/PosNN/<channel>/`. The channels are resolved 
    says so in one line: *"mCherry: declared absent by the sample sheet on every selected position — skipping its
    outputs"*. A plate that mixes co-cultures and monocultures keeps both channels, as does a position for which
    the sheet names no channel. When the sheet would drop every channel, the config's channels stand.
+
+Two settings change what a channel is:
+
+- **One strain has no fluorescence** (`acquisition.nonfluorescent_strain`): the analyses read the labelled
+  strain's channel and `NonFluor`, the other strain ([[Segmentation and Identity]] → *One strain with no
+  fluorescence*).
+- **Fluorescence is a measurement** (`acquisition.fluorescence_is_expression`): no fluorescence channel is a strain,
+  and the strain channel is `Phase` ([[Analysis Reporter Expression]]).
 
 `GFP`, then `mCherry`, come first whatever their order in the config, then any other channel in config order.
 Figures list channels by cell type. Which channel is the prototroph comes from the sample sheet, never from a
@@ -507,11 +516,11 @@ split names) limits the growth tables to those splits. Blank or `null`, the defa
 - **In the config file** the value is a JSON list (`["starvedDrug"]`). Any other value, a comma-separated string
   included, means every split, and the log names the key and the value once. The webapp's **Save Raw JSON** refuses
   such a value.
-- **How a name is matched.** Copy it from the split folders tracking wrote,
-  `Tracking/PosNN/<Channel>/<split>/`. Case and separators are ignored, a hyphen inside a name included:
-  `starveddrug`, `starved_drug` and `starved-drug` all find `starvedDrug/`. A sign must match: `-CA`, `+CA` and
+- **How a name is matched.** Write it as in the splits table (Pipeline Settings → *Timelapse splits*,
+  `splits.split_ranges` in the config). Case and separators are ignored, a hyphen inside a name included:
+  `starveddrug`, `starved_drug` and `starved-drug` all find `starvedDrug`. A sign must match: `-CA`, `+CA` and
   `CA` are three splits.
-- **The token in an output file name is a valid entry.** A folder `starved Drug/` writes files ending
+- **The token in an output file name is a valid entry.** A split `starved Drug` writes files ending
   `_starved-drug`, and `starved-drug` finds it.
 - **A name that matches no folder** is named in the log (`Requested splits … not found for <channel> under …`), and
   that split gives no table.
@@ -739,6 +748,9 @@ large `tracking_strack.h5` is read in place.
 - A real run installs the experiment's **Marimo notebook** ([[Command explore]]).
 - The experiment's own tables go to the `Growth_rates_analysis/` root: `factors.csv` / `factors.json`,
   `cell_identity.json`, `split_provenance.json`, `shared_disturbances.json` and `growth_scopes.json`.
+- A real run records the figures' own channel colours in `figure_colours.json` there, such as light blue for `Phase`
+  on a label-free experiment (`{}` when every channel has its usual colour). [[Command aggregate]] and
+  [[Command growth-database]] carry them to a study.
 - The grouping axis comes from the sample sheet (`Metadata.txt`). When the sheet names a level for
   only some positions, this stage skips its per-level figures, with a warning that names the uncovered positions. The
   later stages that group by level stop ([[Experiment Factors]] → *Partial coverage*).

@@ -202,6 +202,7 @@ from friendchip.runners._helpers import (
     validate_divisions,
     without_sparse_pairs,
     wrap_footnote,
+    wrap_labels,
     write_job_manifest,
 )
 from friendchip.stages.base import ResumePreview, StageResult
@@ -6213,12 +6214,26 @@ def _plot_reporter_total(
                 panel.set_ylim(-_SHARE_AXIS_MARGIN, 1.0 + _SHARE_AXIS_MARGIN)
             for c in range(len(_TOTAL_MEMBERSHIP), n_cols):
                 fig.delaxes(axes[n_rows - 1, c])
-            axes[0, 0].legend(fontsize=8)
+                # The shared time axis is numbered on the bottom row only, which
+                # this column has lost: its lowest panel carries it.
+                axes[n_rows - 2, c].tick_params(labelbottom=True)
+                axes[n_rows - 2, c].set_xlabel("Time (h)")
             fig.suptitle(
                 f"{name} reporter: total fluorescence{axis_vs_phrase(axis)}",
                 fontsize=11,
             )
             fig.tight_layout(rect=(0, 0.03, 1, 0.96))
+            # In the bottom row's empty cells: on a panel it covered a band, and
+            # beside the last one it ran past the image's edge.
+            corner = axes[n_rows - 2, len(_TOTAL_MEMBERSHIP)].get_position()
+            handles, names = axes[0, 0].get_legend_handles_labels()
+            fig.legend(
+                handles,
+                wrap_labels(names),
+                loc="upper left",
+                bbox_to_anchor=(corner.x0, axes[n_rows - 1, 0].get_position().y1),
+                fontsize=10,
+            )
             stem_name = f"singlecell_expression_{name}_total_over_time{suffix}"
             _save_if_drawn(fig, axes[0, 0], out / f"{stem_name}.png", written)
             save_csv_atomic(

@@ -18,11 +18,13 @@ bp = Blueprint("movies", __name__)
 
 @bp.route("/api/movies/run-status")
 def api_movies_run_status() -> ResponseReturnValue:
+    """How the current or last render is going."""
     return jsonify(srv._movies_run_status_payload(current_state()))
 
 
 @bp.route("/api/movies/settings", methods=["POST"])
 def api_movies_settings() -> ResponseReturnValue:
+    """Save the Movies page; the answer names each value the save changed."""
     state = current_state()
     payload, refused = json_object()
     if refused:
@@ -69,18 +71,21 @@ def api_movies_colours() -> ResponseReturnValue:
 
 @bp.route("/api/movies/run", methods=["POST"])
 def api_movies_run() -> ResponseReturnValue:
+    """Start rendering the movies; refused while a render is running."""
     status, result = srv._start_movies_run(current_state(), test=False)
     return jsonify(result), status
 
 
 @bp.route("/api/movies/test", methods=["POST"])
 def api_movies_test() -> ResponseReturnValue:
+    """Start a short test render."""
     status, result = srv._start_movies_run(current_state(), test=True)
     return jsonify(result), status
 
 
 @bp.route("/api/movies/lif-frame-count")
 def api_movies_lif_frame_count() -> ResponseReturnValue:
+    """How many frames the raw file holds, or ``null`` when it cannot be read."""
     from friendchip.config.adapters import image_source_directory
     from friendchip.runners.movies import _find_lif_position
 

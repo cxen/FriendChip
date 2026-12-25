@@ -143,9 +143,10 @@ Five of them carry terms beyond a permissive notice:
                 video writer is the CPU fallback) is built against the same
                 ffmpeg libraries.
   NVIDIA CUDA   The nvidia-*-cu12 wheels (bioio and tracking envs, Linux
-                only) are under NVIDIA's proprietary licence, and the cuda
-                package (omnipose env, Linux only, from NVIDIA's channel) is
-                the CUDA Toolkit under NVIDIA's End User License Agreement.
+                only) are under NVIDIA's proprietary licence, and the CUDA
+                11.8 runtime libraries that pytorch-cuda installs from
+                NVIDIA's channel (omnipose env, Linux only) are part of the
+                CUDA Toolkit, under NVIDIA's End User License Agreement.
                 They are needed only for the GPU paths.
   Intel MKL     mkl (omnipose env, Linux only) is under Intel's proprietary
                 licence; the omnipose env's PyTorch build uses it.
@@ -200,9 +201,11 @@ omnipose environment (segmentation)
   pytorch                 BSD-3-Clause
   torchvision             BSD (as the package records it; Linux only)
   pytorch-cuda            records no licence; a metapackage that selects the
-                          CUDA 11.8 build of PyTorch (Linux only)
-  cuda                    NVIDIA CUDA Toolkit End User License Agreement (the
-                          package records no licence; Linux only, see above)
+                          CUDA 11.8 build of PyTorch and brings its CUDA
+                          runtime libraries (Linux only, see above)
+  libcurand               records no licence; one of those CUDA runtime
+                          libraries, held at 11.8 (Linux only, see above)
+  libcufile               records no licence; as libcurand (Linux only)
   mkl                     Intel proprietary (Linux only, see above)
 
 tracking environment (tracking and lineage)

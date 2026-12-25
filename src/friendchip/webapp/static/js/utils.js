@@ -95,11 +95,45 @@ export function optionEl(value, label = value) {
   return opt;
 }
 
+/** Ask before something that cannot be taken back, in the page's own dialog. True only
+ * when the button named `action` was pressed; Escape and Cancel are no. */
+export function askFirst(question, action) {
+  const dialog = $("askDialog");
+  $("askQuestion").textContent = question;
+  $("askYes").textContent = action;
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"), { once: true });
+  });
+}
+
 /** Replace a select's options with one per value. */
 export function fillSelect(sel, values, labelFn) {
   sel.replaceChildren(...values.map(v => optionEl(v, labelFn ? labelFn(v) : v)));
 }
 
+/** Paint a menu with the value the config holds: the one door for a <select>
+ * that shows a config key. A value the menu does not offer gets an
+ * option of its own, marked as stored; assigned bare, it left the menu blank, and
+ * the section's next save stored the default over it. An option added for an
+ * earlier value goes first, since the page is reused across experiments. A
+ * spelling that differs from an option only in case is that option, as the
+ * stages read an enumerated key; `exact` turns that off, for a menu of names. */
+export function setMenu(sel, value, { exact = false } = {}) {
+  if (!sel) return;
+  const text = String(value ?? "").trim();
+  for (const opt of [...sel.options]) if (opt.dataset.stored) opt.remove();
+  const offered = [...sel.options].map(o => o.value);
+  const same = offered.includes(text) ? text
+    : exact ? undefined : offered.find(v => v.toLowerCase() === text.toLowerCase());
+  if (same === undefined && text) {
+    const opt = optionEl(text, `${text} (stored, not on this list)`);
+    opt.dataset.stored = "1";
+    sel.appendChild(opt);
+  }
+  sel.value = same ?? text;
+}
 
 /* Whether a stored switch is drawn on: `true`, or the string "true" in any
  * case. A switch hand-edited to the string "true" is a file the stages refuse
@@ -487,8 +521,24 @@ export function setSaveStatus(key, status, detail) {
 // `adjusted` list of a Pipeline Settings or Movies save.
 // The line under the section's heading shows it in the element `id`, hidden
 // when the save changed nothing.
+/** The label of the box that saves a config key, as the page shows it, or "" where no
+ * box does: the text before the hint in the label holding the key's "?" button. */
+export function boxLabel(key) {
+  const plain = key.replace(/\[\d+\]$/, "");
+  const button = [...(document.querySelectorAll(".param-icon[data-config-key]") || [])]
+    .find(b => b.dataset.configKey.split(/\s+/).includes(plain));
+  const text = [...(button?.closest("label")?.childNodes || [])]
+    .find(n => n.nodeType === 3 && n.textContent.trim());
+  return text ? text.textContent.trim() : "";
+}
+// The server's line starts with the config key; the reader looks for the box.
+function withBoxLabel(line) {
+  const key = /^([a-z0-9_]+(?:\.[a-z0-9_]+)+(?:\[\d+\])?): /.exec(line)?.[1];
+  const label = key ? boxLabel(key) : "";
+  return label ? `${label} (${key})${line.slice(key.length)}` : line;
+}
 export function saveAdjustedNote(data) {
-  const adjusted = Array.isArray(data?.adjusted) ? data.adjusted : [];
+  const adjusted = (Array.isArray(data?.adjusted) ? data.adjusted : []).map(withBoxLabel);
   return adjusted.length ? "Changed on save: " + adjusted.join("; ") + "." : "";
 }
 export function showSaveAdjusted(id, text) {

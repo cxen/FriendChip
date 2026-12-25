@@ -1,6 +1,6 @@
 /* simple-tabs.js — Notifications, Inspect, HPC/SLURM, Advanced JSON */
 
-import { storedOn, api, logAdvanced, parseConfig, wireAutosave, optionEl } from './utils.js';
+import { setMenu, storedOn, api, logAdvanced, parseConfig, wireAutosave, optionEl } from './utils.js';
 import { state } from './state.js';
 
 // Show only the selected backend's field group. Inline style, not a `.hidden`
@@ -91,7 +91,7 @@ export function populateNotifications(config) {
   if (eCap) eCap.value = notif.email_max_attachment_mb != null ? notif.email_max_attachment_mb : 20;
   const eTransport = document.getElementById("notifEmailTransport");
   const eSendmail = document.getElementById("notifSendmailPath");
-  if (eTransport) eTransport.value = notif.email_transport || "smtp";
+  setMenu(eTransport, notif.email_transport || "smtp");
   if (eSendmail) eSendmail.value = notif.sendmail_path || "/usr/sbin/sendmail";
   _syncNotifBackendVisibility();
 }

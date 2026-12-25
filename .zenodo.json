@@ -1,7 +1,7 @@
 {
   "title": "FriendChip",
   "upload_type": "software",
-  "description": "A config-first Python pipeline for microfluidics image analysis: from raw Leica .lif and Nikon .nd2 timelapse files through cropping/stabilisation, denoising, cell segmentation, tracking and lineage reconstruction, to quantified growth rates, dose-response curves and statistical comparisons. FriendChip builds on the Image Analysis Applet by Abhishek Vaidyanathan (unpublished).",
+  "description": "A config-first Python pipeline for microfluidics image analysis: from raw Leica .lif or Nikon .nd2 timelapse files, or a folder of TIFFs, through cropping/stabilisation, denoising, cell segmentation, tracking and lineage reconstruction, to quantified growth rates, dose-response curves and statistical comparisons. FriendChip builds on the Image Analysis Applet by Abhishek Vaidyanathan (unpublished).",
   "creators": [
     {"name": "Xenophontos, Constantinos", "affiliation": "IRCCS Humanitas Research Hospital", "orcid": "0000-0001-9340-9566"}
   ],

@@ -2477,7 +2477,7 @@ def _(
         elif _from_record and _from_record != _declared:
             _notes.append(
                 f"{_source} (`{_declared}`) contradicts the sample sheet "
-                f"(`{_from_record}`); the config wins, as in the runners' figures."
+                f"(`{_from_record}`); the config wins, as in the stages' figures."
             )
     elif _record is not None:
         # THE DOOR's answer: what `growth_analysis` resolved from the
@@ -2539,13 +2539,13 @@ def _(
     if phase_is_cells:
         colour_binding_note += (
             "\n\nPhase is the only growth channel, so it is the cells, drawn in "
-            "their colour as in the runners' figures."
+            "their colour as in the stages' figures."
         )
         if _unread:
             colour_binding_note += (
                 f"\n\n⚠ The Movies colour `{_unread}` is not a colour FriendChip "
                 "reads: Phase is drawn in the colour preset's colour, as in the "
-                "runners' figures."
+                "stages' figures."
             )
 
     def channel_hex(channel, preset="default"):
@@ -3446,12 +3446,12 @@ def _(
         sparse_note = mo.vstack([sparse_note, mo.callout(mo.md(
             "**Coupled gate not applied:** `analysis.factors.dose_splits` is not "
             "declared, so no split is known to carry the dose and a partner's "
-            "count judges nothing (as in the runners)."
+            "count judges nothing, as in the analyses."
         ), kind="warn")], gap=0.3)
     if _declared_error:
         sparse_note = mo.vstack([mo.callout(mo.md(
             f"**`growth_analysis.excluded_positions` unreadable:** "
-            f"{_declared_error}. The runners refuse it too; the table's own "
+            f"{_declared_error}. The analyses refuse it too; the table's own "
             "`declared_excluded` flags are used meanwhile."
         ), kind="danger"), sparse_note])
     growth_view = narrow(growth_gated)
@@ -4628,7 +4628,9 @@ def _(Path, json, pl, position_name, position_number):
         flat files (the unsplit run from before splits were added, named
         ``(unsplit)``), even when the selection names the root, and
         a folder no declared or selected split has, are an earlier run's, never
-        drawn as a split. With nothing declared, every folder is read.
+        drawn as a split. With nothing declared, every folder is read,
+        unless the config says there are no splits and flat files stand beside
+        them: the splits were removed (`splits_were_removed`).
         """
         import re as _folder_re
 
@@ -4679,6 +4681,12 @@ def _(Path, json, pl, position_name, position_number):
         }
         files, stale = [], []
         root_files = sorted(base.glob("all_positions_*.csv"))
+        _any_selected = any(
+            _token(v) for s in cfg.values() if isinstance(s, dict)
+            and isinstance(s.get("selected_splits"), (list, tuple))
+            for v in s["selected_splits"]
+            if v is not None and str(v).strip() not in _root_names)
+        removed = _ranges == [] and not _any_selected
         if declared and root_files:
             stale.append("(unsplit)")
         elif root_files:
@@ -4687,7 +4695,8 @@ def _(Path, json, pl, position_name, position_number):
             found = sorted(d.glob("all_positions_*.csv"))
             if not found:
                 continue
-            if declared and _token(d.name) not in kept:
+            if (removed and root_files) or (
+                    declared and _token(d.name) not in kept):
                 stale.append(d.name)
             else:
                 files += [(d.name, f) for f in found]
@@ -5361,8 +5370,8 @@ def _(
     timeline_marks,
 ):
     #: Rows the chart may inline. Every row is written into the page, escaped,
-    #: at ~0.5 kB a row, and marimo replaces the whole tab set with a callout
-    #: past 5 MB: 5000 rows keeps the panel under ~3 MB.
+    #: at ~0.5 kB a row: 5000 rows keeps the panel under ~3 MB, light for the
+    #: browser.
     _ROW_BUDGET = 5000
     #: The cell-number rate: its curves carry the whole channel's
     #: biomass rate dashed beside them, and one position's curve has no band.
@@ -6452,12 +6461,12 @@ def _(
                     "all_windows_biomass_weighted",
             }.get(metric)
             _provenance = mo.md(
-                f"_This notebook's own fit on `{metric}`. The runner's fit on the "
+                f"_This notebook's own fit on `{metric}`. The stage's fit on the "
                 f"same metric is `growth_model/…/greulich_model_results_"
                 f"{_runner_token}*.csv`._"
                 if _runner_token else
                 f"_This notebook's own fit on `{metric}`. **No `growth_model` fit "
-                "exists for this metric**: the runner fits only the two reported "
+                "exists for this metric**: the stage fits only the two reported "
                 "rates and their biomass-weighted twins, and there is no "
                 "stored verdict to compare this curve with._"
             )
@@ -7694,8 +7703,8 @@ def _(
                 "_No Dunnett table for this split and metric. Re-run "
                 "`friendchip growth_significance` to get Dunnett._")]
         out = [head, mo.md(
-            "_Boxes: one value per chamber (the gated rows the runner tested); "
-            "above each dose, the runner's family-wise adjusted p against level 0 "
+            "_Boxes: one value per chamber (the gated rows the stage tested); "
+            "above each dose, the stage's family-wise adjusted p against level 0 "
             "(red = rejected at its alpha). Within one experiment dose is "
             "assigned by position block, so this is descriptive._"
         )]
@@ -8059,7 +8068,18 @@ def _(analysis_subdir, pl, read_tables, with_level):
         )
         return df if df.is_empty() else with_level(df, axis)
 
-    return (load_length_cross_check,)
+    def load_interaction_range(experiment_path, axis, prefix) -> pl.DataFrame:
+        """`growth_radius_analysis`'s interaction range and peak radius per cell type
+        and level, a row per split's table; empty when no split has one."""
+        if experiment_path is None:
+            return pl.DataFrame()
+        df = read_tables(
+            analysis_subdir(experiment_path, "radius_analysis"),
+            f"{prefix}_interaction_range.csv", axis,
+        )
+        return df if df.is_empty() else with_level(df, axis)
+
+    return load_interaction_range, load_length_cross_check
 
 
 @app.cell(hide_code=True)
@@ -8068,6 +8088,7 @@ def _(
     config,
     experiment_path,
     for_split,
+    load_interaction_range,
     load_length_cross_check,
     load_partner_fraction_bins,
     load_radius_runs,
@@ -8080,17 +8101,21 @@ def _(
     _cross = load_length_cross_check(experiment_path, axis)
     _bins = load_partner_fraction_bins(experiment_path, axis, _prefix)
     _sweep = load_radius_runs(experiment_path, axis, _prefix)
+    _range = load_interaction_range(experiment_path, axis, _prefix)
     radius_corr_df = for_split(_sweep)
     length_cross_check_df = for_split(_cross)
     partner_bins_df = for_split(_bins)
+    radius_range_df = for_split(_range)
     #: Why a table is empty under this split (`split_note`), for its section.
     radius_split_notes = {
         "sweep": split_note(_sweep, what="radius correlation sweep"),
+        "range": split_note(_range, what="interaction-range table"),
         "cross": split_note(_cross, what="length cross-check table"),
         "bins": split_note(_bins, what="partner-fraction table"),
     }
     return (
-        length_cross_check_df, partner_bins_df, radius_corr_df, radius_split_notes,
+        length_cross_check_df, partner_bins_df, radius_corr_df, radius_range_df,
+        radius_split_notes,
     )
 
 
@@ -8114,10 +8139,13 @@ def _(cell_type_label, colour_preset, mo, radius_corr_df):
     radius_corr_sel = mo.ui.radio(
         options=["Spearman", "Pearson"], value="Spearman", label="Correlation"
     )
-    # The ANNULUS profile is the one A1 reads its peak radius off: each ring
-    # counted once, not the nested discs of the neighbourhood profile.
+    # The ANNULUS profile is the one the stage reads its peak radius off: each
+    # ring counted once, not the nested discs of the neighbourhood profile.
     radius_profile_sel = mo.ui.radio(
-        options=["Neighbourhood (≤ r)", "Annulus (A1 profile)"],
+        options={
+            "Neighbourhood (≤ r)": "neighbourhood",
+            "Ring at that radius (annulus)": "annulus",
+        },
         value="Neighbourhood (≤ r)",
         label="Profile",
     )
@@ -8167,8 +8195,9 @@ def _(
                 mo.md("#### Growth vs partner fraction"),
                 radius_split_notes["bins"] or mo.callout(mo.md(
                     "No `partner_fraction_bins` table under `radius_analysis/…/distance/`. "
-                    "`growth_radius_analysis` writes it since 2026-09-15. Re-run the stage "
-                    "(the sweep is reused, only the condition bundles are redrawn)."
+                    "An older FriendChip wrote none. Re-run `friendchip "
+                    "growth_radius_analysis`: it reuses the sweep and redraws only the "
+                    "folders per distance."
                 ), kind="info"),
             ])
         d = partner_bins_df.filter(
@@ -8295,9 +8324,74 @@ def _(
     radius_font,
     radius_normalise_toggle,
     radius_profile_sel,
+    radius_range_df,
     radius_split_notes,
     tab7_partner_section,
 ):
+    def _peak_section():
+        """The stage's own interaction range and peak radius per cell type and level,
+        never one found here: one the stage refused stays blank, with its status."""
+        head = "#### Interaction range per cell type and level\n\n"
+        df = radius_range_df
+        if df.is_empty():
+            return radius_split_notes["range"] or mo.md(
+                head + "_No interaction-range table "
+                "(`…_interaction_range….csv` under `radius_analysis/`): an older "
+                "FriendChip wrote none, or no chamber passed the stage's gates. Run "
+                "`friendchip growth_radius_analysis`._"
+            )
+        # A group only one of the two estimators measured has no status for the other.
+        statuses = [
+            c for c in ("peak_status", "interaction_range_status") if c in df.columns
+        ]
+        if "peak_status" not in statuses or df.select(
+            pl.all_horizontal(pl.col(c).is_null() for c in statuses).any()
+        ).item():
+            return mo.md(
+                head + "_The interaction-range table was written by an older "
+                "FriendChip and does not say which peaks to refuse. Run `friendchip "
+                "growth_radius_analysis` to write it again._"
+            )
+        # A table written before the range was measured from the outline has the ring's
+        # peak alone.
+        has_range = "interaction_range_microns" in df.columns
+        keep = [
+            c for c in (
+                "level", "interaction_range_microns", "interaction_range_spearman",
+                "interaction_range_status", "interaction_range_n_positions",
+                "peak_radius_microns", "peak_spearman_annulus",
+                "peak_status", "n_positions_at_peak",
+            ) if c in df.columns
+            and not (c == "level" and df["level"].is_null().all())
+        ]
+        shown = df.select(
+            pl.col("channel").map_elements(
+                lambda c: cell_type_label(c, colour_preset), return_dtype=pl.String
+            ).alias("cell_type"),
+            *keep,
+        ).with_columns(pl.selectors.float().round(4))
+        return mo.vstack([
+            mo.md(
+                head + "`growth_radius_analysis`'s own results. "
+                + (
+                    "**`interaction_range_microns`** is the reported range: the "
+                    "distance from the cell's outline within which the partner's "
+                    "share goes with growth most. "
+                    if has_range
+                    else "This table has no interaction range: run `friendchip "
+                    "growth_radius_analysis` again to add it. "
+                )
+                + "**`peak_radius_microns`** is another quantity: the ring radius "
+                "where the mean Spearman correlation is highest. Each is **blank "
+                "where the stage found none**, and its status column says why. The "
+                "controls above do not change them."
+            ),
+            mo.ui.table(
+                shown.rename({"level": AXIS_SHORT}) if "level" in keep else shown,
+                selection=None,
+            ),
+        ])
+
     def _cross_check_section():
         """ℓ_s (interaction_model) vs the peak radius — they are different."""
         if length_cross_check_df.is_empty():
@@ -8306,7 +8400,7 @@ def _(
             c for c in (
                 "split", "channel", "level", "screening_length_um",
                 "model_fit_status", "peak_radius_microns",
-                "peak_comparable", "agree_with_peak_within_2x",
+                "peak_comparable", "length_ratio_screening_over_peak",
             ) if c in length_cross_check_df.columns
         ]
         return mo.vstack([
@@ -8315,8 +8409,9 @@ def _(
                 "`interaction_model` is the physical screening length √(D/k). The "
                 "**peak radius** is where the annulus correlation is highest. It "
                 "describes how the cells are arranged and does not validate ℓ_s. "
-                "Agreement is scored only where the model passed its gate and the "
-                "group has a peak. Other rows are flagged."
+                "The ratio is a description, not a test of agreement. "
+                "`peak_comparable` is 1 where the model passed its gate and the "
+                "group has a peak."
             ),
             mo.ui.table(
                 length_cross_check_df.select(keep).rename({"level": AXIS_SHORT})
@@ -8329,14 +8424,12 @@ def _(
         if radius_corr_df.is_empty():
             return radius_split_notes["sweep"] or mo.callout(
                 mo.md(
-                    "No radius correlation data found. "
-                    "Run `friendchip growth_radius_analysis` with one or more configurations."
+                    "No radius results found. Run `friendchip growth_radius_analysis`."
                 ),
                 kind="info",
             )
 
         config_labels = sorted(radius_corr_df["config_label"].drop_nulls().unique().to_list())
-        channels = sorted(radius_corr_df["channel"].drop_nulls().unique().to_list())
         has_cm = (
             "level" in radius_corr_df.columns
             and radius_corr_df["level"].is_not_null().any()
@@ -8345,7 +8438,7 @@ def _(
         selected_labels = radius_config_sel.value or config_labels
         channel = radius_channel_sel.value
         method = "spearman" if radius_corr_sel.value == "Spearman" else "pearson"
-        annulus = radius_profile_sel.value.startswith("Annulus")
+        annulus = radius_profile_sel.value == "annulus"
         corr_col = f"{method}_annulus" if annulus else f"{method}_corr"
 
         df = (
@@ -8435,39 +8528,6 @@ def _(
                 radius_font,
             )
 
-        summary_rows: list[dict] = []
-        for lbl in selected_labels:
-            lbl_df = radius_corr_df.filter(pl.col("config_label") == lbl)
-            ch_list = [channel] if channel else channels
-            for ch in ch_list:
-                ch_df = lbl_df.filter(pl.col("channel") == ch).drop_nulls(subset=[corr_col])
-                if ch_df.is_empty() or corr_col not in ch_df.columns:
-                    continue
-                agg_ch = (
-                    ch_df.group_by("circle_radius_microns")
-                    .agg(pl.col(corr_col).mean())
-                )
-                best_idx = agg_ch[corr_col].abs().arg_max()
-                if best_idx is None:
-                    continue
-                best_row = agg_ch.row(best_idx, named=True)
-                summary_rows.append({
-                    "config": lbl,
-                    "channel": ch,
-                    "best_radius_um": round(float(best_row["circle_radius_microns"]), 2),
-                    f"best_{corr_col}": round(float(best_row[corr_col]), 4),
-                })
-
-        summary_df = pl.DataFrame(summary_rows) if summary_rows else pl.DataFrame()
-        summary_section: object = (
-            mo.vstack([
-                mo.md("#### Best radius per configuration"),
-                mo.ui.table(summary_df, selection=None),
-            ])
-            if not summary_df.is_empty()
-            else mo.md("")
-        )
-
         controls = mo.hstack(
             [
                 radius_config_sel,
@@ -8479,7 +8539,7 @@ def _(
             align="start",
         )
         return mo.vstack(
-            [controls, plot_out, summary_section, _cross_check_section(),
+            [controls, plot_out, _peak_section(), _cross_check_section(),
              tab7_partner_section]
         )
 
@@ -8491,11 +8551,11 @@ def _(
 @app.cell(hide_code=True)
 def _(analysis_subdir, pl, read_tables, with_level):
     def load_single_cell(experiment_path, axis) -> dict:
-        """Load the Phase 2/4 single-cell summary CSVs.
+        """Load the single-cell summary CSVs.
 
-        Phase 4 ``single_cell_analysis`` writes shape/division/decoupling/
+        ``single_cell_analysis`` writes shape/division/decoupling/
         heritability summaries under ``Growth_rates_analysis/single_cell/``;
-        Phase 2 ``growth_significance`` writes the per-(channel, level)
+        ``growth_significance`` writes the per-(channel, level)
         distribution summary under ``Growth_rates_analysis/significance/``. Each
         is optional, and ``single_cell`` is split-aware — on a multi-split
         experiment the tables live in ``single_cell/<split>/`` with a ``_<split>``
@@ -8792,10 +8852,10 @@ def _(
         if not single_cell_data:
             return single_cell_split_note or mo.callout(
                 mo.md(
-                    "No single-cell physiology data found. Run "
-                    "`friendchip single_cell_analysis` (Phase 4: shape / division / "
-                    "heritability) and/or `friendchip growth_significance` (Phase 2: "
-                    "single-cell distributions)."
+                    "No single-cell results found. Run "
+                    "`friendchip single_cell_analysis` (shape, division, "
+                    "heritability) or `friendchip growth_significance` (the spread "
+                    "of growth rates)."
                 ),
                 kind="info",
             )
@@ -10200,7 +10260,7 @@ def _(
         }, key=lambda t: (not isinstance(t[0], int), str(t[0]).zfill(6), str(t[1])))
         gone_note = mo.md(
             "_Left out of the level means by the sparse-cell / coupled / declared "
-            "gate (named in the sidebar; the runner's per-level figures leave them "
+            "gate (named in the sidebar; the stage's per-level figures leave them "
             "out too, its tables keep them): "
             + ", ".join(
                 (position_name(p) if isinstance(p, int) else str(p))

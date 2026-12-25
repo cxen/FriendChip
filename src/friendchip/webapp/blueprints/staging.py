@@ -89,6 +89,9 @@ def _on_tree(tree: staging.TreeProgress) -> None:
 
 @bp.route("/api/staging/status")
 def api_staging_status() -> ResponseReturnValue:
+    """Whether the open experiment is a working copy, where its original lies, and how a
+    copy back is going.
+    """
     config = current_state().config
     return jsonify(
         {
@@ -109,6 +112,9 @@ def api_staging_status() -> ResponseReturnValue:
 
 @bp.route("/api/staging/preflight", methods=["POST"])
 def api_staging_preflight() -> ResponseReturnValue:
+    """Whether an experiment can be worked on in a local folder, and what stands in the
+    way.
+    """
     payload, refused = json_object()
     if refused:
         return jsonify({"ok": False, "problems": [refused]}), 400
@@ -131,6 +137,7 @@ def api_staging_preflight() -> ResponseReturnValue:
 
 @bp.route("/api/staging/prepare", methods=["POST"])
 def api_staging_prepare() -> ResponseReturnValue:
+    """Make a local working copy of the experiment and open it."""
     payload, refused = json_object()
     if refused:
         return jsonify({"ok": False, "message": refused}), 400
@@ -176,7 +183,7 @@ def api_staging_prepare() -> ResponseReturnValue:
     # The origin's breadcrumb waits until the working config is saved below.
     prepared = staging.prepare(work_dir, origin, breadcrumb=False)
     if not prepared["ok"]:
-        return jsonify(prepared), 500
+        return jsonify(prepared), 400 if prepared.get("refused") else 500
 
     # Re-point the webapp through the SAME guarded door the directory picker uses, so
     # [INV-02]/[INV-03] hold: the config lands at <working dir>/friendchip_config.json
@@ -267,6 +274,7 @@ def _payload_selection(payload: dict[str, Any]) -> list[str]:
 
 @bp.route("/api/staging/push-back", methods=["POST"])
 def api_staging_push_back() -> ResponseReturnValue:
+    """Start copying the chosen results back to the experiment's own folder."""
     payload, refused = json_object()
     if refused:
         return jsonify({"ok": False, "message": refused}), 400
@@ -447,19 +455,12 @@ def api_staging_finish() -> ResponseReturnValue:
                 if switched.get("error"):
                     _push_status.update(state="failed", message=switched["error"])
                     return
-            remaining = result.get("remaining") or []
-            tail = (
-                f" Still in the working directory (not selected, so never copied): "
-                f"{', '.join(remaining)} — delete by hand if you want the space."
-                if remaining
-                else f" Every copy-back tree has left the working directory {work_path};"
-                " its config and the small descriptor files stay there."
-            )
+            tail = staging.leftover_note(work_path, result.get("remaining") or [])
             _push_status.update(
                 state="done",
                 message=(
                     f"Moved {result['files']} file(s) back and returned the experiment "
-                    f"to {origin_path}.{tail}"
+                    f"to {origin_path}. {tail}"
                 ),
                 copied=result.get("copied", []),
                 failures=[],

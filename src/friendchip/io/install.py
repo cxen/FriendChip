@@ -83,15 +83,19 @@ def pixi_run_flags(manifest: Path | None) -> tuple[str, ...]:
     return AS_IS_FLAGS
 
 
-def pixi_run_argv(manifest: Path | None, env: str, *command: str) -> list[str]:
+def pixi_run_argv(
+    manifest: Path | None, env: str, *command: str, as_is: bool = False
+) -> list[str]:
     """The ``pixi run`` command line that runs ``command`` in ``env``.
 
     Args:
         manifest: The install's ``pixi.toml``; ``None`` leaves pixi to find it.
         env: The pixi environment.
         *command: The program and its arguments.
+        as_is: Run in the environment as it is installed, never solving or installing
+            first, on an install this account can write too.
     """
-    argv = ["pixi", "run", *pixi_run_flags(manifest)]
+    argv = ["pixi", "run", *(AS_IS_FLAGS if as_is else pixi_run_flags(manifest))]
     if manifest is not None:
         argv += ["--manifest-path", str(manifest)]
     return [*argv, "-e", env, *command]

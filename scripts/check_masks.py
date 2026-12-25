@@ -33,9 +33,10 @@ anything else. If the new masks are as good, record them, in a commit that says 
 
     pixi run -e omnipose check-masks --record
 
-The result was recorded on one Linux machine with an NVIDIA GPU and other hardware, an
-Apple GPU included, has not been measured, so a small difference there may be the
-hardware: compare two environments on one machine instead, with
+The result was recorded on one Linux machine with an NVIDIA GPU. An Apple M6 gives the
+same masks pixel for pixel, on its GPU and on its CPU. Other hardware has not
+been measured, so a small difference there may be the hardware: compare two environments
+on one machine instead, with
 ``--record --reference my.npz`` in the old one and ``--reference my.npz`` in the new.
 
 Exit status: 0 the masks agree, 1 they differ past the tolerance, 2 the check could
@@ -418,7 +419,8 @@ def verdict(good: bool, recorded: Mapping[str, Any], now: Mapping[str, Any]) -> 
         return text
     return (
         f"{text}\nThe result was recorded on {recorded.get('hardware')}, and this is "
-        f"{now.get('hardware')}. Other hardware has not been measured, so a small "
+        f"{now.get('hardware')}. Of other hardware only an Apple M6 has been measured "
+        "(it gives the same masks), so a small "
         "difference may be the hardware and not the environment. To compare two "
         "environments, do it on this machine: "
         "--record --reference my.npz in the old one, --reference my.npz in the new one."

@@ -14,7 +14,7 @@ exports the positions selected on the webapp's Bio2TIFF tab
 
 | Stage | Env | Reads | Writes |
 |---|---|---|---|
-| `bio2tiff` | `bioio` | raw `.lif`/`.nd2` | `Tiff/PosNN/<Channel>/` |
+| `bio2tiff` | `bioio` | raw `.lif`/`.nd2`, or the `.tiffset` that `import-tiffs` writes | `Tiff/PosNN/<Channel>/` |
 | `denoising` | `bioio` | `Tiff/` | `Denoised_images/<method>_<params>/PosNN/<Channel>/` |
 | `segmentation` | `omnipose` | `Tiff/` | `Segmentation_masks/PosNN/<Channel>/` |
 | `accessory_masks` | `omnipose` | `Segmentation_masks/` | `Segmentation_masks/` (in place) |
@@ -87,7 +87,9 @@ position with refused rectangles under `refused`, with the reason, and fails.
 pixi run -e bioio friendchip bio2tiff --config <exp>/friendchip_config.json
 ```
 
-Exports the raw Leica `.lif` or Nikon `.nd2` timelapse to one TIFF per frame. Position group names come
+Exports the raw Leica `.lif` or Nikon `.nd2` timelapse to one TIFF per frame. A folder of TIFFs comes in
+through `import-tiffs` ([[Command import tiffs]]), which writes a `.tiffset` file that this stage reads the
+same way. Position group names come
 from the file's own metadata (Leica Mark-and-Find names, ND2 scene headers).
 
 **When to use:** the first stage of every experiment. Run it again after changing the exported
@@ -101,7 +103,8 @@ positions or the frame range. The webapp's Bio2TIFF tab runs it too.
 - `Tiff/_bio2tiff_export.json`: what was exported, with which settings.
 - `Tiff/_frame_times.json`: when each frame was acquired.
 
-[[Command validate plan verify]] describes the two records. A re-run exports only what is missing.
+[[Command validate plan verify]] describes the two records. A re-run exports only what is missing. That
+includes a run that was killed: the record is written before each position starts and again when it is done.
 `--test` exports the first frame of one position into `Tiff/Verifications/`.
 
 > **A re-export with a different frame range deletes** that position and channel's TIFFs of the old
@@ -122,8 +125,8 @@ frame uses the percentiles of its centre third, then gamma 0.6. A stretched fluo
 longer holds the camera's intensities, and values of two frames cannot be compared.
 
 **With the stretch off,** the TIFFs hold the camera's counts. Segmentation, stabilisation, denoising,
-optical flow, the Crop/Stab page, movies and the data-quality montage apply the same stretch as they
-read each frame. An experiment therefore segments and looks the same with either setting. `lineage`
+optical flow, the Crop/Stab page, movies, `single-track-movie` and the data-quality montage apply the
+same stretch as they read each frame. An experiment therefore segments and looks the same with either setting. `lineage`
 reads the TIFFs as they are, and nothing is stretched under `fluorescence_is_expression`.
 
 Each stage learns from `Tiff/_bio2tiff_export.json` whether a channel was stretched, never from the
@@ -131,7 +134,7 @@ setting. A channel whose record holds both kinds stops the stage with its name: 
 
 #### What the export covers
 
-- **Files.** Every `.lif`/`.nd2` at the top level of the source directory is exported with the same
+- **Files.** Every `.lif`, `.nd2` and `.tiffset` at the top level of the source directory is exported with the same
   position selection. The scan builds the selection from the first file it can read. A selected
   position that a file does not have is skipped for that file.
 - **Two files with one stem** (`sample.lif` and `sample.nd2`) would write the same TIFF names. The
@@ -196,7 +199,7 @@ only at the frames it acquired. Frame numbers never change: `Tiff/Pos01/Phase/` 
 
 | Later stage | What it does on the skipped frames |
 |---|---|
-| `segmentation` | In a two-colour co-culture, carries each cell's strain along Phase, and both strain channels get a mask on every Phase frame ([[Segmentation and Identity]] → *Carried identity*). |
+| `segmentation` | In a two-colour co-culture, carries each cell's strain along Phase, and both strain channels get a mask on every Phase frame ([[Segmentation and Identity]] → *Fluorescence on fewer loops than Phase*). |
 | `lineage` | Leaves the intensity columns empty and says so. |
 | `optical_flow`, `paired` | Compares only the frames the channel acquired. |
 | `movies` | A composite shows only the frames that every enabled channel has, and the run says how many it dropped. |
@@ -221,7 +224,8 @@ promoter would leave its track.
 
 For such an experiment, tick **Fluorescence is expression** beside *Contrast adjustment*
 (`acquisition.fluorescence_is_expression`) and keep every channel selected, Phase included. After
-changing the option, run again from `bio2tiff`.
+changing the option, run again from `bio2tiff`. Leave *One strain is not fluorescent*
+(`acquisition.nonfluorescent_strain`) off: segmentation refuses the two together.
 
 | Stage | What changes |
 |---|---|
@@ -481,6 +485,7 @@ The evidence masks go to `<Channel>_omnipose/`. They are never tracked.
 
 | At a position | What is segmented |
 |---|---|
+| `acquisition.nonfluorescent_strain` is on ([[Segmentation and Identity]] → *One strain with no fluorescence*) | Both strains are derived from Phase, whatever the two `derive_…` keys say. The labelled strain's channel is the evidence, and the other strain's masks are the channel `NonFluor`. The rows below do not apply. |
 | One green and one red channel | Both are derived from Phase. Omnipose's own colour masks are the evidence. |
 | The sheet declares no red strain | Every Phase cell is green. |
 | The sheet declares no green strain | Nothing is derived. The red channel is segmented directly, and an earlier `<red channel>_omnipose/` is removed. |
@@ -566,8 +571,8 @@ be right on the computer that runs the stage.
 
 **GPU and CPU.** Positions run side by side, as many as the card's memory allows. The stage uses the CPU
 when no GPU is usable, or when `compute.backend` is `thread` or `serial`. At most 4 positions then run
-at once, and never more than half the allocated cores (`serial`: one). The start line says which device
-it uses.
+at once, and never more than half the allocated cores (`serial`: one). On a Mac, those positions share the
+allocated cores evenly. The start line says which device it uses.
 
 #### Resuming and verifying
 
@@ -923,7 +928,7 @@ Outputs an older FriendChip version wrote, and what to do with them:
 
 | What you have | What happens | What to do |
 |---|---|---|
-| A `Tiff/` tree without `_bio2tiff_export.json` | Read as stretched. With `acquisition.contrast_adjustment` off, the next export writes every frame again. | Nothing, or export again. |
+| A `Tiff/` tree without `_bio2tiff_export.json`, or a channel folder it does not name | Read as stretched. With `acquisition.contrast_adjustment` off, the next export deletes those TIFFs and writes them again. | Nothing, or export again. |
 | Channel folders named automatically (`GFP`, `mCherry`) | The channel keeps that name, and the start line asks you to declare it. | Declare it in `acquisition.channel_names`. `friendchip migrate` does so only when the config still holds the old pixel-size-per-channel map. |
 | Denoised frames, or their record, without the rectangles they were cut under | Read and verified as before, without the rectangle check. | Run `denoising` again if you have redrawn a rectangle. |
 | An NL-means set written with `"fast_mode": "false"` in quotes | Fast mode was **on**, but the folder says `fast_mode_false`. The next real `nl_means` run deletes the files that record lists (below). | Nothing. |

@@ -33,6 +33,10 @@ _NETWORK_TRANSFERS = 4
 
 @dataclass
 class RcloneResult:
+    """How one rclone transfer ended: whether it succeeded, what it moved, and its
+    errors.
+    """
+
     ok: bool
     returncode: int
     bytes_transferred: int = 0
@@ -47,6 +51,9 @@ def available() -> bool:
 
 
 def version() -> str:
+    """The first line of ``rclone version``, or an empty text when rclone is absent or
+    does not answer.
+    """
     if not available():
         return ""
     try:

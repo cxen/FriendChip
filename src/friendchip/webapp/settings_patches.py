@@ -138,6 +138,36 @@ def _payload_switch(
     raise _NotASwitch(f"{key} = {value!r} must be true or false (unquoted); {outcome}.")
 
 
+def _kept_menu_value(
+    config: Mapping[str, Any] | None,
+    key: str,
+    sent: Any,
+    resolved: str,
+    *,
+    stored: Any = None,
+) -> Any:
+    """What a menu's save stores: ``resolved``, or the stored value sent back.
+
+    The page paints a stored value its menu does not offer as an option of its own
+    (`setMenu`) and sends it back with every save of the section, whatever was
+    edited. Resolved, it became the default and nothing on the page said so. Kept, the stage that reads it still names it.
+
+    Args:
+        config: The config the save patches, read for the stored value.
+        key: The dotted config key the menu saves.
+        sent: The menu's value in the request.
+        resolved: What ``sent`` means, as `_resolve_choice` reads it.
+        stored: The stored value, for a key named by channel; ``None`` reads
+            ``key`` from ``config``.
+    """
+    text = "" if sent is None else str(sent).strip()
+    if stored is None:
+        stored = _config_value(config, key)
+    if text and text.lower() != resolved.lower() and text == str(stored).strip():
+        return stored
+    return resolved
+
+
 #: The notification switches a sender reads as ON when they hold anything but a
 #: JSON true or false (`notify_switch(..., invalid=True)`: off is the unsafe
 #: reading there); every other one it reads as off. A sender never refuses one
@@ -201,6 +231,7 @@ def _quoted_switches(config: Mapping[str, Any]) -> list[dict[str, str]]:
 
 def _optical_flow_settings_patch(
     payload: Mapping[str, Any],
+    config: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     def _list_from(value: Any, default: list[str]) -> list[str]:
         if isinstance(value, list):
@@ -223,11 +254,16 @@ def _optical_flow_settings_patch(
     except _NotASwitch as exc:
         return {}, str(exc)
     mask_types = _list_from(payload.get("maskTypes"), list(_of_def["mask_types"]))
-    pairing_mode = _resolve_choice(
+    pairing_mode = _kept_menu_value(
+        config,
+        "optical_flow.pairing_mode",
         payload.get("pairingMode", _of_def["pairing_mode"]),
-        CONFIG_CHOICES["optical_flow.pairing_mode"],
-        _of_def["pairing_mode"],
-        setting="optical_flow.pairing_mode",
+        _resolve_choice(
+            payload.get("pairingMode", _of_def["pairing_mode"]),
+            CONFIG_CHOICES["optical_flow.pairing_mode"],
+            _of_def["pairing_mode"],
+            setting="optical_flow.pairing_mode",
+        ),
     )
     denoised_method = str(payload.get("denoisedMethod", "")).strip() or None
 
@@ -245,6 +281,7 @@ def _optical_flow_settings_patch(
 
 def _growth_of_settings_patch(
     payload: Mapping[str, Any],
+    config: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     _gof_def = default_config()["growth_of"]
     try:
@@ -253,11 +290,16 @@ def _growth_of_settings_patch(
         )
     except _NotASwitch as exc:
         return {}, str(exc)
-    analysis_type = _resolve_choice(
+    analysis_type = _kept_menu_value(
+        config,
+        "growth_of.analysis_type",
         payload.get("analysisType", _gof_def["analysis_type"]),
-        CONFIG_CHOICES["growth_of.analysis_type"],
-        _gof_def["analysis_type"],
-        setting="growth_of.analysis_type",
+        _resolve_choice(
+            payload.get("analysisType", _gof_def["analysis_type"]),
+            CONFIG_CHOICES["growth_of.analysis_type"],
+            _gof_def["analysis_type"],
+            setting="growth_of.analysis_type",
+        ),
     )
 
     roi: list[int] | None = None
@@ -265,10 +307,15 @@ def _growth_of_settings_patch(
     if raw_roi is not None and str(raw_roi).strip():
         try:
             parsed = json.loads(str(raw_roi).strip())
-            if isinstance(parsed, list) and len(parsed) == 4:
-                roi = [int(v) for v in parsed]
-        except Exception:  # noqa: BLE001 - besteffort
-            return {}, "ROI must be a JSON array [x, y, width, height]"
+            if not isinstance(parsed, list) or len(parsed) != 4:
+                # Saved as no ROI, it analysed the whole frame with nothing said.
+                raise ValueError(raw_roi)
+            roi = [int(v) for v in parsed]
+        except (TypeError, ValueError, OverflowError):
+            return {}, (
+                "ROI must be a JSON array [x, y, width, height] of four numbers, "
+                f"not {str(raw_roi).strip()!r}"
+            )
 
     try:
         h_slices = max(1, min(10, int(payload.get("hSlices", _gof_def["h_slices"]))))
@@ -304,7 +351,7 @@ def _growth_of_settings_patch(
         try:
             frame_interval = max(0.001, float(raw_fi))
         except (TypeError, ValueError):
-            return {}, "frame_interval_seconds must be a positive number"
+            return {}, "Frame interval (seconds) must be a positive number"
 
     patch: dict[str, Any] = {
         "growth_of": {
@@ -323,6 +370,7 @@ def _growth_of_settings_patch(
 
 def _notifications_settings_patch(
     payload: Mapping[str, Any],
+    config: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     _notif_def = default_config()["notifications"]
     # Intentional divergence from the config default (True): a save payload that omits
@@ -352,7 +400,7 @@ def _notifications_settings_patch(
         try:
             chat_id = int(str(raw_chat_id).strip())
         except (TypeError, ValueError):
-            return None, "telegram_chat_id must be a number"
+            return None, "Telegram chat ID must be a number"
     _token_env_def = _notif_def["telegram_bot_token_env"]
     _chat_id_env_def = _notif_def["telegram_chat_id_env"]
     token_env = str(payload.get("tokenEnv") or _token_env_def).strip() or _token_env_def
@@ -393,9 +441,9 @@ def _notifications_settings_patch(
         try:
             smtp_port = int(str(raw_port).strip())
         except (TypeError, ValueError):
-            return None, "smtp_port must be a number"
+            return None, "SMTP port must be a number"
     if not 1 <= smtp_port <= 65535:
-        return None, "smtp_port must be between 1 and 65535"
+        return None, "SMTP port must be between 1 and 65535"
 
     _cap_def = _notif_def["email_max_attachment_mb"]
     raw_cap = payload.get("emailMaxAttachmentMb")
@@ -404,9 +452,9 @@ def _notifications_settings_patch(
         try:
             max_attachment = float(str(raw_cap).strip())
         except (TypeError, ValueError):
-            return None, "email_max_attachment_mb must be a number"
+            return None, "Attachment budget (MiB) must be a number"
         if max_attachment < 0:
-            return None, "email_max_attachment_mb must not be negative"
+            return None, "Attachment budget (MiB) must not be negative"
 
     _user_env_def = _notif_def["smtp_user_env"]
     _pass_env_def = _notif_def["smtp_password_env"]
@@ -441,11 +489,16 @@ def _notifications_settings_patch(
             "email_from": _blank_to_none("emailFrom"),
             "smtp_host": _blank_to_none("smtpHost"),
             "smtp_port": smtp_port,
-            "email_transport": _resolve_choice(
+            "email_transport": _kept_menu_value(
+                config,
+                "notifications.email_transport",
                 payload.get("emailTransport"),
-                EMAIL_TRANSPORTS,
-                _notif_def["email_transport"],
-                setting="notifications.email_transport",
+                _resolve_choice(
+                    payload.get("emailTransport"),
+                    EMAIL_TRANSPORTS,
+                    _notif_def["email_transport"],
+                    setting="notifications.email_transport",
+                ),
             ),
             "sendmail_path": (
                 str(payload.get("sendmailPath") or "").strip()
@@ -647,40 +700,62 @@ def _build_movies_settings_patch(
         _mov_def["boost_factor"],
         said,
     )
-    layout = _resolve_choice(
+    layout = _kept_menu_value(
+        config,
+        "movies.layout",
         payload.get("layout", _mov_def["layout"]),
-        CONFIG_CHOICES["movies.layout"],
-        _mov_def["layout"],
-        setting="movies.layout",
+        _resolve_choice(
+            payload.get("layout", _mov_def["layout"]),
+            CONFIG_CHOICES["movies.layout"],
+            _mov_def["layout"],
+            setting="movies.layout",
+        ),
     )
     # A movie reads the exported Tiff/ or the raw LIF/ND2, either +/- crop/stab;
     # denoising is TIFF-only (schema v9). The retired LIF +
     # denoising mode resolves to LIF + crop/stab through the migration's table.
-    tiff_source = _resolve_choice(
+    tiff_source = _kept_menu_value(
+        config,
+        "movies.tiff_source",
         payload.get("tiffSource", _mov_def["tiff_source"]),
-        CONFIG_CHOICES["movies.tiff_source"],
-        _mov_def["tiff_source"],
-        setting="movies.tiff_source",
-        aliases=dict(LEGACY_SCALAR_VALUES[("movies", "tiff_source")]),
+        _resolve_choice(
+            payload.get("tiffSource", _mov_def["tiff_source"]),
+            CONFIG_CHOICES["movies.tiff_source"],
+            _mov_def["tiff_source"],
+            setting="movies.tiff_source",
+            aliases=dict(LEGACY_SCALAR_VALUES[("movies", "tiff_source")]),
+        ),
     )
     # The renderer's own spellings (schema v8); the valid set is not
     # all lower-case, and `_resolve_choice` returns the canonical spelling. The old
     # Movies-tab words resolve through the migration's table, silently.
-    colour_preset = _resolve_choice(
+    colour_preset = _kept_menu_value(
+        config,
+        "movies.colour_preset",
         payload.get("colourPreset", _mov_def["colour_preset"]),
-        CONFIG_CHOICES["movies.colour_preset"],
-        _mov_def["colour_preset"],
-        setting="movies.colour_preset",
-        aliases={
-            old: new.lower()  # the door compares folded spellings
-            for old, new in LEGACY_SCALAR_VALUES[("movies", "colour_preset")].items()
-        },
+        _resolve_choice(
+            payload.get("colourPreset", _mov_def["colour_preset"]),
+            CONFIG_CHOICES["movies.colour_preset"],
+            _mov_def["colour_preset"],
+            setting="movies.colour_preset",
+            aliases={
+                old: new.lower()  # the door compares folded spellings
+                for old, new in LEGACY_SCALAR_VALUES[
+                    ("movies", "colour_preset")
+                ].items()
+            },
+        ),
     )
-    gpu_encode = _resolve_choice(
+    gpu_encode = _kept_menu_value(
+        config,
+        "movies.gpu_encode",
         payload.get("gpuEncode", _mov_def["gpu_encode"]),
-        CONFIG_CHOICES["movies.gpu_encode"],
-        _mov_def["gpu_encode"],
-        setting="movies.gpu_encode",
+        _resolve_choice(
+            payload.get("gpuEncode", _mov_def["gpu_encode"]),
+            CONFIG_CHOICES["movies.gpu_encode"],
+            _mov_def["gpu_encode"],
+            setting="movies.gpu_encode",
+        ),
     )
     try:
         use_split_ranges = _payload_switch(
@@ -737,19 +812,29 @@ def _build_movies_settings_patch(
 
     raw_channels = payload.get("channels")
     channels: dict[str, Any] = {}
+    held_channels = _config_value(config, "movies.channels")
+    stored_channels = held_channels if isinstance(held_channels, Mapping) else {}
     if isinstance(raw_channels, Mapping):
         for ch_name, ch_data in raw_channels.items():
             if not isinstance(ch_name, str) or not ch_name.strip():
                 continue
+            where = f"movies.channels.{ch_name.strip()}"
+            held = stored_channels.get(ch_name.strip())
+            stored_channel = held if isinstance(held, Mapping) else {}
             # What the range is in: counts, or percentiles of the
             # experiment's readings. Always written, for the deep-merge reason below.
-            range_unit = _resolve_choice(
+            range_unit = _kept_menu_value(
+                config,
+                "movies.channels.*.range_unit",
                 ch_data.get("range_unit") if isinstance(ch_data, Mapping) else None,
-                CONFIG_CHOICES["movies.channels.*.range_unit"],
-                CONFIG_CHOICES["movies.channels.*.range_unit"][0],
-                setting="movies.channels.*.range_unit",
+                _resolve_choice(
+                    ch_data.get("range_unit") if isinstance(ch_data, Mapping) else None,
+                    CONFIG_CHOICES["movies.channels.*.range_unit"],
+                    CONFIG_CHOICES["movies.channels.*.range_unit"][0],
+                    setting="movies.channels.*.range_unit",
+                ),
+                stored=stored_channel.get("range_unit"),
             )
-            where = f"movies.channels.{ch_name.strip()}"
             display_min = _bound_or_none(
                 ch_data.get("display_min") if isinstance(ch_data, Mapping) else None,
                 f"{where}.display_min",
@@ -844,19 +929,33 @@ def _build_movies_settings_patch(
                 # reporter mean minus the `paint_background` from the lineage table
                 # (expression mode; the renderer refuses it, saying why, elsewhere).
                 # Always written, for the same deep-merge reason.
-                "paint": _resolve_choice(
+                "paint": _kept_menu_value(
+                    config,
+                    "movies.channels.*.paint",
                     ch_data.get("paint") if isinstance(ch_data, Mapping) else None,
-                    CONFIG_CHOICES["movies.channels.*.paint"],
-                    CONFIG_CHOICES["movies.channels.*.paint"][0],
-                    setting="movies.channels.*.paint",
+                    _resolve_choice(
+                        ch_data.get("paint") if isinstance(ch_data, Mapping) else None,
+                        CONFIG_CHOICES["movies.channels.*.paint"],
+                        CONFIG_CHOICES["movies.channels.*.paint"][0],
+                        setting="movies.channels.*.paint",
+                    ),
+                    stored=stored_channel.get("paint"),
                 ),
-                "paint_background": _resolve_choice(
+                "paint_background": _kept_menu_value(
+                    config,
+                    "movies.channels.*.paint_background",
                     ch_data.get("paint_background")
                     if isinstance(ch_data, Mapping)
                     else None,
-                    CONFIG_CHOICES["movies.channels.*.paint_background"],
-                    CONFIG_CHOICES["movies.channels.*.paint_background"][0],
-                    setting="movies.channels.*.paint_background",
+                    _resolve_choice(
+                        ch_data.get("paint_background")
+                        if isinstance(ch_data, Mapping)
+                        else None,
+                        CONFIG_CHOICES["movies.channels.*.paint_background"],
+                        CONFIG_CHOICES["movies.channels.*.paint_background"][0],
+                        setting="movies.channels.*.paint_background",
+                    ),
+                    stored=stored_channel.get("paint_background"),
                 ),
             }
 
@@ -932,6 +1031,12 @@ def _build_movies_settings_patch(
     return patch, None
 
 
+_AREA_BAND_REFUSAL = (
+    "Division area band must be two numbers above 0 with a comma, the smaller first, "
+    "such as 0.7, 1.3, or blank"
+)
+
+
 def _parse_area_band(raw: object, default: object) -> list[float] | None:
     """``trackDivisionAreaBand`` → ``[lo, hi]`` or None (off).
 
@@ -956,13 +1061,13 @@ def _parse_area_band(raw: object, default: object) -> list[float] | None:
     if not raw:
         return None
     if not isinstance(raw, list | tuple) or len(raw) != 2:
-        raise ValueError("trackDivisionAreaBand must be 'lo, hi' or blank")
+        raise ValueError(_AREA_BAND_REFUSAL)
     try:
         lo, hi = (float(raw[0]), float(raw[1]))
     except (TypeError, ValueError) as exc:
-        raise ValueError("trackDivisionAreaBand must be 'lo, hi' or blank") from exc
+        raise ValueError(_AREA_BAND_REFUSAL) from exc
     if not (0 < lo < hi):
-        raise ValueError("trackDivisionAreaBand needs 0 < lo < hi")
+        raise ValueError(_AREA_BAND_REFUSAL)
     return [round(lo, 3), round(hi, 3)]
 
 
@@ -1225,13 +1330,17 @@ def _cleared_box(value: Any) -> bool:
 
 
 def _sanitize_denoising_params(
-    method: str, raw: Any, *, from_page: bool = True
+    method: str,
+    raw: Any,
+    *,
+    from_page: bool = True,
+    config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read the chosen method's parameters, each as its default's type.
 
     A blank number from the page (a cleared box, ``""``) becomes the default. A blank in
     the stored parameters is refused. An unknown ``wavelet_mode`` warns and becomes the
-    default.
+    default, unless it is the stored one.
 
     The result must pass `denoising_param_refusal`, the stage's own rule, so that a save
     cannot spoil the next run. Three kinds of
@@ -1248,6 +1357,8 @@ def _sanitize_denoising_params(
             ``denoising.params`` when the request carries no method.
         from_page: Whether ``raw`` came from the request (a blank is a cleared
             box) rather than from the stored config.
+        config: The config the save patches: a stored ``wavelet_mode`` outside the
+            menu is kept (`_kept_menu_value`).
 
     Raises:
         ValueError: A parameter the denoising stage cannot use, named.
@@ -1279,8 +1390,16 @@ def _sanitize_denoising_params(
                 result[key] = default if from_page and _cleared_box(val) else val
         elif key == "wavelet_mode":
             # The stage's valid set, read as the stage reads it.
-            result[key] = _resolve_choice(
-                val, WAVELET_MODES, default, setting="denoising.params.wavelet_mode"
+            result[key] = _kept_menu_value(
+                config,
+                "denoising.params.wavelet_mode",
+                val,
+                _resolve_choice(
+                    val,
+                    WAVELET_MODES,
+                    default,
+                    setting="denoising.params.wavelet_mode",
+                ),
             )
         else:
             result[key] = str(val) if val is not None else default
@@ -1513,7 +1632,7 @@ class _NotFinite(ValueError):
     """A number box sent a NaN or an infinity: refused, the key named."""
 
 
-def _config_value(patch: Mapping[str, Any], key: str) -> Any:
+def _config_value(patch: Mapping[str, Any] | None, key: str) -> Any:
     """The value ``patch`` holds at ``key`` (``a.b``, ``a.b[0]``), or ``None``."""
     node: Any = patch
     for part in re.findall(r"[^.\[\]]+", key):
@@ -1548,7 +1667,8 @@ def _pipeline_settings_patch(
     """The Pipeline Settings patch for ``payload``, or ``None`` and why not.
 
     A number outside its box's range (`NUMBER_FIELDS`) is clamped, a fraction
-    in a whole-number box is cut to a whole number and a value with more places
+    in a whole-number box is cut to a whole number (a GPU job limit between 0
+    and 1 is raised to 1 instead) and a value with more places
     than its key keeps is rounded, and one line per such key, naming what was
     typed and what was stored, is appended to ``adjusted``; nothing is refused
     for it, so the page's other autosaves keep working (
@@ -1622,10 +1742,14 @@ def _build_pipeline_settings_patch(
         if raw_params is None:
             raw_params = _stored_denoising.get("params")
             params_from_page = False
-    method = _sanitize_denoising_method(raw_method)
+    runs_as = _sanitize_denoising_method(raw_method)
+    method = _kept_menu_value(config, "denoising.method", raw_method, runs_as)
+    if method not in DENOISING_METHODS and not raw_params:
+        # A stored method the page has no boxes for: its parameters stand too.
+        raw_params, params_from_page = _stored_denoising.get("params"), False
     try:
         params = _sanitize_denoising_params(
-            method, raw_params, from_page=params_from_page
+            runs_as, raw_params, from_page=params_from_page, config=config
         )
     except ValueError as exc:
         return None, str(exc)
@@ -1698,15 +1822,20 @@ def _build_pipeline_settings_patch(
             )
         return rounded
 
-    def _pw(field: str, default: int) -> int:
+    def _pw(field: str, default: int, *, fraction_is_one: bool = False) -> int:
         """The whole-number box ``field`` sent, clamped, cut toward zero.
 
-        A cut that changes an in-range value is recorded beside the clamps: 2.7 saves 2, and says so.
+        A cut that changes an in-range value is recorded beside the clamps: 2.7 saves 2, and says so. ``fraction_is_one`` saves a
+        value between 0 and 1 as 1, and says so: for a per-stage GPU job limit,
+        whose 0 means "use the compute limit", never "fewest".
         """
         read = _pn_read(field)
         if read is None:
             return int(default)
         key, typed, kept = read
+        if fraction_is_one and 0 < kept < 1:
+            clamped[key] = f"{_number_text(typed)} is less than one job"
+            return 1
         if int(kept) != kept and key not in clamped:
             clamped[key] = f"{_number_text(typed)} is not a whole number"
         return int(kept)
@@ -1745,11 +1874,16 @@ def _build_pipeline_settings_patch(
         seg_def["derive_mcherry_from_phase"],
         "segmentation.derive_mcherry_from_phase",
     )
-    seg_identity_rule = _resolve_choice(
+    seg_identity_rule = _kept_menu_value(
+        config,
+        "segmentation.gfp_derivation.identity_rule",
         payload.get("segIdentityRule") or seg_gfp_def["identity_rule"],
-        CONFIG_CHOICES["segmentation.gfp_derivation.identity_rule"],
-        seg_gfp_def["identity_rule"],
-        setting="segmentation.gfp_derivation.identity_rule",
+        _resolve_choice(
+            payload.get("segIdentityRule") or seg_gfp_def["identity_rule"],
+            CONFIG_CHOICES["segmentation.gfp_derivation.identity_rule"],
+            seg_gfp_def["identity_rule"],
+            setting="segmentation.gfp_derivation.identity_rule",
+        ),
     )
     seg_ratio_threshold = _pn(
         "segRatioThreshold", seg_gfp_def["calibrated_ratio_threshold"], 3
@@ -1779,8 +1913,11 @@ def _build_pipeline_settings_patch(
     except ValueError as exc:
         return None, str(exc)
     # Per-stage GPU ceilings; 0 = inherit compute.max_gpu_jobs (the sentinel, not a
-    # legitimate ceiling), so a blank control keeps today's global behaviour.
-    seg_max_gpu_jobs = _pw("segMaxGpuJobs", seg_def["max_gpu_jobs"])
+    # legitimate ceiling), so a blank control keeps today's global behaviour. A
+    # value between 0 and 1 is one job, as the runner reads it.
+    seg_max_gpu_jobs = _pw(
+        "segMaxGpuJobs", seg_def["max_gpu_jobs"], fraction_is_one=True
+    )
     seg_omni_def = seg_def["omnipose"]
     seg_mask_threshold = _pn("segMaskThreshold", seg_omni_def["mask_threshold"], 2)
     seg_tile = _pb("segTile", seg_omni_def["tile"], "segmentation.omnipose.tile")
@@ -1799,7 +1936,9 @@ def _build_pipeline_settings_patch(
     seg_omni_channels = _comma_list(payload.get("segOmniChannels")) or list(
         seg_omni_def["channels"]
     )
-    trk_max_gpu_jobs = _pw("trackMaxGpuJobs", trk_def["max_gpu_jobs"])
+    trk_max_gpu_jobs = _pw(
+        "trackMaxGpuJobs", trk_def["max_gpu_jobs"], fraction_is_one=True
+    )
     lin_skip_cell_props = _pb(
         "linSkipCellProps", lin_def["skip_cell_props"], "lineage.skip_cell_props"
     )
@@ -1823,21 +1962,31 @@ def _build_pipeline_settings_patch(
     growth_smoothing_window = max(
         1, _pw("growthSmoothingWindow", gm_def["movie_smoothing_window"])
     )
-    growth_smoothing_method = _resolve_choice(
+    growth_smoothing_method = _kept_menu_value(
+        config,
+        "growth_movies.movie_smoothing_method",
         payload.get("growthSmoothingMethod") or gm_def["movie_smoothing_method"],
-        CONFIG_CHOICES["growth_movies.movie_smoothing_method"],
-        gm_def["movie_smoothing_method"],
-        setting="growth_movies.movie_smoothing_method",
+        _resolve_choice(
+            payload.get("growthSmoothingMethod") or gm_def["movie_smoothing_method"],
+            CONFIG_CHOICES["growth_movies.movie_smoothing_method"],
+            gm_def["movie_smoothing_method"],
+            setting="growth_movies.movie_smoothing_method",
+        ),
     )
     growth_smoothing_min_obs = max(
         1, _pw("growthSmoothingMinObs", gm_def["movie_smoothing_min_obs"])
     )
     _bs_def = gm_def["brightness_scale"]
-    growth_brightness_mode = _resolve_choice(
+    growth_brightness_mode = _kept_menu_value(
+        config,
+        "growth_movies.brightness_scale.mode",
         payload.get("growthBrightnessMode") or _bs_def["mode"],
-        CONFIG_CHOICES["growth_movies.brightness_scale.mode"],
-        _bs_def["mode"],
-        setting="growth_movies.brightness_scale.mode",
+        _resolve_choice(
+            payload.get("growthBrightnessMode") or _bs_def["mode"],
+            CONFIG_CHOICES["growth_movies.brightness_scale.mode"],
+            _bs_def["mode"],
+            setting="growth_movies.brightness_scale.mode",
+        ),
     )
     growth_brightness_lo = _pn("growthBrightnessLo", _bs_def["range"][0], 4)
     growth_brightness_hi = _pn("growthBrightnessHi", _bs_def["range"][1], 4)
@@ -2075,9 +2224,12 @@ def _build_pipeline_settings_patch(
     # The interface threshold (`growth_radius_analysis.interface_threshold`, moved
     # from the movies section in schema 6; one cut per distance since schema 7). The
     # control keeps its id. Parsed after the distances: each needs its own cut.
-    gra_interface_threshold = _parse_interface_threshold(
-        payload.get("growthRadiusMoviesThreshold"), gra_distances
-    )
+    try:
+        gra_interface_threshold = _parse_interface_threshold(
+            payload.get("growthRadiusMoviesThreshold"), gra_distances
+        )
+    except ValueError as exc:
+        return None, str(exc)
 
     # Chamber-depth growth profile (growth_depth_analysis) + nominal geometry (chamber)
     gda_depth_bin = _pn("growthDepthBinMicrons", gda_def["depth_bin_microns"], 4)
@@ -2092,18 +2244,29 @@ def _build_pipeline_settings_patch(
     # fifth copy of `_VALID_BACKENDS` that also had to stay in step with
     # `LEGACY_SCALAR_VALUES`, and a webapp save silently rewrote a typo'd backend
     # to the default BEFORE `_resolve_backend` could ever report it.
-    compute_backend = _resolve_choice(
+    compute_backend = _kept_menu_value(
+        config,
+        "compute.backend",
         payload.get("computeBackend") or compute_def["backend"],
-        _VALID_BACKENDS,
-        compute_def["backend"],
-        setting="compute.backend",
-        legacy=_LEGACY_BACKENDS,
+        _resolve_choice(
+            payload.get("computeBackend") or compute_def["backend"],
+            _VALID_BACKENDS,
+            compute_def["backend"],
+            setting="compute.backend",
+            legacy=_LEGACY_BACKENDS,
+        ),
     )
-    # 1 to 64, the box's range; 64 as the per-stage ceilings. Below 1 is unset to
-    # the runner and reads as the shipped default, so that default is saved, never
-    # one job, and the answer says so, as alpha's ends do.
+    # 1 to 64, the box's range; 64 as the per-stage ceilings. Read as the runner
+    # reads it: a value between 0 and 1 is one job, and 0 or below is
+    # unset, so the shipped default is saved, never one job. The answer
+    # says either, as alpha's ends do.
     gpu_jobs_read = _pn_read("computeMaxGpuJobs")
-    if gpu_jobs_read is not None and gpu_jobs_read[1] < 1:
+    if gpu_jobs_read is not None and 0 < gpu_jobs_read[1] < 1:
+        compute_max_gpu_jobs = 1
+        clamped[gpu_jobs_read[0]] = (
+            f"{_number_text(gpu_jobs_read[1])} is less than one job"
+        )
+    elif gpu_jobs_read is not None and gpu_jobs_read[1] < 1:
         compute_max_gpu_jobs = compute_def["max_gpu_jobs"]
         clamped[gpu_jobs_read[0]] = (
             f"{_number_text(gpu_jobs_read[1])} is below 1, which reads as unset"
@@ -2437,11 +2600,18 @@ def _experiment_info_patch(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {"experiment": {"name": name, "notes": notes}}
 
 
-def _acquisition_patch(payload: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+def _acquisition_patch(
+    payload: Mapping[str, Any], config: Mapping[str, Any] | None = None
+) -> tuple[dict[str, Any] | None, str]:
     raw_bits = payload.get("digitizerBits")
     # The depths bio2tiff exports: the page offers each of them.
-    if str(raw_bits) not in ("8", "12", "16"):
-        return None, "digitizerBits must be 8, 12 or 16."
+    # A stored value that is none of them is kept, so the card's other boxes still
+    # save; bio2tiff refuses it by name.
+    stored_bits = _config_value(config, "acquisition.digitizer_bits")
+    if str(raw_bits) not in ("8", "12", "16") and (
+        stored_bits is None or str(raw_bits) != str(stored_bits)
+    ):
+        return None, "Digitizer bits must be 8, 12 or 16."
     try:
         contrast = _payload_switch(
             payload, "contrastAdjustment", False, "acquisition.contrast_adjustment"
@@ -2459,6 +2629,17 @@ def _acquisition_patch(payload: Mapping[str, Any]) -> tuple[dict[str, Any] | Non
                 "acquisition.fluorescence_is_expression",
             )
         )
+        # Kept when absent, for the same reason.
+        nonfluorescent = (
+            None
+            if payload.get("nonfluorescentStrain") is None
+            else _payload_switch(
+                payload,
+                "nonfluorescentStrain",
+                False,
+                "acquisition.nonfluorescent_strain",
+            )
+        )
     except _NotASwitch as exc:
         return None, str(exc)
     acquisition: dict[str, Any] = {
@@ -2467,6 +2648,8 @@ def _acquisition_patch(payload: Mapping[str, Any]) -> tuple[dict[str, Any] | Non
     }
     if expression is not None:
         acquisition["fluorescence_is_expression"] = expression
+    if nonfluorescent is not None:
+        acquisition["nonfluorescent_strain"] = nonfluorescent
     # `acquisition.channel_names` is not written here: naming a channel changes
     # what is exported, so names and selection save together
     # (`webapp/channel_table.py`).

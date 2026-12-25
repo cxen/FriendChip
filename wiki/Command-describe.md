@@ -39,8 +39,8 @@ describes, so it always matches the installed version.
 
 | Section | Read from | What it holds |
 |---|---|---|
-| `stages` | the stage registry | one entry per stage (next table) |
-| `commands` | the command-line parser | for each command `name` and `help`, and for each argument `flags`, `help`, `required`, `choices`, `default` and `takes_value` |
+| `stages` | the stage registry | one entry per stage (next table), in the order a run takes them |
+| `commands` | the command-line parser | for each command `name` and `help`, and for each argument `flags`, `help`, `required`, `choices`, `default` and `takes_value`. `study` and `notify` also have `subcommands`, a list of the same shape |
 | `config_keys` | the default config | `key` (dotted path), `default`, `type`, and `help` (the `parameter_help` keys that explain it) |
 | `parameter_help` | the webapp's parameter help | `keyed_by`, `joined_by` and `entries` (below) |
 | `layout` | the code's folder and scope names | the config file's name, the analysis root, the scoped output pattern, the scope names and their record, the growth table, the lineage folder, and two rules on what never to pool |
@@ -53,11 +53,15 @@ Each entry of `stages` has:
 | `env` | the Pixi environment it runs in |
 | `config_section` | its section of the config |
 | `upstream_path` | the folder it needs from an earlier stage |
-| `output_root` | where it writes, relative to the experiment. `PosNN`, `<Channel>`, `<scope>` and `<split>` are placeholders. A part in `[…]` is there only on a split experiment. |
+| `output_root` | where it writes, relative to the experiment. `PosNN`, `<Channel>`, `<scope>` and `<split>` are placeholders. A part in `[…]` is there only on a split experiment (for `tracking`, `lineage` and `proximity`, see below). |
 | `reads` | the stages whose output it reads |
 | `reads_when` | the stages it reads only under a setting, each with that setting. `segmentation` reads `denoising` only under `segmentation.use_denoised`. |
 | `pipeline_position`, `reanalyse_position` | its place in each sequence, counted from 1; `null` when it is not in that sequence |
 | `run` | the command line |
+
+On `tracking`, `lineage` and `proximity` the split folder is there only on an experiment that an older version
+tracked split by split. Today the whole movie is tracked once, and `growth_analysis` writes each split's tables to
+`Tracking/PosNN/<Channel>/lineage/splits/<split>/`.
 
 In `parameter_help`, `keyed_by` says what an entry's `key` names, and `joined_by` says how an entry is joined
 to its config keys. Each entry has `key`, `icon`, `title`, `text`, `why` and `config_keys`:

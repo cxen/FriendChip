@@ -23,6 +23,7 @@ so a change here makes every stored value out of date.
 # The label-id check above was on 20250612 Pos02.
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -245,6 +246,98 @@ class FrameDiskSampler:
         return np.where(in_rows, width, 0).sum(axis=1)
 
 
+#: How `perimeter_profile` measures a neighbourhood, for a record that stores one.
+PERIMETER_DEFINITION = "perimeter-edt/within-a-distance/both-strain-denominator/v1"
+
+
+def perimeter_profile(
+    own_labels: np.ndarray,
+    partner_labels: np.ndarray,
+    cell_labels: np.ndarray,
+    *,
+    step_px: float,
+    n_steps: int,
+    bounds: tuple[int, int, int, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(partner, both)`` pixels WITHIN each distance of each cell's own outline.
+
+    Dal Co et al. (2020) measure a neighbourhood from the cell's perimeter, so this
+    counts outward from the cell's own pixels rather than from its centroid
+    (`neighbourhood_counts`). Both arrays are cumulative and aligned with
+    ``cell_labels``: step ``k`` holds every pixel whose distance to the nearest pixel of
+    the cell is in ``(0, (k + 1) · step_px]``. The cell's own pixels sit at distance 0
+    and are never counted, as in the authors' deposited data. Distances are exact
+    pixel-centre ones, so a pixel touching the cell lies at 1. Pixels past ``bounds``
+    are left out, and a label absent from the frame gets zeros.
+
+    Args:
+        own_labels: The focal cells' channel label image for this frame (2-D ints).
+        partner_labels: The other channel's label (or mask) image for this frame.
+        cell_labels: The focal cells' label ids in ``own_labels``.
+        step_px: The width of one distance step, in pixels (> 0).
+        n_steps: How many steps to measure; the reach is ``step_px · n_steps``.
+        bounds: The chamber's pixels (`chamber_bounds`); ``None`` is the whole frame.
+
+    Raises:
+        ValueError: ``step_px`` is not positive, or ``n_steps`` is not positive.
+    """
+    from scipy import ndimage  # local: this module stays importable without scipy
+
+    if step_px <= 0:
+        raise ValueError(f"step must be positive, got {step_px!r}")
+    if n_steps <= 0:
+        raise ValueError(f"the number of steps must be positive, got {n_steps!r}")
+    labels = np.asarray(cell_labels, dtype=np.int64)
+    height, width = own_labels.shape
+    row0, row1, col0, col1 = bounds or (0, height, 0, width)
+    reach = int(math.ceil(step_px * n_steps))
+    partner = partner_labels > 0
+    both = partner | (own_labels > 0)
+    out_p = np.zeros((labels.size, n_steps), dtype=np.int64)
+    out_b = np.zeros((labels.size, n_steps), dtype=np.int64)
+    ys, xs = np.nonzero(own_labels)
+    if ys.size == 0 or labels.size == 0:
+        return out_p, out_b
+    order = np.argsort(own_labels[ys, xs], kind="stable")
+    ys, xs = ys[order], xs[order]
+    ids = own_labels[ys, xs]
+    lo = np.searchsorted(ids, labels, side="left")
+    hi = np.searchsorted(ids, labels, side="right")
+    for i in range(labels.size):
+        if hi[i] <= lo[i]:
+            continue
+        y, x = ys[lo[i] : hi[i]], xs[lo[i] : hi[i]]
+        # A window of `reach` around the cell's box, clipped to the chamber but
+        # always holding the whole cell, so its own pixels seed the transform.
+        wy0 = min(max(int(y.min()) - reach, row0), int(y.min()))
+        wy1 = max(min(int(y.max()) + reach + 1, row1), int(y.max()) + 1)
+        wx0 = min(max(int(x.min()) - reach, col0), int(x.min()))
+        wx1 = max(min(int(x.max()) + reach + 1, col1), int(x.max()) + 1)
+        seed = np.ones((wy1 - wy0, wx1 - wx0), dtype=np.uint8)
+        seed[y - wy0, x - wx0] = 0
+        dist = ndimage.distance_transform_edt(seed)
+        # Step k holds (k·step, (k+1)·step]; the cell itself (distance 0) is out.
+        step = np.ceil(dist / step_px - 1e-9).astype(np.int64) - 1
+        inside = (dist > 0) & (step < n_steps)
+        if bounds is not None:
+            keep = np.zeros_like(inside)
+            keep[
+                max(0, row0 - wy0) : max(0, row1 - wy0),
+                max(0, col0 - wx0) : max(0, col1 - wx0),
+            ] = True
+            inside &= keep
+        step = step[inside]
+        np.cumsum(
+            np.bincount(step[partner[wy0:wy1, wx0:wx1][inside]], minlength=n_steps),
+            out=out_p[i],
+        )
+        np.cumsum(
+            np.bincount(step[both[wy0:wy1, wx0:wx1][inside]], minlength=n_steps),
+            out=out_b[i],
+        )
+    return out_p, out_b
+
+
 @dataclass(frozen=True)
 class NeighbourhoodCounts:
     """Exact per-cell counts at each radius, aligned with the cells passed in.
@@ -403,10 +496,22 @@ from .lineage_outputs import SplitLineage, lineage_files, window_planes  # noqa:
 
 
 def partner_fraction_column(radius_um: float) -> str:
+    """The proximity table's column for the share of a cell's surroundings the other
+    strain covers.
+
+    Args:
+        radius_um: The radius of the surroundings, in µm.
+    """
     return f"partner_fraction_{distance_token(radius_um)}"
 
 
 def own_fraction_column(radius_um: float) -> str:
+    """The proximity table's column for the share of a cell's surroundings its own strain
+    covers.
+
+    Args:
+        radius_um: The radius of the surroundings, in µm.
+    """
     return f"own_fraction_{distance_token(radius_um)}"
 
 

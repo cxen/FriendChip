@@ -18,7 +18,8 @@ It only ever copies and never syncs, because the destination holds the raw recor
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import os
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from friendchip.config.store import (
     save_config,
 )
 from friendchip.ui.console import log_info, log_warning
+from friendchip.webapp.training_pairs import TRAINING_DIR_NAME
 
 # Small per-experiment descriptors copied to the working directory by `prepare`.
 # Everything else is either huge (the raw image) or produced by the pipeline.
@@ -41,6 +43,9 @@ _DESCRIPTOR_PATTERNS = (
     "samples.csv",
     "strains.csv",
     "cm_concentrations.csv",
+    # So that the working copy knows which frames are already corrected, and asks before
+    # it replaces one: Finish copies them back over the origin's.
+    f"{TRAINING_DIR_NAME}/**",
 )
 
 # The config is a descriptor too, but it is the ONE the working directory may
@@ -49,7 +54,9 @@ _DESCRIPTOR_PATTERNS = (
 _CONFIG_PATTERN = DEFAULT_CONFIG_FILENAME
 
 # What `push_back` offers, and whether it is on by default. The rule is "on by
-# default iff it cannot be regenerated from the raw image".
+# default iff it cannot be regenerated from the raw image". Every top-level folder
+# a stage writes is in one of these; the maintainers' test suite holds the stage
+# registry to that.
 PUSH_BACK_SETS: dict[str, dict[str, Any]] = {
     "analysis": {
         "label": "Analysis results",
@@ -69,6 +76,13 @@ PUSH_BACK_SETS: dict[str, dict[str, Any]] = {
         "default": False,
         "note": "Regenerable by re-running segmentation.",
     },
+    # Drawn by hand, so no run can make them again.
+    "training": {
+        "label": "Corrected masks",
+        "paths": (TRAINING_DIR_NAME,),
+        "default": True,
+        "note": "The frames you corrected by hand. Cannot be made again.",
+    },
     # Its one tree is the experiment's TIFF root, `paths.tiff_directory`, resolved
     # per call by `_tree_paths`: never a spelled name here.
     "tiff": {
@@ -77,6 +91,24 @@ PUSH_BACK_SETS: dict[str, dict[str, Any]] = {
         "tiff_root": True,
         "default": False,
         "note": "Regenerable from the raw image in minutes. ~100 GB.",
+    },
+    "denoised": {
+        "label": "Denoised images",
+        "paths": ("Denoised_images",),
+        "default": False,
+        "note": "Regenerable by re-running denoising.",
+    },
+    "optical_flow": {
+        "label": "Optical-flow fields",
+        "paths": ("Optical_flow_analysis",),
+        "default": False,
+        "note": "Regenerable by re-running optical_flow.",
+    },
+    "growth_of": {
+        "label": "Optical-flow growth rates",
+        "paths": ("Optical_flow_GR",),
+        "default": False,
+        "note": "Regenerable by re-running growth_of, which reads the fields.",
     },
     "movies": {
         "label": "Movies",
@@ -201,7 +233,7 @@ def _reject_foreign_working_config(work: Path, orig: Path) -> str | None:
 
 
 def _tree_paths(
-    key: str, work_dir: Path, config: Mapping[str, Any] | None, *, warn: bool = True
+    key: str, work_dir: Path, config: Mapping[str, Any] | None
 ) -> tuple[str, ...]:
     """The working-directory-relative trees one ``PUSH_BACK_SETS`` entry copies.
 
@@ -215,8 +247,6 @@ def _tree_paths(
         key: A ``PUSH_BACK_SETS`` key.
         work_dir: The working directory the trees are copied from.
         config: The working config; ``None`` takes the default TIFF root.
-        warn: Say so when the TIFF root is skipped (the copy plan); the
-            leftover listing asks quietly.
     """
     spec = PUSH_BACK_SETS[key]
     if not spec.get("tiff_root"):
@@ -229,8 +259,6 @@ def _tree_paths(
     except (OSError, ValueError):
         rel = None
     if rel is None or not rel.parts:
-        if not warn:
-            return ()
         log_warning(
             "staging",
             f"skipping the TIFF root {root} — it is not inside {work_dir}, "
@@ -340,7 +368,19 @@ def prepare(work_dir: Path, origin: Path, *, breadcrumb: bool = True) -> dict[st
     refusal = reject_working_directory(work_dir, origin)
     if refusal:
         return {"ok": False, "message": refusal, "errors": []}
-    work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        work_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # A parent this account cannot write to, or one that is a file.
+        return {
+            "ok": False,
+            "refused": True,
+            "message": (
+                f"{work_dir} cannot be created ({exc.strerror or exc}). "
+                "Choose another parent directory."
+            ),
+            "errors": [],
+        }
     patterns = list(_DESCRIPTOR_PATTERNS)
     # Copy the config ONLY to seed a fresh working directory; an existing one is
     # authoritative (crop/stab rects, scan, factor bindings). rclone `--update`
@@ -402,15 +442,33 @@ TreeCallback = Callable[[TreeProgress], None]
 
 
 def _holds_files(path: Path) -> bool:
-    """True when ``path`` still contains at least one file.
+    """True when ``path`` still contains at least one file, or cannot be read through.
 
     An emptied tree can survive as a directory husk, so presence of the directory
-    says nothing about whether its contents were moved.
+    says nothing about whether its contents were moved. A folder that cannot be
+    listed counts as holding something: it is never reported as gone.
+    """
+    if not path.exists():
+        return False
+    unread: list[OSError] = []
+    for _root, _dirs, files in os.walk(path, onerror=unread.append):
+        if files:
+            return True
+    return bool(unread)
+
+
+def _leftover_folders(work_dir: Path) -> list[str]:
+    """Every top-level folder of ``work_dir`` that still holds a file, sorted.
+
+    Read from the disk, never from ``PUSH_BACK_SETS``: a folder no set names was
+    reported as gone, and the user was then told to delete the directory. Never raises: a working directory that cannot be read lists
+    nothing.
     """
     try:
-        return path.exists() and any(p.is_file() for p in path.rglob("*"))
+        folders = [p for p in work_dir.iterdir() if p.is_dir()]
     except OSError:
-        return False
+        return []
+    return sorted(p.name for p in folders if _holds_files(p))
 
 
 def push_back(
@@ -432,7 +490,8 @@ def push_back(
     stage reads.
 
     Only trees that were selected and copied are removed. An unselected tree was copied
-    nowhere, so removing it would lose data. ``remaining`` lists what is still there.
+    nowhere, so removing it would lose data. ``remaining`` lists every top-level folder
+    of the working directory that still holds a file, whether a set names it or not.
 
     ``tree_cb`` is called once per tree, before its transfer, with a
     :class:`TreeProgress`.
@@ -503,14 +562,7 @@ def push_back(
 
     # Everything still occupying the working directory, so the message can name it
     # instead of leaving the user to discover a 100 GB Tiff/ tree themselves.
-    remaining = sorted(
-        {
-            rel
-            for key in PUSH_BACK_SETS
-            for rel in _tree_paths(key, work_dir, config, warn=False)
-            if _holds_files(work_dir / rel)
-        }
-    )
+    remaining = _leftover_folders(work_dir)
     moved = " and cleared from the working directory" if clear_source else ""
     return {
         "ok": ok,
@@ -528,7 +580,31 @@ def push_back(
     }
 
 
+def leftover_note(work_dir: Path, remaining: Sequence[str]) -> str:
+    """What a finished Finish says of the working directory: what is still in it.
+
+    Args:
+        work_dir: The working directory, named in the sentence.
+        remaining: The folders still holding files (``push_back``'s ``remaining``).
+    """
+    if not remaining:
+        return (
+            f"No folder in the working directory {work_dir} holds a file any more; "
+            "its config and the other files at its top level stay there."
+        )
+    return (
+        f"Still in the working directory {work_dir}: {', '.join(remaining)}. This Finish did not "
+        "copy them. Deleting the directory deletes them, so copy what you want to "
+        "keep first."
+    )
+
+
 def config_path_for(directory: Path) -> Path:
+    """Where the config of the experiment in ``directory`` lies.
+
+    Args:
+        directory: The experiment or working directory.
+    """
     return Path(directory) / DEFAULT_CONFIG_FILENAME
 
 
@@ -660,6 +736,11 @@ def staged_elsewhere(config: Mapping[str, Any]) -> str:
 
 
 def is_staged(config: Mapping[str, Any]) -> bool:
+    """Whether this config is a working copy whose experiment lies elsewhere.
+
+    Args:
+        config: The experiment config.
+    """
     from friendchip.config.adapters import origin_directory
 
     return bool(origin_directory(config))

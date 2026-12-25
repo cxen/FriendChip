@@ -395,6 +395,7 @@ def _stab_shifts_from_config(
     tiff_root: Path,
     *,
     unreadable: list[Path] | None = None,
+    only_frame: int | None = None,
 ) -> list[tuple[float, float]] | None:
     """Compute per-frame (tx, ty) stabilisation shifts from config, or None.
 
@@ -404,6 +405,9 @@ def _stab_shifts_from_config(
     A frame that cannot be read gets ``(0, 0)`` — this run cannot do better —
     and is appended to *unreadable* when the caller passes a list, so a caller
     that caches can decline to persist a failure as a value.
+
+    ``only_frame`` measures that frame's shift alone, for a preview of it. Each shift
+    is taken against the first frame and no other, so it is the shift a full pass gives.
     """
     stab_rect = _stab_rect_from_config(config, pos_name)
     if stab_rect is None:
@@ -436,6 +440,13 @@ def _stab_shifts_from_config(
             phase_dir,
         )
         return None
+
+    if only_frame is not None:
+        frame_paths = [
+            path
+            for i, path in enumerate(frame_paths)
+            if i == 0 or _frame_number_from_name(path) == only_frame
+        ]
 
     # Phase's own record entry decides, never the config.
     restore = restore_export_contrast(config, tiff_root, pos_name, phase_dir.name)

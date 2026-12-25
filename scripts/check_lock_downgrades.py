@@ -173,10 +173,16 @@ SKIPPED_ENVIRONMENTS: dict[str, str] = {
 #: decision with its tracker id in a parenthetical. The key includes the
 #: version so the next move re-opens the question, and an entry the lock no longer matches
 #: is reported as STALE and fails the check — an acceptance cannot rot into a blanket one.
-#: Empty since 2026-11-26: that update moved Linux hdf5 up to 2.2.0 in both bioio and
-#: tracking (macOS already there), so the tracking/linux-64 1.14.6 acceptance went stale
-#: and was removed.
-ACCEPTED_DOWNGRADES: dict[tuple[str, str, str, str], tuple[str, str]] = {}
+ACCEPTED_DOWNGRADES: dict[tuple[str, str, str, str], tuple[str, str]] = {
+    ("omnipose", "linux-64", "libcurand", "10.3.0.86"): (
+        "CUDA 11.8's own copy; the newer one belonged to CUDA 13 and needed its driver",
+        "the NVIDIA driver floor",
+    ),
+    ("omnipose", "linux-64", "libcufile", "1.4.0.31"): (
+        "CUDA 11.8's own copy; the newer one belonged to CUDA 13 and needed its driver",
+        "the NVIDIA driver floor",
+    ),
+}
 
 
 def triage(

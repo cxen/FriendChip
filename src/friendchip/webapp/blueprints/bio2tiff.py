@@ -23,6 +23,7 @@ bp = Blueprint("bio2tiff", __name__)
 
 @bp.route("/api/bio2tiff/files")
 def api_bio2tiff_files() -> ResponseReturnValue:
+    """The raw files in the image folder."""
     from friendchip.config.adapters import image_source_directory
     from friendchip.io.discovery import list_microscopy_input_files
 
@@ -38,16 +39,19 @@ def api_bio2tiff_files() -> ResponseReturnValue:
 
 @bp.route("/api/bio2tiff/progress")
 def api_bio2tiff_progress() -> ResponseReturnValue:
+    """How much of the selected export is on disk."""
     return jsonify(srv._bio2tiff_progress(current_state().config))
 
 
 @bp.route("/api/bio2tiff/run-status")
 def api_bio2tiff_run_status() -> ResponseReturnValue:
+    """How the current or last export is going."""
     return jsonify(srv._bio2tiff_run_status_payload(current_state()))
 
 
 @bp.route("/api/bio2tiff/discover", methods=["POST"])
 def api_bio2tiff_discover() -> ResponseReturnValue:
+    """Scan the raw files and answer with what they hold; nothing is saved."""
     from friendchip.runners.bio2tiff import discover_bio2tiff_inputs
 
     return jsonify(discover_bio2tiff_inputs(current_state().config))
@@ -55,6 +59,7 @@ def api_bio2tiff_discover() -> ResponseReturnValue:
 
 @bp.route("/api/bio2tiff/selection", methods=["POST"])
 def api_bio2tiff_selection() -> ResponseReturnValue:
+    """Save the positions and frames to export and, after a scan, the channels it found."""
     state = current_state()
     payload, refused = json_object()
     if refused:
@@ -81,11 +86,15 @@ def api_bio2tiff_selection() -> ResponseReturnValue:
 
 @bp.route("/api/bio2tiff/channels", methods=["GET"])
 def api_bio2tiff_channels() -> ResponseReturnValue:
+    """The rows of the channel table: each raw channel, its name and whether it is
+    exported.
+    """
     return jsonify(channel_rows(current_state().config))
 
 
 @bp.route("/api/bio2tiff/channels", methods=["POST"])
 def api_bio2tiff_channels_edit() -> ResponseReturnValue:
+    """Save the edited rows of the channel table."""
     state = current_state()
     payload, refused = json_object()
     if refused:
@@ -107,6 +116,7 @@ def api_bio2tiff_channels_edit() -> ResponseReturnValue:
 
 @bp.route("/api/bio2tiff/test", methods=["POST"])
 def api_bio2tiff_test() -> ResponseReturnValue:
+    """Start a test export with the page's unsaved edits; nothing is saved."""
     # The page's pending edits arrive in the body: a test run saves nothing.
     page, refused = json_object()
     if refused:
@@ -117,6 +127,7 @@ def api_bio2tiff_test() -> ResponseReturnValue:
 
 @bp.route("/api/bio2tiff/run", methods=["POST"])
 def api_bio2tiff_run() -> ResponseReturnValue:
+    """Start the export; refused while one is running."""
     status, result = srv._start_bio2tiff_run(current_state(), test=False)
     return jsonify(result), status
 
@@ -143,6 +154,7 @@ def api_bio2tiff_import() -> ResponseReturnValue:
 
 @bp.route("/api/bio2tiff/apply-defaults", methods=["POST"])
 def api_bio2tiff_apply_defaults() -> ResponseReturnValue:
+    """Scan the raw files and save a selection of everything found."""
     from friendchip.runners.bio2tiff import discover_bio2tiff_inputs
 
     state = current_state()

@@ -1,21 +1,19 @@
 """Where a timelapse's medium switched, and where each stretch of it is steady.
 
-``data_quality`` measures both over the whole movie. They are
-advisory: they never write the config, and the thresholds are constants here, written
-into the verdict.
+``data_quality`` measures both over the whole movie. Advisory:
+they never write the config, and the verdict records the thresholds below.
 
 **Medium switches.** A *disturbance* is a frame where most positions jump at once in
-cell area or background. A *growth change* is a step in the elongation rate. A
-disturbance followed by a growth change within ``SWITCH_RESPONSE_H`` is the strongest
-candidate.
+cell area or background. A *growth change* is a step in the elongation rate. The first
+followed by the second within ``SWITCH_RESPONSE_H`` is the strongest candidate.
 
 **Steady state** is judged on the depth profile, because a chamber mean can hold still
 while a deep zone changes. A stretch is steady when nearly every frame's smoothed
 profile lies within the tolerance of the stretch's median profile, for at least
 ``STEADY_MIN_H``.
 
-**At each declared switch**, `switch_cohort` compares every cell with those followed
-across it.
+**At each declared switch**, `switch_cohort` follows its cells and
+`_switch_evidence` sets what happened beside the usual.
 
 `find_shared_disturbances` also labels the growth windows that hold a disturbance.
 """
@@ -68,6 +66,9 @@ SWITCH_AGREE_FRAMES = 3
 #: longer window leaves fewer of the first cells; one hour still holds an answer
 #: that takes half an hour to arrive.
 SWITCH_COHORT_H = 1.0
+#: The hours of movie each switch's figure shows on either side. Drawing only: no
+#: number in the verdict reads it.
+SWITCH_VIEW_H = 3.0
 
 #: The steady-state rule (see the module docstring).
 STEADY_MIN_H = 1.0
@@ -170,6 +171,88 @@ def per_frame_signals(table: Any, *, reporters: Sequence[str] = ()) -> Any:
         if col.startswith("background_"):
             out[col] = grouped[col].median()
     return out.reset_index()
+
+
+#: The per-frame tracking events `tracking_counts` counts, each with the count its
+#: rate is a share of: the frame's cells, the frame before's, or the links between.
+TRACKING_RATES = {
+    "births_without_mother": "n_cells",
+    "ends_without_division": "cells_before",
+    "steps_over_gate": "links",
+}
+
+
+def tracking_counts(
+    table: Any,
+    *,
+    max_rate_per_h: float,
+    nominal_min: float,
+    frame_minutes: Mapping[int, float] | None = None,
+) -> Any:
+    """One lineage table's tracking events per frame, each on the step that ends there.
+
+    Returns a pandas DataFrame with ``frame``, ``cells_before`` (cells on the frame
+    before), ``links`` (tracks on both frames), ``steps_over_gate`` (links whose change
+    in ln area is faster than the growth gate allows), ``births_without_mother``
+    (tracks that start here and name no mother) and ``ends_without_division`` (tracks
+    whose last frame was the one before and that no track names as mother; a cell that
+    left by the chamber's opening is one). Only frames whose previous frame the table
+    also holds: on its first, every track would be a birth. The last two are absent
+    without a ``trackID_mother`` column; empty without ``trackID``.
+
+    Args:
+        table: A lineage per-cell table (a pandas DataFrame) with ``trackID``,
+            ``frame``, ``area`` and ``trackID_mother``. Not modified.
+        max_rate_per_h: The growth gate, the fastest change in ln area per hour.
+        nominal_min: The configured minutes between frames.
+        frame_minutes: The position's recorded ``{frame: minutes}``. The gate is a
+            rate, so a pause in the imaging allows a larger step.
+    """
+    import pandas as pd
+
+    from friendchip.io.frame_times import frame_time_axis
+
+    from .io import restore_track_identity
+
+    if "trackID" not in table.columns:
+        return pd.DataFrame()
+    # The mothers name the lineage stage's ids, not a jump-gate segment's.
+    rows = restore_track_identity(table, pre_jump_only=False)
+    wanted = [
+        c for c in ("trackID", "frame", "area", "trackID_mother") if c in rows.columns
+    ]
+    rows = rows[wanted].apply(pd.to_numeric, errors="coerce")
+    rows = rows.dropna(subset=["trackID", "frame"]).sort_values(["trackID", "frame"])
+    cells = rows.groupby("frame").size()
+    frames = cells.index[(cells.index - 1).isin(cells.index)]
+    out = pd.DataFrame({"cells_before": cells.reindex(frames - 1).to_numpy()}, frames)
+    to_x, _source = frame_time_axis(
+        rows["frame"].to_numpy(int), frame_minutes, nominal_min
+    )
+    at = pd.Series(np.asarray(to_x(rows["frame"].to_numpy(int)), float), rows.index)
+    linked = rows["trackID"].eq(rows["trackID"].shift()) & rows["frame"].diff().eq(1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        step = np.log(rows["area"]).diff().abs()
+    over = linked & (step > max_rate_per_h * nominal_min / 60 * at.diff())
+
+    def per_frame(events: Any) -> np.ndarray:
+        return events.value_counts().reindex(frames, fill_value=0).to_numpy(int)
+
+    out["links"] = per_frame(rows.loc[linked, "frame"])
+    out["steps_over_gate"] = per_frame(rows.loc[over, "frame"])
+    if "trackID_mother" in rows.columns:
+        tracks = rows.groupby("trackID").agg(
+            first=("frame", "min"),
+            last=("frame", "max"),
+            mother=("trackID_mother", "first"),
+        )
+        out["births_without_mother"] = per_frame(
+            tracks.loc[tracks["mother"].isna(), "first"]
+        )
+        divided = tracks.index.isin(tracks["mother"].dropna())
+        out["ends_without_division"] = per_frame(tracks.loc[~divided, "last"] + 1)
+    out.index = out.index.astype(int)
+    return out.rename_axis("frame").reset_index()
 
 
 def switch_cohort(table: Any, switch: int, steps: int) -> dict[str, Any] | None:
@@ -803,6 +886,7 @@ def _timeline_job(
     signal_reporters: tuple[str, ...] = (),
     switches: tuple[int, ...] = (),
     cohort_steps: int = 0,
+    frame_minutes: Mapping[int, Mapping[int, float]] | None = None,
 ) -> dict[str, Any]:
     """Worker for one position x split: its signals and depth x time bins.
 
@@ -815,7 +899,8 @@ def _timeline_job(
     between two splits, where a medium switch often falls.
 
     Each of ``switches`` is measured by `switch_cohort` over ``cohort_steps`` frame
-    steps a side.
+    steps a side, and with any of them the signals carry `tracking_counts`, timed by
+    ``frame_minutes`` (position to recorded ``{frame: minutes}``).
 
     ``jumps`` is what the search for shared disturbances reads (`_jump_signals`).
     ``windows`` counts the split's growth windows labelled with one (`_label_counts`).
@@ -832,6 +917,7 @@ def _timeline_job(
         _depth_um,
         expression_columns,
         expression_value_column,
+        frame_interval_min,
         read_lineage_csv,
         reporter_columns,
     )
@@ -864,6 +950,15 @@ def _timeline_job(
         # per-frame backgrounds.
         sig = per_frame_signals(table, reporters=signal_reporters or reporters)
         if not sig.empty:
+            if switches:
+                counts = tracking_counts(
+                    table,
+                    max_rate_per_h=_growth_gate_per_h(config),
+                    nominal_min=frame_interval_min(config),
+                    frame_minutes=(frame_minutes or {}).get(int(pos_num)),
+                )
+                if not counts.empty:
+                    sig = sig.merge(counts, on="frame", how="left")
             sig.insert(0, "channel", channel)
             sig.insert(0, "position", int(pos_num))
             signals.append(sig)
@@ -1734,20 +1829,41 @@ def declared_switches(
     return [], None
 
 
+def _growth_gate_per_h(config: Mapping[str, Any]) -> float:
+    """``growth_analysis.max_step_growth_rate_per_hour``, the jump gate of the growth
+    fit, or its default when unset (0 is a setting)."""
+    from friendchip.config.store import DEFAULT_MAX_STEP_GROWTH_RATE_PER_HOUR
+
+    from .scope import _section
+
+    rate = _section(config, "growth_analysis").get("max_step_growth_rate_per_hour")
+    return DEFAULT_MAX_STEP_GROWTH_RATE_PER_HOUR if rate is None else float(rate)
+
+
+def _recorded_minutes(
+    source_dir: Any, config: Mapping[str, Any]
+) -> dict[int, dict[int, float]]:
+    """Each position's recorded acquisition times, ``{frame: minutes}``."""
+    from friendchip.io.frame_times import load_frame_minutes
+
+    from .scope import chamber_aliases, member_tiff_root
+
+    return load_frame_minutes(
+        member_tiff_root(source_dir, config), chamber_aliases(config)
+    )
+
+
 def _frame_step_h(
-    source_dir: Any, config: Mapping[str, Any], positions: Iterable[int]
+    recorded: Mapping[int, Mapping[int, float]],
+    config: Mapping[str, Any],
+    positions: Iterable[int],
 ) -> float:
     """Hours between frames: the median step of *positions*' recorded acquisition
     times, else the nominal ``growth_analysis.time_between_images_min``. The one interval
     this module sizes the followed cells' window by and turns a change per frame
     into a rate with, so the two cannot differ."""
-    from friendchip.io.frame_times import load_frame_minutes
+    from .scope import frame_interval_min
 
-    from .scope import chamber_aliases, frame_interval_min, member_tiff_root
-
-    recorded = load_frame_minutes(
-        member_tiff_root(source_dir, config), chamber_aliases(config)
-    )
     steps = [
         (b[1] - a[1]) / (b[0] - a[0])
         for pos in positions
@@ -1855,6 +1971,285 @@ def _cohort_rates(
     return out
 
 
+def _dose_levels(
+    source_dir: Any,
+    config: Mapping[str, Any],
+    analysis: Any,
+    gate: Any,
+    declared: Sequence[int],
+) -> dict[int, tuple[str, dict[int, str], frozenset[tuple[int, str]]]]:
+    """``{switch: (split, {position: level}, (position, channel) left out)}`` of the
+    declared switches that start a dose split.
+
+    A switch starts the split its own label names (``movies.timelapse_labels``), or the
+    one whose first frame it is. Its analysis window may start hours later, so that
+    frame alone does not find it. Empty when no dose split is declared or the dose does
+    not vary. What the replicate gate leaves out of that split's level statistics is
+    left out of its levels here.
+    """
+    from friendchip.io.splits import sanitize_split_label
+
+    from .factors import dose_axis, dose_splits, level_text, sparse_channel_pairs
+    from .scope import _resolve_split_ranges, condition_timeline
+
+    doses = dose_splits(config)
+    axis = dose_axis(source_dir, dict(config), quiet=True) if doses else None
+    if axis is None:
+        return {}
+    named = [
+        *condition_timeline(config),
+        *((name, start) for name, start, _end in _resolve_split_ranges(config)),
+    ]
+    level_of = {int(p): level_text(v, axis) for p, v in axis.values.items()}
+    out = {}
+    for switch in declared:
+        for name, start in named:
+            token = sanitize_split_label(str(name or ""))
+            if int(start) == int(switch) and token in doses:
+                pairs = sparse_channel_pairs(analysis, token, gate).pairs
+                out[int(switch)] = (token, level_of, pairs)
+                break
+    return out
+
+
+def _switch_evidence(
+    signals: Any,
+    declared: Sequence[int],
+    hours: Mapping[int, float],
+    channels: Sequence[str],
+    disturbances: Sequence[Mapping[str, Any]],
+    *,
+    steps: int,
+    step_h: float,
+    levels: Mapping[int, tuple[str, dict[int, str], frozenset[tuple[int, str]]]],
+) -> list[dict[str, Any]]:
+    """The verdict's ``switch_evidence``: one entry per declared switch, found beside
+    its ``cohort_rates`` by ``frame``. Numbers only.
+
+    Per channel (per cell type of a channel that holds two), over every position read:
+    the step in cell size, the growth change after the switch, and the tracking events,
+    each beside its usual value on the stretch before the switch and on the one after.
+    A stretch runs from one declared switch to the next, without the frames within
+    `SWITCH_AGREE_FRAMES` of either. ``levels`` (`_dose_levels`) adds the cell size and
+    growth of each dose. A channel with no table that holds both the switch frame and
+    the one before has a ``reason`` instead.
+    """
+    from .factors import channel_groups, sparse_row_mask
+
+    if signals.empty or not declared:
+        return []
+    first, last = int(signals["frame"].min()), int(signals["frame"].max())
+    disturbed = disturbed_frames(disturbances)
+    cuts = [first - 1, *(int(f) for f in declared), last + 1]
+    out = []
+    for i, switch in enumerate(int(f) for f in declared):
+        near = range(switch - SWITCH_AGREE_FRAMES, switch + SWITCH_AGREE_FRAMES + 1)
+        stretches = {
+            "before": range(cuts[i] + SWITCH_AGREE_FRAMES + 1, near.start),
+            "after": range(near.stop, cuts[i + 2] - SWITCH_AGREE_FRAMES),
+        }
+        if i == 0:  # the movie's start is no switch
+            stretches["before"] = range(first, near.start)
+        if i == len(declared) - 1:  # nor is its end
+            stretches["after"] = range(near.stop, last + 1)
+        window = (switch - steps - 1, switch + steps)
+        split, level_of, left_out = levels.get(switch, (None, {}, frozenset()))
+
+        def cells(
+            rows: Any,
+            *,
+            at: int = switch,
+            near: range = near,
+            stretches: Mapping[str, range] = stretches,
+            until: int = cuts[i + 2],
+        ) -> dict[str, Any]:
+            rows = rows[rows["position"].isin(_positions_across(rows, at))]
+            return {
+                "area_step": _area_step(rows, near, stretches),
+                **_growth_after(
+                    rows, at, until, hours, step_h=step_h, exclude=disturbed
+                ),
+            }
+
+        per_channel: dict[str, Any] = {}
+        for channel in channel_groups(signals, channels):
+            mine = signals[signals["channel"] == channel]
+            if not _positions_across(mine, switch):
+                per_channel[channel] = {
+                    "reason": (
+                        f"the switch is after the last tracked frame ({last})"
+                        if switch > last
+                        else "no lineage table holds both the switch frame and the "
+                        "one before it (on a tree tracked per split the tracks "
+                        "restart at each split)"
+                    )
+                }
+                continue
+            per_channel[channel] = {
+                **cells(mine),
+                "tracking": _tracking_rates(mine, near, stretches),
+            }
+            if split is not None:
+                kept = mine[~sparse_row_mask(mine, left_out)]
+                level = kept["position"].map(level_of)
+                per_channel[channel]["levels"] = {
+                    text: cells(kept[level == text])
+                    for text in dict.fromkeys(level_of.values())
+                    if _positions_across(kept[level == text], switch)
+                }
+        out.append(
+            {
+                "frame": switch,
+                "window": list(window),
+                "disturbances": [
+                    {"offset": int(d["frame"]) - switch, **d}
+                    for d in disturbances
+                    if d["frame"] <= window[1] and d["last_frame"] >= window[0]
+                ],
+                "level_split": split,
+                "channels": per_channel,
+            }
+        )
+    return out
+
+
+def _positions_across(rows: Any, switch: int) -> list[int]:
+    """The positions of *rows* with a table that holds *switch* and the frame before."""
+    if "cells_before" not in rows.columns:
+        return []
+    here = rows[(rows["frame"] == switch) & rows["cells_before"].notna()]
+    return sorted(int(p) for p in here["position"].unique())
+
+
+def _beside_usual(
+    series: Any, near: range, stretches: Mapping[str, range]
+) -> dict[str, Any]:
+    """The largest value of a per-frame *series* among the frames *near* the switch,
+    its frame, and the median and largest size of the series on each stretch (None
+    where a stretch holds no value)."""
+    series = series.dropna()
+    here = series[series.index.isin(near)]
+    out: dict[str, Any] = {"at_switch": None, "frame": None}
+    if len(here):
+        frame = int(here.abs().idxmax())
+        out = {"at_switch": round(float(here[frame]), 4), "frame": frame}
+    for side, frames in stretches.items():
+        usual = series[series.index.isin(frames)].abs()
+        out[side] = {
+            "median": round(float(usual.median()), 4) if len(usual) else None,
+            "maximum": round(float(usual.max()), 4) if len(usual) else None,
+        }
+    return out
+
+
+def _area_step(
+    rows: Any, near: range, stretches: Mapping[str, range]
+) -> dict[str, Any]:
+    """The frame-to-frame change in median ln cell area, the median over positions,
+    at the switch beside its usual size; how many positions jump there by the rule of
+    a shared disturbance (`DISTURBANCE_Z`), and each position's change on that frame."""
+    area = rows.pivot_table(index="frame", columns="position", values="log_area")
+    jumps = area.reindex(range(int(area.index.min()), int(area.index.max()) + 1)).diff()
+    out = _beside_usual(jumps.median(axis=1), near, stretches)
+    z = jumps.apply(
+        lambda v: _robust_z(v.to_numpy(float), _MAD_FLOOR["log_area"]), raw=False
+    )
+    jumped = (z[z.index.isin(near)].abs() >= DISTURBANCE_Z).any()
+    out["positions_jumped"] = int(jumped.sum())
+    out["of"] = int(area.shape[1])
+    if out["frame"] is not None:
+        out["positions"] = {
+            position_name(int(p)): round(float(v), 4)
+            for p, v in jumps.loc[out["frame"]].dropna().items()
+        }
+    return out
+
+
+def _growth_after(
+    rows: Any,
+    switch: int,
+    until: int,
+    hours: Mapping[int, float],
+    *,
+    step_h: float,
+    exclude: Sequence[int],
+) -> dict[str, Any]:
+    """The first growth change (`growth_changes`) of the median elongation rate over
+    positions from the switch to the next one (``until``), its delay, and how many
+    positions' own rates change the same way within `SWITCH_RESPONSE_H` of it. A
+    change of the median that no position shows is passed over."""
+
+    def changes(rate: Any) -> list[dict[str, Any]]:
+        return [
+            c
+            for c in growth_changes(rate / step_h, hours, exclude=exclude)
+            if switch - SWITCH_AGREE_FRAMES <= c["frame"] < until - SWITCH_AGREE_FRAMES
+        ]
+
+    def hours_from(frame: int, start: int) -> float:
+        return float(hours.get(frame, np.nan) - hours.get(start, np.nan))
+
+    rates = rows.pivot_table(
+        index="frame", columns="position", values="elongation_per_frame"
+    )
+    found = changes(rates.median(axis=1)) if not rates.empty else []
+    out: dict[str, Any] = {
+        "growth_change_frame": None,
+        "delay_h": None,
+        "before_per_h": None,
+        "after_per_h": None,
+        "positions_changed": 0,
+        "of": int(rates.shape[1]),
+    }
+    own = [changes(rates[p]) for p in rates.columns] if found else []
+    for change in found:
+        rose = change["after_per_h"] > change["before_per_h"]
+        alike = sum(
+            any(
+                (c["after_per_h"] > c["before_per_h"]) == rose
+                and abs(hours_from(c["frame"], change["frame"])) <= SWITCH_RESPONSE_H
+                for c in position
+            )
+            for position in own
+        )
+        if alike:
+            return {
+                **out,
+                "growth_change_frame": change["frame"],
+                "delay_h": round(hours_from(change["frame"], switch), 2),
+                "before_per_h": change["before_per_h"],
+                "after_per_h": change["after_per_h"],
+                "positions_changed": alike,
+            }
+    return out
+
+
+def _pooled_rate(rows: Any, event: str) -> Any:
+    """The share of cells (or links) with *event* (`TRACKING_RATES`) per frame, over
+    every position of *rows*: a pandas Series, frame to share."""
+    known = rows.dropna(subset=[event, "cells_before"])
+    sums = known.groupby("frame")[[event, TRACKING_RATES[event]]].sum()
+    return sums[event] / sums[TRACKING_RATES[event]].where(lambda n: n > 0)
+
+
+def _tracking_rates(
+    rows: Any, near: range, stretches: Mapping[str, range]
+) -> dict[str, Any]:
+    """Each tracking rate of `TRACKING_RATES` at the switch beside its usual size, and
+    a ``reason`` when the tables name no mothers, so births and ends are not told."""
+    out: dict[str, Any] = {
+        event: _beside_usual(_pooled_rate(rows, event), near, stretches)
+        for event in TRACKING_RATES
+        if event in rows.columns and rows[event].notna().any()
+    }
+    if len(out) < len(TRACKING_RATES):
+        out["reason"] = (
+            "the lineage tables have no trackID_mother column, so a birth or an end "
+            "cannot be told from a division"
+        )
+    return out
+
+
 def measure_timeline(
     config: Mapping[str, Any],
     source_dir: Any,
@@ -1917,7 +2312,8 @@ def measure_timeline(
         "gates_verdict": False,
         "thresholds": thresholds(),
     }
-    step_h = _frame_step_h(source_dir, config, [p for p, _d in positions])
+    recorded = _recorded_minutes(source_dir, config)
+    step_h = _frame_step_h(recorded, config, [p for p, _d in positions])
     none: dict[str, Any] = {
         "medium_switch": {**base, "evaluated": False},
         "steady_state": {**base, "evaluated": False},
@@ -1960,6 +2356,7 @@ def measure_timeline(
             signal_reporters=signal_reporters,
             switches=tuple(sorted(switch_frames)),
             cohort_steps=cohort_steps,
+            frame_minutes={int(p): recorded.get(int(p), {}) for p, _d in positions},
             bin_um=bin_um,
             pixel_size_um=_resolve_pixel_size_um(config),
         ),
@@ -2043,7 +2440,7 @@ def measure_timeline(
             "medium_switch": {**none["medium_switch"], "reason": why},
             "steady_state": {**none["steady_state"], "reason": why},
         }
-    signals = pd.concat(sig_parts, ignore_index=True)
+    signals = experiment_cell_groups(pd.concat(sig_parts, ignore_index=True), identity)
     maps = pd.concat(map_parts, ignore_index=True) if map_parts else pd.DataFrame()
     frames = np.arange(int(signals["frame"].min()), int(signals["frame"].max()) + 1)
     grid = pd.DataFrame(
@@ -2094,6 +2491,16 @@ def measure_timeline(
             steps=cohort_steps,
             step_h=step_h,
             tracked=(int(frames[0]), int(frames[-1])),
+        ),
+        "switch_evidence": _switch_evidence(
+            signals,
+            declared,
+            hours,
+            channels,
+            disturbances,
+            steps=cohort_steps,
+            step_h=step_h,
+            levels=_dose_levels(source_dir, config, analysis, gate, declared),
         ),
     }
 
@@ -2494,5 +2901,163 @@ def draw_switch_figure(
     # gate here only feeds the steady-state panels, which growth_depth_analysis
     # draws under active_exclusions.
     with active_footnote(wrap_footnote(fig, _switch_figure_note(block))):
+        _save_figure_atomic(fig, out_path, dpi=PLOT_DPI)
+    return True
+
+
+#: The panels of `draw_switch_evidence_figure` under the growth, cell-size and
+#: background ones: each `TRACKING_RATES` event and its axis label.
+_TRACKING_LABELS = {
+    "births_without_mother": "New tracks,\nno mother (%)",
+    "ends_without_division": "Tracks lost\nor exited (%)",
+    "steps_over_gate": "Steps over the\ngrowth gate (%)",
+}
+
+
+def draw_switch_evidence_figure(
+    signals: Any,
+    hours: Mapping[int, float],
+    block: Mapping[str, Any],
+    switch: int,
+    out_path: Any,
+    *,
+    step_h: float,
+    palette: Mapping[str, str],
+) -> bool:
+    """``data_quality_switch_<frame>``: what ``switch_evidence`` is read from, over
+    `SWITCH_VIEW_H` on either side of one declared switch.
+
+    One line per channel (per cell type of a channel that holds two): the median over
+    positions, with the middle half of the positions shaded. From the top: elongation
+    rate, with the followed cells' mean before and after as thick bars; median ln cell
+    area; each background minus its own median, when the tables carry any; and the
+    tracking events, pooled over positions. The switch is dashed, each shared
+    disturbance orange. Returns False when no channel has evidence.
+
+    Args:
+        signals: The per-position, per-frame signals `measure_timeline` returns.
+        hours: Absolute frame -> hours.
+        block: The verdict's ``medium_switch`` block.
+        switch: The declared switch, a frame of ``switch_evidence``.
+        out_path: Where the PNG goes (a Path).
+        step_h: Hours between frames, as `measure_timeline` returns it.
+        palette: Channel -> colour (`channel_color_map`).
+    """
+    from matplotlib.figure import Figure
+
+    from .plotting import (
+        PLOT_DPI,
+        _apply_plot_style,
+        _save_figure_atomic,
+        active_footnote,
+        wrap_footnote,
+    )
+    from .scope import channel_colour, channel_legend
+
+    entries = {int(e["frame"]): e for e in block.get("switch_evidence") or []}
+    found = entries.get(int(switch), {}).get("channels") or {}
+    channels = [ch for ch, got in found.items() if "reason" not in got]
+    at = hours.get(int(switch))
+    if not channels or at is None:
+        return False
+    # Every frame of the view, so an untracked one breaks the line.
+    view = [f for f in sorted(hours) if abs(hours[f] - at) <= SWITCH_VIEW_H]
+    since = {f: hours[f] - at for f in view}
+    x = list(since.values())
+    shown = signals[signals["frame"].isin(view)]
+    backgrounds = [
+        c
+        for c in shown.columns
+        if c.startswith("background_") and shown[c].notna().any()
+    ]
+    events = [
+        e for e in _TRACKING_LABELS if e in shown.columns and shown[e].notna().any()
+    ]
+    labels = [
+        "Elongation\nrate (h⁻¹)",
+        "Median ln\ncell area",
+        *(["Background minus\nits median (counts)"] if backgrounds else []),
+        *(_TRACKING_LABELS[e] for e in events),
+    ]
+    fig = Figure(figsize=(9, 1.9 * len(labels) + 1.0))
+    axes = list(np.atleast_1d(fig.subplots(len(labels), 1, sharex=True)))
+
+    def per_position(rows: Any, column: str) -> Any:
+        return rows.pivot_table(
+            index="frame", columns="position", values=column
+        ).reindex(view)
+
+    def band(ax: Any, table: Any, colour: str, label: str | None = None) -> None:
+        ax.plot(x, table.median(axis=1).to_numpy(), color=colour, lw=1.3, label=label)
+        low, high = (table.quantile(q, axis=1).to_numpy() for q in (0.25, 0.75))
+        ax.fill_between(x, low, high, color=colour, alpha=0.2, lw=0)
+
+    followed = {
+        int(e["frame"]): e["channels"] for e in block.get("cohort_rates") or []
+    }.get(int(switch), {})
+    for channel in channels:
+        rows = shown[shown["channel"] == channel]
+        colour = channel_colour(palette, channel)
+        rate = per_position(rows, "elongation_per_frame") / step_h
+        band(axes[0], rate, colour, channel_legend(palette, channel))
+        kept = followed.get(channel) or {}
+        if "cohort_before" in kept:
+            for key, span in (
+                ("cohort_before", (-SWITCH_COHORT_H, 0)),
+                ("cohort_after", (0, SWITCH_COHORT_H)),
+            ):
+                axes[0].plot(
+                    span,
+                    [kept[key]] * 2,
+                    color=colour,
+                    lw=5,
+                    alpha=0.45,
+                    solid_capstyle="butt",
+                )
+        band(axes[1], per_position(rows, "log_area"), colour)
+        for ax, event in zip(axes[len(labels) - len(events) :], events, strict=True):
+            share = 100 * _pooled_rate(rows, event).reindex(view)
+            ax.plot(x, share.to_numpy(), color=colour, lw=1.3)
+    for i, column in enumerate(backgrounds):
+        table = per_position(shown, column)
+        band(
+            axes[2], table - table.median(), f"C{i}", column.removeprefix("background_")
+        )
+    jolted = [
+        f for f in disturbed_frames(block.get("disturbances") or []) if f in since
+    ]
+    for ax, label in zip(axes, labels, strict=True):
+        ax.axvline(0, color="black", ls="--", lw=1.0)
+        for f in jolted:
+            ax.axvline(since[f], color="#ff5a1f", lw=1.2, alpha=0.6, zorder=0)
+        _apply_plot_style(ax, ylabel=label)
+    for ax in axes[len(labels) - len(events) :]:
+        ax.set_ylim(bottom=0)  # once every channel is drawn: it stops the autoscale
+    axes[-1].set_xlabel("Hours from the declared switch")
+    _add_frame_axis(axes[0], since)
+    fig.suptitle(f"Declared switch at frame {int(switch)}", fontsize=11)
+    # One line of legend under the title, clear of the panels and the frame axis.
+    head = 0.7 / float(fig.get_figheight())
+    fig.legend(
+        *axes[0].get_legend_handles_labels(),
+        loc="upper center",
+        bbox_to_anchor=(0.5, 1 - 0.5 * head),
+        ncol=len(channels),
+        fontsize=9,
+        frameon=False,
+    )
+    if backgrounds:
+        axes[2].legend(fontsize=7, frameon=False, loc="upper right")
+    fig.align_ylabels(axes)
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.75 * head))
+    # exclusion-footnote-exempt: every position read, as `switch_evidence` itself; the
+    # gate feeds only the verdict's per-dose numbers, which are not drawn.
+    note = (
+        "Lines: median over positions; bands: middle half. Thick bars: the followed "
+        "cells. Dashed: the switch."
+    )
+    if jolted:
+        note += " Orange: shared disturbance."
+    with active_footnote(wrap_footnote(fig, note)):
         _save_figure_atomic(fig, out_path, dpi=PLOT_DPI)
     return True

@@ -29,7 +29,9 @@ before you assume any mechanism.
    - the ring (annulus) profile, for the range;
    - the within-frame profile, for a shared time trend;
    - `spearman_partial_self` in the correlations CSV, for own-strain crowding.
-3. Read the peak radius in the interaction-range table only where `peak_status` is `ok`.
+3. Read the interaction range (`interaction_range_microns`) in the interaction-range table, only where
+   `interaction_range_status` is `ok`. The peak radius beside it is another quantity: read it only where
+   `peak_status` is `ok`.
 4. For the effect of partner amount adjusted for own density and depth, read
    `partner_effect_<R>um_whole_chamber.csv` at the top of the `radius_analysis/` tree.
 
@@ -115,8 +117,11 @@ Two steps differ from Dal Co et al.:
 
 - FriendChip, after the Applet, measures a disk around the cell's **centroid**. Dal Co et al. measure from
   the cell's **perimeter**.
-- Selecting interface cells by this share (the `interface_<R>um` scopes) is FriendChip's own step. Neither
-  Dal Co paper selects them.
+- Selecting cells by their surroundings is not in either Dal Co paper. The Applet does it with an upper
+  limit: by default its growth rates keep the cell-frames whose disk is at most 70% mCherry (the cell
+  itself not counted), whichever strain the cell is. FriendChip's `interface_<R>um` scopes use a lower
+  limit on the **partner** share instead (0.1, 0.2 and 0.3 at 5, 10 and 15 µm by default), and keep the
+  unselected whole chamber beside them.
 
 | Piece | Origin |
 |---|---|
@@ -173,7 +178,14 @@ Per (position, channel, R), over the split's cell-frames that have both p_R and 
 
 Level curve    ρ̄(R) = mean over k positions;  bar = t₀.₉₇₅,ₖ₋₁ · SD/√k   (no bar when k = 1)
 
-Interaction range, from the annulus Spearman profile ρ̄(R) of one channel and level
+Interaction range (reported), from the perimeter profile ρ̄(d) of one channel and level
+  range          argmax ρ̄(d) over distances ≥ MIN_PEAK_POSITIONS positions measured;
+                 kept only if ρ̄ > min_peak_correlation
+  ρ̄(d)           mean over positions of Spearman(partner share within d of the
+                 outline, growth), one point per cell, every PERIMETER_FRAME_STRIDE-th
+                 frame, step PERIMETER_STEP_UM up to PERIMETER_MAX_UM
+
+Ring peak, from the annulus Spearman profile ρ̄(R) of one channel and level
   peak radius    argmax ρ̄(R) over radii that ≥ MIN_PEAK_POSITIONS positions measured;
                  kept only if ρ̄ > min_peak_correlation
   weighted mean  Σ R·|ρ̄(R)| / Σ |ρ̄(R)|
@@ -249,7 +261,7 @@ shrink with distance. A configured distance with no cut is an error.
 
 **`output_prefix`** names the sweep's and the bundles' tables and figures. These keep their own names:
 `interaction_index`, `partner_growth_density_*`, `partner_effect_*`, each bundle's `manifest.json`, and the
-job records (`_job.json`, `_level_views_job.json`, `_partner_effect_job.json`). Change the prefix together
+job records (`_job.json`, `_level_views_job.json`, `_split_outputs_job.json`, `_partner_effect_job.json`). Change the prefix together
 with a re-run: the sweep is measured again, and the Radius Correlation tab of `explore` looks for the name
 the config holds now. The warehouse and `interaction_model` find the tables under any prefix.
 
@@ -291,7 +303,7 @@ cell, so the tree exists for the whole chamber only.
 | Part | Where | Holds |
 |---|---|---|
 | Top | `radius_analysis/` | `partner_effect_<R>um_whole_chamber.csv` and its record `_partner_effect_job.json`, over every split ([[Analysis Growth Analysis]]) |
-| Base | `radius_analysis/[<split>/]` | The sweep tables and profiles, the interaction-range table, the nearest-donor tables and figure, `interaction_index`, and the records `_job.json` and `_level_views_job.json` |
+| Base | `radius_analysis/[<split>/]` | The sweep tables and profiles, the interaction-range table, the nearest-donor tables and figure, `interaction_index`, and the records `_job.json`, `_level_views_job.json` and `_split_outputs_job.json` |
 | Bundle | `[<split>/]distance/manual_<R>um/` | The density figures, the partner-fraction bins table and `manifest.json`, for one entry of `distances_microns` |
 
 Each file name also carries its scope and split, as in
@@ -313,6 +325,7 @@ and message, and records the pair in `details.distance_name_collisions`. Pipelin
 | `<prefix>_raw….csv` | base | cell-frame × swept radius | `position`, `position_numeric`, `channel`, `track_id`, `frame`, `circle_radius` (px), `circle_radius_microns`, `partner_fraction`, `self_fraction`, `local_density` (self + partner share), `growth_rate`, `cm_concentration`, `split_descriptor`, `annulus_partner_fraction`, `level` |
 | `<prefix>_correlations….csv` | base | position × channel × radius | `position`, `position_numeric`, `channel`, `circle_radius`, `circle_radius_microns`, the eight correlations (below), `n_cells`, `level`, `split_descriptor` |
 | `<prefix>_interaction_range….csv` | base | channel × level | See *The peak radius* |
+| `<prefix>_interaction_profile….csv` | base | position × channel × distance | `position`, `position_numeric`, `channel`, `distance_microns`, `spearman_perimeter`, `n_cells`, `level`, `split_descriptor`. The profile the reported interaction range is read from, and what `<prefix>_<channel>_interaction_profile….png` draws |
 | `<prefix>_nearest_donor….csv` | base | position × channel | `channel`, `spearman`, `pearson` of growth against the distance to the nearest partner, `n_cells` |
 | `<prefix>_nearest_donor_curve….csv` | base | position × channel × distance bin | `channel`, `distance_bin_lo_microns`, `distance_bin_hi_microns`, `distance_bin_microns` (blank for the open last bin), `mean_growth`, `n` |
 | `<prefix>_partner_fraction_bins….csv` | bundle | position × channel × level × bin | `position`, `channel`, the level, `condition_radius_microns`, `radius_source`, `partner_fraction_bin` (0–9), `partner_fraction_lo`, `partner_fraction_hi`, `n`, `partner_fraction_mean`, `growth_rate_mean`, `growth_rate_sd` (blank for a single row), `local_density_mean` |
@@ -450,7 +463,9 @@ The interaction-range table (`<prefix>_interaction_range_whole_chamber[_<split>]
 |---|---|
 | `n_radii` | Radii in the profile |
 | `n_positions` | The most positions at any radius |
-| `peak_radius_microns`, `peak_spearman_annulus` | The peak's radius, and its mean ρ |
+| `interaction_range_microns` | **The reported interaction range**: where growth and the partner's share of the biomass within a distance of the cell's **outline** correlate most, one point per cell (Dal Co et al.'s estimator) |
+| `interaction_range_spearman`, `interaction_range_status`, `interaction_range_n_positions`, `interaction_range_n_cells` | Its mean ρ, why there is no range (same words as `peak_status`), and what it rests on |
+| `peak_radius_microns`, `peak_spearman_annulus` | The **ring peak**: the same question asked of one ring at a time, from the cell's centre. A different quantity, and the shorter of the two |
 | `peak_status`, `n_positions_at_peak` | The table above, and the positions measured at the peak |
 | `weighted_mean_radius_microns` | Σ r·\|ρ\| ÷ Σ \|ρ\| over the whole profile |
 
@@ -514,6 +529,7 @@ two strains' channel folders are found by name; other folders under `Tracking/Po
 | One strain was never tracked at the position | Skip | `positions_without_labels` |
 | A frame or the encoding fails | rc=1 | `details.movies_lost` |
 | A strain's `tracking_strack.h5` is missing, unreadable or does not match its frame record (run `lineage` again) | rc=1. None of the position's interface movies is drawn; on a tree tracked per split, only that split's movies are lost | `details.movies_lost`, and `movies_lost` in `_movies_manifest.json`, with the reason |
+| One split's label frames are another size than the first split's: the crop was redrawn and only some splits were tracked again (run `tracking`, then `lineage`, again for the position) | rc=1. That split's movies are lost, the others are drawn | The stage message, with both sizes, and the two places above |
 | No distance for a condition in `interface_threshold`, or a second condition at the same radius | The condition is skipped | The log |
 
 A run that can render nothing at all ends rc=1. The stage message names a position only when it got no movie
@@ -601,12 +617,26 @@ its raw table and its correlations table all match:
 | `growth_analysis.min_cells_per_frame`, a declared exclusion, or the pairing of the coupled gate | Measured again (`_level_views_job.json`) |
 | Any position's grouping level: a changed dose, two positions swapped, a map added or removed | Measured again. The log says that the grouping map changed and names the moved positions. Figures for a level that no longer exists are removed |
 | The last run was stopped or failed part-way | Measured again: the records are written only when every output of the split is on disk |
-| Nothing | The sweep is reused. The radius profiles, the interaction-range table, the bundles and the index are redrawn from it. The nearest-donor tables and figure stay as they were |
+| Only what the outputs beside the sweep are drawn from (below) | The sweep is reused. The radius profiles, the interaction-range table, the bundles and the index are drawn again from it. The nearest-donor tables and figure stay as they were |
+| Nothing | The split is kept whole, and `details.splits_reused` names it |
 
-`friendchip plan` reports a split that will be measured again, and `friendchip verify` calls its output
-stale until then.
+**What the other outputs are drawn from.** `_split_outputs_job.json` records it, with every file of the split:
 
-**`partner_effect` has its own record**, `_partner_effect_job.json`, beside its tables. A change to any of
+- the sweep's raw and correlations tables;
+- `min_peak_correlation`, `density_radius_tolerance` and `output_prefix`;
+- the chambers of **this** split that the sparse or coupled gate left out, which can move with `growth_data.csv` while the
+  threshold stays;
+- the grouping factor and its levels, the channels' colours and names, and a chamber's shown name;
+- the chamber depth, the crop's height and the measured back wall.
+
+A split analysed before this record existed is drawn once more, not measured. After changing the code that draws these files, use
+`--force`: it measures and draws every split.
+
+`friendchip plan` counts the sweeps: it reports a split that will be measured again, not one that will only be drawn. `friendchip
+verify` calls the output stale in both cases.
+
+**`partner_effect` is fitted again on every run**, because it reads every split. Its own record,
+`_partner_effect_job.json`, lies beside its tables. A change to any of
 these makes the tables stale until the stage is re-run:
 
 - the sparse threshold, the pairing or a declared exclusion;

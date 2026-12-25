@@ -37,8 +37,9 @@ optional Movies page), then **Run**. Each step unlocks the next once its outputs
 ## 2. Export the TIFFs
 
 On the **Bio2TIFF** page, check the channel table: each channel is named (Phase, and the
-fluorophore of each strain), and the channels you need are selected. Pick the positions and frame
-range, then run the export from the page or from a terminal:
+fluorophore of each strain), and the channels you need are selected. If one strain has no
+fluorescence, tick *One strain is not fluorescent* ([[Segmentation and Identity]] → *One strain with no
+fluorescence*). Pick the positions and frame range, then run the export from the page or from a terminal:
 
 ```bash
 pixi run -e bioio friendchip bio2tiff --config <exp>/friendchip_config.json

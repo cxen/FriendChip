@@ -1,11 +1,12 @@
 # FriendChip Wiki
 
 **FriendChip** is a config-first Python pipeline for microfluidics image analysis. It takes raw
-Leica `.lif` and Nikon `.nd2` timelapse files all the way to quantified single-cell growth rates,
-dose–response curves, spatial cross-feeding interaction lengths, and statistical comparisons.
+Leica `.lif` or Nikon `.nd2` timelapse files, or a folder of TIFFs, all the way to quantified
+single-cell growth rates, dose–response curves, spatial cross-feeding interaction lengths, and
+statistical comparisons.
 
 ```
-bio2tiff → crop/stabilise → denoise → segment → track → lineage → growth & analysis
+bio2tiff → crop/stabilise → (denoise) → segment → track → lineage → growth & analysis
 ```
 
 A single JSON config (`friendchip_config.json`) lives next to each experiment. One webapp
@@ -48,7 +49,7 @@ Every CLI command and every flag, what it does, and when you'd reach for it.
 - **[[Configuration and the Webapp]]** — the config file, the `configure` UI, experiment layout
 - **[[Work Locally]]** — optional rclone staging: run the pipeline on local disk, copy results back
 - **[[Experiment Factors]]** — grouping axes, the `Metadata.txt` schema, `strains.csv`
-- **[[CLI Common Flags]]** — flags shared by every stage command (`--config`, `--test`, …)
+- **[[CLI Common Flags]]** — flags shared by every stage command (`--config`, `--test`, …), the environment variables, and `cleanup`, which removes what a killed run left
 - **[[Command configure]]** — open the config webapp
 - **[[Command import tiffs]]** — start from TIFFs when the `.lif` or `.nd2` file is gone
 - **[[Command validate plan verify]]** — pre-flight checks, checkpoint repair, and `migrate` for configs written by an older FriendChip
@@ -60,7 +61,7 @@ Every CLI command and every flag, what it does, and when you'd reach for it.
 - **[[Claude Code Plugin]]** — the `friendchip` plugin: drive FriendChip and read its outputs from Claude Code outside this repository
 - **[[Command batch]]** — one stage or the whole pipeline over a list of experiments, one at a time; a stage is done when its whole-run report reads `ok` or `partial`
 - **[[Pipeline Stage Commands]]** — bio2tiff, denoising, segmentation, tracking, lineage, accessory_masks, optical_flow, growth_of
-- **[[Analysis Stage Commands]]** — proximity, growth_analysis, growth_time_analysis, growth_radius_analysis, growth_depth_analysis, growth_significance, single_cell_analysis, interaction_model, lineage_selection, data_quality, growth_movies, growth_radius_movies
+- **[[Analysis Stage Commands]]** — proximity, growth_analysis, growth_time_analysis, growth_radius_analysis, growth_depth_analysis, growth_significance, single_cell_analysis, interaction_model, lineage_selection, data_quality, growth_movies, growth_radius_movies, growth_model
 - **[[Command reanalyse]]** — re-run everything downstream of lineage in one shot
 - **[[Command movies and single-track-movie]]** — timelapse and single-cell movies
 - **[[Command growth-model]]** — Greulich dose–response fit (IC50 / MIC)
@@ -114,7 +115,7 @@ from, why it is used, its formulas, and what it cannot tell you.
 | How much of a reporter do the cells hold, and when does that change? | [[Analysis Reporter Expression]] |
 | Is there selection between lineages, and on which trait? | [[Analysis Lineage Selection]] |
 | Can the per-cell numbers be trusted? | [[Analysis Data Quality]] |
-| Does a segmentation-free estimate of biomass growth agree? | [[Analysis Optical Flow]] |
+| Does an estimate of biomass growth made without tracking agree? | [[Analysis Optical Flow]] |
 | How are experiments pooled for cross-replicate statistics? | [[Analysis Cross-Experiment Aggregation]] |
 
 Cells stressed, filamenting or dividing oddly? **[[Guide Growth Elongation and Division]]** says

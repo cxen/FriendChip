@@ -209,6 +209,8 @@ The type decides the cell-type labels and colours. Without `--expt-config` the c
 With no type, channels are drawn green and red, *role not declared*. On an aggregate with identity
 columns, the cell types and labels come from those columns. The flag then only supplies a colour where
 the rows carry no `identity_colour`, and a marker for a type that is neither prototroph nor auxotroph.
+`Phase` on a study of label-free experiments keeps the colour of their own figures, when all of them use
+the same one ([[Command aggregate]] → *The cells of a label-free member*).
 
 ### What gets its own curve
 

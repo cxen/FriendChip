@@ -48,7 +48,6 @@ from friendchip.io.scopes import (
     is_scope,
     scope_file_suffix,
     scopes_available,
-    selects_both_channels,
     table_home,
     table_scope,
 )
@@ -102,6 +101,7 @@ from friendchip.runners._helpers import (
     axis_label,
     axis_title_suffix,
     build_group_map,
+    cell_type_kept_whole,
     cell_type_of,
     channel_colour,
     channel_display_order,
@@ -117,6 +117,7 @@ from friendchip.runners._helpers import (
     find_level_column,
     fingerprint_inputs,
     fit_usability,
+    follow_recorded_colours,
     group_axis,
     has_cell_identity,
     has_positive_baseline,
@@ -303,35 +304,6 @@ def _group_by_cell_type(df: Any) -> Any:
     return out
 
 
-def _cell_type_kept_whole(df: Any, scope: str) -> str | None:
-    """The cell type every row of a study's ``interface_<R>um`` table says the
-    scope keeps over the whole chamber, as the figures' legends name it, or
-    None (the scope line then says "partner").
-
-    A study has no scope record to ask, as one experiment's figures do, but
-    growth_analysis keeps the prototroph whole, so it is the cell type of the
-    rows declared prototroph, whichever channel carries it in a member. None
-    when nothing says (an aggregate without the identity columns, or any strain
-    row its member's record does not bind, whose kept channel is unknown) and
-    when the members name different types.
-
-    Args:
-        df: The scope's rows of the study's table, before any gate.
-        scope: The scope's name.
-    """
-    if not is_interface_scope(scope) or selects_both_channels(scope):
-        return None
-    if not {"channel", "identity_role", "identity_label"} <= set(df.columns):
-        return None
-    strains = df[df["channel"].astype(str).map(_is_fluor_channel)]
-    named = strains["identity_label"].fillna("").astype(str).str.strip()
-    if not len(strains) or named.eq("").any():
-        return None
-    role = strains["identity_role"].fillna("").astype(str).str.strip().str.lower()
-    kept = set(cell_type_of(strains)[role == "prototroph"])
-    return kept.pop() if len(kept) == 1 else None
-
-
 def _by_cell_type(df: Any) -> bool:
     """Is *df*'s ``channel`` column a cell type (`_group_by_cell_type`)?"""
     return CELL_TYPE_COLOUR_COLUMN in getattr(df, "columns", ())
@@ -339,9 +311,10 @@ def _by_cell_type(df: Any) -> bool:
 
 def _cell_type_style(df: Any, expt_config: str | None) -> dict[str, dict]:
     """`_style` keyed by cell type: the label is the type, the colour the
-    identity record's (else the preset's for the type's fluorophore), the marker
-    the type's (`_ROLE_PLOT_STYLE`). Several members' records are reconciled
-    by `study_type_colours`.
+    identity record's or the one the members' own figures use
+    (`follow_recorded_colours`), else the preset's for the type's fluorophore,
+    the marker the type's (`_ROLE_PLOT_STYLE`). Several members' records are
+    reconciled by `study_type_colours`.
 
     A type the record does not bind (``identity_label`` blank on every row: the
     ``<channel> (role not declared)`` type) takes its fluorophore's colour, as
@@ -5054,6 +5027,8 @@ def run_from_paths(
     if positions is not None and "position" in df.columns:
         df = df[position_numbers(df["position"]).isin(list(positions))]
         df = df.reset_index(drop=True)
+    # Over the whole table, so a cell type has one colour in every scope and split.
+    df = follow_recorded_colours(df, "growth_model")
 
     # A cross-experiment table carries every scope its members wrote under
     # `scope`: fit each on its own, never pooled, into
@@ -5106,7 +5081,7 @@ def run_from_paths(
                 continue
             # An interface figure names the cell type kept whole, as one
             # experiment's does from its scope record.
-            with active_scope(scope_name, whole=_cell_type_kept_whole(sub, scope_name)):
+            with active_scope(scope_name, whole=cell_type_kept_whole(sub, scope_name)):
                 results[scope_name] = _run_from_frame(
                     sub.drop(columns=[SCOPE_COLUMN]),
                     data_path,

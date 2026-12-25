@@ -69,6 +69,7 @@ from friendchip.runners._helpers import (
     identity_rows,
     member_cell_identity,
     member_config,
+    member_figure_colours,
     member_tiff_root,
     min_cells_per_frame,
     pair_gate,
@@ -311,6 +312,10 @@ SOURCE_SPECS: tuple[SourceSpec, ...] = (
 
 @dataclass
 class ExperimentMeta:
+    """One row of the database's ``experiments`` table: what identifies an experiment,
+    the settings it was analysed with, and its data-quality verdict.
+    """
+
     experiment_id: str
     date: str
     strain_condition: str
@@ -379,6 +384,10 @@ class ExperimentMeta:
     #: whose rows of such a split were left out, as ``<table> (rows of split
     #: <label>)`` (`_rows_left_out`).
     stale_split_outputs: list[str] = field(default_factory=list)
+    #: The colours the member's figures draw its channels in, as JSON text
+    #: (`member_figure_colours`). Appearance: a column only, in no hash and not
+    #: listed by `_candidate_files`.
+    figure_colours: str = ""
     #: {time-course folder: reason}: curves of another tracking, not ingested.
     refused_time_courses: dict[str, str] = field(default_factory=dict)
     source_files: list[str] = field(default_factory=list)
@@ -1297,6 +1306,13 @@ def _rows_left_out(table: Path, analysis_root: Path, splits: list[str]) -> set[s
     return {f"{rel} (rows of split {label})" for label in splits}
 
 
+def _in_split_folder(path: Path, base: Path) -> bool:
+    """Whether *path* is in a split's folder of its analysis: the first folder below
+    the analysis directory, whose name every file of a split ends in."""
+    inner = path.relative_to(base).parts[1:-1]
+    return bool(inner) and path.stem.endswith(f"_{inner[0]}")
+
+
 def _spec_files(
     analysis_root: Path, spec: SourceSpec, scope: str, config: Mapping[str, Any]
 ) -> tuple[Path, list[Path], set[str]]:
@@ -1308,7 +1324,8 @@ def _spec_files(
     declared, a file is therefore read only when a directory between the analysis
     directory and it is a kept split (`_kept_split_tokens`). A structural directory
     below the split (`<split>/distance/<condition>/`) needs no special case. With no
-    split declared every file is read.
+    split declared every file is read, unless the unsplit run's own files stand beside
+    split folders: the splits were removed, and those are an earlier run's.
 
     A table holding every split in its body (`split_in_body`) sits at the root by
     contract and is always read.
@@ -1325,7 +1342,18 @@ def _spec_files(
         else _kept_split_tokens(config, spec.rel.split("/", 1)[0])
     )
     if tokens is None:
-        return base, files, set()
+        from friendchip.runners._helpers import splits_were_removed
+
+        old = [f for f in files if _in_split_folder(f, base)]
+        if (
+            spec.split_in_body
+            or not old
+            or len(old) == len(files)
+            or not splits_were_removed(config)
+        ):
+            return base, files, set()
+        gone = {f.parent.relative_to(analysis_root).as_posix() for f in old}
+        return base, [f for f in files if f not in set(old)], gone
     kept: list[Path] = []
     stale: set[str] = set()
     for f in files:
@@ -1717,6 +1745,7 @@ def _build_meta(exp_dir: Path, analysis_root: Path) -> ExperimentMeta:
         analysis_params_sha256=_analysis_params_sha256(config),
         ingest_params_sha256=_ingest_params_sha256(config),
         excluded_positions=_declared_or_refuse(config, exp_dir),
+        figure_colours=member_figure_colours(config, analysis_root),
         friendchip_commit=commit,
         friendchip_commit_dirty=commit_dirty,
     )
@@ -2048,7 +2077,10 @@ def _create_views(
     #    take USABLE fits only, by the producer's `status` (`growth_model.fit_usability`); refused
     #    and unconstrained fits are counted, and `growth_model_fits` keeps every row.
     #    All three across-date views count an untrustworthy experiment only in
-    #    `n_untrustworthy` (`_typed`).
+    #    `n_untrustworthy` (`_typed`), and all three average in two steps:
+    #    each acquisition's rows to one value, then the acquisitions. The replicate is
+    #    one date on one microscope, as in `growth_significance_multi` and
+    #    `growth_model`, and `n_dates` counts those.
     from friendchip.runners._helpers import (
         FIT_STATUS_OK,
         FIT_STATUS_UNCONSTRAINED,
@@ -2068,9 +2100,20 @@ def _create_views(
         FALSE`, the rule `v_growth_by_dose` filters on (an experiment with no
         readable verdict stays in). Every across-date aggregate counts only
         trusted rows and `n_untrustworthy` counts the rest, as `n_refused`
-        counts refused fits (user, 2026-11-22)."""
+        counts refused fits (user, 2026-11-22).
+
+        And its `acquisition`, the replicate: the date, plus the microscope where one
+        is recorded, as `growth_significance_multi.acquisition_identity` spells it. A
+        blank or missing microscope leaves the date alone, never NULL, which a count
+        would drop. Not `experiment_id`: that holds the analysis parameters too, so
+        one acquisition analysed twice would be two replicates."""
         unbound = _unbound_cell_type_sql(con, table, "t.channel")
-        trusted = "(e.dq_trustworthy IS NOT FALSE) AS trusted"
+        scope = "e.microscope" if _has("experiments", "microscope") else "NULL"
+        trusted = (
+            "(e.dq_trustworthy IS NOT FALSE) AS trusted, "
+            "CAST(t.date AS VARCHAR) || COALESCE("
+            f"'_' || NULLIF(trim(CAST({scope} AS VARCHAR)), ''), '') AS acquisition"
+        )
         judged_by_qc = """LEFT JOIN experiments e
               ON CAST(e.experiment_id AS VARCHAR) = CAST(t.experiment_id AS VARCHAR)"""
         if "channel_organisms" not in tables:
@@ -2127,55 +2170,73 @@ def _create_views(
                    (trusted AND fit_status_text LIKE '{FIT_STATUS_UNCONSTRAINED}%')
                                                                    AS provisional
             FROM flagged
+        ), per_acquisition AS (
+            SELECT strain_condition, split, cell_type,
+                   {_opt("growth_model_fits", "scope")},
+                   -- One fit per level of a grouping factor apart from the dose (a
+                   -- medium beside the antibiotic): never averaged across levels.
+                   -- NULL on a fit across the whole experiment.
+                   {_opt("growth_model_fits", "axis_factor")},
+                   fit_level AS level,
+                   COALESCE(CAST(model_metric AS VARCHAR), 'unknown') AS model_metric,
+                   acquisition,
+                   count(*) FILTER (WHERE trusted)            AS fits,
+                   count(*) FILTER (WHERE usable)             AS usable_fits,
+                   count(*) FILTER (WHERE provisional)        AS unconstrained,
+                   count(*) FILTER (WHERE trusted AND NOT usable
+                                    AND NOT COALESCE(provisional, FALSE))
+                                                              AS refused,
+                   count(*) FILTER (WHERE NOT trusted)        AS untrustworthy,
+                   avg(IC50) FILTER (WHERE usable)            AS ic50,
+                   avg(TRY_CAST(mic_model AS DOUBLE)) FILTER (WHERE usable)
+                                                              AS mic,
+                   avg(TRY_CAST(half_dose_value AS DOUBLE)) FILTER (WHERE usable)
+                                                              AS half_dose,
+                   count(*) FILTER (WHERE usable AND half_dose_flag)
+                                                              AS extrapolated,
+                   count(*) FILTER (WHERE usable AND half_dose_flag IS NULL
+                                    AND TRY_CAST(half_dose_value AS DOUBLE) IS NOT NULL)
+                                                              AS unflagged
+            FROM scored
+            WHERE IC50 IS NOT NULL
+            GROUP BY strain_condition, split, cell_type, fit_level, acquisition,
+                     COALESCE(CAST(model_metric AS VARCHAR), 'unknown')\
+{_opt_group("growth_model_fits", "scope")}\
+{_opt_group("growth_model_fits", "axis_factor")}
         )
-        SELECT strain_condition, split, cell_type,
-               {_opt("growth_model_fits", "scope")},
-               -- One fit per level of a grouping factor apart from the dose (a
-               -- medium beside the antibiotic): never averaged across levels.
-               -- NULL on a fit across the whole experiment.
-               {_opt("growth_model_fits", "axis_factor")},
-               fit_level AS level,
-               COALESCE(CAST(model_metric AS VARCHAR), 'unknown') AS model_metric,
-               count(DISTINCT date) FILTER (WHERE usable) AS n_dates,
-               count(*) FILTER (WHERE trusted)            AS n_fits,
-               count(*) FILTER (WHERE usable)             AS n_usable,
-               count(*) FILTER (WHERE provisional)        AS n_unconstrained,
-               count(*) FILTER (WHERE trusted AND NOT usable
-                                AND NOT COALESCE(provisional, FALSE))
-                                                          AS n_refused,
+        SELECT strain_condition, split, cell_type, scope, axis_factor, level,
+               model_metric,
+               -- Acquisitions with a usable fit: one date on one microscope each.
+               count(*) FILTER (WHERE usable_fits > 0)    AS n_dates,
+               CAST(sum(fits) AS BIGINT)                  AS n_fits,
+               CAST(sum(usable_fits) AS BIGINT)           AS n_usable,
+               CAST(sum(unconstrained) AS BIGINT)         AS n_unconstrained,
+               CAST(sum(refused) AS BIGINT)               AS n_refused,
                -- Fits of an experiment the QC judged untrustworthy: in no
                -- column above, counted here.
-               count(*) FILTER (WHERE NOT trusted)        AS n_untrustworthy,
-               avg(IC50) FILTER (WHERE usable)            AS ic50_mean,
-               stddev_samp(IC50) FILTER (WHERE usable)    AS ic50_sd,
-               min(IC50) FILTER (WHERE usable)            AS ic50_min,
-               max(IC50) FILTER (WHERE usable)            AS ic50_max,
-               avg(TRY_CAST(mic_model AS DOUBLE)) FILTER (WHERE usable)
-                                                          AS mic_model_mean,
+               CAST(sum(untrustworthy) AS BIGINT)         AS n_untrustworthy,
+               avg(ic50)                                  AS ic50_mean,
+               stddev_samp(ic50)                          AS ic50_sd,
+               min(ic50)                                  AS ic50_min,
+               max(ic50)                                  AS ic50_max,
+               avg(mic)                                   AS mic_model_mean,
                -- IC50 above is Greulich's concentration scale IC50*; this is
                -- the dose that halves growth. NULL on fits from
                -- before the column existed.
-               avg(TRY_CAST(half_dose_value AS DOUBLE)) FILTER (WHERE usable)
-                                                          AS half_inhibition_dose_mean,
-               stddev_samp(TRY_CAST(half_dose_value AS DOUBLE)) FILTER (WHERE usable)
-                                                          AS half_inhibition_dose_sd,
+               avg(half_dose)                             AS half_inhibition_dose_mean,
+               stddev_samp(half_dose)                     AS half_inhibition_dose_sd,
                -- Of the usable fits averaged above: how many put the half
                -- dose past the top dose (an extrapolation of the curve, not a
                -- measured dose), and how many carry a half dose with no flag
                -- (fitted before the flag existed) — unknown, never "within".
                -- IC50_extrapolated tests the scale IC50*, which the half dose
                -- is never below, so it cannot stand in.
-               count(*) FILTER (WHERE usable AND half_dose_flag)
+               CAST(sum(extrapolated) AS BIGINT)
                                                           AS n_half_inhibition_dose_extrapolated,
-               count(*) FILTER (WHERE usable AND half_dose_flag IS NULL
-                                AND TRY_CAST(half_dose_value AS DOUBLE) IS NOT NULL)
+               CAST(sum(unflagged) AS BIGINT)
                                                           AS n_half_inhibition_dose_unflagged
-        FROM scored
-        WHERE IC50 IS NOT NULL
-        GROUP BY strain_condition, split, cell_type, fit_level,
-                 COALESCE(CAST(model_metric AS VARCHAR), 'unknown')\
-{_opt_group("growth_model_fits", "scope")}\
-{_opt_group("growth_model_fits", "axis_factor")}
+        FROM per_acquisition
+        GROUP BY ALL
         """,
     )
 
@@ -2199,31 +2260,43 @@ def _create_views(
             -- n_untrustworthy.
             SELECT *, (trusted AND COALESCE(identifiable_flag, 1) <> 0) AS counted
             FROM judged
-        )
-        SELECT strain_condition, split, cell_type,
-               {_opt("interaction_model_fits", "scope")},
-               level,
-               TRY_CAST(level AS DOUBLE)         AS level_numeric,
-               {_opt("interaction_model_fits", "cm")},
-               count(DISTINCT date) FILTER (WHERE counted)
-                                                 AS n_dates,
-               count(*) FILTER (WHERE trusted)   AS n_rows,
-               count(*) FILTER (WHERE trusted AND identifiable_flag = 1)
-                                                 AS n_identifiable,
-               count(*) FILTER (WHERE trusted AND identifiable_flag = 0)
-                                                 AS n_refused,
-               count(*) FILTER (WHERE trusted AND identifiable_flag IS NULL)
-                                                 AS n_unknown,
-               count(*) FILTER (WHERE NOT trusted) AS n_untrustworthy,
-               avg(screening_length_um) FILTER (WHERE counted)
-                                                 AS screening_length_mean,
-               stddev_samp(screening_length_um) FILTER (WHERE counted)
-                                                 AS screening_length_sd
-        FROM kept
-        WHERE screening_length_um IS NOT NULL
-        GROUP BY strain_condition, split, cell_type, level{
+        ), per_acquisition AS (
+            SELECT strain_condition, split, cell_type,
+                   {_opt("interaction_model_fits", "scope")},
+                   level,
+                   {_opt("interaction_model_fits", "cm")},
+                   acquisition,
+                   count(*) FILTER (WHERE counted)   AS counted_rows,
+                   count(*) FILTER (WHERE trusted)   AS trusted_rows,
+                   count(*) FILTER (WHERE trusted AND identifiable_flag = 1)
+                                                     AS identifiable,
+                   count(*) FILTER (WHERE trusted AND identifiable_flag = 0)
+                                                     AS refused,
+                   count(*) FILTER (WHERE trusted AND identifiable_flag IS NULL)
+                                                     AS unknown,
+                   count(*) FILTER (WHERE NOT trusted) AS untrustworthy,
+                   avg(screening_length_um) FILTER (WHERE counted)
+                                                     AS screening_length
+            FROM kept
+            WHERE screening_length_um IS NOT NULL
+            GROUP BY strain_condition, split, cell_type, level, acquisition{
             _opt_group("interaction_model_fits", "cm")
         }{_opt_group("interaction_model_fits", "scope")}
+        )
+        SELECT strain_condition, split, cell_type, scope, level,
+               TRY_CAST(level AS DOUBLE)         AS level_numeric,
+               cm,
+               count(*) FILTER (WHERE counted_rows > 0)
+                                                 AS n_dates,
+               CAST(sum(trusted_rows) AS BIGINT) AS n_rows,
+               CAST(sum(identifiable) AS BIGINT) AS n_identifiable,
+               CAST(sum(refused) AS BIGINT)      AS n_refused,
+               CAST(sum(unknown) AS BIGINT)      AS n_unknown,
+               CAST(sum(untrustworthy) AS BIGINT) AS n_untrustworthy,
+               avg(screening_length)             AS screening_length_mean,
+               stddev_samp(screening_length)     AS screening_length_sd
+        FROM per_acquisition
+        GROUP BY ALL
         """,
     )
 
@@ -2243,23 +2316,34 @@ def _create_views(
                     AND COALESCE(is_reference, 0) = 0
                     AND COALESCE(emission_scale_pinned, 0) = 0) AS usable
             FROM {_typed("interaction_model_emission")}
-        )
-        SELECT strain_condition, split, cell_type,
-               {_opt("interaction_model_emission", "scope")},
-               level,
-               TRY_CAST(level AS DOUBLE)                     AS level_numeric,
-               {_opt("interaction_model_emission", "cm")},
-               count(DISTINCT date) FILTER (WHERE trusted)   AS n_dates,
-               count(*) FILTER (WHERE trusted)               AS n_rows,
-               count(*) FILTER (WHERE usable)                AS n_usable,
-               count(*) FILTER (WHERE NOT trusted)           AS n_untrustworthy,
-               avg(emission_scale) FILTER (WHERE usable)     AS emission_scale_mean,
-               stddev_samp(emission_scale) FILTER (WHERE usable) AS emission_scale_sd,
-               avg(delta_r_squared) FILTER (WHERE trusted)   AS delta_r_squared_mean
-        FROM scored
-        GROUP BY strain_condition, split, cell_type, level\
+        ), per_acquisition AS (
+            SELECT strain_condition, split, cell_type,
+                   {_opt("interaction_model_emission", "scope")},
+                   level,
+                   {_opt("interaction_model_emission", "cm")},
+                   acquisition,
+                   count(*) FILTER (WHERE trusted)           AS trusted_rows,
+                   count(*) FILTER (WHERE usable)            AS usable_rows,
+                   count(*) FILTER (WHERE NOT trusted)       AS untrustworthy,
+                   avg(emission_scale) FILTER (WHERE usable) AS emission,
+                   avg(delta_r_squared) FILTER (WHERE trusted) AS delta_r2
+            FROM scored
+            GROUP BY strain_condition, split, cell_type, level, acquisition\
 {_opt_group("interaction_model_emission", "cm")}\
 {_opt_group("interaction_model_emission", "scope")}
+        )
+        SELECT strain_condition, split, cell_type, scope, level,
+               TRY_CAST(level AS DOUBLE)                     AS level_numeric,
+               cm,
+               count(*) FILTER (WHERE trusted_rows > 0)      AS n_dates,
+               CAST(sum(trusted_rows) AS BIGINT)             AS n_rows,
+               CAST(sum(usable_rows) AS BIGINT)              AS n_usable,
+               CAST(sum(untrustworthy) AS BIGINT)            AS n_untrustworthy,
+               avg(emission)                                 AS emission_scale_mean,
+               stddev_samp(emission)                         AS emission_scale_sd,
+               avg(delta_r2)                                 AS delta_r_squared_mean
+        FROM per_acquisition
+        GROUP BY ALL
         """,
     )
 
@@ -2282,8 +2366,8 @@ def _create_views(
         """,
     )
 
-    # v_unified_growth_data: column-compatible with growth_aggregate's
-    # unified_growth_data.csv. `chloramphenicol_concentration` is NULL on a non-Cm
+    # v_unified_growth_data: the rates, flags, split and scope of growth_aggregate's
+    # unified_growth_data.csv, not all its columns (the wiki page lists the rest). `chloramphenicol_concentration` is NULL on a non-Cm
     # experiment, never repointed at the axis; the real axis arrives as `level`.
     # `split_label`/`split_descriptor` travel with the rows, because one growth_data.csv
     # holds EVERY split and splits must never be pooled. A legacy table
@@ -2424,6 +2508,7 @@ def _experiments_frame(metas: list[ExperimentMeta]) -> Any:
                 # The directories the ingest left out as an earlier run's
                 # split outputs, as JSON.
                 "stale_split_outputs": json.dumps(m.stale_split_outputs),
+                "figure_colours": m.figure_colours,
                 "content_sha256": m.content_sha256,
                 "ingested_at": m.ingested_at,
             }

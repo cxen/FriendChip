@@ -249,6 +249,12 @@ def _ruled_indexes(dq_dir: Path) -> tuple[dict[str, Path], bool]:
 
 
 def read_review(dq_dir: Path) -> dict[str, Any] | None:
+    """The recorded montage review of a data-quality folder, or ``None`` when there is
+    none or it cannot be read.
+
+    Args:
+        dq_dir: The ``data_quality`` output folder.
+    """
     path = dq_dir / REVIEW_RECORD_NAME
     try:
         data = json.loads(path.read_text(encoding="utf-8"))

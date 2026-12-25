@@ -4730,7 +4730,7 @@ def _render_with_cpu_fallback(
     """Run ``render(encoder)`` on the GPU, retrying once on CPU if it fails/empties.
 
     A GPU (NVENC) encode can fail under session contention — ffmpeg dies and
-    leaves a 0-byte file, and ``_NvencVideoWriter.release`` raises. When the GPU
+    leaves a 0-byte file, and ``FfmpegVideoWriter.release()`` raises. When the GPU
     path was in play, fall back to ``gpu_encode="cpu"`` (libx264, mp4v without
     ffmpeg) so the movie is always produced. CPU-only runs propagate the failure
     unchanged. ``render`` returns True only after the writer PUBLISHED the movie
@@ -5220,10 +5220,12 @@ def run(
             if progress_callback is not None:  # else `logger.info` said it
                 progress_callback(note)
         # One listing per position: its frame maps name the movie by the span the
-        # render draws (the union timeline, see _multipanel_timeline).
+        # render draws (the union timeline, see _multipanel_timeline). Only a name the
+        # grid has a panel for: another position's frames set the movie's length and
+        # file name, though it is never drawn.
         mp_maps = {
             p: m
-            for p in positions
+            for p in in_grid_names
             if p not in mp_refused
             and (
                 m := _position_frame_maps(
@@ -5272,7 +5274,14 @@ def run(
             def _mp(encoder: str) -> bool:
                 return _render_multipanel(
                     src_dir,
-                    positions,
+                    # An uncut image's chambers stay: they are what says the
+                    # movie renders it (`_uncut_slot_images`).
+                    [
+                        p
+                        for p in positions
+                        if p in in_grid_names
+                        or source_position(config, p) in uncut_images
+                    ],
                     active_channels,
                     full_fs,
                     actual_fe,

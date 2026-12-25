@@ -452,14 +452,13 @@ On simulated chambers with a known ℓ_s, the two agreed within a factor of two 
 | `model_identifiable`, `model_fit_status`, `model_r_squared` | This stage's `identifiable`, `fit_status` and `r_squared` |
 | `length_ratio_screening_over_peak` | ℓ_s divided by the peak radius |
 | `peak_comparable` | 1 only when the model's fit is identifiable and the group has a peak |
-| `agree_with_peak_within_2x` | 1 when the ratio lies between 0.5 and 2. Blank when `peak_comparable` is 0 |
 
 1. **`peak_comparable` 0 means there is nothing to compare.** The row is kept, its agreement is blank, and its
    point is hollow.
 2. **A group that only one stage produced is kept too**, with its level. For example, this stage skips a level
    with too few receivers, while the radius analysis still has a row for it.
-3. **The factor of two is a coarse bar.** Both lengths are orders of magnitude from different models of the same
-   cells.
+3. **The ratio is reported, and nothing here is a test.** A correlation peak is expected to lie beyond ℓ_s by
+   a factor that itself changes with ℓ_s, so no band of the ratio means the two agree. Read it as a description.
 
 The peak radius comes from the radius analysis' range table (`*_interaction_range*.csv`):
 

@@ -578,6 +578,15 @@ def in_declared_order(tokens: Iterable[str], declared: Sequence[str]) -> list[st
 def build_split_suffix(
     split_labels: Mapping[str, str | None],
 ) -> tuple[str, str | None]:
+    """The file-name suffix for the split each channel is read from, and the same without
+    its underscore.
+
+    One shared split gives ``_<split>``. Different ones name each channel, such as
+    ``_gfp-early_mcherry-late``. No split gives an empty suffix and ``None``.
+
+    Args:
+        split_labels: The split of each channel; ``None`` where it has none.
+    """
     sanitized = {k: sanitize_split_label(v) for k, v in split_labels.items()}
     unique = sorted({v for v in sanitized.values() if v})
     if not unique:
@@ -590,6 +599,12 @@ def build_split_suffix(
 
 
 def apply_suffix_to_path(path: Path, suffix: str) -> Path:
+    """``path`` with ``suffix`` added to its name, before the extension.
+
+    Args:
+        path: The file or folder path.
+        suffix: What to add; empty leaves the path as it is.
+    """
     if not suffix:
         return path
     if path.suffix:
@@ -870,6 +885,12 @@ def normalize_selected_splits(value: object, *, key: str | None = None) -> list[
 
 
 def describe_split_token(token: str | None) -> str:
+    """How a message names a split: its cleaned name, or the word for an unsplit
+    experiment.
+
+    Args:
+        token: The split's name; ``None`` or the unsplit token for no split.
+    """
     if not token or token == ROOT_SPLIT_TOKEN:
         return ROOT_SPLIT_LABEL
     sanitized = sanitize_split_label(token)
@@ -1096,6 +1117,15 @@ def discover_split_directories(
     channels: Sequence[str],
     excludes: Iterable[str],
 ) -> tuple[list[str], bool]:
+    """The split folders found under a tracking tree, and whether its unsplit output is
+    there too.
+
+    Args:
+        tracking_root: The ``Tracking/`` folder; ``None`` finds nothing.
+        positions: Position numbers to look under; ``None`` looks under all.
+        channels: The channel folders to look in.
+        excludes: Folder names that are never a split, such as ``lineage``.
+    """
     # `channels` and `excludes` are REQUIRED: a default of the
     # literal GFP/mCherry pair is the data loss on a Phase-only experiment
     # (hardcoded strain channels), and no exclude set discovers
@@ -1144,12 +1174,29 @@ class _TrackedTree:
         superseded: ``(channel_dir, folder)`` for every split folder beside a
             whole-movie tree: the per-split run's, which the whole movie
             replaced.
+        rooted: The per-split channel dirs whose root ``lineage/`` the lineage
+            stage wrote.
     """
 
     folders: dict[str, list[Path]] = field(default_factory=dict)
     root_available: bool = False
     whole_movie: list[Path] = field(default_factory=list)
     superseded: list[tuple[Path, str]] = field(default_factory=list)
+    rooted: list[Path] = field(default_factory=list)
+
+    def supersede_beside_roots(self) -> None:
+        """Move the split folders beside an unsplit run's ``lineage/`` to
+        ``superseded``. Only while no split is declared: the splits were removed, and
+        the unsplit run is the result asked for."""
+        for name in list(self.folders):
+            left = [d for d in self.folders[name] if d not in self.rooted]
+            self.superseded += [
+                (d, name) for d in self.folders[name] if d in self.rooted
+            ]
+            if left:
+                self.folders[name] = left
+            else:
+                del self.folders[name]
 
 
 def _walk_tracked_tree(
@@ -1193,6 +1240,10 @@ def _walk_tracked_tree(
                 tree.whole_movie.append(channel_dir)
             elif (channel_dir / LINEAGE_DIR_NAME).is_dir():
                 tree.root_available = True
+                # The stage's own record, not the folder: another stage's record may
+                # sit in one lineage never wrote.
+                if (channel_dir / LINEAGE_DIR_NAME / LINEAGE_MANIFEST_NAME).is_file():
+                    tree.rooted.append(channel_dir)
             try:
                 children = sorted(channel_dir.iterdir(), key=lambda p: p.name.lower())
             except FileNotFoundError:
@@ -1421,7 +1472,8 @@ def declared_split_run_order(
     """The splits to process from disk, without the folders of undeclared splits.
 
     Returns ``(order, stale)``. With no split declared, ``order`` is the discovery of
-    `determine_split_run_order`.
+    `determine_split_run_order`, less the split folders beside an unsplit
+    run's ``lineage/``, which are ``stale``.
 
     With splits declared, ``order`` keeps the folders a declared split matches, in
     discovery order and spelt as on disk. ``stale`` names the rest
@@ -1450,6 +1502,8 @@ def declared_split_run_order(
         channels=channels,
         excludes=excludes,
     )
+    if not name_list(list(declared)):
+        tree.supersede_beside_roots()
     superseded = _superseded_labels(tree)
     if not name_list(list(declared)):
         return _discovered_order(
@@ -1492,6 +1546,24 @@ def declared_split_run_order(
                 where=f"{channel_dir.parent.name}/{channel_dir.name}",
             )
     return order, stale + superseded
+
+
+def tracked_unsplit(
+    tracking_root: Path | None, *, channels: Sequence[str], excludes: Iterable[str]
+) -> bool:
+    """Whether every tracked channel is read as one unsplit run, no split declared.
+
+    True once tracking and lineage have run without splits; False while any channel
+    still holds split folders alone, which are then its splits, and for an empty tree.
+
+    Args:
+        tracking_root: The experiment's ``Tracking/`` directory.
+        channels: The channel directories to search under each position.
+        excludes: Child directory names that are never splits.
+    """
+    tree = _walk_tracked_tree(tracking_root, channels=channels, excludes=excludes)
+    tree.supersede_beside_roots()
+    return not tree.folders and bool(tree.rooted or tree.whole_movie)
 
 
 def analysis_split_run_order(

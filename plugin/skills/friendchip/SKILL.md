@@ -1,6 +1,6 @@
 ---
 name: friendchip
-description: Use when working in or on a directory that holds `friendchip_config.json`, `Growth_rates_analysis/`, `Tracking/`, `Segmentation_masks/`, `.friendchip/reports/`, a `friendchip_study.json` or a FriendChip growth warehouse `.duckdb`, even when FriendChip is not named — to say what finished and what is left (`friendchip status`), run or re-run stages, read growth-rate, proximity and dose-response outputs without misreading them, or set up a new project (the system description `lab-biology.md`, sample sheets, configs, experiment records, study registries). FriendChip is a config-first microfluidics timelapse pipeline (Leica .lif / Nikon .nd2 → TIFFs → segmentation → tracking → lineage → per-cell growth rates and spatial / dose-response analyses) driven through its `friendchip` CLI.
+description: Use when working in or on a directory that holds `friendchip_config.json`, `Growth_rates_analysis/`, `Tracking/`, `Segmentation_masks/`, `.friendchip/reports/`, a `friendchip_study.json` or a FriendChip growth warehouse `.duckdb`, even when FriendChip is not named — to say what finished and what is left (`friendchip status`), run or re-run stages, read growth-rate, proximity and dose-response outputs without misreading them, or set up a new project (the system description `lab-biology.md`, sample sheets, configs, experiment records, study registries). FriendChip is a config-first microfluidics timelapse pipeline (Leica .lif, Nikon .nd2 or a folder of TIFFs → one TIFF per frame → segmentation → tracking → lineage → per-cell growth rates and spatial / dose-response analyses) driven through its `friendchip` CLI.
 ---
 
 # Driving FriendChip
@@ -72,13 +72,13 @@ pixi run -e bioio friendchip status --config <exp>/friendchip_config.json --json
 ```
 
 `describe --json` lists every stage (its pixi env, its place in the `pipeline` and `reanalyse`
-orders, its output root), every command with every flag, every config key with its default, the
-help text behind each webapp parameter, and the output layout with its two rules. Read a config
-key's meaning from `parameter_help`, never guess it from the key's name: each entry's `text` says
-what the setting does and its `why` why it is there (empty when the entry gives none), and its
-`config_keys` name the keys it explains. `status --json` carries
-the same verdicts as the table below, as fields, with the same exit code. On an experiment where
-no stage has a report yet, `status` exits 1 and says so: that is "nothing has run", not a failure.
+orders, its output root), every command with every flag (a nested command's under `subcommands`),
+every config key with its default, the help text behind each webapp parameter, and the output layout
+with its two rules. Read a config key's meaning from `parameter_help`, never guess it from the key's
+name: each entry's `text` says what the setting does and its `why` why it is there (empty when the
+entry gives none), and its `config_keys` name the keys it explains. `status --json` carries the same
+verdicts as the table below, as fields, with the same exit code. On an experiment where no stage has
+a report yet, `status` exits 1 and says so: that is "nothing has run", not a failure.
 
 ## 3. Start with `status`, always
 
@@ -106,8 +106,8 @@ A row reading `ok` can still describe the wrong thing. Read the warnings under t
 - **It reports success but reads a stage that did not complete** (`built_on_incomplete_input`).
 - **It ran under another declaration of excluded positions** (`declaration_stale`).
 - **It ran before the coupled replicate gate, which is armed for this experiment**
-  (`coupled_gate_stale`): its level statistics may still hold a chamber the gate now leaves out.
-  Re-run it.
+  (`coupled_gate_stale`; the gate is explained in §5): its level statistics may still hold a chamber
+  the gate now leaves out. Re-run it.
 - **data_quality's verdict is REVIEW NEEDED** (`data_quality_verdict`): a QC job or split produced
   no result, or a ground-truth check failed.
 - **The reports were written on more than one machine** (`multiple_hosts`): they do not all
@@ -129,7 +129,8 @@ A row reading `ok` can still describe the wrong thing. Read the warnings under t
   (`stale_slurm_scripts`): regenerate them (`friendchip generate-slurm --config …`) before the
   next cluster run; an old script can fail on the cluster without a visible error.
 
-`status` never decides work; re-running is your call.
+`wiki/Command-status.md` in the checkout explains every other warning. `status` never decides work;
+re-running is your call.
 
 The table's cells can be cut off when its output is captured by a tool; `--json` holds them whole.
 
@@ -143,12 +144,19 @@ The table's cells can be cut off when its output is captured by a tool; `--json`
 bio2tiff (export)                         crop/stab is applied on the fly; denoising is optional
 → segmentation → tracking → lineage       `batch pipeline` starts here
 → proximity → growth_analysis → data_quality → the other growth analyses → movies → growth_model
-                                          `reanalyse` is this last line
+                                          `reanalyse` is this line
+→ accessory_masks → optical_flow → growth_of      off by default; not in `reanalyse`
 ```
 
-`friendchip plan --config …` prints the exact order for an experiment, and `describe --json`
-gives each stage's `pipeline_position` / `reanalyse_position`. Prefer them over this sketch.
+`friendchip plan --config …` lists every stage in the order a run takes them, the optional and the
+switched-off ones included. `describe --json` gives each stage's `pipeline_position` /
+`reanalyse_position`. Prefer them over this sketch.
 
+- **Only TIFFs, no `.lif` or `.nd2`:** `friendchip import-tiffs --source-dir <exp> --from <folder> --dry-run`
+  prints how it reads the file names; without `--dry-run` it sets the experiment up and exports it.
+  Read `wiki/Guide-Start-from-TIFF-Files.md` in the checkout first.
+- **Denoising is optional.** Nothing reads its frames unless `segmentation.use_denoised`,
+  `optical_flow.denoised_method` or `movies.tiff_source` says so.
 - **Export first:** `bio2tiff` is not part of `pipeline`. Run it (`batch bio2tiff …`), and set the
   crop/stab ROIs in `friendchip configure`, before `batch pipeline`.
 - **One experiment, everything after lineage:** `friendchip reanalyse --config …`.
@@ -182,10 +190,17 @@ once: each sizes itself to the whole machine, and together they run out of memor
 itself and other users' processes.
 
 **After a killed run**, `friendchip cleanup` lists the temp dirs it left, and `--apply` deletes them.
-With `--config` it also covers that experiment's orphaned `*.partial` / `tmp*.tmp` files, its macOS
-junk, and the mask, exported-TIFF and denoised directories of every channel that the sample sheet
-declares holds no strain. While a run holds that config, only the temp files are held back; the rest is
-deleted. Run it without `--apply` first and read the list (§8).
+With `--config` it also covers that experiment's:
+
+- orphaned temporary files (`*.partial`, `tmp*.tmp`) and staging folders;
+- per-split tracking folders that a re-track replaced;
+- stale split cuts of a split that `growth_analysis.selected_splits` leaves out;
+- macOS junk files;
+- mask, exported-TIFF and denoised directories of every channel that the sample sheet declares holds no
+  strain.
+
+While a run holds that config, the first three are listed and kept, even with `--apply`. **The last two
+are deleted all the same.** Run it without `--apply` first and read the list (§8).
 
 ## 5. Reading outputs — the layout is the contract
 
@@ -204,12 +219,18 @@ Growth_rates_analysis/<scope>/<analysis>/<split>/<name>_<scope>_<split>.ext
   `cm_concentrations.csv`) sit at the `Growth_rates_analysis/` root.
 - **Never pool scopes, and never pool splits.** A scope is a different population; a split is a
   different condition and a different time window.
-- **Some positions are deliberately left out of the pooled numbers.** A position × channel below
-  `growth_analysis.min_cells_per_frame` (default 20 cells per frame) is too sparse to be a
-  replicate, and `growth_analysis.excluded_positions` holds positions the user excluded with a
-  reason. Both are dropped from every per-level statistic, fit and summary figure and kept in
-  every per-position output, flagged (`declared_excluded`, `sparse_excluded`, or named in the
-  stage's report). A per-position table therefore holds rows the summary does not.
+- **Some positions are deliberately left out of the pooled numbers**, by three rules:
+  - *sparse*: a position × channel below `growth_analysis.min_cells_per_frame` (default 20 cells per
+    frame) is too sparse to be a replicate (`sparse_excluded`);
+  - *coupled*: in a split listed in `analysis.factors.dose_splits`, both strains of a prototroph +
+    auxotroph position leave when either is sparse (`coupled_excluded`). With that list empty the rule is
+    not applied, and each stage says so;
+  - *declared*: `growth_analysis.excluded_positions` holds positions the user excluded with a reason
+    (`declared_excluded`).
+
+  All three are dropped from every per-level statistic, fit and summary figure and kept in every
+  per-position output, flagged there or named in the stage's report. A per-position table therefore holds
+  rows the summary does not: a mean you compute yourself without the three rules is not the stage's.
 
 Where each analysis writes: `references/outputs.md`.
 
@@ -246,7 +267,12 @@ Tool-level facts that hold for any experiment:
   `partner_effect_<R>um_whole_chamber.csv`. **The interface scopes are not a distance result**: the
   5/10/15 µm discs are nested, so a trend across them cannot separate many far partners from few
   close ones.
-- **Fluorescence intensity is a strain label**, not a phenotype.
+- **Fluorescence is a strain label by default**, not a phenotype. Two settings change what a channel
+  means, so read both in the config first:
+  - `acquisition.fluorescence_is_expression` on: fluorescence is the measurement. Read each reporter against
+    all four backgrounds (`wiki/Analysis-Reporter-Expression.md`), and never `intensity_mean`, which is
+    then Phase brightness.
+  - `acquisition.nonfluorescent_strain` on: one strain has no colour. Its cells are the channel `NonFluor`.
 
 ## 7. Ways a result can look fine and not be
 
@@ -254,7 +280,8 @@ Tool-level facts that hold for any experiment:
 |---|---|
 | A stage exited 0 | `status` says `ok`, not `partial` |
 | `status` says `ok` | no stale-generation, incomplete-input or declaration warning names it (§3) |
-| A Greulich IC50 / MIC | the row's `status`. `fit ok` is a fit; `unconstrained…` is provisional (a parameter sits on its bound, or the IC50's SE exceeds it); `refused: …` (no dose response, `R² ≤ 0`; `lack of fit`) and `skipped: …` (`non-monotone dose-response`, `fewer than 4 concentrations`) are not results. A refusal can itself be the finding; what it means depends on the system (§6) |
+| A Greulich dose-response row (potency, MIC) | Take the potency from `half_inhibition_dose` with its 95% CI. The `IC50` column is the model's concentration scale, **not** the dose that halves growth. `half_inhibition_dose_extrapolated` true: that dose lies past the highest one tested |
+| The same row's fit | its one `status`, before any number. `fit ok` is a fit; `unconstrained…` is provisional (a parameter sits on its bound, or the IC50's SE exceeds it); `refused: …` (no dose response, `R² ≤ 0`; `lack of fit`) and `skipped: …` (`non-monotone dose-response`, `fewer than 4 concentrations`) are not results. A refusal can itself be the finding; what it means depends on the system (§6) |
 | A 95% CI on a dose-response parameter | `ci_basis`: an interval from one date (`positions`) is within-day precision, not between-day. An open end (0 or `inf`) means the data do not bound it |
 | The annulus peak radius in the radius tables | it describes the arrangement; its agreement with ℓ_s does not confirm ℓ_s. A ξ (`correlation_length_um`) in an older range table is a retired estimator that fails humped profiles: ignore it |
 | ℓ_s, the fitted distance over which one partner's contribution fades (`interaction_model`) | `fit_status` is `ok` and `identifiable` is 1; then `saturation_status`: `saturation_degenerate` (a negative amplitude, i.e. more partner field with *less* growth, or K_m far below the field) leaves ℓ_s in the table and `fit_status` unchanged, so it is not screened out for you; then `ell_s_support`: `weak` is a flat profile: the fit cannot tell that length from a field flat across the chamber, so read it as weakly identified. Only the joint across-dose emission fit refuses a negative amplitude regardless of R² (`joint_status` `amplitude_negative`) |

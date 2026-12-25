@@ -185,6 +185,8 @@ directory.
 The plan is JSON on standard output, so `friendchip plan … | jq` works. The summary and any warning go to standard
 error. The summary is printed only for more than one stage.
 
+The stages come in the order a run takes them. Every stage is listed, also one that is optional or switched off.
+
 | Field | What it holds |
 |---|---|
 | `stage`, `title` | the stage's name and title |
@@ -203,18 +205,19 @@ The plan does not list the positions, channels, splits or frames of a stage. `fr
 The summary on standard error says which stages skip finished work:
 
 ```
-Resume on a re-run: 14 of 21 stage(s) skip completed work.
-  skips completed work : bio2tiff, segmentation, tracking, optical_flow, growth_analysis,
-                         growth_time_analysis, growth_radius_analysis, lineage, growth_movies,
-                         growth_radius_movies, data_quality, single_cell_analysis,
-                         interaction_model, growth_significance
-  recomputes everything: denoising, accessory_masks, proximity, ...
+Resume on a re-run: 16 of 21 stage(s) skip completed work.
+  skips completed work : bio2tiff, segmentation, tracking, lineage, growth_analysis,
+                         data_quality, growth_time_analysis, growth_radius_analysis,
+                         growth_depth_analysis, growth_significance,
+                         single_cell_analysis, interaction_model, lineage_selection,
+                         growth_movies, growth_radius_movies, optical_flow
+  recomputes everything: denoising, proximity, growth_model, ...
   Of the work already on disk:
     tracking: 180 job(s) would be SKIPPED, 0 REDONE
 ```
 
-The seven stages that always compute everything are `denoising`, `accessory_masks`, `proximity`, `growth_of`,
-`growth_model`, `growth_depth_analysis` and `lineage_selection`. `growth_analysis` reuses only its window fits, and
+The five stages that always compute everything are `denoising`, `proximity`, `growth_model`, `accessory_masks` and
+`growth_of`. `growth_analysis` reuses only its window fits, and
 only with `growth_analysis.calculate_growth` off ([[Analysis Growth Analysis]] → *Refitting or reusing the window
 fits*).
 
@@ -265,14 +268,15 @@ read are unchanged. If you delete an output, the job runs again. The inputs are 
 | `growth_movies` | One job is a position and split, with both its movies. It follows the split's own files, or what the movie shows: channels, colours, smoothing, brightness ([[Analysis Stage Commands]] → *`growth_movies`*). |
 | `growth_radius_movies` | One job is a movie. It follows the split's own files, the caption, or the colours. One brightness scale covers all distances of a position and split, so a new distance renders them all again ([[Analysis Radius Correlation]] → *The interface movies drawn at that radius*). |
 
-Four stages count splits: `growth_time_analysis`, `single_cell_analysis`, `interaction_model` and
-`growth_significance`. Their pages list what they compare ([[Analysis Growth Over Time]],
-[[Analysis Single-Cell Physiology]], [[Analysis Interaction Model]] and [[Analysis Growth Significance]] → *Which
-splits a re-run redoes*).
+Six stages count splits: `growth_time_analysis`, `single_cell_analysis`, `interaction_model`,
+`growth_significance`, `lineage_selection` and `growth_depth_analysis`. Their pages list what they compare ([[Analysis Growth Over Time]],
+[[Analysis Single-Cell Physiology]], [[Analysis Interaction Model]], [[Analysis Growth Significance]],
+[[Analysis Lineage Selection]] and [[Analysis Chamber Depth]] → *Which splits a re-run redoes*).
 
 - `growth_significance` counts each split once per scope: two splits in seven scopes are fourteen jobs.
 - A split with no tracking output, or no fitted lineage table, counts as `unknown`.
-- A split in which `interaction_model` found nothing to fit is redone every time.
+- `growth_depth_analysis` does not count its whole-movie maps, which are drawn again when any split is.
+- A split in which `interaction_model` found nothing to fit, or `lineage_selection` no row, is redone every time.
 - `growth_radius_analysis` counts only `growth_radius_analysis.selected_splits` and `positions.selected`. It does not
   count every split in the tree, which would count splits a selected-split run never touches.
 
@@ -338,7 +342,8 @@ checkout where they are known. How much more it keeps depends on how that run en
   and any mask that the record does not name.
 - **`interaction_model`, `single_cell_analysis`, `lineage_selection`** and the per-level figures of
   `growth_radius_analysis` must have a record of their settings: `_job.json`, or `_level_views_job.json` in each split
-  of the radius sweep. Without one, or with other settings, they read stale.
+  of the radius sweep. Without one, or with other settings, they read stale. A split's `_split_outputs_job.json` is
+  checked where there is one ([[Analysis Radius Correlation]] → *What a re-run measures again*).
 - **Declared exclusions** (`growth_analysis.excluded_positions`) are part of these records, so a changed declaration
   reads stale ([[Analysis Growth Analysis]] → *A position you exclude*).
 
@@ -352,7 +357,10 @@ each export, the digitizer bits and contrast setting, and the source file's name
 - After an export of another frame range, only the new range is expected. The old range's TIFFs are deleted.
 - A new export reuses a frame only while the settings and the source file still match. Otherwise it exports the whole
   channel again, without `--force`.
-- An interrupted re-export marks its entries, so the next export writes them again.
+- A position that a killed or failed export did not finish (`unfinished`) fails by name. Run `bio2tiff` again: it
+  keeps the frames that are already there and exports the rest.
+- When the settings or the source file changed, the old frames of a channel are deleted before the new ones are
+  written, so a killed re-export never leaves a mix.
 
 `Tiff/_frame_times.json` records when each frame was acquired. Growth fits read it, and `verify` does not.
 

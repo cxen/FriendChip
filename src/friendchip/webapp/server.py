@@ -79,6 +79,7 @@ from friendchip.ui.console import (
 )
 from friendchip.webapp._ssh import is_ssh_session, ssh_server_host
 from friendchip.webapp.busy import webapp_busy
+from friendchip.webapp.segmentation_sidecar import SegmentationSidecar
 from friendchip.webapp.settings_patches import (
     _acquisition_patch,
     _selected_position_names,
@@ -1506,7 +1507,7 @@ def _bio2tiff_test_config(
             config = apply_config_patch(config, patch)
         acquisition = page.get("acquisition")
         if isinstance(acquisition, Mapping):
-            patch, error = _acquisition_patch(acquisition)
+            patch, error = _acquisition_patch(acquisition, config)
             if error or patch is None:
                 return None, error
             config = apply_config_patch(config, patch)
@@ -2161,6 +2162,10 @@ def _checkpoint_statuses(config: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class ServerState:
+    """What one running webapp holds: the open config and its file, the access token, the
+    background runs and the connected pages.
+    """
+
     def __init__(
         self,
         *,
@@ -2209,6 +2214,7 @@ class ServerState:
         self.backup_owed: dict[str, str] = {}
         self.tracking_state: Any = None
         self.tracking_lock = threading.Lock()
+        self.segmentation_sidecar = SegmentationSidecar()
         self.sse_clients: list[queue.Queue[str]] = []
         self.sse_lock = threading.Lock()
         self.flask_app: Flask | None = None  # set by create_flask_app
@@ -2237,6 +2243,7 @@ class ServerState:
         return self._wsgi_server.server_address  # type: ignore[return-value]
 
     def shutdown(self) -> None:
+        self.segmentation_sidecar.stop()
         if self._wsgi_server is not None:
             self._wsgi_server.shutdown()
 
@@ -2271,6 +2278,12 @@ class ServerState:
 
 
 def create_flask_app(state: ServerState) -> Flask:
+    """The webapp's Flask application: its pages, and the token check in front of every
+    request.
+
+    Args:
+        state: The state the pages read and change.
+    """
     from friendchip.webapp.blueprints import (
         PUBLIC_ENDPOINTS,
         QUERY_TOKEN_ENDPOINTS,
@@ -2568,6 +2581,17 @@ def start_config_server(
     *,
     source_dir: str | Path | None = None,
 ) -> tuple[ServerState, threading.Thread, str]:
+    """Start the webapp in a thread, on a free port.
+
+    Over SSH it listens on every network interface, otherwise on this computer only.
+
+    Args:
+        config_path: The config to open; ``None`` with no ``source_dir`` opens none.
+        source_dir: The experiment folder; its own config wins over ``config_path``.
+
+    Returns:
+        The state, the server's thread and the link with its access token.
+    """
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     path = Path(config_path).expanduser().resolve() if config_path else None
     source_path = Path(source_dir).expanduser().resolve() if source_dir else None
@@ -2662,6 +2686,13 @@ def run_config_webapp(
     *,
     source_dir: str | Path | None = None,
 ) -> None:
+    """Start the webapp, print its link, and return when the user finishes or interrupts
+    it.
+
+    Args:
+        config_path: The config to open; ``None`` with no ``source_dir`` opens none.
+        source_dir: The experiment folder; its own config wins over ``config_path``.
+    """
     # Stages run in threads of this process, so their job dashboards are readable
     # here; opt in so they keep tracking even when no terminal is attached (the
     # numbers feed the browser's progress bars over SSE).

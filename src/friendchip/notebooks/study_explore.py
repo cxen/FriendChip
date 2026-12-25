@@ -47,7 +47,7 @@ def _():
 
     # Altair refuses a chart over 20,000 rows; a corpus time course passes that
     # (21,140 per-acquisition rows, 2026-12-01). Every panel is lazy, so only the
-    # open one is serialised and the output cap still holds.
+    # open one is serialised.
     alt.data_transformers.disable_max_rows()
 
     #: The same tables `_helpers/scope._get_channel_metadata` renders every
@@ -61,7 +61,7 @@ def _():
     #: used to be a scheme dropdown that put purple on GFP whatever the sheet
     #: said. Phase is the chamber average's grey, the runners'
     #: `PHASE_COLOUR`, never black (`PhaseIsDrawnAsTheRunnersDrawItTests`); its
-    #: lower-case key is read only by `organism_color` here.
+    #: lower-case key is read only by `organism_palette` here.
     CHANNEL_COLORS = {
         "ProtAux": {"GFP": "#800080", "mCherry": "#B3B300", "phase": "#7F7F7F"},  # identity-door: parity copy of scope's preset colours
         "AuxProt": {"GFP": "#B3B300", "mCherry": "#800080", "phase": "#7F7F7F"},  # identity-door: parity copy of scope's preset colours
@@ -472,7 +472,7 @@ def _(con, db_path, load_error, mo, pl):
 
 
 @app.cell(hide_code=True)
-def _(con, pl, table_names):
+def _(con, level_name, pl, table_names):
     #: Queries that FAILED, as {sql: message}. A swallowed error is the whole
     #: reason this exists: the first version returned an empty frame on any
     #: exception, so two queries naming columns this schema does not have
@@ -497,14 +497,22 @@ def _(con, pl, table_names):
         cell that raises takes every cell depending on it with it. So a failure
         degrades to empty, and lands in `query_errors` so it can be told apart
         from an analysis that was simply never run.
+
+        A ``level`` column read as text comes back spelt as the stages spell it
+        (`level_name`: ``12`` for a stored ``12.0``), so every tab's ticks,
+        legends and level pickers name one level one way.
         """
         if con is None:
             return pl.DataFrame()
         try:
-            return pl.DataFrame(con.sql(sql))
+            frame = pl.DataFrame(con.sql(sql))
         except Exception as exc:  # noqa: BLE001 - boundary
             query_errors[sql] = str(exc)
             return pl.DataFrame()
+        if frame.schema.get("level") != pl.String:
+            return frame
+        names = {v: level_name(v) for v in frame["level"].drop_nulls().unique()}
+        return frame.with_columns(pl.col("level").replace(names))
 
     def has(*names: str) -> bool:
         return all(n in table_names for n in names)
@@ -538,6 +546,9 @@ def _(con, pl, table_names):
     #: JSON list of split tokens), which the Split dropdown opens on. A database
     #: built before the column has no dose split known.
     has_dose_splits = "dose_splits" in _exp_cols
+    #: `experiments.figure_colours`: the colours each acquisition's own figures
+    #: use, as JSON text. A database built before it draws Phase grey.
+    has_figure_colours = "figure_colours" in _exp_cols
     #: `experiments.stale_split_outputs`: what each build left out as
     #: an earlier run's split outputs. A database built before the column read
     #: them as rows; the Overview tab says so.
@@ -564,6 +575,55 @@ def _(con, pl, table_names):
     #: carries the two reported rates only (`growth_radius_movies`).
     growth_columns = _columns_of("growth_data")
 
+    def sheet_role_sql(alias: str) -> tuple[str, str, str]:
+        """The sheet's role for a row's chamber on its channel, lower case:
+        ``(role, paired, join)``.
+
+        `cell_identity` answers per position, so a plate imaging the pair both
+        ways round has a role at each chamber. A position it does not bind, and
+        a database built before the table, takes the one role `channel_organisms`
+        holds for the channel across the acquisition, if it holds one. ``role``
+        is NULL where neither says. ``paired`` is whether the position has a
+        prototroph and an auxotroph. ``join`` is empty where neither table is
+        there, and cannot multiply rows.
+
+        Args:
+            alias: The table's alias; it carries `experiment_id`, `position` and
+                `channel`.
+        """
+        said = []
+        if {"experiment_id", "position", "channel", "identity_role"} <= (
+            _columns_of("cell_identity")
+        ):
+            said.append(
+                "select experiment_id, try_cast(position as double) as pos, channel, "
+                "lower(trim(identity_role)) as bound, cast(null as varchar) as declared "
+                "from cell_identity"
+            )
+        if has("channel_organisms", "growth_data"):
+            said.append(
+                "select o.experiment_id, p.pos, o.channel, cast(null as varchar) as bound, "
+                "lower(trim(o.role)) as declared from channel_organisms o "
+                "join (select distinct experiment_id, "
+                "try_cast(position as double) as pos from growth_data) p "
+                "using (experiment_id)"
+            )
+        if not said:
+            return "cast(null as varchar)", "false", ""
+        roles = (
+            "select experiment_id, pos, channel, "
+            "coalesce(max(nullif(bound, '')), max(nullif(declared, ''))) as role "
+            f"from ({' union all by name '.join(said)}) group by 1, 2, 3"
+        )
+        return "sr.role", "coalesce(sr.paired, false)", (
+            "left join (select *, bool_or(role = 'prototroph') over chamber "
+            "and bool_or(role = 'auxotroph') over chamber as paired "
+            f"from ({roles}) window chamber as (partition by experiment_id, pos)) sr "
+            f"on sr.experiment_id = {alias}.experiment_id "
+            f"and sr.channel = {alias}.channel "
+            f"and sr.pos = try_cast({alias}.position as double)"
+        )
+
     #: The interface rows every interface panel reads, as one relation with the shape
     #: the retired `interface_growth_data` table had:
     #: `interface_variant`, `distance_condition`, `scope` = chamber/interface,
@@ -571,10 +631,12 @@ def _(con, pl, table_names):
     #: they come straight from `growth_data`'s interface scopes (a copy of
     #: io.scopes.parse_scope):
     #:   - `interface` <- `interface_both_<R>um`: both cell types at the interface;
-    #:   - `chamber_<proto>_interface_<aux>` <- `interface_<R>um`, the default
-    #:     scope, which already holds the prototroph's whole-chamber rows beside
-    #:     the auxotroph's interface rows; labelled where the sheet names the
-    #:     roles (`channel_organisms`).
+    #:   - `chamber_Prototroph_interface_Auxotroph` <- `interface_<R>um`, the
+    #:     default scope, which already holds the prototroph's whole-chamber rows
+    #:     beside the auxotroph's interface rows, selected per position. Named by
+    #:     ROLE, each chamber's own (`sheet_role_sql`), so a plate imaging the
+    #:     pair both ways round is one view with the rest. A position the sheet
+    #:     does not pair stays out, and `mixed_plate_note` names it.
     #: Both families share one `distance_condition` per distance
     #: (`interface_<R>um`), so a radius offers both variants.
     #: A database built before the scopes reads its legacy table unchanged.
@@ -596,23 +658,17 @@ def _(con, pl, table_names):
             f"{_radius} as radius_microns "
             f"from growth_data g where {_both_scope} and {_token} <> ''"
         ]
-        if has("channel_organisms"):
-            _roles = (
-                "(select experiment_id, "
-                "max(channel) filter (where lower(role) = 'prototroph') as proto, "
-                "max(channel) filter (where lower(role) = 'auxotroph') as aux "
-                "from channel_organisms group by experiment_id)"
-            )
+        _role, _paired, _role_join = sheet_role_sql("g")
+        if _role_join:
             _parts.append(
                 f"select {_cols}, g.split_label as split, "
-                "'chamber_' || r.proto || '_interface_' || r.aux as interface_variant, "
+                "'chamber_Prototroph_interface_Auxotroph' as interface_variant, "
                 f"{_condition} as distance_condition, "
-                "case when g.channel = r.proto then 'chamber' else 'interface' end as scope, "
-                f"{_radius} as radius_microns "
-                f"from growth_data g join {_roles} r using (experiment_id) "
-                f"where {_default_scope} and {_token} <> '' "
-                "and r.proto is not null and r.aux is not null "
-                "and g.channel in (r.proto, r.aux)"
+                f"case when {_role} = 'prototroph' then 'chamber' else 'interface' end "
+                f"as scope, {_radius} as radius_microns "
+                f"from growth_data g {_role_join} "
+                f"where {_default_scope} and {_token} <> '' and {_paired} "
+                f"and {_role} in ('prototroph', 'auxotroph')"
             )
         iface_source = "(" + " union all by name ".join(_parts) + ")"
         iface_columns = growth_columns
@@ -743,9 +799,9 @@ def _(con, pl, table_names):
     return (
         cell_group_sql, channel_organisms, fit_columns, group_expr, growth_columns, has,
         has_analysis_params, has_cell_identity, has_dose_factor, has_dose_splits,
-        has_named_groups,
+        has_figure_colours, has_named_groups,
         has_stale_split_outputs, iface_columns, iface_source, named_channel_sql, q,
-        query_errors, replicate_expr, whole_sql,
+        query_errors, replicate_expr, sheet_role_sql, whole_sql,
     )
 
 
@@ -758,7 +814,8 @@ def _(CHANNEL_COLORS, alt, channel_organisms, growth_columns, mo, pl):
         "_Colours follow each organism's cell type from its sample sheet "
         "(`channel_organisms.role`): prototroph purple, auxotroph yellow, a "
         "pairing's second auxotroph (by strain name) indigo; a channel whose "
-        "role is not declared keeps its fluorophore's green / red. Shades tell "
+        "role is not declared keeps its fluorophore's green / red. A label-free "
+        "experiment's Phase keeps the colour of its own figures. Shades tell "
         "organisms of one cell type apart._"
     )
     #: The two growth trajectories every runner emits. Hardcoding one here was
@@ -824,11 +881,30 @@ def _(CHANNEL_COLORS, alt, channel_organisms, growth_columns, mo, pl):
         return _STORED_FIT_TOKENS.get(metric_select.value)
 
     def no_stored_fit_note() -> str:
-        """What a fit panel says for a metric the runner never fits."""
+        """What a fit panel says for a metric the stage never fits."""
         return (
             f"_**No `growth_model` fit exists for `{metric_select.value}`**: the "
-            "runner fits the two reported rates and their biomass-weighted twins "
+            "stage fits the two reported rates and their biomass-weighted twins "
             "only, so there is no stored Greulich verdict to show for this metric._"
+        )
+
+    def whole_chamber_only_note() -> str:
+        """What a panel of interface rows says for a rate that has none there; ""
+        for any other metric.
+
+        The cell-number rate and the whole-channel biomass rate need every cell of
+        the chamber, so `growth_analysis` writes neither for an interface scope: no
+        re-run and no rebuild fills them.
+        """
+        if metric_select.value not in (
+            "growth_rate_cell_number_all_windows",
+            "growth_rate_biomass_weighted_whole_channel",
+        ):
+            return ""
+        return (
+            f"⚠️ _`{metric_select.value}` needs every cell of the chamber, so it "
+            "exists for the whole chamber only. Set **Cells within** to the whole "
+            "chamber and read it in the Growth tab, or choose another growth metric._"
         )
 
     normalise_toggle = mo.ui.checkbox(
@@ -1196,9 +1272,11 @@ def _(CHANNEL_COLORS, alt, channel_organisms, growth_columns, mo, pl):
             "red": "#FF0000", "far-red": "#B0006E",
         }.get(fam or "", "#777777")
 
-    def organism_color(df, title="Organism"):
+    def organism_palette(df, recorded, title="Organism"):
         """The organism colour encoding — legend per organism, hue per ROLE
-        (`colour_role`), shade per organism within it."""
+        (`colour_role`), shade per organism within it. ``recorded`` holds the
+        colours the members' own figures use (``{lower-cased channel: colour}``),
+        which come first. The panels call it through `organism_color`."""
         cols = ["organism", "channel"] + (
             ["role"] if df is not None and "role" in df.columns else []
         )
@@ -1214,7 +1292,7 @@ def _(CHANNEL_COLORS, alt, channel_organisms, growth_columns, mo, pl):
             if org in domain:
                 continue
             fam = colour_role(org, ch, row[2] if len(row) > 2 else "")
-            base = (
+            base = recorded.get(ch.lower()) or (
                 CHANNEL_COLORS["default"]["phase"] if fam == "phase"
                 else _ROLE_HUES.get(fam)
                 or CHANNEL_COLORS["default"].get(ch)
@@ -1271,7 +1349,8 @@ def _(CHANNEL_COLORS, alt, channel_organisms, growth_columns, mo, pl):
         colour_binding_note, fade, fluorophore_colour, legend_toggle,
         level_x, live, live_boxplot,
         metric_select, metric_title, metric_token, no_stored_fit_note,
-        normalise_toggle, organism_color, points_toggle, replicates_toggle,
+        whole_chamber_only_note,
+        normalise_toggle, organism_palette, points_toggle, replicates_toggle,
         role_of, with_organism,
     )
 
@@ -1361,6 +1440,66 @@ def _(group_multiselect, mo, roster):
         label="",
     )
     return condition_multiselect, condition_title
+
+
+@app.cell(hide_code=True)
+def _(condition_multiselect, has, has_figure_colours, organism_palette, q):
+    # figure-door: helper cell, its charts are shown by their panels
+    def recorded_group_colours(votes):
+        """``({group: colour}, note)`` from ``(group, channel, record)`` per member
+        and channel, ``record`` being the member's `figure_colours` text. A copy of
+        `_helpers.scope.recorded_group_colours` (this file cannot import
+        FriendChip), held to it by `RecordedFigureColoursParityTests`: a group
+        takes a recorded colour only when every member that says anything records
+        that one; where members differ it keeps its usual colour, and the note
+        says so."""
+        import json
+        import re
+
+        seen = {}
+        for group, channel, text in votes:
+            try:
+                record = json.loads(text)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            own = {
+                str(ch).lower(): c.upper() for ch, c in record.items()
+                if isinstance(c, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", c)
+            }
+            seen.setdefault(str(group), set()).add(own.get(str(channel).lower(), ""))
+        agreed = {g: c for g, cs in seen.items() if len(cs) == 1 for c in cs if c}
+        differ = "; ".join(
+            f"{g} ({', '.join(c or 'the usual colour' for c in sorted(cs))})"
+            for g, cs in sorted(seen.items()) if len(cs) > 1
+        )
+        return agreed, (
+            "Members record different figure colours, so the usual one is drawn: "
+            f"{differ}."
+        ) if differ else ""
+
+    #: THE COLOURS THE MEMBERS' OWN FIGURES USE, over the chosen configurations:
+    #: a label-free experiment's Phase is its cells, never the chamber average's
+    #: grey. Only a member with growth rows on a channel has a say in its colour.
+    _chosen = set(condition_multiselect.value)
+    recorded_colours, recorded_colours_note = recorded_group_colours(
+        (r["channel"], r["channel"], r["figure_colours"])
+        for r in q(
+            "select distinct e.strain_condition, g.channel, e.figure_colours "
+            "from experiments e join growth_data g using (experiment_id)"
+        ).iter_rows(named=True)
+        if str(r["strain_condition"]) in _chosen
+    ) if has_figure_colours and has("growth_data") else ({}, "")
+
+    def organism_color(df, title="Organism"):
+        """The organism colour encoding every panel draws with: `organism_palette`
+        under the chosen configurations' recorded colours."""
+        return organism_palette(
+            df, {ch.lower(): c for ch, c in recorded_colours.items()}, title
+        )
+
+    return organism_color, recorded_colours_note
 
 
 @app.cell(hide_code=True)
@@ -1502,6 +1641,7 @@ def _(
     radius_title,
     replicate_multiselect,
     replicate_title,
+    recorded_colours_note,
     replicates_toggle,
     split_select,
     split_title,
@@ -1522,7 +1662,7 @@ def _(
 
     mo.sidebar(
         [
-            mo.md("## Study Explorer · warehouse"),
+            mo.md("## Study Explorer · database"),
             mo.md("*One study: every analysis in `growth_database.duckdb`, "
                   "across replicates. The growth-rate CSV view is `unified_explore.py`.*"),
             _field(db_title, db_input),
@@ -1536,6 +1676,10 @@ def _(
             _field(split_title, split_select),
             _field(celltype_title, celltype_multiselect),
             colour_binding_note,
+            *(
+                [mo.callout(mo.md(recorded_colours_note), kind="warn")]
+                if recorded_colours_note else []
+            ),
             _field(radius_title, radius_select),
             variant_field,
             _field("Separate traces by", compare_select),
@@ -2137,7 +2281,7 @@ def _():
 def _(
     MIN_CELLS_PER_FRAME, cell_group_sql, group_expr, growth_columns, has,
     has_dose_factor, iface_columns, metric_select, pl, q, replicate_expr, sparse_channel_gate,
-    whole_sql, iface_source,
+    sheet_role_sql, whole_sql, iface_source,
 ):
     #: A metric is only NAMED in a query where its table has the column; else
     #: the value is NULL and the panel says why (`metric_absent`). Naming it
@@ -2224,6 +2368,9 @@ def _(
     #: average two cell types.
     _group_g, _group_join_g = cell_group_sql("g")
     _group_i, _group_join_i = cell_group_sql("i")
+    #: The sheet's role at each interface chamber, NULL where it says none: what
+    #: `mixed_plate_note` tells an unknown role from a pair without a prototroph by.
+    _role_i, _, _role_join_i = sheet_role_sql("i")
     growth = q(
         "select " + replicate_expr("e") + " as replicate, e.strain_condition, "
         + group_expr("e") + " as experiment_group, "
@@ -2249,7 +2396,7 @@ def _(
         + group_expr("e") + " as experiment_group, "
         "e.experiment_id, "
         "coalesce(nullif(e.group_by_factor, ''), '(unbound)') as axis_factor, "
-        f"i.channel, {_group_i} as cell_group, "
+        f"i.channel, {_group_i} as cell_group, {_role_i} as sheet_role, "
         "i.split as split_label, i.position, e.date, e.microscope, "
         f"{_sparse_sql('i', iface_columns)}, "
         "i.interface_variant, i.distance_condition, i.scope, "
@@ -2259,7 +2406,7 @@ def _(
         f"{_dose_sql('i', iface_columns)}, "
         f"{_metric_sql('i', iface_columns)} as value "
         f"from {iface_source} i join experiments e using (experiment_id) "
-        f"{_group_join_i} where e.dq_trustworthy is not false"
+        f"{_group_join_i} {_role_join_i} where e.dq_trustworthy is not false"
     ) if iface_source is not None and has("experiments") else None
 
     #: The gate's inputs for a table keyed by POSITION but not carrying the
@@ -2395,13 +2542,13 @@ def _(iface_growth, mo):
 def _(iface_growth, mo, radius_select):
     #: WHICH CELL TYPES the radius restricts — the `interface_variant` of the
     #: interface rows: `interface` restricts both to the interface;
-    #: `chamber_<proto>_interface_<aux>` takes the prototroph over the whole
-    #: chamber and only the auxotroph at the interface. The token names the
-    #: two CHANNELS (built from the sheet's roles, so the first slot is always
-    #: the prototroph's), and the label names the ROLES — a reversed pair
-    #: (`chamber_mCherry_interface_GFP`) reads the same as the usual one. The
-    #: options are read from the data for the chosen radius, so a study that
-    #: carries one variant offers one.
+    #: `chamber_Prototroph_interface_Auxotroph` takes the prototroph over the
+    #: whole chamber and only the auxotroph at the interface, whichever channel
+    #: holds each at a position. A legacy `interface_growth_data` table names the
+    #: two CHANNELS instead, the prototroph's first (`chamber_mCherry_interface_GFP`
+    #: on a reversed pair), and every such token takes the one label. The options
+    #: are read from the data for the chosen radius, so a study that carries one
+    #: variant offers one.
     def variant_label(token: str) -> str:
         if token == "interface":
             return "Both cell types at the interface"
@@ -2415,8 +2562,8 @@ def _(iface_growth, mo, radius_select):
     if radius_select.value and iface_growth is not None and not iface_growth.is_empty():
         _at = iface_growth.filter(iface_growth["distance_condition"] == radius_select.value)
         for _v in sorted({str(v) for v in _at["interface_variant"].unique().to_list() if v}):
-            # Two channel orders of one role layout are one option: the label
-            # is the key, and both tokens stay selectable through it.
+            # A legacy table's two channel orders of one role layout are one
+            # option: the label is the key, and both tokens stay selectable.
             _opts.setdefault(variant_label(_v), []).append(_v)
     variant_title = "Restrict which cell types"
     variant_select = mo.ui.dropdown(
@@ -2434,18 +2581,21 @@ def _(iface_growth, mo, radius_select):
 
 @app.cell(hide_code=True)
 def _(
-    has_cell_identity, iface_growth, mo, pl, radius_select, sel, split_is_selected,
+    declared_out, has_cell_identity, iface_growth, mo, pl, position_name,
+    position_number, radius_select, sel, sparse_out, split_is_selected,
     variant_label, variant_select,
 ):
     def mixed_plate_note(variant, condition="", narrow=sel):
-        """Names the acquisitions the prototroph-whole, auxotroph-interface view
-        leaves out because a channel there holds two cell types; empty on any
-        other view, and where it leaves none out.
+        """Names the positions the prototroph-whole, auxotroph-interface view
+        leaves out because the sheet does not pair a prototroph with an
+        auxotroph there; empty on any other view, and where it leaves none out.
 
-        That view takes ONE role per channel from the sheet, which a plate
-        imaging the pair both ways round has none of. Such a plate is read off
-        the rows *Both cell types at the interface* draws, so the note never
-        sends a reader to a view without it.
+        A position is named where its roles are unknown, or where its plate
+        holds other cell types on the same channel elsewhere. A whole
+        acquisition of another pairing (two auxotrophs) is not: the view is not
+        about it. Positions are read off the rows *Both cell types at the
+        interface* draws, so the note never sends a reader to a view without
+        them. A chamber a gate left out is the gate's note to name.
 
         Args:
             variant: The `interface_variant` tokens drawn.
@@ -2456,30 +2606,46 @@ def _(
         if (
             rows is None or rows.is_empty() or not variant
             or not all(str(v).startswith("chamber_") for v in variant)
-            or not {"cell_group", "interface_variant"} <= set(rows.columns)
+            or not {"cell_group", "interface_variant", "sheet_role"} <= set(rows.columns)
         ):
             return mo.md("")
-        drawn = rows.filter(pl.col("interface_variant").is_in(list(variant)))
-        rows = narrow(rows.filter(
+        chamber = ["experiment_id", "position"]
+        in_view = pl.concat([
+            f.filter(pl.col("interface_variant").is_in(list(variant))).select(chamber)
+            for f in (rows, sparse_out["iface"][0], declared_out["iface"])
+            if f is not None and not f.is_empty()
+        ]).unique()
+        out = narrow(rows.filter(
             (pl.col("interface_variant") == "interface")
             & pl.col("value").is_not_null()
-            # Without `cell_identity` no chamber's cell type can be read, so every
-            # acquisition the view leaves out is named, saying the database
+            # Without `cell_identity` no chamber's own cell type can be read, so
+            # every position the view leaves out is named, saying the database
             # cannot tell why.
-            & ((pl.col("cell_group") != pl.col("channel")) if has_cell_identity
-               else True)
-            & ~pl.col("experiment_id").is_in(drawn["experiment_id"].unique().to_list())
+            & (
+                ((pl.col("cell_group") != pl.col("channel"))
+                 | pl.col("sheet_role").is_null())
+                if has_cell_identity else True
+            )
             & (pl.col("distance_condition") == condition if condition else True)
-        ))
-        if rows.is_empty():
+        ).join(in_view, on=chamber, how="anti"))
+        if out.is_empty():
             return mo.md("")
-        names = sorted(
-            f"{c} {r}" for c, r in
-            rows.select(["strain_condition", "replicate"]).unique().rows()
-        )
+        partly = set(in_view["experiment_id"].to_list())
+        names = []
+        for (cond, rep, exp), of in sorted(
+            out.group_by(["strain_condition", "replicate", "experiment_id"])
+        ):
+            # Positions only where the view draws the acquisition's others.
+            at = sorted(
+                {position_number(p) for p in of["position"].to_list()} - {None}
+            ) if exp in partly else []
+            names.append(
+                f"{cond} {rep}"
+                + (f" ({', '.join(position_name(n) for n in at)})" if at else "")
+            )
         why = (
-            "A channel there holds two cell types (the pair imaged both ways "
-            "round), and this view needs one per channel."
+            "The sample sheet does not pair a prototroph with an auxotroph there, "
+            "and this view needs both."
             if has_cell_identity else
             "This view needs one cell type per channel from the sheet, and the "
             "sheet gives a channel there none: the pair may be imaged both ways "
@@ -2489,10 +2655,9 @@ def _(
         )
         return mo.callout(mo.md(
             f"**Left out of this view:** {', '.join(names)}. {why} "
-            f"*{variant_label('interface')}* draws "
-            f"{'it' if len(names) == 1 else 'them'}: pick it under **Restrict which "
-            "cell types** in the sidebar, shown once a **Cells within** radius is "
-            "picked."
+            f"*{variant_label('interface')}* draws the cells there: pick it under "
+            "**Restrict which cell types** in the sidebar, shown once a **Cells "
+            "within** radius is picked."
         ), kind="info")
 
     #: The Growth panel's view, and the canvas's: the same cells, but the canvas
@@ -2679,7 +2844,7 @@ def _(MIN_CELLS_PER_FRAME, mo, position_name):
         _n_coupled = sum(len(v) for v in _coupled.values())
         _why = (
             "each experiment against its own `growth_analysis.min_cells_per_frame`, "
-            "flagged `below_min_cells` by the warehouse"
+            "flagged `below_min_cells` in the database"
             if _basis in ("flag", "flag-no-partner") else
             f"`cells_per_frame_median` < {MIN_CELLS_PER_FRAME:g}, the default: this "
             "database predates the `below_min_cells` flag, so each experiment's own "
@@ -2702,7 +2867,7 @@ def _(MIN_CELLS_PER_FRAME, mo, position_name):
             _details = []
             if _by_reason:
                 _details.append(
-                    "**Declared exclusions**: out of every runner's level statistics; "
+                    "**Declared exclusions**: out of every stage's level statistics; "
                     "their per-position outputs keep them as the proof.\n\n"
                     "| Acquisition | Positions | Reason |\n|---|---|---|\n"
                     + "\n".join(
@@ -2727,7 +2892,7 @@ def _(MIN_CELLS_PER_FRAME, mo, position_name):
                 _details.append(
                     "**Partner below the gate**: in a dose split a pair whose "
                     "either strain is below the threshold leaves for both (the "
-                    "runners' coupled gate, `partner_below_min_cells`); the "
+                    "stages' coupled gate, `partner_below_min_cells`); the "
                     "chamber's own count is fine.\n\n"
                     "| Acquisition | Chamber · cell type (own cells/frame) |\n"
                     "|---|---|\n"
@@ -2934,13 +3099,11 @@ def _(pl, position_name):
 
     def within_label(factor, level):
         """`"<factor>: <level>"` as one polars expression: the grouping level a
-        dose curve is drawn within, `""` where there is none. A numeric level is
-        spelt as its float, so a growth row's `5.0` and a stored fit's `5` name
+        dose curve is drawn within, `""` where there is none. The level is spelt
+        by `level_name`, so a growth row's `5.0` and a stored fit's `5` name
         one level."""
-        text = pl.coalesce(
-            level.cast(pl.String).cast(pl.Float64, strict=False).cast(pl.String),
-            level.cast(pl.String),
-        )
+        text = level.cast(pl.String).map_elements(
+            level_name, return_dtype=pl.String, skip_nulls=True)
         return (
             pl.when(level.is_null()).then(pl.lit(""))
             .otherwise(factor.cast(pl.String) + ": " + text)
@@ -3106,7 +3269,8 @@ def _(pl, position_name):
             .then(within_label(pl.col("axis_factor"), pl.col("level")))
             .otherwise(pl.lit(""))
             .alias("within"),
-            pl.col("dose_value").cast(pl.String).alias("level"),
+            pl.col("dose_value").map_elements(
+                level_name, return_dtype=pl.String, skip_nulls=True).alias("level"),
             pl.col("dose_value").alias("dose"),
             pl.lit(factor).alias("axis_factor"),
         )
@@ -3121,7 +3285,8 @@ def _(
     iface_growth,
     left_out_note, metric_absent, metric_select, no_baseline_note,
     normalise_toggle, params_disagreement_note, pl, positive_baselines,
-    radius_select, sel, sparse_out, variant_select,
+    radius_select, sel, sparse_out, variant_label, variant_select,
+    whole_chamber_only_note,
 ):
     #: Per-replicate means, and the mean over what the comparison does NOT
     #: separate. Positions are collapsed first because they are media-coupled
@@ -3135,7 +3300,8 @@ def _(
                 & (iface_growth["distance_condition"] == _cond)
             ) if iface_growth is not None and not iface_growth.is_empty() else None
         )
-        growth_scope = f"cells within {_cond} ({', '.join(_variant)})"
+        # The tokens of one option share one label, whichever channel is whose.
+        growth_scope = f"cells within {_cond} ({variant_label(_variant[0])})"
         _out, _basis = sparse_out["iface"]
         if _out is not None and not _out.is_empty():
             _out = _out.filter(
@@ -3168,13 +3334,17 @@ def _(
         "interface_growth_data" if radius_select.value and variant_select.value
         else "growth_data"
     )
-    metric_gap_note = ""
-    if _table in metric_absent:
+    metric_gap_note = (
+        whole_chamber_only_note() if _table == "interface_growth_data" else ""
+    )
+    if metric_gap_note:
+        pass
+    elif _table in metric_absent:
         metric_gap_note = (
             f"⚠️ _`{_metric}` is not in `{_table}`"
-            + (": `growth_radius_movies` writes the two reported rates only, so "
-               "this metric cannot be drawn within a radius. Choose **Whole "
-               "chamber**, or a reported rate._"
+            + (": this database was built by an older FriendChip, which kept only "
+               "the two reported rates near a partner. Rebuild it with `friendchip "
+               "growth-database`, or choose a reported rate._"
                if _table == "interface_growth_data" else
                ": this database was built before `growth_analysis` wrote it. "
                "Re-run `growth_analysis` on the members and rebuild the "
@@ -3999,7 +4169,8 @@ def _(
         only in the table. Its `ic50` is not the potency.
         """),
         mo.md(f"_No `growth_model_fits` rows for `{metric_token()}`. Run "
-              "`friendchip growth-model` on the members._")
+              "`friendchip growth_model --config <config>` on each member, then "
+              "rebuild the database._")
         if metric_token() is not None and (fits is None or fits.is_empty())
         else mo.md(""),
         ic50_chart,
@@ -4010,7 +4181,8 @@ def _(
         mo.md(
             f"_{_n_half_unflagged} plotted fit(s) carry no extrapolation flag: their "
             "tables predate it, so compare the dose with the top dose yourself, or "
-            "re-run `friendchip growth-model` and rebuild._"
+            "re-run `friendchip growth_model --config <config>` on their members "
+            "and rebuild the database._"
         ) if _n_half_unflagged else mo.md(""),
         mo.md(
             f"_{_n_half_refused} fit(s) `growth_model` refused carry a half dose as a "
@@ -4048,7 +4220,7 @@ def _(
     #: side — the across-radius comparison is this panel's point. Whole
     #: chamber (no radius chosen, so no cell-type choice) shows the first
     #: variant. `iface_variant` is the list of TOKENS of one role layout (both
-    #: channel orders of it), as the sidebar's option carries.
+    #: channel orders of it in a legacy table), as the sidebar's option carries.
     #: The variants on offer are read from the rows the gates left out too, so a
     #: variant whose every chamber left is still chosen, drawn empty and named.
     _by_label: dict[str, list[str]] = {}
@@ -4074,7 +4246,7 @@ def _(
     left_out_note, legend_toggle, level_x, live_boxplot, metric_select,
     mixed_plate_note, mo, organism_color, params_disagreement_note, pl, sel,
     selection_note,
-    sparse_out, split_name, variant_label,
+    sparse_out, split_name, variant_label, whole_chamber_only_note,
 ):
     _sel = sel(iface)
     #: What the gates took out of this panel's rows: the chosen
@@ -4090,13 +4262,18 @@ def _(
         )
     #: Judged on the frame `iface_means` averages; empty when none.
     _params_note = mo.md("")
-    if iface_columns and metric_select.value not in iface_columns:
+    if whole_chamber_only_note():
+        iface_chart = mo.md(whole_chamber_only_note())
+        iface_means = pl.DataFrame()
+    elif iface_columns and metric_select.value not in iface_columns:
         # Said, not drawn as "nothing matches": the table carries the two
         # reported rates only, whatever the selection.
         iface_chart = mo.md(
-            f"⚠️ _`{metric_select.value}` is not in `interface_growth_data`: "
-            "`growth_radius_movies` writes the two reported rates only. Pick "
-            "**positive only** or **all windows, signed** as the growth metric._"
+            f"⚠️ _`{metric_select.value}` is not in `interface_growth_data`: this "
+            "database was built by an older FriendChip, which kept only the two "
+            "reported rates near a partner. Rebuild it with `friendchip "
+            "growth-database`, or pick **positive only** or **all windows, signed** "
+            "as the growth metric._"
         )
         iface_means = pl.DataFrame()
     elif _sel is None or _sel.is_empty() or iface_variant is None:
@@ -4151,20 +4328,19 @@ def _(
         Growth rates of only the cells near a partner, from each experiment's
         interface scopes, with the replicates side by side.
 
-        - **`interface`**: both cell types at the interface
-        - **`chamber_<prototroph>_interface_<auxotroph>`**: the auxotroph at the
-          interface, the prototroph over the whole chamber (only where the
-          sample sheet names the roles)
+        - **Both cell types at the interface**: each strain's cells near the other.
+        - **Prototroph whole chamber + auxotroph at the interface**: every
+          prototroph cell, beside the auxotroph's cells near it (only where the
+          sample sheet names the roles).
         """),
         mo.md(
-            f"*Variant **{variant_label(iface_variant[0])}** "
-            f"({', '.join(f'`{t}`' for t in iface_variant)}), "
+            f"*Drawn: **{variant_label(iface_variant[0])}**, "
             "with every distance side by side. Pick a **Cells within** radius in "
             "the sidebar to choose it with **Restrict which cell types**.*"
         ) if iface_variant is not None else mo.md(
             "_No interface rows: the members' `growth_analysis` wrote no "
             "`interface_<R>um` scope (no `proximity` table), or this database was "
-            "built before the warehouse carried scopes. Run `proximity` and "
+            "built before it carried the interface scopes. Run `proximity` and "
             "`growth_analysis` on the members, then rebuild the database._"
         ),
         iface_chart,
@@ -4483,8 +4659,9 @@ def _(
         """),
         mo.hstack([pf_condition_select, pf_min_n], justify="start", gap=1.5)
         if pf_condition_select is not None else mo.md(
-            "_No `partner_fraction_bins`. Run `growth_radius_analysis` (≥ the 2026-09-15 "
-            "build) on the members, then rebuild the database._"
+            "_No `partner_fraction_bins`: `growth_radius_analysis` has not run on "
+            "the members, or an older FriendChip ran it. Run it on them, then rebuild "
+            "the database._"
         ),
         pf_chart,
         mo.md("" if _absent else selection_note(_b)),
@@ -4994,8 +5171,8 @@ def _(
         )
     if not has("single_cell_size_time"):
         length_chart = mo.callout(mo.md(
-            "**No `single_cell_size_time` table.** This database was built before "
-            "the cell-size time course existed (2026-11-10), or its "
+            "**No `single_cell_size_time` table.** This database was built by an "
+            "older FriendChip, without the cell-size time course, or its "
             "members' `single_cell_analysis` predates it. Re-run "
             "`single_cell_analysis` on the members, then rebuild the database "
             "(`growth-database --study <dir>`)."
@@ -5206,8 +5383,8 @@ def _(has, mo, q):
 
 @app.cell(hide_code=True)
 def _(
-    cell_group_sql, group_expr, growth_columns, has, leave_declared, leave_sparse,
-    pl, q, replicate_expr, split_sql,
+    cell_group_sql, group_expr, growth_columns, has, has_dose_factor,
+    has_dose_splits, leave_declared, leave_sparse, pl, q, replicate_expr, split_sql,
 ):
     #: The stage's own two tables, narrowed to the chosen split: one row per
     #: chamber x cell type x selection of cells (its median and whether the stage
@@ -5275,7 +5452,26 @@ def _(
                 and _gone is not None and not _gone.is_empty()):
             spread_rows = spread_rows.join(
                 _gone.select(_chamber).unique(), on=_chamber, how="anti")
-    return spread_bins, spread_expected, spread_left_out, spread_rows
+    #: The acquisitions whose chosen split has no dose and comes before the last
+    #: one that has, with the dose's factor: a level there is the dose a chamber
+    #: gets LATER, and the stage's axis says so (`_violin_xlabels`).
+    spread_before_dose = q(
+        "with starts as (select experiment_id, split, "
+        "min(try_cast(frame as double)) as first from growth_time group by all), "
+        "doses as (select experiment_id, dose_factor, case when "
+        "json_valid(dose_splits) then from_json(dose_splits, '[\"VARCHAR\"]') end "
+        "as splits from experiments) "
+        "select d.experiment_id, any_value(d.dose_factor) as dose_factor "
+        "from doses d join starts h using (experiment_id) "
+        "join starts l using (experiment_id) "
+        f"where {split_sql('h.split')} and list_contains(d.splits, l.split) "
+        "and not coalesce(list_contains(d.splits, h.split), false) "
+        "and h.first < l.first group by all"
+    ) if has_dose_factor and has_dose_splits and has(
+        "growth_time", "experiments") else pl.DataFrame()
+    return (
+        spread_before_dose, spread_bins, spread_expected, spread_left_out, spread_rows,
+    )
 
 
 @app.cell(hide_code=True)
@@ -5335,7 +5531,7 @@ def _(alt, np, pl):
             ], width)
             wide = density / density.max() * half
             # Every second bin and the last: the curve is smoothed over more than
-            # that, and eight panels must stay under the page's output cap.
+            # that, and half the rows keep eight panels light for the browser.
             kept = np.unique(np.append(np.arange(0, len(at), 2), len(at) - 1))
             at, wide = at[kept], wide[kept]
             outlines.append(pl.DataFrame({
@@ -5428,13 +5624,15 @@ def _(alt, np, pl):
 @app.cell(hide_code=True)
 def _(
     alt, cells_label, chambers_by_acquisition, factor_axis_label, figure, group_key,
-    has, left_out_note, level_name, mo, organism_color, params_disagreement_note, pl,
+    has, left_out_note, mo, organism_color, params_disagreement_note, pl,
     points_toggle, replicates_toggle, sel, selection_note, split_name,
-    spread_bins, spread_cells_select, spread_chart, spread_expected, spread_font,
+    spread_before_dose, spread_bins, spread_cells_select, spread_chart, spread_expected, spread_font,
     spread_frames, spread_left_out, spread_matched_toggle, spread_rows,
 ):
-    #: More panels than this are not drawn at once (the page's output is capped);
-    #: the ones left are named.
+    #: More panels than this are not drawn at once, to keep the page light; the
+    #: ones left are named. Measured on 39 acquisitions with every chamber dot on:
+    #: 3.3 to 7.4 MB. marimo caps a cell's own output, not a tab it loads when
+    #: opened, so no size here blanks the page.
     _MAX_PANELS = 8
     _chamber = ["experiment_id", "channel", "position"]
     _cells = [s for s in spread_cells_select.options.values()
@@ -5512,8 +5710,8 @@ def _(
     if not has("growth_distribution_chambers", "growth_distribution_bins"):
         spread_figure = mo.callout(mo.md(
             "**No growth-distribution tables** (`growth_distribution_chambers`, "
-            "`growth_distribution_bins`). This database was built before they "
-            "existed (2026-12-19), or its members' `growth_significance` predates "
+            "`growth_distribution_bins`). This database was built by an older "
+            "FriendChip, or its members' `growth_significance` predates "
             "the growth violins. Re-run `growth_significance` on the members, then "
             "rebuild the database (`growth-database --study <dir>`)."
         ), kind="warn")
@@ -5530,9 +5728,7 @@ def _(
         # A level is a level OF a factor: two configurations that vary different
         # things but spell a level alike never share a violin.
         _mixed = _d["axis_factor"].n_unique() > 1
-        # Spelt as the stage's ticks spell it: the stored `20.0` is `20`.
-        _level = pl.col("level").map_elements(
-            level_name, return_dtype=pl.String, skip_nulls=True).fill_null("all")
+        _level = pl.col("level").fill_null("all")
         _id = pl.concat_str([pl.col(c).cast(pl.String) for c in _chamber], separator="/")
         _names_of = {s: cells_label(s) for s in _cells}
         _d = _d.with_columns(
@@ -5575,6 +5771,15 @@ def _(
         _high = max((float(f[0]["growth_rate"].max()) for *_, f in _built), default=1.0)
         _room = 0.04 * ((_high - _low) or 1.0)
         _factors = sorted({str(v) for v in _d["axis_factor"].to_list()})
+        _x_title = (
+            "Level" if _mixed or _factors == ["(unbound)"]
+            else factor_axis_label(_factors[0]))
+        _later = {
+            r["experiment_id"] for r in spread_before_dose.iter_rows(named=True)
+            if str(r["dose_factor"] or "").strip()
+            and factor_axis_label(r["dose_factor"]) == _x_title}
+        if set(_d["experiment_id"].to_list()) <= _later:
+            _x_title = f"later {_x_title}"
         _charts = []
         for _key, _rows, _own, _frames in _built:
             _count = {
@@ -5590,8 +5795,7 @@ def _(
                      if len(set(_count.values())) == 1 else
                      "chambers: " + " · ".join(f"{n} {c}" for c, n in _count.items()))
                     + f" · {_n_acq} acquisition(s)"),
-                x_title="Level" if _mixed or _factors == ["(unbound)"]
-                        else factor_axis_label(_factors[0]),
+                x_title=_x_title,
                 y_domain=[_low - _room, _high + _room],
                 name=f"spread_zoom_{len(_charts)}",
                 acquisitions=replicates_toggle.value, chambers=points_toggle.value,
@@ -5876,13 +6080,13 @@ def _(
         )
     #: Rows the chart may inline. Every row is written into the page, escaped,
     #: at ~0.5 kB a row (the default stitched view of a six-acquisition study
-    #: came to 1.9 MB; a 0.25 h bin to 7.3 MB), and marimo replaces the whole
-    #: tab set with a callout past 5 MB: 5000 rows keeps the panel under ~3 MB.
+    #: came to 1.9 MB; a 0.25 h bin to 7.3 MB): 5000 rows keeps the panel under
+    #: ~3 MB, light for the browser.
     _ROW_BUDGET = 5000
     if not has("growth_time"):
         gtime_chart = mo.callout(mo.md(
-            "**No `growth_time` table.** This database was built before the "
-            "growth-rate time course was ingested (2026-11-17). Rebuild it "
+            "**No `growth_time` table.** This database was built by an older "
+            "FriendChip, without the growth-rate time course. Rebuild it "
             "(`growth-database --study <dir>`); the members' existing "
             "`growth_time_analysis` output is enough, nothing needs re-running."
         ), kind="warn")
@@ -6081,7 +6285,7 @@ def _(
                 if _stitch else None
             )
             # Only the plotted columns, values rounded: every row is inlined
-            # into the page, and marimo refuses an output past 5 MB.
+            # into the page.
             _all = pl.concat(
                 [
                     _by_rep.rename({"value": "y"}).with_columns(
@@ -6223,8 +6427,8 @@ def _(
         "Spearman, partialling out own density": "spearman_partial_self",
         "Spearman, within frame": "spearman_within_frame",
         "Pearson, within frame": "pearson_within_frame",
-        "Spearman, annulus (the profile ξ is fitted to)": "spearman_annulus",
-        "Pearson, annulus": "pearson_annulus",
+        "Spearman, ring at that radius (annulus)": "spearman_annulus",
+        "Pearson, ring at that radius (annulus)": "pearson_annulus",
     }
     #: The sweep is stored per CHAMBER (`position`), so it takes the Growth
     #: panel's gates, as the runner's per-level views do: a declared exclusion,
@@ -6326,10 +6530,9 @@ def _(
             ), f"radius_{_col}_{split_name()}", radius_font)
     radius_panel = mo.vstack([
         mo.md("""
-        How far does a neighbour's identity still predict a cell's growth rate? The
-        sweep is the Applet explorer's `Interaction Range Collation`, and the method
-        matters: the plain correlation carries the density confound, the partials
-        remove it, and the annulus profile is the one ξ is fitted to.
+        How far away does a neighbour's identity still go with a cell's growth
+        rate? The plain correlation also carries crowding. The partial correlations
+        remove it, and the ring profile counts each distance once.
         """),
         radius_method if radius_method is not None else mo.md(
             "_No `radius_correlations`. Run `growth_radius_analysis`._"
@@ -7182,9 +7385,10 @@ def _(
         on_change=set_tab,
         # Only the OPEN tab is serialised. Eagerly, the nine panels for the 27
         # Prototroph + Auxotroph experiments came to 12.4 MB in one output, past
-        # marimo's 5 MB cap — and the cap's failure mode is the whole tab set
-        # replaced by a callout, i.e. the notebook drawing nothing (measured on
-        # a large study database).
+        # marimo's cap on one cell's output (8 MB by default), whose failure mode
+        # is the whole tab set replaced by a callout, i.e. the notebook drawing
+        # nothing (measured on a large study database). A tab loaded when it is
+        # opened does not pass through that cap.
         lazy=True,
     )
     panel_tabs

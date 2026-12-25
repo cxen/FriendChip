@@ -64,9 +64,9 @@ For movies coloured by growth rate, run the `growth_movies` and `growth_radius_m
 pixi run -e bioio friendchip movies --source-dir /path/to/experiment
 ```
 
-The command renders timelapse movies from the exported TIFFs, or directly from the source
-`.lif`/`.nd2`. It uses the `movies` settings in the config and asks nothing. The webapp's Movies tab
-sets them up and can also start the render.
+The command renders timelapse movies from the exported TIFFs, or directly from the raw
+file (`.lif`, `.nd2`, or the `.tiffset` that `import-tiffs` writes). It uses the `movies` settings in
+the config and asks nothing. The webapp's Movies tab sets them up and can also start the render.
 
 | Flag | Type | What it does |
 |---|---|---|
@@ -89,8 +89,8 @@ A run's notification, when a service is on, carries the run's summary only ([[Co
 | `raw` | exported TIFFs (`Tiff/`), no transform |
 | `crop_stab` | exported TIFFs with crop and stabilisation applied |
 | `crop_stab_denoised` | the configured denoised set, which is already cropped and stabilised |
-| `lif_no_crop_stab` | straight from the `.lif`/`.nd2`, untransformed (not turned either) |
-| `lif` | from the `.lif`/`.nd2` with crop and stabilisation applied |
+| `lif_no_crop_stab` | straight from the raw file, untransformed (not turned either) |
+| `lif` | from the raw file with crop and stabilisation applied |
 
 **Denoised frames.**
 
@@ -137,7 +137,8 @@ pairings is drawn correctly. Colour follows the cell type, never the fluorophore
 | not described | `default` | GFP green, mCherry red (*role not declared*) |
 
 Other fluorophores work too. A sheet with, say, a YFP prototroph and an mScarlet auxotroph matches no
-preset, and the tab then shows the sheet's own colours with no preset button lit. Channels are matched
+preset, and the tab then shows the sheet's own colours. The button of the saved preset stays lit
+(*Roles not declared* unless you chose another), although the sheet's colours win. Channels are matched
 by name: YFP does not take GFP's colour, nor RFP mCherry's.
 
 **What decides a channel's colour**, strongest first:
@@ -168,6 +169,8 @@ channel still applies.
   sample sheet says holds no strain at a position is not drawn, even if its TIFFs exist. The absent
   strain's panel would show only bleed-through. `friendchip cleanup --config <exp> --apply` removes
   such leftover TIFF directories.
+- **A strain with no fluorescence has no row.** `NonFluor` ([[Segmentation and Identity]] → *One strain
+  with no fluorescence*) has no images of its own. Tick Phase to see its cells.
 - **A selected channel with no frames is named.** The movie is drawn without the channel. The summary
   says *GFP not drawn at Pos01: …* with the reason, `details.channels_not_drawn` lists position →
   channels, and the exit code stays 0.
@@ -531,6 +534,14 @@ With `--multi-track`, `--min-frames` defaults to `--min-shared-frames` and `--ma
 
 The command ends with rc=1 when the cell's mask is found on no frame at all. The movie is still
 written, without a highlighted cell.
+
+**Phase on a raw export** (`acquisition.contrast_adjustment` off). The Phase frames are read again from
+`Tiff/` and get the contrast stretch of a stretched export, so both kinds of experiment look the same.
+The images stored in `tracking_strack.h5` are brightened instead when the TIFFs are gone, when the crop was
+redrawn since `lineage` ran, or when the saved stabilisation shifts are out of date. The picture is then
+still a little darker than a stretched export's. The log says which was used. The three-track figure does
+the same. A fluorescence channel looks the same either way, and nothing changes in a reporter experiment
+(`acquisition.fluorescence_is_expression`).
 
 #### How a track is ranked
 

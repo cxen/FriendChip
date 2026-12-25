@@ -3570,6 +3570,12 @@ def _run_violins(
     try:
         plan = _violin_plan(config, source_dir, quiet=False)
         if plan is None or not plan.tables:
+            # Nothing is drawn; only an earlier run's files taken away is a change.
+            earlier = any(
+                job_manifest_path(directories[scope], _VIOLIN_RECORD).is_file()
+                or any(directories[scope].glob(f"{_VIOLIN_PREFIX}*"))
+                for scope in scopes
+            )
             for scope in scopes:
                 clear(scope, ())
                 job_manifest_path(directories[scope], _VIOLIN_RECORD).unlink(
@@ -3580,7 +3586,7 @@ def _run_violins(
             )
             for note in notes:
                 logger.warning("%s", note)
-            return _ViolinResult({}, notes, plan.refused if plan else [], True)
+            return _ViolinResult({}, notes, plan.refused if plan else [], earlier)
         set_active_axis(plan.whole.axis)
         decisions = {
             scope: _violin_decision(config, plan, scope, force=force_recompute(config))

@@ -84,6 +84,7 @@ def ffmpeg_bin() -> str:
 
 
 def ffmpeg_available() -> bool:
+    """Whether an ``ffmpeg`` program is on the path."""
     return shutil.which("ffmpeg") is not None
 
 

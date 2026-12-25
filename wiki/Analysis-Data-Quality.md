@@ -27,7 +27,7 @@ You have processed an experiment and want to know whether its per-cell tables ca
 ## Reading the figures
 
 Each figure is drawn per split, in the split's folder. An unsplit experiment has no split folder.
-The switch figure is drawn once, at the base.
+The switch figures are drawn once, at the base.
 
 | Figure | What it shows | How to read it |
 |---|---|---|
@@ -35,6 +35,8 @@ The switch figure is drawn once, at the base.
 | `data_quality_parity_<channel>_whole_chamber[_<split>].png` | Each sampled cell's stored area and mean intensity against the recomputed value. The dashed line marks equal values. | Every point should sit on the line. A point off the line is a cell whose stored column disagrees with its mask. |
 | `data_quality_tracking_qc_whole_chamber[_<split>].png` | Four panels: median track length, the share of short tracks, the daughters-over-mother area ratio of each division, and cells per frame. | These are diagnostics, never a pass or fail. Healthy divisions in this pipeline sit near 1.5, not on the dashed line at 1. |
 | `data_quality_medium_switch_whole_chamber.png` | Cell size and elongation rate, per position (thin) and over positions (black), and the backgrounds when the tables carry any. Lines mark each declared switch (black, dashed), disturbance (orange) and growth change (purple). | Where a candidate switch sits against your declared one. Confirm it on the depth × time map before you declare a split (*How to interpret* 5). |
+| `data_quality_switch_<frame>_whole_chamber.png` | One figure per declared switch, a few hours either side, a line per strain. The top panel is the elongation rate, with the followed cells' mean before and after as thick bars. Below are median cell area, each background when the tables carry one, and three tracking rates: new tracks with no mother, tracks lost or exited, and steps over the growth gate. | Does a line jump on one frame, or bend and stay bent? In one strain or both? Did the tracking rates jump on the same frame (*How to interpret* 9)? |
+| `data_quality_switch_frames_<frame>_Pos<NN>_whole_chamber.png` | The whole chamber on each frame around a declared switch, a row per channel, every tracked cell outlined, one contrast per row. Three positions: the largest, the middle and the smallest step in cell size. | Did the image blur, brighten or shift, and did the outlines follow the cells through it? |
 
 ## How to interpret
 
@@ -83,6 +85,17 @@ The switch figure is drawn once, at the base.
    cells drops and the followed cells' rate does not, the cells in the chamber changed: slow cells
    arrived, fast ones left, or tracks broke. If both move, the cells changed pace. Check first that
    the followed cells are still much of the chamber (`cohort_cells_at_end` against `cells_at_end`).
+9. **Read a jump at a switch from several lines together** (`switch_evidence`). It reports numbers and
+   does not judge them.
+   - A step in cell size on one frame, in most positions, is what a focus or pressure jump looks like.
+     Open the frame strips. A change of slope that starts later (`delay_h`) and lasts is a change in growth.
+   - Set each number at the switch against `maximum`, not only `median`: it is itself the largest of the
+     few frames around the switch. A disturbance soon after the switch is part of that `maximum`:
+     `disturbances` lists it.
+   - Births, lost tracks or gate steps far above their usual rate mean the tracks broke there. Growth
+     rates fitted across that frame then rest on fewer, or wrong, links.
+   - Both strains falling together is not proof of an artefact: a new medium can slow both. One strain
+     changing alone is harder to explain by focus or pressure, which reach every cell.
 
 ## Next step
 
@@ -313,7 +326,7 @@ slope of ln(area) does not depend on it.
   no result (`coverage.complete` false, or a split named in `splits_without_result`).
 
 **REVIEW NEEDED takes the experiment out of the study statistics.** `growth-significance-multi`,
-`growth-model --study`, the study notebook and the warehouse views leave the acquisition out until
+`growth-model --base-dir`, the study notebook and the warehouse views leave the acquisition out until
 its verdict is TRUSTWORTHY. A job that crashed for a disk error does this too, until you re-run
 `data_quality`. `v_depth_gradient` is the one warehouse view that keeps it
 ([[Command growth-database]]).
@@ -562,6 +575,7 @@ A switch leaves two traces:
 | `growth_change_frame` (per candidate) | the growth change that answered a disturbance |
 | `n_positions` | how many positions were read |
 | `cohort_rates` | the growth of the followed cells, below |
+| `switch_evidence` | cell size, growth and tracking at each declared switch, below |
 | `tables_not_read` | lineage tables that could not be read (`position`, `channel`, `split`, `reason`); `split` is null for the whole movie's table |
 
 #### The followed cells at each switch
@@ -585,6 +599,43 @@ gives the rate of the same cells before and after each declared switch. Each ent
 - The frame step that ends on the switch is on neither side, because a focus or pressure jump lands there.
 - A channel that cannot be measured has a `reason`. The window runs past the tracked frames, no cell could be
   followed, or the table has no mother column. On a tree tracked per split, the tracks restart at each split.
+
+#### The evidence at each switch
+
+`switch_evidence` has one entry per declared switch. It sets what happened there beside what is usual in
+the same movie, and gives no judgement. The entry of `cohort_rates` with the same `frame` holds the
+followed cells of that switch.
+
+| Field of an entry | Content |
+|---|---|
+| `frame`, `window` | the declared switch, and the frames `SWITCH_COHORT_H` on each side of it |
+| `disturbances` | the shared disturbances inside the window, each with its `offset` from the switch in frames, `last_frame`, the number of `positions` that jumped `of` those read, and the `signals` that did |
+| `level_split` | the dose split the switch starts, or null |
+| `channels` | the numbers below, per channel. A channel that carries two cell types has one entry for each. |
+| `figures` | the figures drawn for this switch |
+
+| Field of a channel | Content |
+|---|---|
+| `area_step` | the change in median ln(cell area) from one frame to the next, the median over positions. `positions_jumped` counts the positions that jump by `DISTURBANCE_Z`, `of` those read, and `positions` gives each one's change on that frame. |
+| `growth_change_frame`, `delay_h` | the first growth change from the switch to the next one that at least one position's own rate shows, and its hours after the switch; null when there is none. A change found a few frames early has a negative delay. The delay has no upper limit: past `SWITCH_RESPONSE_H`, the candidate search does not pair a growth change with a disturbance. |
+| `before_per_h`, `after_per_h` | the elongation rate on the two sides of that change (h⁻¹) |
+| `positions_changed`, `of` | how many positions' own rates change the same way within `SWITCH_RESPONSE_H` of it, of those read |
+| `tracking` | `births_without_mother`: new tracks that name no mother, as a share of the frame's cells. `ends_without_division`: tracks that stop without dividing, as a share of the frame before's cells. A cell that leaves by the chamber's opening is one of them. `steps_over_gate`: the share of tracked steps that change size faster than `growth_analysis.max_step_growth_rate_per_hour`. |
+| `levels` | at a switch into a dose split only: `area_step` and the growth fields for each dose |
+| `reason` | why there are no numbers |
+
+`area_step` and each tracking rate have the same four parts:
+
+| Part | Content |
+|---|---|
+| `at_switch`, `frame` | the largest value within `SWITCH_AGREE_FRAMES` frames of the switch, and its frame |
+| `before`, `after` | the `median` and the `maximum` size on the stretch before the switch and on the one after. A stretch runs from one declared switch to the next, without the frames that near to either. |
+
+- Every position is read, sparse and excluded ones too, except under `levels`. There, a position the
+  replicate gate leaves out of that split's statistics is left out.
+- A dose split is one named in `analysis.factors.dose_splits`. With none declared, no switch has `levels`.
+- A switch whose previous frame is not in the same table has only a `reason`. On a tree tracked per split
+  the tracks restart at each split, so every cell would look newly born. Re-track to measure it.
 
 #### Steady state
 
@@ -666,6 +717,7 @@ one:
   foot lists the candidates as "disturbance + growth change", "disturbance" and "growth change"
   (`disturbance_and_growth_change`, `disturbance_only`, `growth_change_only`), then says whether the
   declared switches agree. A long list ends "and N more"; the block keeps every candidate.
+- `switch_evidence` has no line of its own. It is in the block and the switch figures.
 - The webapp shows none of this ([[Configuration and the Webapp]], *What the webapp does not show*).
 
 | Constant | Value |
@@ -678,6 +730,7 @@ one:
 | `friendchip.runners._helpers.timeline.ONSET_T` | 8.0 |
 | `friendchip.runners._helpers.timeline.SWITCH_RESPONSE_H` | 1.0 |
 | `friendchip.runners._helpers.timeline.SWITCH_AGREE_FRAMES` | 3 |
+| `friendchip.runners._helpers.timeline.SWITCH_VIEW_H` | 3.0 (hours the switch figure shows on each side) |
 | `friendchip.runners._helpers.timeline.SWITCH_COHORT_H` | 1.0 |
 | `friendchip.runners._helpers.timeline.STEADY_SMOOTH_H` | 0.25 |
 | `friendchip.runners._helpers.timeline.STEADY_MIN_H` | 1.0 |
@@ -865,8 +918,11 @@ A sampled run, or one with a position or channel taken out of `positions.selecte
 `channels.selected`, therefore replaces the earlier results for what it left out. Widen the selection and
 run again to get them back.
 
-The run covers every declared split with tracking output, whatever another stage's `selected_splits` says. A tracking
-folder of a split you no longer declare is named in the message and not checked.
+The run covers every declared split that `growth_analysis` has cut. A split that
+`growth_analysis.selected_splits` has always left out has no cut and is skipped, with a warning
+([[Analysis Stage Commands]] → *Splits on a whole-movie tree*). On an experiment tracked once per split,
+every declared split is covered. A tracking folder of a split you no longer declare is named in the
+message and not checked.
 
 Only this analysis's own files are removed: a file you put in the directory yourself is left alone. The
 removal comes after the checks, so a run that produces nothing never deletes a previous good one. The
@@ -896,12 +952,14 @@ failure.
 | `data_quality_montage_index_whole_chamber[_<split>].csv` and `data_quality_montage/<Channel>/Pos<NN>_track_<id>[_seg<k>]_whole_chamber.png` | montage strip, or a channel that drew none | not under `--test`, and with `montage_n_tracks` above 0 |
 | `_jobs/PosNN_<Channel>.json.gz` | the resume record of one job | not under `--test` |
 | `data_quality_medium_switch_whole_chamber.png` | — | at the base only, when a lineage table could be read |
+| `data_quality_switch_<frame>_whole_chamber.png` | declared switch | at the base only, when a table holds the switch frame and the one before |
+| `data_quality_switch_frames_<frame>_Pos<NN>_whole_chamber.png` | declared switch × one of `_SWITCH_FRAMES_POSITIONS` positions | as above, and with the lineage folder's `tracking_strack.h5`. They are not montage strips and need no recorded look. |
 
 **`--test`** checks the first `_TEST_MAX_POSITIONS` tracked positions of the selection, and skips L2a, L2b and
 the montage. Its biomass-weighted layer reads the table of `growth_analysis --test`. It writes under `Growth_rates_analysis/Verifications/whole_chamber/data_quality/`.
 
 `friendchip verify data_quality` needs the verdicts, and a row per job in the invariants summary and,
-outside `--test`, in the parity summary.
+outside `--test`, in the parity summary. It also needs the switch figures the base verdict names.
 
 ### Config
 
@@ -933,6 +991,7 @@ The recompute has no key of its own: it reads `growth_analysis` (*What the recom
 | `friendchip.runners.data_quality._L2B_MASK_IOU_TOL` | 0.95 (mask IoU, at least) | `parity_l2b.pass` |
 | `friendchip.runners.data_quality._L2B_RAW_CORR_TOL` | 0.95 (raw correlation, at least) | `parity_l2b.pass` |
 | `friendchip.runners.data_quality._L2B_MAX_SAMPLE_FRAMES` | 6 (sampled frames, at most) | `parity_l2b` |
+| `friendchip.runners.data_quality._SWITCH_FRAMES_POSITIONS` | 3 (positions, at most) | the frames drawn around a declared switch |
 | `friendchip.runners.data_quality._DIVISION_MASS_SUSPECT_BAND` | (0.5, 1.6) (a mass ratio outside it) | the `division_mass` suspect |
 | `friendchip.runners.data_quality._MASS_CONSERVATION_BAND` | (0.7, 1.3) (the median mass ratio within it, ends included) | `tracking.mass_conservation_in_band` |
 | `friendchip.runners.data_quality._POP_SMOOTH_FRAMES` | 9 (frames in the rolling median) | `population` |

@@ -15,6 +15,7 @@ from friendchip.config.schema import (
     stage_requirements,
     value_is_missing,
 )
+from friendchip.config.store import PIPELINE_STAGE_ORDER
 from friendchip.stages.base import (
     ConfigIssue,
     ProgressCallback,
@@ -41,6 +42,10 @@ TIFF_UPSTREAM = "Tiff"  # tiff-root-exempt: a marker resolved by _tiff_root, not
 
 @dataclass(frozen=True)
 class StageDefinition:
+    """What FriendChip knows of a stage without importing it: its title, config section,
+    runner, environment, inputs and output folder.
+    """
+
     name: str
     title: str
     section: str
@@ -61,8 +66,9 @@ class StageDefinition:
     env: str = ""
     #: Where the stage writes, relative to the experiment directory: ``PosNN`` /
     #: ``<Channel>`` / ``<scope>`` / ``<split>`` are placeholders and ``[…]`` is
-    #: present only on a split experiment. Declared here so `describe` can say it
-    #: without importing a runner; `OutputRootsMatchTheRunnersTests` holds every
+    #: present only on a split experiment (on tracking, lineage and proximity, only on
+    #: one an older version tracked split by split). Declared here so `describe` can
+    #: say it without importing a runner; `OutputRootsMatchTheRunnersTests` holds every
     #: literal segment to a constant of the runner module.
     output_root: str = ""
     #: Whether every selected position needs its cropping AND stabilisation
@@ -315,6 +321,12 @@ STAGES: dict[str, StageDefinition] = {
     ),
 }
 
+#: `STAGES` is walked in the order a run takes the stages: the export and denoising,
+#: which `run_pipeline.sh` leaves to the user, then `PIPELINE_STAGE_ORDER`. `plan`,
+#: `validate`, `describe` and the command-line help list the stages in this order.
+_RUN_POSITION = {stage: i for i, (_env, stage) in enumerate(PIPELINE_STAGE_ORDER)}
+STAGES = dict(sorted(STAGES.items(), key=lambda item: _RUN_POSITION.get(item[0], -1)))
+
 #: The stage aliases, each a subcommand the CLI builds from this table and a
 #: word every other stage argument (``verify``, ``validate --stage``,
 #: ``plan --stage``, ``batch``) reads as its stage. Nothing else is
@@ -337,6 +349,14 @@ def normalize_stage_name(name: str) -> str:
 
 
 def get_stage(name: str) -> StageDefinition:
+    """The definition of a stage, by its name or an accepted alias.
+
+    Args:
+        name: The stage name.
+
+    Raises:
+        KeyError: There is no such stage.
+    """
     normalized = normalize_stage_name(name)
     try:
         return STAGES[normalized]
@@ -386,6 +406,14 @@ def validate_stage(
     *,
     check_upstream: bool = True,
 ) -> list[ConfigIssue]:
+    """Everything that stops a stage from running with this config; an empty list when
+    nothing does.
+
+    Args:
+        config: The experiment config.
+        stage_name: The stage to check.
+        check_upstream: Also require the folder the stage reads to exist.
+    """
     stage = get_stage(stage_name)
     issues: list[ConfigIssue] = []
     source_dir_text = source_directory(config)
@@ -455,21 +483,27 @@ def validate_stage(
 def _reporter_switch_issue(
     config: Mapping[str, Any], stage_name: str
 ) -> ConfigIssue | None:
-    """A quoted ``acquisition.fluorescence_is_expression``, refused by name.
+    """A quoted ``acquisition.fluorescence_is_expression`` or
+    ``acquisition.nonfluorescent_strain``, refused by name.
 
     Every stage, because almost every runner reaches the switch through its
     channel scope (`_resolve_channels`), and a raise from there would name no
     stage. Refused here, rc=1 before any runner starts. Imported
     lazily, like the ROI check.
     """
-    from friendchip.runners._helpers.scope import fluorescence_is_expression
+    from friendchip.runners._helpers.scope import (
+        fluorescence_is_expression,
+        nonfluorescent_strain,
+    )
 
-    try:
-        fluorescence_is_expression(config)
-    except ValueError as exc:
-        return ConfigIssue(
-            stage_name, str(exc), path="acquisition.fluorescence_is_expression"
-        )
+    for read, path in (
+        (fluorescence_is_expression, "acquisition.fluorescence_is_expression"),
+        (nonfluorescent_strain, "acquisition.nonfluorescent_strain"),
+    ):
+        try:
+            read(config)
+        except ValueError as exc:
+            return ConfigIssue(stage_name, str(exc), path=path)
     return None
 
 
@@ -506,6 +540,12 @@ def _missing_rois_issue(
 
 
 def stage_statuses(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """For each stage: its title, whether its required settings are filled in, and which
+    are not.
+
+    Args:
+        config: The experiment config.
+    """
     statuses: dict[str, dict[str, Any]] = {}
     for name, stage in STAGES.items():
         missing = missing_stage_requirements(config, name)
@@ -663,6 +703,18 @@ def run_stage(
     test: bool = False,
     progress_callback: ProgressCallback | None = None,
 ) -> StageResult:
+    """Run one stage: check the config, call its runner, record the result and notify.
+
+    A config the stage cannot use is refused before the runner is loaded. After a
+    successful real run, outputs of splits the config no longer declares are removed.
+
+    Args:
+        config: The experiment config.
+        stage_name: The stage to run.
+        test: Run the reduced test, whose outputs go under ``Verifications/`` and
+            which leaves no report.
+        progress_callback: Called with each progress message.
+    """
     # [INV-22] Forget the previous stage's grouping axis. `reanalyse` runs all
     # stages in ONE process, so a leaked axis would police the wrong stage's
     # figures — a guard that is wrong is worse than one that is absent. A runner

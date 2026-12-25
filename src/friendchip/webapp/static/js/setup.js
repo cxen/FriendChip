@@ -1,6 +1,6 @@
 /* setup.js — Bio2TIFF tab + experiment/acquisition setup */
 
-import { storedOn, api, log, setTerminalLines, updateProgress, elsewhereNote, autoSave, wireAutosave, debounce, flushSave, hasUnsavedEdits } from './utils.js';
+import { setMenu, storedOn, api, log, setTerminalLines, updateProgress, elsewhereNote, autoSave, wireAutosave, debounce, flushSave, hasUnsavedEdits } from './utils.js';
 import { state } from './state.js';
 import { updateTiffImportControls } from './tiff-import.js';
 
@@ -430,11 +430,13 @@ export function populateExperimentInfo(config) {
 export function populateAcquisition(config) {
   const acq = config.acquisition || {};
   const bitsEl = document.getElementById("acquisitionDigitizerBits");
-  if (bitsEl) bitsEl.value = acq.digitizer_bits || "16";
+  setMenu(bitsEl, acq.digitizer_bits || "16");
   const contrastEl = document.getElementById("acquisitionContrastAdj");
   if (contrastEl) contrastEl.checked = storedOn(acq.contrast_adjustment);
   const expressionEl = document.getElementById("acquisitionFluorescenceIsExpression");
   if (expressionEl) expressionEl.checked = storedOn(acq.fluorescence_is_expression);
+  const nonfluorescentEl = document.getElementById("acquisitionNonfluorescentStrain");
+  if (nonfluorescentEl) nonfluorescentEl.checked = storedOn(acq.nonfluorescent_strain);
   _syncContrastWithExpression();
   refreshChannelTable();
 }
@@ -606,6 +608,7 @@ function _buildAcquisitionBody() {
     digitizerBits: document.getElementById("acquisitionDigitizerBits")?.value || "16",
     contrastAdjustment: document.getElementById("acquisitionContrastAdj")?.checked ?? false,
     fluorescenceIsExpression: document.getElementById("acquisitionFluorescenceIsExpression")?.checked ?? false,
+    nonfluorescentStrain: document.getElementById("acquisitionNonfluorescentStrain")?.checked ?? false,
   };
 }
 

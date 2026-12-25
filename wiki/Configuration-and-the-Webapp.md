@@ -137,7 +137,7 @@ Only Bio2TIFF and Movies run from the webapp. You start every other stage from t
 
 | Page | What you do there |
 |---|---|
-| **Bio2TIFF** | Choose the positions, frames and channels to export, and run the export. A channel with no name is not exported; naming it ticks it. **Contrast adjustment** and [Fluorescence is expression](Pipeline-Stage-Commands#when-fluorescence-measures-expression) are here too |
+| **Bio2TIFF** | Choose the positions, frames and channels to export, and run the export. A channel with no name is not exported; naming it ticks it. **Contrast adjustment**, [Fluorescence is expression](Pipeline-Stage-Commands#when-fluorescence-measures-expression) and *One strain is not fluorescent* ([[Segmentation and Identity]]) are here too |
 | **Import TIFFs** (folded, on the same page) | Start an experiment from a folder of TIFFs when the raw file is gone ([[Command import tiffs]]) |
 | **Crop / Stabilisation** | Draw each position's crop and stabilisation rectangles |
 | **Pipeline Settings** | Set every stage's settings, in four groups: Preparation, Detection, Growth & Analysis, Compute |
@@ -150,7 +150,7 @@ Only Bio2TIFF and Movies run from the webapp. You start every other stage from t
 | **Notifications** | Set up Telegram, Discord or email ([[Command notify]]) |
 | **Advanced JSON** | Edit the config's text (*Saving*, below) |
 
-**On Pipeline Settings**, three sections are easy to miss:
+**On Pipeline Settings**, three sections are easy to miss, and **Preview** (below) shows one segmented frame:
 
 - **Excluded positions** (`growth_analysis.excluded_positions`) sets positions aside, one `Pos02: reason` per
   line. The reason is required. The position leaves every level statistic and keeps its own outputs
@@ -160,6 +160,78 @@ Only Bio2TIFF and Movies run from the webapp. You start every other stage from t
   ([[Pipeline Stage Commands]] → *A position whose reporter readout is wrong*).
 - **Proximity & interface** holds the interface distances and threshold, which define the `interface_<R>um`
   scopes, the radius sweep, and the limits of the interaction model's screening length ℓ<sub>s</sub>.
+
+**Preview** (Pipeline Settings → Segmentation) shows what the Omnipose settings on the page do to one frame:
+
+1. Pick a **Position** and a **Channel**. Leave **Frame** blank for the middle frame.
+2. Press **Preview**. The first one also starts Omnipose, so it takes longer than the next.
+3. Compare the cell outlines with those of the saved mask of that frame, when there is one.
+
+- The preview saves no mask. A setting you change for it is saved as any edit on the page is, and the next
+  run then segments again: set it back if you do not keep it.
+- The segmentation stage's own code makes it, so a run with the same settings on the same computer gives the
+  same mask. The exception is a run that had to change its settings because Omnipose failed on a frame. The
+  page says so when that run made the saved mask.
+- A channel whose masks come only from Phase has no preview: preview Phase. Where Omnipose's masks of a
+  channel only help to colour the cells, the page says so.
+- It needs the `omnipose` environment on the computer that runs the webapp. If it is missing, the page gives
+  the command that installs it.
+- Omnipose stays loaded for the next preview. It stops when you close the webapp, or after some time
+  without a preview (below, in seconds), and then its GPU memory is free again.
+
+| Constant | Value |
+|---|---|
+| `friendchip.webapp.segmentation_sidecar.SIDECAR_IDLE_S` | 600 |
+
+**Correct a mask by hand** from the preview, to make examples that Omnipose can be trained on. Training itself
+is not in the webapp yet.
+
+1. Press **Correct the preview…** or **Correct the saved mask…** under the picture you want to start from.
+2. Correct the cells with the tools below. **Undo** and **Redo** go back and forward through every step.
+3. Press **Save correction**. It is listed under **Saved corrections**, to edit again or delete.
+
+| Tool | Key | What it does |
+|---|---|---|
+| Select | V | Click a cell to select it. **Delete cell** (Delete) removes the selected one. |
+| Brush | B | Adds to the selected cell. With none selected, it adds to the cell you start in, or draws a new one on the background. It never paints over another cell. **New cell** (N) clears the selection. |
+| Erase | E | Erases any cell under it. |
+| Split | S | Drag a line across a cell, from outside it to outside it. The parts stay in contact, as two cells. |
+| Merge | M | Click a cell, then each cell to join to it. |
+| Link | L | Marks two touching parts as one cell, or unmarks them (below). |
+| Pan | H | Moves the picture. So does dragging with Space held. The wheel zooms, and 0 fits the picture. |
+
+Without a mouse, the arrow keys move a cross over the picture (10 pixels with Shift), and Enter puts the tool
+down and lifts it. `[` and `]` change the brush, and O hides the outlines.
+
+**Link** is for a cell that bends and touches itself. One label would hide that contact from the training.
+Split the cell into parts, then link each part to the one that continues it, and leave the parts that only
+touch unlinked.
+
+Saving puts the labels in order, and the page says what it changed:
+
+- Each connected piece is one cell. The largest piece of a cell stays, whatever its size.
+- A loose piece becomes a cell of its own from the number of pixels below on, and is removed under that. Pieces
+  that meet at a corner are connected.
+- A link between parts that are not in contact is removed.
+
+| Constant | Value |
+|---|---|
+| `friendchip.webapp.training_pairs.MIN_LOOSE_PIECE_PX` | 30 |
+
+A saved correction is four files in `Segmentation_training/<Position>/<Channel>/`, in the names Omnipose's own
+training looks for:
+
+| File | What it holds |
+|---|---|
+| `<frame>.tif` | the image as the segmentation stage reads it for Omnipose: turned, stabilised and cropped, before Omnipose's own scaling and the pre-smoothing |
+| `<frame>_masks.tif` | the corrected cells, one 16-bit number each |
+| `<frame>_links.txt` | the links, one pair of numbers per line; empty when there are none |
+| `<frame>_pair.json` | the frame it is from, what it started from, and the segmentation settings on the page |
+
+- No stage reads this folder. A correction changes no saved mask, no setting and no result.
+- A frame has one correction. The page asks before it replaces one that you did not open.
+- A correction keeps its own image. If you move the crop later, it still fits its labels.
+- [[Work Locally]] copies corrections back by default, because no run can make them again.
 
 **In the Tracking Viewer**, press **Scan Datasets**, then pick a position, channel and split.
 
@@ -173,7 +245,7 @@ Only Bio2TIFF and Movies run from the webapp. You start every other stage from t
   channel that was tracked over the whole movie and has splits: its rates are in each split's own table.
 
 **On Inspect**, pick a raw file from the experiment, or type a path under the source directory or the origin.
-Before you choose an experiment, any `.lif` or `.nd2` is allowed.
+Before you choose an experiment, any `.lif`, `.nd2` or `.tiffset` is allowed.
 
 - **Scan Summary** lists each position's frames, size, planes and channels. An `.nd2` also shows the
   diagnostics in its footer and the `nd2` library's metadata.
@@ -202,7 +274,7 @@ Pipeline Settings does not save while no position or no channel is selected. It 
 parameter that the stage cannot use, and names it.
 
 **Other values that do not fit their box** are corrected when they are saved. A line under the page's heading
-names the setting, what you typed and what was saved. A box you leave blank takes its default without a line.
+names the box and its key, what you typed and what was saved. A box you leave blank takes its default without a line.
 
 | You type | What is saved |
 |---|---|
@@ -210,7 +282,9 @@ names the setting, what you typed and what was saved. A box you leave blank take
 | a number outside the box's range | the nearest end of the range |
 | a fraction where a whole number is needed | the whole number below it (2.7 saves 2) |
 | more decimal places than the setting keeps | the rounded value |
-| a significance alpha of 0 or 1, or a **Max GPU jobs** below 1 | the default |
+| a significance alpha of 0 or 1 | the default |
+| a **Max GPU jobs** of 0 or below, under Compute | the default |
+| a GPU job limit between 0 and 1, such as 0.5 | 1 |
 | a radius sweep whose start is above its end | the two, swapped |
 | an interface distance that is not above 0, or is beyond any chamber | the list without it |
 | a movie grid with fewer than 1 row or column | 1 |
@@ -218,10 +292,14 @@ names the setting, what you typed and what was saved. A box you leave blank take
 | a timelapse label whose start frame is not a whole number above 0 | the labels without it |
 | a channel colour the movies cannot read, such as `oklch(...)` | the colour of the swatch; white if the request did not come from the page |
 
+**A menu keeps a value it does not offer.** Say you set a denoising strength of 10 by hand in the config file.
+The menu shows *10 (stored, not on this list)*, and every save keeps it until you choose another. A value
+the stage does not know is kept too. Most stages then run their default, with a warning in the log.
+
 Over SSH, the directory picker shows only your home directory.
 
-If you write your own program against the webapp, send each request's body as a JSON object. Any other body is
-refused with HTTP 400.
+If you write your own program against the webapp, send each request's body as a JSON object. JSON of
+another type, such as a list, is refused with HTTP 400. A body that is not JSON is read as an empty object.
 
 ### Timelapse splits
 
@@ -458,7 +536,8 @@ The old script is kept as `run_pipeline.sh.old`.
 
 **Update config** does the same as `friendchip migrate`. It also removes keys that nothing reads any more: an
 old name beside its new one, such as `lambda_min_microns` or `lambda_max_microns`, and retired keys such as
-`lambda_min_r2`. Editing one of those has no effect.
+`lambda_min_r2`. Editing one of those has no effect. The banner does not appear for these keys alone: run
+`friendchip migrate`.
 
 To use these from a program: `GET /api/config/health` reports the added keys (`missing_keys`) and the old names
 (`superseded_keys`), and `POST /api/config/migrate` updates the config of the open experiment.
@@ -498,7 +577,7 @@ A misspelled `denoising.method` also loses the parameters you set for the method
 | `"false"` in quotes, `0` or `1` | The stage that reads the switch stops, and so do its `verify` and `plan`. The message names the setting and the cure |
 | nothing, or `null` | The default |
 | a wrong value for a notification switch | No stage stops. The switch counts as off, with a warning; `smtp_starttls` stays on |
-| a wrong value for `acquisition.fluorescence_is_expression` | Every stage stops before it starts. `friendchip status` reads it as off, with a warning |
+| a wrong value for `acquisition.fluorescence_is_expression` or `acquisition.nonfluorescent_strain` | Every stage stops before it starts. `friendchip status` reads it as off, with a warning |
 
 The banner names such a switch. Saving its page writes what the box shows. **Update config** does not change it.
 
@@ -580,6 +659,9 @@ Tracking gains from more jobs at once than segmentation does. Two stages can the
 | `segmentation.max_gpu_jobs` | 0 | the limit for `segmentation` |
 
 **`0` means "use `compute.max_gpu_jobs`"** in the two stage keys. So does a missing key or a wrong number.
+In all three keys, a value between 0 and 1 (`0.5`) means one job at a time, and the log says so.
+On Pipeline Settings, such a value in any of the three boxes is saved as `1`, and the message after the
+save says so.
 
 A higher limit does not force more jobs. The stage still runs only as many as the GPU memory, the cores and the
 RAM allow. All three are on Pipeline Settings.

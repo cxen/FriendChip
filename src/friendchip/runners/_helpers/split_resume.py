@@ -1,8 +1,8 @@
 """What the stages that resume split by split share ([INV-21]).
 
-``growth_time_analysis``, ``single_cell_analysis``, ``interaction_model`` and
-``growth_significance`` keep a split whose ``_job.json`` says it would come out the
-same, and redo the others. Here: the record parameters a split's positions,
+``growth_time_analysis``, ``growth_depth_analysis``, ``single_cell_analysis``,
+``interaction_model``, ``lineage_selection`` and ``growth_significance`` keep a split
+whose ``_job.json`` says it would come out the same, and redo the others. Here: the record parameters a split's positions,
 levels, names, colours and gate RESOLVE to, the decision on one record, the count
 ``friendchip plan`` shows, and the warnings a record repeats for a kept split.
 Each stage keeps its own input files, its other settings and its

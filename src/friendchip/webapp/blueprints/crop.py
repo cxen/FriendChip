@@ -33,16 +33,24 @@ bp = Blueprint("crop", __name__)
 
 @bp.route("/api/crop/positions")
 def api_crop_positions() -> ResponseReturnValue:
+    """The positions to draw rectangles on, with those already saved."""
     return jsonify({"positions": srv._positions_for_crop(current_state().config)})
 
 
 @bp.route("/api/crop/progress")
 def api_crop_progress() -> ResponseReturnValue:
+    """How many positions have their rectangles."""
     return jsonify(srv._crop_progress(current_state().config))
 
 
 @bp.route("/api/crop/image/<pos_name>")
 def api_crop_image(pos_name: str) -> ResponseReturnValue:
+    """A sample image of one position, as a PNG; a chamber shows the image it is cut
+    from.
+
+    Args:
+        pos_name: The position or chamber.
+    """
     tiff_root = srv._tiff_root(current_state().config)
     if tiff_root is None:
         return "No sample image", 404
@@ -317,6 +325,9 @@ def _seed_from(
 
 @bp.route("/api/crop/save", methods=["POST"])
 def api_crop_save() -> ResponseReturnValue:
+    """Save one position's crop and stabilisation rectangles; refused when the two
+    overlap.
+    """
     state = current_state()
     payload, refused = json_object()
     if refused:
@@ -821,15 +832,15 @@ def api_crop_chamber_remove() -> ResponseReturnValue:
                 selection["selected"], name, merged_from, source
             )
             if dropped:
-                selection_notes.append(f"{label} is no longer in positions.selected.")
+                selection_notes.append(f"{label} is no longer in the Positions list.")
             if renamed:
                 selection_notes.append(
-                    f"positions.selected names {source} for {merged_label}."
+                    f"The Positions list names {source} for {merged_label}."
                 )
             if selection["selected"] and not kept_names:
                 return jsonify(
                     {
-                        "error": f"{label} is the only position positions.selected names: "
+                        "error": f"{label} is the only position the Positions list names: "
                         "select another position on Pipeline Settings first (an empty "
                         "selection is shown there as every position)",
                     }
@@ -888,6 +899,11 @@ def api_crop_chamber_remove() -> ResponseReturnValue:
             "config": saved_config,
         }
     ), 200
+
+
+#: How a message names the Movies tab's two position lists: as the page does.
+_MOVIES_LIST = "The Movies tab's Positions list"
+_MOVIES_GRID = "The Multipanel grid"
 
 
 def _selection_after_remove(
@@ -963,9 +979,9 @@ def _selections_after_add(
         added: The chambers this Add chamber makes, in order.
     """
     notes: list[str] = []
-    for section_key, key, what in (
-        ("positions", "selected", "is selected"),
-        ("movies", "positions", "is in it"),
+    for section_key, key, where, what in (
+        ("positions", "selected", "The Positions list", "is selected"),
+        ("movies", "positions", _MOVIES_LIST, "is in it"),
     ):
         section = base.get(section_key)
         selected = section.get(key) if isinstance(section, dict) else None
@@ -975,7 +991,7 @@ def _selections_after_add(
         if new:
             section[key] = kept
             notes.append(
-                f"{section_key}.{key} names {', '.join(new)}: every other chamber "
+                f"{where} names {', '.join(new)}: every other chamber "
                 f"of {image} {what}."
             )
     return notes
@@ -1009,14 +1025,18 @@ def _movies_grid_after_first_add(
     movies["multipanel_assignments"] = [
         first if slot == image else slot for slot in slots
     ]
-    return [f"movies.multipanel_assignments names {first} for {image}."]
+    return [f"{_MOVIES_GRID} names {first} for {image}."]
 
 
 #: The declared position lists Add and Remove chamber carry along, as
 #: (section, key): each a list of ``{"position", "reason"}``.
 _EXCLUSION_LISTS = (
-    ("growth_analysis", "excluded_positions"),
-    ("acquisition", "reporter_excluded_positions"),
+    ("growth_analysis", "excluded_positions", "The Excluded positions list"),
+    (
+        "acquisition",
+        "reporter_excluded_positions",
+        "The Reporter-only exclusions list",
+    ),
 )
 
 
@@ -1082,14 +1102,13 @@ def _exclusions_after_remove(
     source_unselected = merged_from is not None and not _selects_any(
         base.get("positions"), [source]
     )
-    for section_key, key in _EXCLUSION_LISTS:
+    for section_key, key, where in _EXCLUSION_LISTS:
         section = base.get(section_key)
         if not isinstance(section, dict):
             continue
         entries = section.get(key)
         if not isinstance(entries, list):
             continue
-        where = f"{section_key}.{key}"
         names = [e.get("position") for e in entries if isinstance(e, Mapping)]
         # The folded chamber's own line wins over its image's, as in the stages
         # and the save: the image's line, beside it, covered no
@@ -1179,19 +1198,19 @@ def _movies_after_remove(
             selected, name, merged_from, source
         )
         if dropped:
-            notes.append(f"{label} is no longer in movies.positions.")
+            notes.append(f"{label} is no longer in the Movies tab's Positions list.")
         if renamed:
-            notes.append(f"movies.positions names {source} for {merged_label}.")
+            notes.append(f"{_MOVIES_LIST} names {source} for {merged_label}.")
         if selected and not kept:
             notes.append(
-                "movies.positions is now empty: the Movies tab renders the "
+                f"{_MOVIES_LIST} is now empty: the tab renders the "
                 "positions Pipeline Settings selects."
             )
         if dropped or renamed:
             movies["positions"] = kept
     slots = movies.get("multipanel_assignments")
     if isinstance(slots, list):
-        where = "movies.multipanel_assignments"
+        where = _MOVIES_GRID
         out: list[Any] = []
         dropped = renamed = False
         for slot in slots:

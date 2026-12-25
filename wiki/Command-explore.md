@@ -180,11 +180,16 @@ scope `growth_analysis` wrote. Scopes are never pooled.
 | interface R µm | `interface_<R>um` | The auxotroph within R µm of the prototroph, and the prototroph over the whole chamber |
 | interface R µm, both strains | `interface_both_<R>um` | Both strains within R µm of the partner |
 
+The cell-number rate and the biomass-weighted rate of the whole channel need every cell, so they exist for the whole
+chamber only. At an interface, the study notebooks say so.
+
 `study_explore.py` has **Cells within** for the distance. **Restrict which cell types** then offers *Both cell
 types at the interface* or *Prototroph whole chamber + auxotroph at the interface*. The second is there only
-where the sample sheet names the roles, and leaves out a plate that mixes orientations, by name. A database with
-no `cell_identity` table cannot tell such a plate from one whose sheet declares no prototroph and auxotroph. The
-note then names every acquisition the view leaves out, and says that it cannot tell which.
+where the sample sheet names the roles. It reads each position's own roles, so a plate that mixes orientations is
+drawn with the others. A position whose roles are unknown stays out of it, and the page names it. A database with
+no `cell_identity` table holds one role per channel, so it leaves a plate that mixes orientations out whole. The
+note then names the acquisition, and says that it cannot tell such a plate from one whose sheet declares no
+prototroph and auxotroph.
 
 #### A chamber too sparse to be a replicate is left out, and named
 
@@ -223,6 +228,8 @@ panels then draw growth against the dose, with one curve per level of the groupi
 - `explore.py`'s Overview names the axis, says whether it is numeric, and repeats the factor warnings of
   `growth_analysis`. `unified_explore.py`'s Overview warns when members disagree about the factor.
 - Level names are ordered as the factor declares them. `study_explore.py` orders them alphabetically.
+- A numeric level is written as in the analyses' figures: a stored `12.0` reads `12`, in every tab. Only the SQL tab
+  of `study_explore.py` shows the stored text.
 - Two configurations that vary different factors can both have a level `5`. `study_explore.py` draws them as
   separate levels, with the factor's name.
 
@@ -569,12 +576,21 @@ The tab plots the correlation between a cell's growth and its partner density ag
 neighbourhood ([[Analysis Radius Correlation]]). **Profile** picks which:
 
 - **Neighbourhood (≤ r)**: everything within radius r.
-- **Annulus (A1 profile)**: only the ring at r. The **peak radius** is read from this profile. It does not choose
-  the distances analysed, which are the configured ones.
+- **Ring at that radius (annulus)**: only the ring at r. The stage reads the **peak radius** from this profile, with
+  Spearman. It does not choose the distances analysed, which are the configured ones.
+
+**Interaction range per cell type and level** is the stage's own interaction-range table for the split, and the
+tab's controls do not change it. It holds two different quantities ([[Analysis Radius Correlation]]):
+
+- `interaction_range_microns` is the reported range, measured from the cell's outline.
+- `peak_radius_microns` is the ring radius where the correlation is highest.
+
+**Each is blank where the stage found none**, and `interaction_range_status` or `peak_status` says why. If the
+table is missing, or an older FriendChip wrote it, the tab says so: run `friendchip growth_radius_analysis`.
 
 The **Length cross-check** table compares the interaction model's length **ℓ_s** = √(D/k) with the peak radius.
-The two are different quantities ([[Analysis Interaction Model]]). Agreement is scored only where the model is
-accepted and a peak exists, and other rows are flagged.
+The two are different quantities ([[Analysis Interaction Model]]), so their ratio is a description, not a test of
+agreement. `peak_comparable` is 1 where the model is accepted and a peak exists.
 
 **Growth vs partner fraction** draws growth in bins of 0.1 partner fraction, at one distance of
 `growth_radius_analysis.distances_microns` (5, 10 and 15 µm by default). Each line is a level's mean over chambers
@@ -653,7 +669,8 @@ The tabs group by **cell type**, as `growth-significance-multi` and `growth-mode
 fluorophores swapped is pooled with the right strain, and the sidebar says which cell types sit on different
 channels.
 
-- Each cell type takes the colour its members used most often.
+- Each cell type takes the colour its members used most often. `Phase` on a study of label-free experiments keeps
+  the colour of their own figures. When those differ it is grey, and a note in the sidebar says so.
 - A fluorescence channel with no declared role reads `<channel> (role not declared)` and is pooled with nothing
   else. A label-free channel (Phase, DIC) keeps its name.
 
@@ -748,8 +765,9 @@ farthest (palest) to the nearest.
   two radii cannot say how far a partner reaches.
 - The sidebar's growth metric and *Cells within* do not apply: every window's rate counts, whatever its sign.
 - Outside the split in which a dose is applied, a level only names what the chamber gets later.
-- The axis and its levels are named as the stage's figure names them: `Antibiotic_uM` reads *Antibiotic (µM)*,
-  and a stored `12.0` reads `12`. The Growth tab and the correlation canvas title their dose axis the same way.
+- The axis is named as the stage's figure names it: `Antibiotic_uM` reads *Antibiotic (µM)*, and *later Antibiotic
+  (µM)* in a split that comes before the dose is applied. The Growth tab and the canvas title their dose axis the
+  same way, without *later*.
 - Under the chart the page names the chambers with too few windows, none, or no recorded distribution, those not
   in every choice, and the acquisitions with no such table.
 

@@ -54,7 +54,9 @@ STACKS: dict[str, list[str]] = {
         "numba", "llvmlite", "cv2", "torch", "skimage", "tifffile",
         "omnipose", "cellpose_omni", "psutil",
     ],
-    "tracking": ["torch", "numpy", "scipy", "h5py", "pandas", "skimage", "psutil"],
+    # numpy first, as the stages do: on an old Linux (Debian 10) torch loads the system's
+    # libstdc++, and numpy's then fails to load after it.
+    "tracking": ["numpy", "torch", "scipy", "h5py", "pandas", "skimage", "psutil"],
 }
 
 # cupy is DECLARED for these envs on linux-64 (pixi.toml), so there its absence is

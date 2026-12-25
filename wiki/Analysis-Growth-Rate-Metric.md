@@ -288,6 +288,9 @@ same number as `gate/noise N.NN`.
 
 - **Below 2, a fast channel reads low.** A fast track's upward noise crosses the gate more often. The surviving windows
   come from slower tracks, and the cut steps were the upward ones. A slow channel is not biased this way.
+- **The gate is symmetric about zero, and a growing cell's steps are not.** That is where the bias comes from. A milder
+  form remains just above a ratio of 2, so compare fast rates only at the same gate. Rates far below the gate hardly
+  move when it changes.
 - **Compare `steps_over_gate`, not `tracks_discarded_whole`.** A short split discards far more tracks at the same step
   quality.
 - **To measure the gate without re-running the stage**, use
@@ -328,6 +331,11 @@ stress, lysis or photodamage). FriendChip carries **two** summaries side by side
 Each window's rate is stored rounded to `WINDOW_RATE_DECIMALS` decimals (0.01 h⁻¹), and the two means use the rounded
 value. A window just below zero (above −0.005 h⁻¹) therefore rounds to 0 and counts as positive. This pulls the
 positive-only mean of slow cells down slightly; the signed rate and the dose effects barely move.
+
+Two decimals are enough because one window's rate is far less exact than that. Over five experiments its
+error was 0.04 to 0.12 h⁻¹ for a typical window and 0.03 h⁻¹ for the most precise ones, to which rounding
+adds at most 0.6%. A mean over many windows is not limited by the step, because the windows' own scatter
+averages the rounding out: no signed mean moved by more than 0.0001 h⁻¹.
 
 The two can tell different stories. Take a strain with about 40% of its windows **negative** under a drug:
 

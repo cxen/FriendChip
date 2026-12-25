@@ -12,6 +12,7 @@ import {
 import { initTiffImport, forgetTiffImport } from './js/tiff-import.js';
 import { refreshCropPositions, initCrop, forgetCropState } from './js/crop.js';
 import { populatePipelineSettings, initSettings, markPipelineSettingsStale, refreshStalePipelineSettings } from './js/settings.js';
+import { forgetSegPreview } from './js/segmentation-preview.js';
 import { populateMoviesTab, updateMoviesRunControls, refreshMoviesRunStatus, initMovies, markMoviesStale, refreshStaleMovies, refreshMoviesOnShow } from './js/movies.js';
 import { populateOpticalFlow, populateGrowthOf, initOptFlow } from './js/optflow.js';
 import { populateNotifications, initSimpleTabs, forgetHpcFields } from './js/simple-tabs.js';
@@ -377,6 +378,7 @@ function renderStages(statuses, issues, checkpoints, reportRows, montageReview) 
     if (word) {
       word.textContent = text === "Not run" ? "" : `· ${text}`;
       word.className = `step-run-word ${cls}`.trim();
+      word.title = word.textContent ? text : "";  // a narrow window cuts it short
     }
   }
   // The Settings step is "done" when no core stage has a real config problem —
@@ -404,6 +406,7 @@ function setConfig(config) {
     forgetTiffImport();
     forgetUnsavedEdits();
     forgetHpcFields();
+    forgetSegPreview();
   }
   _lastSourceKey = sourceKey;
   state.currentConfig = config;
@@ -414,6 +417,7 @@ function setConfig(config) {
   if (title) {
     const stem = sourcePath.replace(/[\/\\]+$/, "").split(/[\/\\]/).pop() || "";
     title.textContent = (config.experiment?.name || "").trim() || stem;
+    title.title = title.textContent;
   }
   document.getElementById("sourcePath").value = sourcePath;
   document.getElementById("sourceStatus").textContent = sourcePath
@@ -496,6 +500,7 @@ async function refresh() {
   state.detected = data.detected || {};
   state.defaults = data.defaults || {};
   state.denoisingParamDefaults = data.denoisingParamDefaults || {};
+  state.denoisingMethodAliases = data.denoisingMethodAliases || {};
   state.pipelineNotes = data.pipelineNotes || [];
   state.pipelineNotesSource = configSourceKey(data.config);
   setConfig(data.config);

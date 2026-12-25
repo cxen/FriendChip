@@ -261,10 +261,9 @@ def parse_colour(value: Any) -> tuple[float, float, float, float] | None:
 
     It answers ``None`` — never a colour — for anything it cannot read, because
     what an unreadable colour MEANS is the caller's decision, not the parser's.
-    `movies._hex_to_rgb` used to answer WHITE for any string that was not exactly six
-    hex digits, so an `#RRGGBBAA` value did not merely lose its alpha: it turned
-    the channel white, which is the loudest possible wrong answer and silent.
-    Nothing may reach that fallback again without saying so.
+    A silent fallback to white is the loudest possible wrong answer: a channel
+    would turn white for one unreadable value. Nothing may fall back without
+    saying so.
 
     Args:
         value: The colour as typed or emitted; anything that is not a string reads

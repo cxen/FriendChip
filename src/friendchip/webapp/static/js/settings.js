@@ -23,12 +23,14 @@ async function _populateFactorSelects(config) {
   // — so touching any Pipeline Settings control in that window wrote "" over a
   // real binding and silently unbound the experiment's grouping axis. Measured on
   // the 2026-07-29 experiment: `group_by: "Medium"` was reset to "" by simply opening the webapp.
+  // A config written before schema v3 spells auto as "": shown as what it does.
   // Seeding from the config means the element never misreports the bound value,
   // and it survives a failed fetch (see the early return below) too.
-  for (const [sel, value] of [[groupSel, bound.group_by], [doseSel, bound.dose]]) {
-    if (!value) { sel.value = "auto"; continue; }
-    if (![...sel.options].some((o) => o.value === value)) sel.appendChild(optionEl(value));
-    sel.value = value;
+  for (const [sel, value] of [
+    [groupSel, bound.group_by || _shipped("analysis.factors.group_by")],
+    [doseSel, bound.dose || _shipped("analysis.factors.dose")],
+  ]) {
+    setMenu(sel, value, { exact: true });
   }
 
   let profile = null;
@@ -61,7 +63,9 @@ async function _populateFactorSelects(config) {
       if (!f.varies) opt.classList.add("is-degenerate");
       sel.appendChild(opt);
     });
-    sel.value = current;
+    // A bound factor the profile does not offer (a constant one as the dose, one
+    // the sheet lost) keeps its option: blank, the next save unbound it.
+    setMenu(sel, current, { exact: true });
   };
   fill(groupSel, [
     ["auto", "Auto"],
@@ -72,15 +76,11 @@ async function _populateFactorSelects(config) {
     ["auto", "Auto"],
     ["none", "None (no dose-response)"],
   ], f => f.numeric && f.varies);
-
-  // A config written before schema v3 spells auto as "". Show it as what it does
-  // rather than as a blank control in front of an axis that IS being resolved.
-  groupSel.value = bound.group_by || "auto";
-  doseSel.value = bound.dose || "auto";
 }
 /* settings.js — Pipeline Settings tab */
 
-import { storedOn, api, log, availablePositions, renderPositionBoxes, chamberBoxValues, availableChannels, selectedPositionNames, selectedChannelNames, renderCheckboxGroup, checkboxGroupValues, elsewhereNote, noneDetected, _splitRow, autoSave, debounce, hasUnsavedEdits, optionEl, configSourceKey, _shipped, _shippedList, saveAdjustedNote, showSaveAdjusted, asTyped } from './utils.js';
+import { storedOn, api, log, availablePositions, renderPositionBoxes, chamberBoxValues, availableChannels, selectedPositionNames, selectedChannelNames, renderCheckboxGroup, checkboxGroupValues, elsewhereNote, noneDetected, _splitRow, autoSave, debounce, hasUnsavedEdits, optionEl, setMenu, configSourceKey, _shipped, _shippedList, saveAdjustedNote, showSaveAdjusted, asTyped } from './utils.js';
+import { fillSegPreview, initSegPreview } from './segmentation-preview.js';
 import { state } from './state.js';
 
 // Each method's shipped parameters are the stage's, served by /api/state as
@@ -113,10 +113,14 @@ function getDenoisingParams() {
   return { method, params };
 }
 function populateDenoisingMethod(config) {
-  const method = config.denoising?.method || _shipped("denoising.method");
+  // Another name of a method ("tv") is that method, with its own boxes; the save
+  // sends a method this page has no boxes for back with none, and the server keeps
+  // its stored parameters.
+  const stored = String(config.denoising?.method || _shipped("denoising.method")).trim();
+  const method = state.denoisingMethodAliases?.[stored.toLowerCase()] ?? stored;
   const savedParams = config.denoising?.params || {};
   const methodEl = document.getElementById("denoisingMethod");
-  if (methodEl) methodEl.value = method;
+  setMenu(methodEl, method);
   renderDenoisingParams(method);
   // Every method's boxes, not only the stored one's: a method chosen later is
   // shown at its shipped parameters (the boxes carry no value of their own).
@@ -128,6 +132,7 @@ function populateDenoisingMethod(config) {
       const val = saved[key] !== undefined ? saved[key] : defVal;
       // Read by its text: Boolean("false") is true.
       if (el.type === "checkbox") el.checked = storedOn(val);
+      else if (el.tagName === "SELECT") setMenu(el, val);
       else el.value = String(val);
     }
   }
@@ -294,7 +299,9 @@ function _updateBrightnessRangeHints() {
 }
 
 function _updateGfpDerivationToggle() {
-  const rule = document.getElementById("segIdentityRule")?.value ?? _shipped("segmentation.gfp_derivation.identity_rule");
+  const shown = document.getElementById("segIdentityRule")?.value ?? "";
+  // A stored rule that is none of these runs as the shipped one.
+  const rule = Object.hasOwn(_IDENTITY_RULE_LABELS, shown) ? shown : _shipped("segmentation.gfp_derivation.identity_rule");
   const validated = rule === "validated";
   const plane = rule === "plane";
   const ratioThrField = document.getElementById("segRatioThresholdField");
@@ -321,8 +328,7 @@ function _updateRadiusPreview() {
 
 // ── Stage accordions: collapsed-summary text + open/closed persistence ──────
 const _DENOISE_LABELS = { wavelet: "wavelet", tv_chambolle: "total variation", bilateral: "bilateral", nl_means: "NL-means" };
-// The identity rules the select offers, each with its summary word. A stored rule
-// outside them paints the shipped one, as the server resolves it.
+// The identity rules the select offers, each with its summary word.
 const _IDENTITY_RULE_LABELS = { validated: "validated", mask_only: "mask only", plane: "plane (v2)" };
 
 function _accMeta(id, text) {
@@ -345,7 +351,11 @@ function _selectedPositionValues() {
 // Fill each collapsed stage's one-line summary from current control values.
 function updateStageSummaries() {
   const nPos = _selectedPositionValues().length;
-  const nCh = checkboxGroupValues("settingsChannels").length;
+  const channels = checkboxGroupValues("settingsChannels");
+  const nCh = channels.length;
+  // The preview takes what the stage would: an image's chambers, not the image.
+  fillSegPreview(
+    _selectedPositionValues().flatMap(name => _imageChambers[name] || [name]), channels);
   _accMeta("data", `${nPos} position${nPos === 1 ? "" : "s"} · ${nCh} channel${nCh === 1 ? "" : "s"}`);
 
   const method = _v("denoisingMethod") || _shipped("denoising.method");
@@ -457,7 +467,7 @@ export function populatePipelineSettings(config) {
   if (segDeriveMCherry) segDeriveMCherry.checked = storedOn(seg.derive_mcherry_from_phase ?? _shipped("segmentation.derive_mcherry_from_phase"));
   const gfpDeriv = seg.gfp_derivation || {};
   const segIdentityRule = document.getElementById("segIdentityRule");
-  if (segIdentityRule) segIdentityRule.value = Object.hasOwn(_IDENTITY_RULE_LABELS, gfpDeriv.identity_rule ?? "") ? gfpDeriv.identity_rule : _shipped("segmentation.gfp_derivation.identity_rule");
+  setMenu(segIdentityRule, gfpDeriv.identity_rule || _shipped("segmentation.gfp_derivation.identity_rule"));
   const segRatioThreshold = document.getElementById("segRatioThreshold");
   if (segRatioThreshold) segRatioThreshold.value = gfpDeriv.calibrated_ratio_threshold ?? _shipped("segmentation.gfp_derivation.calibrated_ratio_threshold");
   const segPlaneFloor = document.getElementById("segPlaneFloor");
@@ -520,7 +530,7 @@ export function populatePipelineSettings(config) {
   const sharedExptConfig = savedExptConfig || detectedPreset;
   const growthExptConfig = document.getElementById("growthExptConfig");
   if (growthExptConfig) {
-    growthExptConfig.value = sharedExptConfig;
+    setMenu(growthExptConfig, sharedExptConfig, { exact: true });
     // "What is displayed came from detection, not from the config." Cleared the
     // moment the user picks something, which is the only thing that makes it an
     // override. See `_exptTypeField`.
@@ -549,12 +559,12 @@ export function populatePipelineSettings(config) {
   const growthSmoothingWindow = document.getElementById("growthSmoothingWindow");
   if (growthSmoothingWindow) growthSmoothingWindow.value = gmov.movie_smoothing_window ?? _shipped("growth_movies.movie_smoothing_window");
   const growthSmoothingMethod = document.getElementById("growthSmoothingMethod");
-  if (growthSmoothingMethod) growthSmoothingMethod.value = gmov.movie_smoothing_method ?? _shipped("growth_movies.movie_smoothing_method");
+  setMenu(growthSmoothingMethod, gmov.movie_smoothing_method || _shipped("growth_movies.movie_smoothing_method"));
   const growthSmoothingMinObs = document.getElementById("growthSmoothingMinObs");
   if (growthSmoothingMinObs) growthSmoothingMinObs.value = gmov.movie_smoothing_min_obs ?? _shipped("growth_movies.movie_smoothing_min_obs");
   const bs = gmov.brightness_scale || {};
   const growthBrightnessMode = document.getElementById("growthBrightnessMode");
-  if (growthBrightnessMode) growthBrightnessMode.value = bs.mode ?? _shipped("growth_movies.brightness_scale.mode");
+  setMenu(growthBrightnessMode, bs.mode || _shipped("growth_movies.brightness_scale.mode"));
   const bsRange = Array.isArray(bs.range) && bs.range.length === 2 ? bs.range : _shippedList("growth_movies.brightness_scale.range");
   const growthBrightnessLo = document.getElementById("growthBrightnessLo");
   if (growthBrightnessLo) growthBrightnessLo.value = bsRange[0] ?? "";
@@ -568,7 +578,7 @@ export function populatePipelineSettings(config) {
   _updateBrightnessRangeHints();  // populate fires no change event
   renderCheckboxGroup("growthMoviesChannels", stageChannelOptions, Array.isArray(gmov.channels) ? gmov.channels : []);
   const growthSigMetric = document.getElementById("growthSigMetric");
-  if (growthSigMetric) growthSigMetric.value = gsig.metric ?? _shipped("growth_significance.metric");
+  setMenu(growthSigMetric, gsig.metric || _shipped("growth_significance.metric"), { exact: true });
   const growthSigAlpha = document.getElementById("growthSigAlpha");
   if (growthSigAlpha) growthSigAlpha.value = gsig.alpha ?? _shipped("growth_significance.alpha");
   const growthSigDormant = document.getElementById("growthSigDormant");
@@ -686,10 +696,8 @@ export function populatePipelineSettings(config) {
   const computeBackend = document.getElementById("computeBackend");
   // A pre-v0.18.0 config still says "ray"; the runner reads that as "native", so
   // show the select what will actually run rather than an option that is gone.
-  if (computeBackend) {
-    const saved = cmp.backend || _shipped("compute.backend");
-    computeBackend.value = saved === "ray" ? "native" : saved;
-  }
+  const savedBackend = cmp.backend || _shipped("compute.backend");
+  setMenu(computeBackend, savedBackend === "ray" ? "native" : savedBackend);
   const computeMaxGpuJobs = document.getElementById("computeMaxGpuJobs");
   // A 0, a blank or a negative is unset to the runners and reads as the shipped
   // default, so show that: the server's number (state.defaults), never a copy here.
@@ -805,6 +813,7 @@ export function initSettings() {
     }
   });
 
+  initSegPreview(_buildPipelineBody);
   wirePipelineAutosave();
 }
 

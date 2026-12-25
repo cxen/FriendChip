@@ -13,6 +13,7 @@ bp = Blueprint("tracking", __name__)
 
 @bp.route("/api/tracking/state")
 def api_tracking_state() -> ResponseReturnValue:
+    """The tracked series found on disk; ``rescan=1`` looks again."""
     state = current_state()
     # `?rescan=1` is what the viewer's Scan button sends. Without it this
     # endpoint returned the cached walk, so Scan could not discover a position
@@ -32,6 +33,7 @@ def api_tracking_state() -> ResponseReturnValue:
 
 @bp.route("/api/tracking/select")
 def api_tracking_select() -> ResponseReturnValue:
+    """Load one tracked series, so its frames answer at once."""
     dataset_id = request.args.get("dataset_id", "")
     ts = srv._get_tracking_state(current_state())
     if ts is None:
@@ -46,6 +48,7 @@ def api_tracking_select() -> ResponseReturnValue:
 
 @bp.route("/api/tracking/frame_rows")
 def api_tracking_frame_rows() -> ResponseReturnValue:
+    """The lineage-table rows of one frame."""
     dataset_id = request.args.get("dataset_id", "")
     frame = int(request.args.get("frame", "0") or 0)
     ts = srv._get_tracking_state(current_state())
@@ -59,6 +62,7 @@ def api_tracking_frame_rows() -> ResponseReturnValue:
 
 @bp.route("/api/tracking/track")
 def api_tracking_track() -> ResponseReturnValue:
+    """The details of one track."""
     dataset_id = request.args.get("dataset_id", "")
     raw_tid = request.args.get("track_id", "0") or "0"
     track_id = int(float(raw_tid))
@@ -74,6 +78,7 @@ def api_tracking_track() -> ResponseReturnValue:
 
 @bp.route("/api/tracking/cell")
 def api_tracking_cell() -> ResponseReturnValue:
+    """The cell under one pixel of a frame."""
     dataset_id = request.args.get("dataset_id", "")
     frame = int(request.args.get("frame", "0") or 0)
     x = int(request.args.get("x", "0") or 0)
@@ -89,6 +94,7 @@ def api_tracking_cell() -> ResponseReturnValue:
 
 @bp.route("/api/tracking/lineage_tree")
 def api_tracking_lineage_tree() -> ResponseReturnValue:
+    """The family tree of one track or, with none named, of the whole series."""
     dataset_id = request.args.get("dataset_id", "")
     raw_tid = request.args.get("track_id", "")
     track_id = int(float(raw_tid)) if raw_tid else None
@@ -105,6 +111,7 @@ def api_tracking_lineage_tree() -> ResponseReturnValue:
 
 @bp.route("/api/tracking/frame.png")
 def api_tracking_frame_png() -> ResponseReturnValue:
+    """One frame of a tracked series, drawn as a PNG."""
     from friendchip.webapp.tracking_view import (
         _bounded_int,
         _query_flag,

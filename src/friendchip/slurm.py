@@ -248,6 +248,13 @@ def generate_array_submit_script(
     config: dict[str, Any],
     slurm_cfg: dict[str, Any],
 ) -> str:
+    """The text of the script that submits the whole pipeline to SLURM, one array task
+    per group of positions.
+
+    Args:
+        config: The experiment config.
+        slurm_cfg: The ``slurm`` settings, with the cluster paths filled in.
+    """
     s = _slurm(slurm_cfg)
     hpc_path = s["hpc_experiment_path"]
     repo_dir = s["hpc_repo_dir"]
@@ -709,6 +716,12 @@ def generate_stage_script(
     config: dict[str, Any],
     slurm_cfg: dict[str, Any],
 ) -> str:
+    """The text of the script each SLURM job runs, which starts the stage it is given.
+
+    Args:
+        config: The experiment config.
+        slurm_cfg: The ``slurm`` settings, with the cluster paths filled in.
+    """
     s = _slurm(slurm_cfg)
     hpc_path = s["hpc_experiment_path"]
     repo_dir = s["hpc_repo_dir"]

@@ -127,16 +127,34 @@ stage's, in `.friendchip/reports/`. `status` folds them into one row and counts 
   positions: it counts for them, and the whole-stage report counts for the positions it did not touch.
 - **A whole-stage report stops counting** once every selected position has a newer report of its own. With no
   `positions.selected`, it keeps counting.
-- **An array keyed by task number** replaces older `--positions` reports only when the array's size was
-  recorded and every one of its tasks reads `ok`. Two kinds stay on record: a report written after the array's
-  earliest one, and a report that names a position outside `positions.selected`.
+- **A complete array** replaces the older `--positions` reports it covers. It is complete when its size was
+  recorded and every one of its tasks reads `ok`. An array with no `--positions` covers `positions.selected`; an
+  array with `--positions` covers the positions its tasks name.
+- **These stay on record** beside a complete array: a report written after the array's earliest one, a report that
+  names a position no complete array covers, and a `scope-task<N>` report. If one task failed and you ran it again
+  on its own, the first array does not count as complete.
 
-**A task that wrote no report** makes the row `partial`. An array task with no `--positions` records the
-array's size (`array_task_count`, and `array_task_min`, `array_task_max`, `array_task_step` and `array_job_id`
-when SLURM sets them). The message then names the lost tasks:
-`2 array task(s) produced NO report: task 3, task 4`. For an array given as a list (`--array=1,3,7`), it gives
-only the count: `1 of 3 array task(s) produced NO report`. Submit the lost task again on its own
-(`--array=3`) to fill the gap.
+**A task that wrote no report** makes the row `partial`. Each array task records the array's size
+(`array_task_count`, and `array_task_min`, `array_task_max`, `array_task_step` and `array_job_id` when SLURM sets
+them). The message then names the lost tasks: `2 array task(s) produced NO report: task 3, task 4`. For an array
+given as a list (`--array=1,3,7`), it gives only the count: `1 of 3 array task(s) produced NO report`. A task still
+waiting in the queue has no report either.
+
+**An older report does not stand for a lost task.** A report left by an earlier run can have the name the lost task
+would have used. `status` compares when the runs started:
+
+| Array | A lost task is named until |
+|---|---|
+| with no `--positions` | the same task number has a report from a later run |
+| with `--positions` | every selected position has a report from this array or a later run |
+
+Nothing records which positions a lost task had. The message therefore lists the selected positions that
+still rest on an older report: `1 with only a report older than that array: Pos07`. A selected position with no
+report at all is named as a position, not as a task.
+
+To fill the gap, submit the lost task again on its own (`--array=3`). If the array covered only part of the
+selection, the row can stay `partial` after that: run the listed positions again, or the whole stage. With no
+`positions.selected`, only a run with no `--positions` clears it.
 
 ### Reports from another machine, or another checkout
 
@@ -221,12 +239,21 @@ What is read from each input:
 
 | Input | What its readers read |
 |---|---|
-| `bio2tiff` | the frames in `Tiff/`, or only the frame times in `Tiff/_frame_times.json`. A re-run that changes only the times also flags a stage that reads only the frames. |
-| `denoising` | the denoised frames, only under a setting (next table) |
+| `bio2tiff` | the frames in `Tiff/`, the frame times in `Tiff/_frame_times.json`, or both (table below) |
+| `denoising` | the denoised frames, only under a setting (last table of this section) |
 | `segmentation` | the masks in `Segmentation_masks/` |
 | `growth_analysis` | the cleaned `track_output_strack_updated.csv` in `Tracking/`, and `growth_data.csv` for the significance and model stages |
 | `proximity` | the partner-fraction table, which the interface scopes and the `partner_effect` fit read |
 | `growth_radius_analysis` | the interaction-range table (`interaction_model`) and each condition's `manifest.json` (`growth_radius_movies`) |
+
+A re-run of `bio2tiff` can change the frames, the frame times or both. It flags a stage only when a part that
+the stage reads has changed:
+
+| Reads of `bio2tiff` | Stages |
+|---|---|
+| only the frames | `denoising`, `segmentation`, `lineage`, `optical_flow`, `movies` |
+| only the frame times | `growth_time_analysis`, `growth_of` |
+| both | `growth_analysis`, `growth_depth_analysis`, `single_cell_analysis`, `lineage_selection`, `data_quality` |
 
 Some stages read an input only under a setting:
 
@@ -254,10 +281,13 @@ reads `ok`, but its output comes from files that have since changed:
 `status` re-runs nothing: what to recompute is your decision.
 
 - **"Ran again" means that the outputs changed.** A re-run of `bio2tiff`, `segmentation`, `tracking` or
-  `lineage` that had nothing to redo flags no reader. A `bio2tiff` re-run that rewrites
-  `Tiff/_frame_times.json` is a change.
+  `lineage` that had nothing to redo flags no reader. A `bio2tiff` re-run that changes only
+  `Tiff/_frame_times.json` flags only the stages that read the frame times.
 - The report keeps the time of the last change in `outputs_changed_at`. A stage that does not record one is
   judged by when it ran, which can warn too often.
+- The `bio2tiff` report also keeps `frames_changed_at` and `clock_changed_at`, the last change of each part. A
+  report without them, from an older FriendChip or after an export that was killed, flags the readers of both
+  parts.
 - With no time on one side, `status` says nothing.
 
 ### What `friendchip verify` keeps of the run's record
@@ -268,7 +298,7 @@ depends on how that run ended:
 
 | The run before the verify | Kept | Not kept, and what follows |
 |---|---|---|
-| succeeded | everything: `ran_at`, `outputs_changed_at`, the machine, checkout and commit, and the run's details | `status` answers as it did before the verify |
+| succeeded | everything: `ran_at`, `outputs_changed_at` (for `bio2tiff`, the time of each part too), the machine, checkout and commit, and the run's details | `status` answers as it did before the verify |
 | failed (a failed verify counts as one) | `ran_at`, `outputs_changed_at`, the machine and checkout | The details. The stage is then listed in the warnings on declarations and gates, below. |
 | never finished | `ran_at`, the machine and checkout | The details. `outputs_changed_at` becomes the time of the verify, and every stage that reads this one is named as out of date. |
 | no whole-stage report, an unreadable one, or a `--positions` run made after it | the machine and checkout, only when every report on record names the same machine, checkout and commit | The times and the details. The report is dated now. |
@@ -407,7 +437,7 @@ each such table until a newer run compares its position:
 upgrade changes them. `status` names a script whose revision is older than the one this FriendChip generates, or
 that has none (*unstamped (predates every fix)*):
 
-    ! slurm_stage.sh is revision 7; this FriendChip generates revision 11
+    ! slurm_stage.sh is revision 7; this FriendChip generates revision 12
       Regenerate before the next cluster run: friendchip generate-slurm --config <exp>/friendchip_config.json
 
 `--json`: `stale_slurm_scripts`.
@@ -555,7 +585,7 @@ its own outputs.
 | A report that names no checkout | It is in none of the checkout lines. Re-run the stage to record one; a verify does not add it. |
 | A report last written by an older version's `verify` | It names the machine and checkout that verified, not the ones that ran the stage, until the stage runs again. |
 | Reports only in the older `.friendchip/checkpoints/` folder | `status` reads them for any stage with no report in `.friendchip/reports/`. The next run writes to the new folder. |
-| An array report with no recorded array size | `status` cannot name a task that wrote no report. |
+| An array report with no recorded array size | `status` cannot name a task that wrote no report, and the array replaces no older report. Older versions recorded no size with `--positions`. |
 | A movie report that does not say what the movie was drawn with | `status` judges it by the config as it is now. |
 | A skipped stage whose report holds no details | Its later verification records `details.run_recorded_no_details`, and no warning lists the stage as having lost its details. |
 | A verdict that reads TRUSTWORTHY beside a job or split with no result | An older FriendChip wrote it. `status` names it. Re-run `data_quality`. |
@@ -577,3 +607,7 @@ A folder that another declared split owns, such as a real `CA` split beside `+CA
 The map is `STAGE_CONSUMES` in `stages/reports.py`, with `CONDITIONAL_CONSUMES` for the reads a setting turns
 on. Add an edge only where the consuming runner's code reads the other stage's output. A missing edge costs a
 warning. A wrong one brings false alarms.
+
+A stage that reads the frame times also goes in `CLOCK_ONLY_READERS` or `CLOCK_AND_FRAMES_READERS`. A stage with
+a `bio2tiff` edge in neither set is judged by the frames alone. A test derives both sets from the runners' code
+and fails when they differ.

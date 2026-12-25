@@ -82,7 +82,7 @@ the experiment's directory. An email's subject is
 | **If the secret leaks** | Whoever has the token can read the bot's updates, post as it, and make it leave its chats. | Whoever has the URL can post into that channel. | Many internal relays need no secret. |
 | **One thread per experiment** | a forum topic, where Telegram lets the bot create one | a forum post, when the webhook is on a forum or media channel | an email conversation |
 | **Message limit** | 4096 characters | 2000 characters | none in practice |
-| **Attachments** | 10 per group, 50 MB | 10 per message, 25 MB by default | 20 MB in total, set by `email_max_attachment_mb` |
+| **Attachments** | 10 per group, 50 MB | 10 per message, 25 MB by default | 20 MiB for the whole mail, set by `email_max_attachment_mb` |
 
 **Choose by where the data may go.** Neither chat service is encrypted end to end. Experiment names and unpublished
 figures are stored on a third party's servers. With an institutional relay and recipient, they stay in the
@@ -131,7 +131,7 @@ the **name** of an environment variable, not its value.
 | `notifications.smtp_user_env` | `FRIENDCHIP_SMTP_USER` | Variable with the SMTP username. Unset or empty: no login. |
 | `notifications.smtp_password_env` | `FRIENDCHIP_SMTP_PASSWORD` | Variable with the SMTP password (below) |
 | `notifications.email_threads` | `true` | Keep one experiment's mails in one conversation. Off: each mail stands alone. |
-| `notifications.email_max_attachment_mb` | `20` | The most MB of figures in one mail |
+| `notifications.email_max_attachment_mb` | `20` | The largest a whole mail may be, in MiB, as it is sent. Encoding makes a figure about a third larger. |
 
 **Write every switch as `true` or `false`, without quotes.** A quoted `"false"` or a `0` is named once in the log and
 read as off. The exception is `smtp_starttls`, where it reads as on, because off would send the login unencrypted.
@@ -309,7 +309,7 @@ job after each array stage ([[Command generate-slurm]] → *Notifications*).
   first as its own message and the figures follow.
 - **Inside a SLURM array task no message is sent.** The reporter job sends one for the whole stage.
 - **Email figures over the limit** are listed by path in the mail, which is still sent. The limit counts the encoded
-  mail, about a third larger than the files: 20 MB holds roughly 14 MB of figures. Relays often limit a whole
+  mail, about a third larger than the files: 20 MiB holds roughly 14 MiB of figures. Relays often limit a whole
   mail to 10–25 MB. Raise `email_max_attachment_mb` if yours allows more.
 - **Discord's rate limit** (about 5 requests in 2 seconds) is waited out, and the message is tried again.
 

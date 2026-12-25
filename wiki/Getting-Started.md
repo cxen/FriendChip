@@ -5,11 +5,12 @@
 
 ## What FriendChip does
 
-FriendChip measures how cells grow in microfluidic chips, starting from the raw microscope timelapse. The
-full pipeline is:
+FriendChip measures how cells grow in microfluidic chips, starting from the raw microscope timelapse. It
+reads Leica `.lif` and Nikon `.nd2` files. With only TIFFs, see [[Guide Start from TIFF Files]]. The full
+pipeline is (denoising is optional):
 
 ```
-export TIFFs → crop/stabilise → denoise → segment cells → track → build lineages → compute growth & run analyses
+export TIFFs → crop/stabilise → (denoise) → segment cells → track → build lineages → compute growth & run analyses
 ```
 
 Each experiment is **self-contained**: its config, stage reports, run state and all outputs live under the
@@ -20,9 +21,11 @@ experiment's own source directory. FriendChip never writes into the code reposit
 ### Requirements
 
 - **Platforms:** Linux (x86-64) and macOS on Apple silicon. Windows and Intel Macs are not supported.
-- **GPU (optional):** segmentation and tracking use an NVIDIA GPU on Linux, with a driver of 525 or newer.
-  Without one they run on the CPU.
-- **Disk:** about 30 GB for the three environments. Several accounts on one machine can share one install:
+- **GPU (optional):** segmentation, tracking and lineage use an NVIDIA GPU on Linux, with a driver of 535 or
+  newer (CUDA 12.2; `nvidia-smi` prints both). With an older driver Pixi refuses to start FriendChip.
+  On a Mac, segmentation uses the Apple GPU where PyTorch can, and tracking and lineage the CPU. With no GPU
+  all three run on the CPU. On an Apple M6, the Apple GPU segmented 3 to 4 times faster than the CPU.
+- **Disk:** about 25 GB for the three environments. Several accounts on one machine can share one install:
   see *One install for every account on a machine* below.
 - `git` and `curl` must be on your PATH.
 
@@ -121,14 +124,18 @@ After a change to the `omnipose` environment, also run `pixi run -e omnipose che
 stored frames of the demo and compares the cells with a recorded result. It uses the GPU; `--device cpu` runs
 it without one.
 
+After a change to the `tracking` environment, run `pixi run -e tracking check-tracks`, and again with
+`--device cpu`. It tracks 27 stored frames of the demo and compares the links and divisions with a recorded
+result. The exit codes below are the same for both checks, reading "cells" as "links and divisions".
+
 | Exit code | Meaning |
 |---|---|
 | 0 | the cells agree with the recorded result |
 | 1 | the cells differ; the message names the library versions that changed |
 | 2 | the check could not run |
 
-The result was recorded on one Linux machine with an NVIDIA GPU. On other hardware, an Apple GPU included, a
-small difference may come from the hardware. There, compare two environments on the same machine: run
+The result was recorded on one Linux machine with an NVIDIA GPU. An Apple M6 gave the same cells pixel for
+pixel, on its GPU and on its CPU. On other hardware a small difference may come from the hardware. There, compare two environments on the same machine: run
 `--record --reference my.npz` in the old one and `--reference my.npz` in the new one.
 
 ## Updating
@@ -160,8 +167,7 @@ account the command refuses and names the owner.
 **After an update**, read the release's *Upgrading* notes in the changelog. They say which stages to run again,
 if any.
 
-**The check for a newer release** asks GitHub at most once a day per user. Installs of several versions newer than
-the latest release, sharing one home, ask once a day each. To turn it off, set
+**The check for a newer release** asks GitHub at most once a day per user. To turn it off, set
 `FRIENDCHIP_NO_UPDATE_CHECK=1` (or `DO_NOT_TRACK=1`) in your shell ([[CLI Common Flags]], *Environment
 variables*).
 
@@ -181,7 +187,7 @@ A full run therefore changes environment several times. This list stops at `grow
 
 ```bash
 pixi run -e bioio     friendchip bio2tiff       --config <exp>/friendchip_config.json
-pixi run -e bioio     friendchip denoising      --config <exp>/friendchip_config.json
+pixi run -e bioio     friendchip denoising      --config <exp>/friendchip_config.json   # optional
 pixi run -e omnipose  friendchip segmentation   --config <exp>/friendchip_config.json
 pixi run -e tracking  friendchip tracking       --config <exp>/friendchip_config.json
 pixi run -e tracking  friendchip lineage        --config <exp>/friendchip_config.json
@@ -225,7 +231,7 @@ and the copy works wherever you put it. See `examples/README.md`.
 
 The webapp writes a `run_pipeline.sh` into the experiment directory the first time you set a source directory.
 The script runs every stage from `segmentation` on, each in its environment. The first steps (`bio2tiff`,
-`denoising`, `movies`) are commented lines, to run by hand. The optical-flow stages at the end
+the optional `denoising`, `movies`) are commented lines, to run by hand. The optical-flow stages at the end
 (`accessory_masks`, `optical_flow`, `growth_of`) return at once unless you enable optical flow
 ([[Analysis Optical Flow]]).
 
@@ -270,7 +276,7 @@ own reduction: [[CLI Common Flags]] → *What `--test` reads*.
 
 ```
 my_experiment/
-├── my_experiment.lif            # original input — never modified
+├── my_experiment.lif            # the raw recording (.lif or .nd2) — never modified
 ├── Metadata.txt                 # per-position factors; optional strains.csv beside it
 ├── friendchip_config.json       # the config (always here)
 ├── run_pipeline.sh              # generated stage commands
@@ -279,6 +285,7 @@ my_experiment/
 ├── Tiff/                        # bio2tiff export (crop/stab applied on the fly)
 ├── Denoised_images/             # denoising
 ├── Segmentation_masks/          # segmentation + accessory_masks
+├── Segmentation_training/       # masks you corrected by hand in the webapp, if any
 ├── Tracking/                    # tracking + lineage (+ per-position lineage/ dirs)
 ├── Growth_rates_analysis/       # every growth_* analysis, significance, single_cell, etc.
 └── Movies/                      # movies (side tool)

@@ -50,7 +50,7 @@ The skill walks a new user through everything a project needs, each with the use
 | System description | `lab-biology.md`, above the experiments |
 | Sample sheet | `<experiment>/Metadata.txt` ([[Experiment Factors]]) |
 | Strain table (optional) | `<experiment>/strains.csv` |
-| Experiment config, with its design decisions (channel names, time segments, what is compared, excluded positions) | `<experiment>/friendchip_config.json`, via [[Command configure]] |
+| Experiment config, with its design decisions (channel names, what fluorescence means, time segments, what is compared, excluded positions) | `<experiment>/friendchip_config.json`, via [[Command configure]] |
 | Experiment record (lab-book notes, incidents, decisions) | `<experiment>/Experimental details.txt` |
 | Study registries | `friendchip_study.json`, via [[Command study]] |
 
@@ -120,12 +120,19 @@ Every command goes through Pixi, pointed at the checkout's manifest:
 pixi run --manifest-path <checkout>/pixi.toml -e bioio friendchip status --config <exp>/friendchip_config.json
 ```
 
+On a shared install that your account cannot write, `pixi run` fails. Use the install's own `friendchip`
+command instead, which picks the environment itself:
+
+```bash
+<dir>/bin/friendchip status --config <exp>/friendchip_config.json
+```
+
 Claude finds the manifest in this order:
 
 1. **The stage reports.** Each report records the manifest it was written from (`process.manifest`, with
    `pixi_env` and `friendchip_version`). The session-start hook names every distinct one, newest first. It
    says when a path does not exist on this machine, and when it is a linked git worktree (probably a
-   development copy).
+   development copy). For a shared install that you cannot write, it gives the command to use there.
 2. **`run_pipeline.sh`**, on its `MANIFEST=` line.
 3. **You.** Claude asks where the checkout is and does not search the disk.
 

@@ -68,13 +68,19 @@ Usage
     python3 scripts/drive_notebook.py <exp>/explore.py       # an installed copy
     python3 scripts/drive_notebook.py <nb> --show tab4_content
 
+    python3 scripts/drive_notebook.py --fixture agree        # a small built study
+
 A template run from ``src/`` reads its own directory as the data root, so it
-exercises the empty states. Point it at an INSTALLED copy (the one ``install_
+exercises the empty states. ``--fixture <kind>`` builds a small study in a temp
+directory with the real `aggregate` and `growth_database` runners and drives the
+two study notebooks installed there, so their charts are drawn
+(`FIXTURE_STUDIES`). Or point it at an INSTALLED copy (the one ``install_
 notebook`` put in an experiment or study directory) to drive it over real data;
 ``app.run()`` reads that data and writes nothing.
 
 Needs ``uv`` on PATH and nothing else — stdlib only, no pixi env: marimo is a
-global tool here, not a FriendChip dependency.
+global tool here, not a FriendChip dependency. ``--fixture`` alone also needs
+pixi: the study is built in the ``bioio`` env, never in the notebook's.
 """
 
 from __future__ import annotations
@@ -88,6 +94,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +102,19 @@ TEMPLATES = tuple(
     ROOT / "src" / "friendchip" / "notebooks" / name
     for name in ("explore.py", "unified_explore.py", "study_explore.py")
 )
+
+#: ``--fixture`` kinds: per member, the channels it selects and its Movies colours.
+#: ``agree``: two label-free members, whose cells are Phase in the same colour.
+#: ``differ``: the second is a reporter experiment, whose Phase takes the
+#: reporter's movie colour. ``pair``: two co-cultures, with interface scopes.
+#: ``mixed``: the same, the second imaging the pair both ways round: its even
+#: positions swap the fluorophores and its last is missing from the sheet.
+FIXTURE_STUDIES: dict[str, list[tuple[list[str], dict[str, str]]]] = {
+    "agree": [(["Phase"], {}), (["Phase"], {})],
+    "differ": [(["Phase"], {}), (["Phase", "GFP"], {"GFP": "#D55E00"})],
+    "pair": [(["Phase", "GFP", "mCherry"], {})] * 2,
+    "mixed": [(["Phase", "GFP", "mCherry"], {})] * 2,
+}
 
 _HEADER_RE = re.compile(r"(?ms)^# /// script\s*$\n(.*?)^# ///\s*$")
 
@@ -127,6 +147,160 @@ def header(path: Path) -> tuple[list[str], str]:
     if not deps:
         raise ValueError(f"{path}: the PEP 723 block declares no dependencies")
     return deps, python
+
+
+def build_fixture(study: Path, kind: str) -> None:
+    """Build a `FIXTURE_STUDIES` study at `study`; runs in the ``bioio`` env.
+
+    Each member holds what the study notebooks chart: growth rates, their time
+    course and the depth tables, over four doses in two splits. The aggregate and
+    the warehouse are the real runners'.
+    """
+    import pandas as pd
+
+    from friendchip.config.store import default_config, save_config
+    from friendchip.io.scopes import growth_data_csv, interface_scope
+    from friendchip.notebooks import install_notebook
+    from friendchip.runners._helpers import write_cell_identity, write_figure_colours
+    from friendchip.runners.growth_aggregate import aggregate
+    from friendchip.runners.growth_database import build_database
+
+    doses = [0, 0, 10, 10, 20, 20, 40, 40]
+    splits = ["starved", "starveddrug"]
+    for n, (selected, colours) in enumerate(FIXTURE_STUDIES[kind], start=1):
+        exp = study / "members" / f"2025010{n}"
+        whole = exp / "Growth_rates_analysis" / "whole_chamber"
+        whole.mkdir(parents=True)
+        config = default_config(exp)
+        config["channels"]["selected"] = selected
+        config["splits"]["split_ranges"] = [
+            {"name": name, "range": [20 * i, 20 * i + 19]}
+            for i, name in enumerate(splits)
+        ]
+        config["analysis"]["factors"].update(
+            group_by="Cm", dose="Cm", dose_splits=splits[1:]
+        )
+        pair = "mCherry" in selected
+        config["acquisition"]["fluorescence_is_expression"] = not pair
+        config["movies"]["channels"] = {c: {"colour": v} for c, v in colours.items()}
+        save_config(exp / "friendchip_config.json", config)
+        both_ways = kind == "mixed" and n == 2
+
+        def prototroph_at(p, both_ways=both_ways):
+            return "mCherry" if both_ways and p % 2 == 0 else "GFP"
+
+        def cells(p, pair=pair, prototroph_at=prototroph_at):
+            if not pair:
+                return "E. coli TA204;Prototroph"
+            strains = {"GFP": "DgenC", "mCherry": "DgenC", prototroph_at(p): "TA204"}
+            cultures = {"TA204": "Prototroph", "DgenC": "Auxotroph"}
+            return (
+                " + ".join(f"E. coli {s}-{ch}" for ch, s in strains.items())
+                + ";" + " + ".join(cultures[s] for s in strains.values())
+            )
+
+        rows = [
+            f"{p};{cells(p)};{d}" for p, d in enumerate(doses, 1)
+            if not (both_ways and p == len(doses))
+        ]
+        (exp / "Metadata.txt").write_text(
+            "\n".join(["Position;Species;Culture;Cm", *rows, ""])
+        )
+        write_cell_identity(exp, config, whole.parent)
+        write_figure_colours(config, whole.parent)
+        pd.DataFrame({"Pos": range(1, 9), "Cm": doses}).to_csv(
+            whole.parent / "factors.csv", index=False
+        )
+        (whole.parent / "factors.json").write_text(
+            json.dumps({"roles": {"group_by": "Cm", "dose": "Cm"}})
+        )
+        default, both = interface_scope(5), interface_scope(5, both=True)
+        scopes = ["whole_chamber", *([default, both] if pair else [])]
+        (whole.parent / "growth_scopes.json").write_text(
+            json.dumps({"scopes_written": scopes})
+        )
+        channels = ["GFP", "mCherry"] if pair else ["Phase"]
+        growth, rates = [], [0.6 / (1 + d / 20) for d in doses]
+        for split in splits:
+            for channel in channels:
+                for metric in ("positive_only", "all_windows"):
+                    course = whole / "time_analysis" / split
+                    course.mkdir(parents=True, exist_ok=True)
+                    name = f"all_positions_{channel}_{metric}_whole_chamber_{split}.csv"
+                    pd.DataFrame(
+                        [
+                            {"frame": f, "position": p, "count": 30,
+                             "mean_growth_rate": rate * (1 - f / 200)}
+                            for p, rate in enumerate(rates, 1)
+                            for f in range(0, 40, 5)
+                        ]
+                    ).to_csv(course / name, index=False)
+                growth += [
+                    {"position": p, "channel": channel, "split_label": split,
+                     "growth_rate": rate + 0.01 * (p % 2) + 0.01 * n,
+                     "growth_rate_all_windows": rate + 0.01 * (p % 3),
+                     "cells_per_frame_median": 90}
+                    for p, rate in enumerate(rates, 1)
+                ]
+            depth = whole / "depth_analysis" / split
+            depth.mkdir(parents=True)
+            pd.DataFrame(
+                [
+                    {"channel": channel, "level": d, "depth_bin_center_um": um,
+                     "mean_growth_rate": rates[doses.index(d)] * (1 - um / 60),
+                     "sem_growth_rate": 0.01, "n_observations": 50}
+                    for channel in channels
+                    for d in sorted(set(doses))
+                    for um in range(1, 30, 4)
+                ]
+            ).to_csv(depth / f"depth_profiles_whole_chamber_{split}.csv", index=False)
+            pd.DataFrame(
+                [
+                    {"position": p, "channel": channel, "level": d,
+                     "correlation_method": "pearson", "correlation": -0.3 - p / 50,
+                     "correlation_p": 0.01}
+                    for channel in channels
+                    for p, d in enumerate(doses, 1)
+                ]
+            ).to_csv(
+                depth / f"depth_correlations_whole_chamber_{split}.csv", index=False
+            )
+        pd.DataFrame(growth).to_csv(whole / "growth_data.csv", index=False)
+        for scope in scopes[1:]:
+            table = growth_data_csv(whole.parent, scope)
+            table.parent.mkdir(parents=True)
+            near = []
+            for row in growth:
+                p = row["position"]
+                if scope == default and both_ways and p == len(doses):
+                    continue  # no pair in the sheet: `growth_analysis` writes none
+                rate = row["growth_rate_all_windows"]
+                if row["channel"] != prototroph_at(p):
+                    rate /= 2  # the auxotroph, apart from the prototroph on a chart
+                elif scope == both:
+                    rate *= 0.9
+                near.append({**row, "growth_rate": rate, "growth_rate_all_windows": rate})
+            pd.DataFrame(near).to_csv(table, index=False)
+    (study / "friendchip_study.json").write_text(
+        json.dumps({"name": f"fixture-{kind}", "include": [str(study / "members/*")]})
+    )
+    aggregate(study_dir=study)
+    build_database(study_dir=study)
+    install_notebook("study_explore.py", study)
+
+
+def drive_fixture(kind: str, show: list[str]) -> int:
+    """Build the `kind` study in a temp directory and drive both study notebooks."""
+    with tempfile.TemporaryDirectory(prefix="friendchip-fixture-") as tmp:
+        study = Path(tmp) / "study"
+        study.mkdir()
+        cmd = ["pixi", "run", "--manifest-path", str(ROOT / "pixi.toml"), "-e", "bioio"]
+        cmd += ["python", str(Path(__file__).resolve()), "--fixture", kind]
+        rc = subprocess.run([*cmd, "--build-in", str(study)]).returncode
+        if rc:
+            print(f"error: the {kind} fixture study was not built", file=sys.stderr)
+            return rc
+        return outer([study / t.name for t in TEMPLATES if t.stem != "explore"], show)
 
 
 def outer(notebooks: list[Path], show: list[str]) -> int:
@@ -162,6 +336,8 @@ def _layers(spec: dict) -> list[dict]:
     for key in ("layer", "hconcat", "vconcat", "concat"):
         for child in spec.get(key) or []:
             out += _layers(child)
+    if isinstance(spec.get("spec"), dict):  # a faceted chart's panels
+        out += _layers(spec["spec"])
     if "mark" in spec:
         out.append(spec)
     return out
@@ -180,6 +356,10 @@ def _describe(spec: dict) -> list[str]:
             f"x={x.get('field')}:{x.get('type')} x.title={x.get('title')!r} "
             f"y.title={y.get('title')!r}"
         )
+        scale = (enc.get("color") or {}).get("scale") or {}
+        if scale.get("domain") and scale.get("range"):
+            pairs = zip(scale["domain"], scale["range"], strict=False)
+            lines[-1] += " colours=" + ", ".join(f"{d}: {c}" for d, c in pairs)
     return lines
 
 
@@ -434,8 +614,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="notebooks to run (default: the three templates)")
     ap.add_argument("--show", action="append", default=[],
                     help="print a def's HTML size and lazy-placeholder count")
+    ap.add_argument("--fixture", choices=sorted(FIXTURE_STUDIES),
+                    help="build a small study and run the two study notebooks on it")
     ap.add_argument("--inner", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--build-in", type=Path, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if args.build_in:
+        build_fixture(args.build_in, args.fixture)
+        return 0
+    if args.fixture:
+        return drive_fixture(args.fixture, args.show)
     if args.inner:
         return inner(args.inner.resolve(), args.show)
     return outer([p.resolve() for p in (args.notebooks or TEMPLATES)], args.show)

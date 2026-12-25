@@ -66,6 +66,7 @@ from friendchip.io.scopes import (
     scope_output_dir,
 )
 from friendchip.io.splits import (
+    LINEAGE_DIR_NAME,
     ROOT_SPLIT_TOKEN,
     VERIFICATIONS_DIR_NAME,
     _normalize_token,
@@ -109,6 +110,7 @@ from friendchip.runners._helpers import (
     SHARED_DISTURBANCE_SHARE_COLUMN,
     SPLIT_CUT_RECORD_NAME,
     SPLIT_CUT_RULE,
+    SPLIT_CUTS_DIR_NAME,
     TRACKING_DIR_NAME,
     WHOLE_CHANNEL_BIOMASS_METRIC,
     WITHOUT_SHARED_DISTURBANCE,
@@ -150,7 +152,6 @@ from friendchip.runners._helpers import (
     chamber_frames,
     channel_colour,
     channel_display_order,
-    channel_lineages,
     channel_style,
     clear_active_axis,
     config_switch,
@@ -224,6 +225,7 @@ from friendchip.runners._helpers import (
     skipped_cell_props_refusal,
     split_cut_record,
     split_lineage,
+    splits_were_removed,
     stale_cut_refusal,
     stamp_declared_exclusions,
     test_scope_positions,
@@ -233,6 +235,7 @@ from friendchip.runners._helpers import (
     with_figure_colours,
     with_position_label,
     write_cell_identity,
+    write_figure_colours,
     write_job_manifest,
     write_profile,
 )
@@ -253,7 +256,9 @@ MIN_IMAGE_NUMBER = 5
 #: is raised to it (a slope needs two points).
 MIN_IMAGE_NUMBER_FLOOR = 2
 #: A window's rate, and a track's median rate, are stored rounded to this many
-#: decimals (0.01 h^-1), as the reference implementation does.
+#: decimals (0.01 h^-1), as the reference implementation does. The number
+#: follows from the measurement's own error: one window's rate is good to 0.03 h^-1
+#: at best, and this step adds at most 0.6% to that (five experiments).
 WINDOW_RATE_DECIMALS = 2
 #: A window's R² is stored rounded to this many decimals.
 R_SQUARED_DECIMALS = 4
@@ -2446,29 +2451,38 @@ def _window_fit_decision(
 
 
 def _clear_undeclared_cuts(
-    settings: _GrowthSettings, pos_entries: Sequence[tuple[int, Path]]
+    settings: _GrowthSettings,
+    pos_entries: Sequence[tuple[int, Path]],
+    *,
+    all_removed: bool = False,
 ) -> list[str]:
-    """Remove each whole-movie channel's cut of a split no longer declared.
+    """Remove each channel's cut of a split no longer declared.
 
     A cut folder (``lineage/splits/<split>/``) is growth_analysis's own output;
     once its split leaves ``splits.split_ranges`` it is an earlier run's, and a
     reader listing a channel's cuts would draw it. Returns each removed one as
-    ``PosNN/<Channel>/<split>``. Nothing is removed while no split is declared.
+    ``PosNN/<Channel>/<split>``. With no usable split declared, nothing is removed
+    unless ``all_removed`` (`splits_were_removed`): every cut is then an earlier run's. A split's own tracking folder
+    (``<Channel>/<split>/``) is no cut and is never touched.
     """
-    if not settings.split_windows:
+    if not settings.split_windows and not all_removed:
         return []
     removed: list[str] = []
     for _pos, pos_dir in pos_entries:
         for channel in settings.channels:
-            for lin in channel_lineages(pos_dir, channel, cuts=True, unfinished=True):
-                if _normalize_token(lin.split or "") in settings.split_windows:
+            # lineage-door-exempt: growth_analysis's own cut folders, removed whole
+            cuts = pos_dir / channel / LINEAGE_DIR_NAME / SPLIT_CUTS_DIR_NAME
+            for cut in sorted(cuts.iterdir()) if cuts.is_dir() else ():
+                if not cut.is_dir() or (
+                    _normalize_token(cut.name) in settings.split_windows
+                ):
                     continue
                 try:
-                    shutil.rmtree(lin.lineage_dir)
+                    shutil.rmtree(cut)
                 except OSError as exc:
-                    logger.warning("Could not remove %s: %s", lin.lineage_dir, exc)
+                    logger.warning("Could not remove %s: %s", cut, exc)
                     continue
-                removed.append(f"{pos_dir.name}/{channel}/{lin.split}")
+                removed.append(f"{pos_dir.name}/{channel}/{cut.name}")
     return removed
 
 
@@ -3046,7 +3060,8 @@ def run(
         its figures under <scope>/plots/
       - Growth_rates_analysis/growth_scopes.json, shared_disturbances.json (the
         frames the windows are labelled by), split_provenance.json,
-        factors.csv + factors.json, cell_identity.json
+        factors.csv + factors.json, cell_identity.json, figure_colours.json (the
+        colours a study draws this experiment's channels in; a real run only)
       - Growth_rates_analysis/cm_concentrations.csv (a legacy-schema sample sheet only)
 
     Without `growth_analysis.selected_splits`, the splits come from the tracking
@@ -3161,6 +3176,9 @@ def run(
     # details and the declared-exclusion log) from the one the summary figures
     # will read; after a sheet edit that moved a binding they otherwise disagreed.
     settings.gate = replicate_gate(config)
+    if not test:
+        # Not in `_write_factor_tables`: a label-free experiment may have no sheet.
+        write_figure_colours(config, analysis_dir)
     # The record splits a channel that carries two cell types (a plate mixing
     # orientations) in every figure over positions (`experiment_cell_groups`).
     identity, _source = member_cell_identity(source_dir, dict(config), out_dir)
@@ -3522,7 +3540,13 @@ def run(
 
     # A real run removes the cuts of splits no longer declared, so nothing reads
     # a removed split's rows out of the whole movie.
-    cleared_cuts = [] if test else _clear_undeclared_cuts(settings, pos_entries)
+    cleared_cuts = (
+        []
+        if test
+        else _clear_undeclared_cuts(
+            settings, pos_entries, all_removed=splits_were_removed(config)
+        )
+    )
     if cleared_cuts:
         _emit(
             progress_callback,
@@ -4448,9 +4472,6 @@ def _darken(color: str | tuple[float, float, float], factor: float = 0.55):
     return (r * factor, g * factor, b * factor)
 
 
-_MAX_BIN_FACTOR = 4
-
-
 #: Negative windows in a neutral grey on every panel. They were "red", which IS the
 #: mCherry panel's own colour, so its legend showed two identical swatches;
 #: no channel colour preset is grey.
@@ -4461,45 +4482,27 @@ _NEGATIVE_EDGE = "#4d4d4d"
 
 
 def _signed_growth_bins(arr: np.ndarray, nbins: int = 120) -> np.ndarray:
-    """Uniform-width bin edges over the full range, anchored on an edge at 0.
+    """Uniform-width bin edges over the full range, one edge exactly at 0.
 
-    A single shared edge array (rather than separate ``bins=30`` per sign) gives
-    negative and positive bars identical widths and removes the gap at 0 — the two
-    sign subsets are histogrammed onto these same edges, meeting exactly at 0.
+    The two signs share the edges, so their bars have one width and meet at 0. A bin
+    holds its left edge: a rate of 0 is in the first positive bin, as the
+    positive-only mean counts it.
 
-    **At least two edges always come back.** With every value exactly 0 — an
-    arrested or constant-length population, a valid result and not missing data
-    — ``left`` and ``right`` were both ``[0.0]`` and the union was the single
-    edge ``[0]``, which defines no interval at all: the distribution could not
-    show its own observation count. A degenerate range is widened
-    by one bin width around its constant value instead, so the bar sits where
-    the data is and the positive and negative widths still match.
+    The width is a whole number of the steps the rates are stored in
+    (`WINDOW_RATE_DECIMALS`), about ``nbins`` of them over the range and never under
+    one step. Any other width holds one stored value in some bins and two in the
+    next, which draws dips or spikes the cells do not have. It also
+    bounds the count for a narrow range far from 0, and gives one that
+    is a single value a bin of its own.
     """
+    per_unit = 10**WINDOW_RATE_DECIMALS
     lo, hi = float(arr.min()), float(arr.max())
-    span = hi - lo
-    # The edges run from 0 out to the data, so a one-sign range far from 0 asks
-    # for (distance from 0) / width bins: 8 rates in [0.51, 0.52] drew 6,240
-    # bars. Floor the width so the 0-anchored extent never needs
-    # more than `_MAX_BIN_FACTOR * nbins` bins. The floor binds only when every
-    # rate has one sign AND min > 0.75 * max (mirrored for negatives); a range
-    # that crosses 0, or reaches near it, keeps its old width and figure.
-    extent = max(hi, 0.0) - min(lo, 0.0)
-    width = max(span / nbins, extent / (_MAX_BIN_FACTOR * nbins)) if span > 0 else 1.0
-    left = np.arange(0.0, lo - width, -width)[::-1] if lo < 0 else np.array([0.0])
-    right = np.arange(0.0, hi + width, width) if hi > 0 else np.array([0.0])
-    edges = np.unique(np.concatenate([left, right]))
-    if edges.size < 2:
-        # A constant series. Anchor on 0 as everywhere else and give it one bin
-        # of the same width on the side the data is on; all-zero keeps a bin
-        # either side so the bar is centred on the zero it measured.
-        base = float(edges[0]) if edges.size else 0.0
-        if lo < 0:
-            edges = np.array([base - width, base])
-        elif hi > 0:
-            edges = np.array([base, base + width])
-        else:
-            edges = np.array([base - width, base, base + width])
-    return edges
+    # Rounded first: 0.3 * 100 is a hair over 30.
+    steps = max(1, math.ceil(round((hi - lo) * per_unit / nbins, 6)))
+    first = min(0, math.floor(round(lo * per_unit, 6) / steps))
+    last = max(0, math.floor(round(hi * per_unit, 6) / steps) + 1)
+    # Whole steps, divided once: each edge is then the very float a stored rate is.
+    return np.arange(first, last + 1) * steps / per_unit
 
 
 def _render_distribution_plot(

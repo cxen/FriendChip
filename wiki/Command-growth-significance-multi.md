@@ -116,6 +116,9 @@ type whose rows carry no `identity_colour`. It changes no group, label or number
 not bind has its fluorophore's colour. Where members disagree on the preset, such a cell type takes the
 *role not declared* colours.
 
+`Phase` on a study of label-free experiments keeps the colour of their own figures, when all of them use
+the same one ([[Command aggregate]] → *The cells of a label-free member*).
+
 ### What is left out
 
 First, whole acquisitions:
@@ -143,8 +146,10 @@ values divided by each acquisition's own level-0 mean, and are written only on a
 zero.
 
 Every figure of an interface scope says so in a caption at the bottom left, for example "interface
-scope: cells within 5 µm of the partner; partner: whole chamber". A study has no scope record, so the
-cell type kept whole is called "partner".
+scope: cells within 5 µm of the partner; Prototroph: whole chamber". The second part names the cell
+type kept over the whole chamber, and an `interface_both_<R>um` figure has none. It reads "partner:
+whole chamber" when the aggregate cannot say which cell type that is: a strain has no declared role, or
+the members name different cell types.
 
 | Raw view | Normalised view | What it holds |
 |---|---|---|

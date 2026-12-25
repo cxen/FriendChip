@@ -1,6 +1,6 @@
 /* optflow.js — Optical Flow + OF Growth Rates tabs */
 
-import { storedOn, wireAutosave, _shipped, _shippedList } from './utils.js';
+import { setMenu, storedOn, wireAutosave, _shipped, _shippedList } from './utils.js';
 
 // Every default below is the served one (`_shipped`, /api/state's
 // default_config()); the page keeps no copy. The three keys that
@@ -18,7 +18,7 @@ export function populateOpticalFlow(config) {
     const types = of.mask_types ?? _shippedList("optical_flow.mask_types");
     maskTypes.value = Array.isArray(types) ? types.join(", ") : String(types);
   }
-  if (pairing) pairing.value = of.pairing_mode || _shipped("optical_flow.pairing_mode");
+  setMenu(pairing, of.pairing_mode || _shipped("optical_flow.pairing_mode"));
   if (denoised) denoised.value = of.denoised_method || "";
   if (saveViz) saveViz.checked = storedOn(of.save_visualizations ?? _shipped("optical_flow.save_visualizations"));
 }
@@ -35,14 +35,14 @@ export function populateGrowthOf(config) {
   const fi = document.getElementById("grOfFrameInterval");
   const kind = gr.analysis_type || _shipped("growth_of.analysis_type");
   if (enabled) enabled.checked = storedOn(gr.enabled ?? _shipped("growth_of.enabled"));
-  if (analysisType) analysisType.value = kind;
+  setMenu(analysisType, kind);
   if (roi) roi.value = Array.isArray(gr.roi) ? JSON.stringify(gr.roi) : "";
   if (hSlices) hSlices.value = gr.h_slices ?? _shipped("growth_of.h_slices");
   if (vSlices) vSlices.value = gr.v_slices ?? _shipped("growth_of.v_slices");
   if (margin) margin.value = gr.margin ?? _shipped("growth_of.margin");
   if (fluxLine) fluxLine.value = gr.flux_line_depth_frac ?? _shipped("growth_of.flux_line_depth_frac");
   if (fi) fi.value = gr.frame_interval_seconds || "";
-  _updateGrowthOfRoiVisibility(kind);
+  _updateGrowthOfRoiVisibility(analysisType?.value ?? kind);
 }
 
 function _updateGrowthOfRoiVisibility(type) {

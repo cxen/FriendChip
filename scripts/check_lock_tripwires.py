@@ -22,6 +22,12 @@ release earlier, so the ceiling can be added before the update that would cross
 it). It reads the lock, so it answers about what is actually installed rather than
 what anyone believes.
 
+The same script holds the lock to the DRIVER FLOOR. A conda package can ask
+for a minimum CUDA level (``__cuda >=13``), and pixi then refuses the whole environment on
+any older NVIDIA driver. A solve takes such a build unasked, and the machine that solved
+it, with its new driver, never shows it: six releases promised a driver they refused.
+``CUDA_FLOOR`` is the CUDA level of the oldest driver the install page promises.
+
 WHERE THE CEILING GOES, when one is finally needed: on the **conda** side, in the
 matching ``[feature.<env>.dependencies]`` block. Constraining the pypi side turns
 a silent downgrade into a hard solve error, because conda resolves first and
@@ -32,13 +38,14 @@ Usage
     python scripts/check_lock_tripwires.py            # ./pixi.lock
     python scripts/check_lock_tripwires.py --lock p   # an explicit lock
 
-Exit status is 1 if any tripwire has FIRED (the breakage is real in this lock), 0
-otherwise — a tripwire that is merely ARMED (time to act) warns and passes, because
+Exit status is 1 if any tripwire has FIRED (the breakage is real in this lock) or a
+linux-64 package refuses a driver at the floor, 0 otherwise — a tripwire that is merely ARMED (time to act) warns and passes, because
 it is a decision to make, not a broken tree.
 """
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,11 +53,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_lock_downgrades import (
+    _ENV_NAME,
+    _PLATFORM,
     LockUnreadable,
     _key,
     _norm,
     parse_lock_or_refuse,
 )
+
+#: The CUDA level of the oldest NVIDIA driver FriendChip supports on Linux: 12.2 is driver
+#: 535, the number wiki/Getting-Started.md gives (a test ties the two). No locked linux-64
+#: package may ask for more. What holds it there is ffmpeg: see pixi.toml.
+CUDA_FLOOR = "12.2"
+
+#: The platform the floor applies to: the only one with NVIDIA drivers.
+CUDA_PLATFORM = "linux-64"
 
 
 @dataclass(frozen=True)
@@ -163,6 +180,98 @@ def check(lock_text: str, label: str = "pixi.lock") -> tuple[list[str], list[str
     return fired, armed
 
 
+def _cuda_specs(lock_text: str) -> dict[str, list[str]]:
+    """URL -> its ``__cuda`` version specs ("" for a bare one), for every conda package.
+
+    From the lock's top-level ``packages:`` list, the only place the requirements are
+    written. A limit under ``constrains`` counts as much as one under ``depends``: it
+    applies on every machine that has a driver.
+    """
+    specs: dict[str, list[str]] = {}
+    url: str | None = None
+    for line in lock_text.splitlines():
+        if line.startswith("- "):
+            url = line.removeprefix("- conda:").strip() if line.startswith("- conda:") else None
+            if url is not None:
+                specs[url] = []
+        elif url is not None:
+            m = re.match(r"^  - ['\"]?__cuda(?![\w-])(?P<spec>[^'\"]*)", line)
+            if m:
+                specs[url].append(m.group("spec").strip())
+    return specs
+
+
+def _conda_urls(lock_text: str, platform: str) -> dict[str, set[str]]:
+    """URL -> the environments that install it on *platform*."""
+    held: dict[str, set[str]] = {}
+    env = where = None
+    for line in lock_text.splitlines():
+        if line and not line[0].isspace():
+            env = where = None
+        elif m := _ENV_NAME.match(line):
+            env, where = m.group("name").strip(), None
+        elif m := _PLATFORM.match(line):
+            where = m.group("name").strip()
+        elif env and where == platform and line.startswith("      - conda:"):
+            held.setdefault(line.partition("- conda:")[2].strip(), set()).add(env)
+    return held
+
+
+def _admits(spec: str, version: str) -> bool:
+    """Whether a conda version spec accepts *version*; False for one it cannot read."""
+
+    def clause(text: str) -> bool:
+        m = re.fullmatch(r"(>=|<=|==|!=|>|<|=)?\s*(\d+(?:\.\d+)*)(\.?\*)?", text.strip())
+        if m is None:
+            return False
+        op, bound, star = m.groups()
+        have, want = _key(version), _key(bound)
+        if star or op == "=":
+            prefix = f"{version}.".startswith(f"{bound}.")
+            if op in (None, "=", "=="):
+                return prefix
+            if op == "!=":
+                return not prefix
+        return {
+            ">=": have >= want,
+            "<=": have <= want,
+            ">": have > want,
+            "<": have < want,
+            "!=": have != want,
+        }.get(op or "==", have == want)
+
+    if spec in ("", "*"):
+        return True
+    return any(all(clause(c) for c in either.split(",")) for either in spec.split("|"))
+
+
+def check_cuda_floor(lock_text: str, label: str = "pixi.lock", floor: str = CUDA_FLOOR) -> list[str]:
+    """One message per locked linux-64 package that refuses a driver offering CUDA *floor*.
+
+    Raises :class:`LockUnreadable` when an installed package has no record in the lock's
+    ``packages:`` list: its requirement was not read, which is not "it has none".
+    """
+    parse_lock_or_refuse(lock_text, label)
+    specs = _cuda_specs(lock_text)
+    refused = []
+    for url, envs in sorted(_conda_urls(lock_text, CUDA_PLATFORM).items()):
+        name = url.rsplit("/", 1)[-1]
+        if url not in specs:
+            raise LockUnreadable(
+                f"{label} installs {name} but holds no record of it, so its CUDA "
+                "requirement is unknown — is it truncated, or has the lock format changed?"
+            )
+        for spec in specs[url]:
+            if not _admits(spec, floor):
+                refused.append(
+                    f"DRIVER  {', '.join(sorted(envs))}/{CUDA_PLATFORM}: {name} needs "
+                    f"`__cuda {spec}`, above the supported floor of {floor}: pixi refuses "
+                    "to start on the oldest driver the install page promises. Hold it "
+                    "back on the CONDA side in pixi.toml."
+                )
+    return refused
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -175,17 +284,26 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        fired, armed = check(args.lock.read_text(encoding="utf-8"), str(args.lock))
+        text = args.lock.read_text(encoding="utf-8")
+        fired, armed = check(text, str(args.lock))
+        refused = check_cuda_floor(text, str(args.lock))
     except LockUnreadable as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    for line in fired:
+    for line in [*fired, *refused]:
         print(line, file=sys.stderr)
     for line in armed:
         print(line)
     if fired:
         print(f"\n{len(fired)} tripwire(s) FIRED — this lock is broken.", file=sys.stderr)
+    if refused:
+        print(
+            f"\n{len(refused)} package(s) need a newer NVIDIA driver than documented.",
+            file=sys.stderr,
+        )
+    if fired or refused:
         return 1
+    print(f"Every {CUDA_PLATFORM} package accepts a driver at CUDA {CUDA_FLOOR}.")
     if armed:
         print(f"\n{len(armed)} tripwire(s) armed — act before the next update crosses it.")
         return 0

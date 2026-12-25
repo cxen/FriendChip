@@ -231,6 +231,71 @@ because that rule reads no fluorescence.
 | Wash-out flips | Without the guard, 22–27 green cells a frame were called red on one position. | That position's red-strain growth rate read about four times too high. |
 | Masks over gaps between cells | Found in a montage review. | At most 0.0006 per hour on any group mean. No filter was added. |
 
+## One strain with no fluorescence
+
+A co-culture may have one labelled strain and one with no fluorophore. Turn on
+`acquisition.nonfluorescent_strain` (*One strain is not fluorescent* on the Bio2TIFF page) and write the
+non-fluorescent strain in the sample sheet without a fluorophore:
+
+```
+Position;Species;Culture
+01;E. coli StrainA-mCherry + E. coli StrainB;Prototroph + Auxotroph
+```
+
+The labelled strain's colour is the **marker**, and it may be either colour. Every Phase cell the
+marker does not call is the other strain's. That strain is stored as the channel `NonFluor` in every
+later folder, table and figure, with the cell type and colour the sheet gives it. It has no images of
+its own, so where a stage shows or measures its image, that image is Phase.
+
+**No second colour is needed.** One you acquired anyway, for the same light exposure as another run, is
+not read after the export. The masks are the same with it selected, deselected or absent.
+
+**The rule.** `identity_frames.json` records it as `identity_rule: single_marker`; it is not a value of
+`gfp_derivation.identity_rule`. That key and the two `segmentation.derive_…` keys have no effect in this
+mode. A Phase cell is the labelled strain's when either is true:
+
+- the marker's Omnipose mask covers at least `MASK_MAJORITY_OVERLAP` of it;
+- its marker signal is above `SINGLE_MARKER_SIGNAL` times that of a confirmed cell. Signal is the
+  cell's mean above the frame's `SINGLE_MARKER_FLOOR_PCT` percentile. A confirmed cell is one the mask
+  covers by more than `OVERLAP_CONFIRMED`, and the reference is their median.
+
+A frame with fewer than `SINGLE_MARKER_MIN_CONFIRMED` confirmed cells is called by the masks alone. The
+blob guard of Step 2 is off: it ignores a mask fused over several cells, and only a second colour could
+then call them.
+
+| Constant | Value |
+|---|---|
+| `friendchip.runners.segmentation.MASK_MAJORITY_OVERLAP` | 0.5 |
+| `friendchip.runners.segmentation.OVERLAP_CONFIRMED` | 0.8 |
+| `friendchip.runners.segmentation.SINGLE_MARKER_SIGNAL` | 0.6 |
+| `friendchip.runners.segmentation.SINGLE_MARKER_FLOOR_PCT` | 1.0 |
+| `friendchip.runners.segmentation.SINGLE_MARKER_MIN_CONFIRMED` | 5 |
+
+In each frame's record, `mcherry` counts the labelled strain and `gfp` the non-fluorescent one, whatever the
+marker's colour. `marker_confirmed` counts the confirmed cells, and `marker_by_signal` the cells that the
+signal alone called. There is no second colour to take a share of, so `assignment_confidence` is empty.
+
+**What to expect.** With one colour, two mistakes go unseen that a second colour would catch:
+
+- **The marker's light on a neighbour.** A non-fluorescent cell packed among bright labelled ones can be
+  as bright as a dim labelled cell, and is then called labelled. Whole chambers differ in this. When
+  few non-fluorescent cells grow, losing some of them moves that strain's rate.
+- **A gap or debris that Phase outlined.** It has no marker, so it is called the non-fluorescent strain. Two
+  colours leave part of such objects unassigned.
+
+A labelled cell the marker misses becomes a non-fluorescent one, and when the labelled strain grows much
+faster, a few such cells raise the non-fluorescent strain's rate. Look at the `data_quality` montage of
+`NonFluor`, and at the crowded chambers late in the movie, before trusting a small difference.
+
+**What is refused.** Segmentation stops when `acquisition.fluorescence_is_expression` is on too:
+fluorescence either labels a strain or measures one. It also stops, naming the reason, when the sheet's
+strains name two colours or none, or no strain without one. A position with two non-fluorescent strains
+is refused by name. With the switch off, so is a position whose sheet names a labelled strain and one
+that spells no selected channel: every cell of both would be called the labelled one. `verify` and
+`friendchip plan` give the same answer. With `segmentation.derive_gfp_from_phase` off, a partner whose name spells a
+fluorophore you did not select is allowed, because the other strain is then segmented from its own
+images.
+
 ## What the pipeline does not correct
 
 - **Spill at the strain boundary.** The evidence masks and the calibration remove most of the damage,

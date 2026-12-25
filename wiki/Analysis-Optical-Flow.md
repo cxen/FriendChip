@@ -42,6 +42,16 @@ is off it returns at once (exit 0), with no notification and no row in `friendch
 In these figures, *production* is local growth (the divergence of the flow, in 1/h) and the *flux line*
 is the line across the chamber where `growth_of` counts the biomass that leaves.
 
+![Optical-flow growth rate of the demo's Phase channel over two hours, steady around 0.2 per hour, with its distribution beside it](images/optical-flow-growth-rate.png)
+
+*`growth_rate_plot_xROI.png` of the demo experiment in `examples/`, Phase channel: the rate of all the biomass the flux
+line encloses. No frame is below zero, as a packed chamber should show.*
+
+![One frame pair of the demo: the frame, its flow vectors, speed, local production, outflow and production against depth, and a time strip](images/optical-flow-frame-sheet.png)
+
+*`flow_analysis_frames_020-021.png` of the same run. In* Outflow vs depth *the speed rises from about zero at the closed
+end to a peak inside the chamber, then falls toward the opening: the flow follows the cells.*
+
 | Figure | What it shows | How to read it |
 |---|---|---|
 | `flow_analysis_frames_<prev>-<curr>.png` | One frame pair: the frame, the flow vectors over it, speed, local production, outflow speed and production against distance from the opening, and a time strip | Read the *Outflow vs depth* panel first. The curve should rise from about zero at the closed end to a peak inside the chamber, then fall toward the opening. A curve that is flat, or negative over the body of the chamber, means the flow does not follow the cells |
@@ -432,6 +442,10 @@ missing flow, run `optical_flow` again over the split's frames.
 | No interval, or one that is not positive | Set `growth_analysis.time_between_images_min` or `growth_of.frame_interval_seconds`. |
 | `splits.selected` names a split with no usable `range` in `splits.split_ranges`. `friendchip verify growth_of` lists it under `unresolved_splits` | Correct the split's name or its `[start, end]`. |
 | The flow belongs only to channels outside `channels.selected`. The message names both | Select the channel, or run `optical_flow` on the selected ones. |
+
+`friendchip plan` shows a refusal that comes from the config alone, as the stage's `count_note`. These are
+an unset source directory, no position or channel, no usable interval, and an undefined split. A
+`growth_of.enabled` that is not `true` or `false` is one too.
 
 An empty `splits.selected` is not an error: the job then covers the whole movie, without splits.
 

@@ -54,6 +54,9 @@ def _validate_file_in_source(state: srv.ServerState, raw_file: str) -> str:
 
 @bp.route("/api/filesystem")
 def api_filesystem() -> ResponseReturnValue:
+    """The folders inside ``path``, for the directory picker; over SSH, only inside the
+    home folder.
+    """
     state = current_state()
     raw_path = request.args.get("path", "")
     return jsonify(
@@ -65,6 +68,7 @@ def api_filesystem() -> ResponseReturnValue:
 
 @bp.route("/api/inspect")
 def api_inspect() -> ResponseReturnValue:
+    """The metadata of one raw file, read without exporting it."""
     state = current_state()
     raw_file = request.args.get("file", "")
     if not raw_file:
@@ -92,6 +96,7 @@ def api_inspect() -> ResponseReturnValue:
 
 @bp.route("/api/pixel-size")
 def api_pixel_size() -> ResponseReturnValue:
+    """The pixel size a raw file states; with no ``file``, the experiment's first one."""
     state = current_state()
     raw_file = request.args.get("file", "")
     if not raw_file:

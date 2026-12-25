@@ -101,6 +101,7 @@ One row per experiment.
 | `min_cells_per_frame` | The threshold behind `growth_data.below_min_cells`. |
 | `excluded_positions` | The declared exclusions, as JSON: `{"Pos02": "<reason>"}`. |
 | `stale_split_outputs` | What the build left out as an earlier run's split outputs, as a JSON list; `[]` when none (*Only the declared splits are read* below). |
+| `figure_colours` | The colours the experiment's own figures draw its channels in, when they are not the usual ones, as JSON: `{"phase": "#6FA8DC"}`. `{}` means the usual colours. Changing one never makes a database stale. |
 | `dq_trustworthy` | The `data_quality` verdict; NULL with no readable verdict. |
 | `dq_verdict_json` | The whole text of `data_quality_verdict.json`, or NULL. |
 | `n_positions` | The distinct positions in its `growth_data`. |
@@ -197,7 +198,7 @@ Files are read under `Growth_rates_analysis/<scope>/`, for `whole_chamber` and e
 |---|---|---|
 | `v_growth_by_dose` | Growth by dose (`cm`). | Left out |
 | `v_growth_by_factor` | Growth by any factor: one row per growth row and factor. | Left out |
-| `v_unified_growth_data` | The columns of `aggregate`'s `unified_growth_data.csv`. | Left out |
+| `v_unified_growth_data` | The growth rates, cells per frame, flags, split, scope and level of `aggregate`'s `unified_growth_data.csv` (what it lacks: *The growth views* below). | Left out |
 | `v_ic50_across_dates` | Mean IC50, MIC and half-inhibition dose across dates. | Left out of every number, counted in `n_untrustworthy` |
 | `v_screening_length_across_dates` | Mean fitted ℓ_s across dates. | Left out of every number, counted in `n_untrustworthy` |
 | `v_emission_across_dates` | Mean donor emission per level across dates, from the joint fit. | Left out of every number, counted in `n_untrustworthy` |
@@ -221,6 +222,11 @@ is NULL for a level that is not a number.
 These three pool dates by **cell type**, not channel, so a date imaged with the fluorophores swapped
 still counts for the same strain. `cell_type` comes from `channel_organisms`. A fluorescence channel
 with no declared role reads `<channel> (role not declared)`, and a label-free one keeps its name.
+
+**`n_dates` counts acquisitions**: one date on one microscope. Two microscopes on one day are two, as in
+[[Command growth-significance-multi]] → *What counts as one replicate*. With no microscope recorded, the
+date alone counts. The means and SDs are over the same acquisitions: one that is in the database under
+two sets of analysis parameters is averaged to one value first, and counts once.
 
 Their means leave out every result the analysis refused, and count it beside the mean. **Read the
 counts before the mean**:
@@ -254,6 +260,21 @@ counts before the mean**:
   shared disturbance*): `shared_disturbance_window_share`, `growth_rate_without_shared_disturbance`
   and `growth_rate_all_windows_without_shared_disturbance`.
 - Its `chloramphenicol_concentration` is NULL in an experiment with no drug. <!-- wiki-term-exempt: real column name -->
+
+`v_unified_growth_data` lacks these columns of `unified_growth_data.csv`. Join `experiments` on
+`experiment_id`, and `cell_identity` on `experiment_id`, `position` and `channel`:
+
+| Column the view lacks | Where the database holds it |
+|---|---|
+| `microscope`, `experiment_group`, `dose_factor`, `figure_colours` | `experiments` |
+| `axis_factor` | `experiments.group_by_factor` |
+| `dose_split` | `experiments.dose_splits`, the list of such splits |
+| `identity_strain`, `identity_culture`, `identity_role`, `identity_label`, `identity_colour` | `cell_identity` |
+| `dose` | `growth_data.cm` |
+| `n_tracks`, `present_first_frame`, `present_last_frame`, `present_n_frames`, `interface_kept_share`, `mean_cell_area_um2_start`, `mean_cell_area_um2_end`, `per_track_positive`, `per_track_signed`, `weighted_per_track_positive`, `weighted_per_track_signed`, `position_label` | `growth_data` |
+| `source_file`, `expt_config` | Not in the database |
+
+The CSV also repeats `level` under the grouping factor's own name.
 
 ### Which factor is the grouping axis
 
@@ -394,7 +415,7 @@ data-quality verdict. A point is the mean over acquisitions of each acquisition'
 pixi run -e bioio python - <<'PY'
 import duckdb
 con = duckdb.connect("growth_database.duckdb", read_only=True)
-# n_dates below 2 is descriptive only
+# n_dates counts acquisitions (one date on one microscope); below 2 is descriptive only
 print(con.execute("SELECT * FROM v_ic50_across_dates").fetchdf())
 PY
 ```
@@ -460,7 +481,8 @@ may also lack:
   `significance_summary` table;
 - `below_min_cells` (`study_explore.py` then uses `cells_per_frame_median < 20` and says so),
   `partner_below_min_cells` or `analysis_params_sha256`;
-- `n_untrustworthy`, in which case its views average untrustworthy experiments in.
+- `n_untrustworthy`, in which case its views average untrustworthy experiments in;
+- the count by acquisition: `n_dates` then counts two microscopes on one day as one.
 
 A manifest from before `dose_splits` was watched reads `ingest settings changed` once, until the
 rebuild.

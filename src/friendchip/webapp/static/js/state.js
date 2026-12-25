@@ -19,6 +19,7 @@ export const state = {
   defaults: {},
   // Each denoising method's shipped parameters, from /api/state.
   denoisingParamDefaults: {},
+  denoisingMethodAliases: {},
   // What the stored pipeline settings will do that the user may not expect, for
   // the line under Interface distances: from /api/state, then from each pipeline
   // save's answer, so a repaint shows the latest.

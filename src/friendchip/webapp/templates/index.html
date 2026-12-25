@@ -374,6 +374,10 @@
             <input type="checkbox" id="acquisitionFluorescenceIsExpression">
             Fluorescence is expression<button type="button" class="param-icon" data-param-help="bio-fluorescence-is-expression" data-config-key="acquisition.fluorescence_is_expression" aria-label="About Fluorescence is expression"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-brightness"></use></svg></button>
           </label>
+            <label class="check-option" title="One strain of the co-culture has no fluorescence: the cells the other strain's colour does not mark">
+            <input type="checkbox" id="acquisitionNonfluorescentStrain">
+            One strain is not fluorescent<button type="button" class="param-icon" data-param-help="bio-nonfluorescent-strain" data-config-key="acquisition.nonfluorescent_strain" aria-label="About One strain is not fluorescent"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button>
+          </label>
           </div>
           <p class="field-help" id="acquisitionContrastNote" style="display:none;">Contrast adjustment does not apply: with fluorescence as expression, every channel is exported unstretched.</p>
         </div>
@@ -498,7 +502,7 @@
                   <button type="button" id="importCropRects">Import</button>
                 </div>
               </div>
-              <div class="side-hint">From a FriendChip, old-pipeline or Applet config; check and save each.</div>
+              <div class="side-hint">From a FriendChip config or an older tool's crop file; check and save each.</div>
               <div class="status" id="cropStatus"></div>
               <div class="status" id="cropOutcome" role="status"></div>
             </aside>
@@ -530,12 +534,12 @@
           <div class="field">
             <label>Positions<button type="button" class="param-icon" data-param-help="data-positions" data-config-key="positions.selected" aria-label="About Positions"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-positions"></use></svg></button></label>
             <div id="settingsPositions" class="check-group"></div>
-            <p class="field-help">Unticked positions are skipped by every stage.</p>
+            <p class="field-help">Unticked positions are skipped by every stage after the export. A new export ticks them again.</p>
           </div>
           <div class="field">
             <label>Channels<button type="button" class="param-icon" data-param-help="data-channels" data-config-key="channels.selected" aria-label="About Channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
             <div id="settingsChannels" class="check-group"></div>
-            <p class="field-help">Carried through export, segmentation and tracking.</p>
+            <p class="field-help">What export writes and segmentation reads. Tracking takes the strain channels.</p>
           </div>
           <div class="field">
             <label>Timelapse splits<button type="button" class="param-icon" data-param-help="data-splits" data-config-key="splits.split_ranges splits.selected splits.auto_ends" aria-label="About Timelapse splits"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-splits"></use></svg></button></label>
@@ -673,10 +677,49 @@
             </div>
             <p class="field-help field-warn" id="segModelNote" role="status" style="display:none"></p>
             <div class="field">
-              <label>Applies to<button type="button" class="param-icon" data-param-help="seg-omni-channels" data-config-key="segmentation.omnipose.channels" aria-label="About Omnipose knob channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+              <label>Applies to<button type="button" class="param-icon" data-param-help="seg-omni-channels" data-config-key="segmentation.omnipose.channels" aria-label="About Applies to"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
               <div id="segOmniChannels" class="check-group"></div>
             </div>
             <p class="field-help">Cells vanish for single frames → <strong>-4 / untiled</strong>. Whole frames collapse → <strong>pre-smooth σ 0.7</strong>.</p>
+          </div>
+          <div class="field" id="segPreviewField">
+            <label>Preview<button type="button" class="param-icon" data-param-help="seg-preview" data-config-key="" aria-label="About Preview"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
+            <div class="field-row">
+              <div class="field">
+                <label for="segPreviewPosition">Position</label>
+                <select id="segPreviewPosition" class="w-sm"></select>
+              </div>
+              <div class="field">
+                <label for="segPreviewChannel">Channel</label>
+                <select id="segPreviewChannel" class="w-sm"></select>
+              </div>
+              <div class="field">
+                <label for="segPreviewFrame">Frame</label>
+                <input type="number" id="segPreviewFrame" class="w-sm" value="" min="0" step="1" placeholder="middle">
+              </div>
+              <div class="field">
+                <label>&nbsp;</label>
+                <button type="button" id="segPreviewRun">Preview</button>
+              </div>
+            </div>
+            <p class="field-help" id="segPreviewStatus" role="status"></p>
+            <div class="seg-preview" id="segPreviewPanels" style="display:none">
+              <div class="preview-card">
+                <div class="side-label" id="segPreviewCaption"></div>
+                <div class="preview-box"><img id="segPreviewImage" alt="The frame, its cells outlined at the settings on this page"></div>
+                <button type="button" id="segPreviewCorrect">Correct the preview…</button>
+              </div>
+              <div class="preview-card" id="segPreviewSavedCard">
+                <div class="side-label" id="segPreviewSavedCaption"></div>
+                <div class="preview-box"><img id="segPreviewSavedImage" alt="The same frame, its cells outlined from the saved mask"></div>
+                <button type="button" id="segPreviewSavedCorrect">Correct the saved mask…</button>
+              </div>
+            </div>
+            <div class="field" id="segCorrectionsField" style="display:none">
+              <div class="side-label">Saved corrections</div>
+              <ul class="seg-corrections" id="segCorrections"></ul>
+              <p class="field-help" id="segCorrectionsStatus" role="status"></p>
+            </div>
           </div>
           <div class="field" id="gfpDerivationField">
             <label>GFP derivation</label>
@@ -917,13 +960,13 @@
             <div class="field">
               <label>Channels <span class="label-hint">optional</span><button type="button" class="param-icon" data-param-help="growth-movies-channels" data-config-key="growth_movies.channels" aria-label="About Movie channels"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
               <div id="growthMoviesChannels" class="check-group"></div>
-              <p class="field-help">Empty = the pipeline's channels.</p>
+              <p class="field-help">Empty = every tracked channel.</p>
             </div>
             <div class="field-row">
               <div class="field">
                 <label for="growthExptConfig">Cell types<button type="button" class="param-icon" data-param-help="growth-expt-config" data-config-key="general.experiment_type growth_movies.expt_config growth_significance.expt_config single_cell_analysis.expt_config growth_depth_analysis.expt_config interaction_model.expt_config data_quality.expt_config lineage_selection.expt_config growth_radius_movies.expt_config" aria-label="About Cell types"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
                 <select id="growthExptConfig" class="w-fit">
-                  <option value="">Roles not declared (green/red)</option>
+                  <option value="">From the sample sheet (green/red where it names no roles)</option>
                   <option value="ProtAux">Prototroph-GFP + Auxotroph-mCherry</option>
                   <option value="AuxProt">Prototroph-mCherry + Auxotroph-GFP</option>
                   <option value="AuxAux">Auxotroph-mCherry + Auxotroph-GFP</option>
@@ -1181,7 +1224,7 @@
               <div class="field">
                 <label for="growthRadiusPrefix">Base name <span class="label-hint">&#8212; table prefix</span><button type="button" class="param-icon" data-param-help="radius-prefix" data-config-key="growth_radius_analysis.output_prefix" aria-label="About Base name"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-radii"></use></svg></button></label>
                 <input type="text" id="growthRadiusPrefix" class="w-lg" value="" placeholder="partner_fraction_radius">
-                <p class="field-help"><code>&lt;prefix&gt;_raw.csv</code>, <code>&lt;prefix&gt;_correlations.csv</code>.</p>
+                <p class="field-help"><code>&lt;prefix&gt;_raw_whole_chamber[_&lt;split&gt;].csv</code>, <code>&lt;prefix&gt;_correlations_whole_chamber[_&lt;split&gt;].csv</code>.</p>
               </div>
               <div class="field">
                 <label>Output folder</label>
@@ -1259,7 +1302,7 @@
             <div class="field">
               <label for="computeGpuMemHeadroom">GPU memory headroom <span class="label-hint">default 0.15</span><button type="button" class="param-icon" data-param-help="compute-gpu-mem-headroom" data-config-key="compute.gpu_mem_headroom" aria-label="About GPU memory headroom"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
               <input type="number" id="computeGpuMemHeadroom" class="w-sm" value="" min="0" max="0.999" step="0.05">
-              <p class="field-help">Share of each job's VRAM held back.</p>
+              <p class="field-help">Share of the card's free VRAM held back.</p>
             </div>
             <div class="field">
               <label for="computeRamHeadroomFrac">RAM headroom fraction <span class="label-hint">default 0.75</span><button type="button" class="param-icon" data-param-help="compute-ram-headroom" data-config-key="compute.ram_headroom_frac" aria-label="About RAM headroom fraction"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
@@ -1307,9 +1350,9 @@
               <p class="field-help">0 = from SLURM / cgroup.</p>
             </div>
             <div class="field">
-              <label for="computeMaxGpus">Max GPUs <span class="label-hint">0 = auto</span><button type="button" class="param-icon" data-param-help="compute-max-gpus" data-config-key="compute.max_gpus" aria-label="About Max GPUs"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
+              <label for="computeMaxGpus">Max GPUs <span class="label-hint">default 0</span><button type="button" class="param-icon" data-param-help="compute-max-gpus" data-config-key="compute.max_gpus" aria-label="About Max GPUs"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-threshold"></use></svg></button></label>
               <input type="number" id="computeMaxGpus" class="w-sm" value="" min="0" max="64" step="1">
-              <p class="field-help">0 = from CUDA_VISIBLE_DEVICES / SLURM.</p>
+              <p class="field-help">Changes nothing today. Choose a card with <code>CUDA_VISIBLE_DEVICES</code>.</p>
             </div>
           </div>
         </div>
@@ -1567,7 +1610,7 @@
               <label class="check-option"><input type="checkbox" id="notifUseDiscord" class="notif-service"> Discord</label>
               <label class="check-option"><input type="checkbox" id="notifUseEmail" class="notif-service"> Email</label>
             </div>
-            <span class="hint">Every ticked service sends.</span>
+            <span class="hint">A ticked service sends once its own switch below is on too.</span>
           </div>
         </div>
 
@@ -1616,7 +1659,7 @@
           </div>
         </div>
         <div id="notifEmailGroup">
-          <p class="section-desc">Mail through your institution's relay — nothing leaves the institution.</p>
+          <p class="section-desc">Mail through your institution's relay. It stays inside only if every recipient is there too.</p>
           <div class="field" style="max-width:520px;">
             <label for="notifEmailTransport">Transport <button type="button" class="param-icon" data-param-help="notif-email-transport" data-config-key="notifications.email_transport" aria-label="About the email transport"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
             <select id="notifEmailTransport" style="width:260px;">
@@ -1693,7 +1736,7 @@
             <button id="inspectDeep">Deep Inspect</button>
           </div>
         </div>
-        <p class="section-desc">Read a .lif/.nd2's metadata without running anything.</p>
+        <p class="section-desc">Read the metadata of a .lif, .nd2 or .tiffset without running anything.</p>
         <div class="bar" style="gap:10px;margin-bottom:10px;">
           <div class="field" style="flex:1;min-width:280px;">
             <label for="inspectFileSelect">Microscopy file</label>
@@ -1739,9 +1782,9 @@
 
         <div class="bar" style="gap:12px;flex-wrap:wrap;margin-bottom:10px;">
           <div class="field" style="flex:2;min-width:260px;">
-            <label for="slurmExpPath">HPC experiment path <span style="color:var(--accent)">*</span><button type="button" class="param-icon" data-param-help="slurm-exp-path" data-config-key="slurm.hpc_experiment_path" aria-label="About HPC experiment path"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+            <label for="slurmExpPath">HPC experiment path<button type="button" class="param-icon" data-param-help="slurm-exp-path" data-config-key="slurm.hpc_experiment_path" aria-label="About HPC experiment path"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
             <input id="slurmExpPath" type="text" placeholder="/cluster/storage/you/20250101" style="width:100%;">
-            <span class="hint">The experiment's path <strong>on the cluster</strong>, as the compute nodes see it.</span>
+            <span class="hint">The path as the compute nodes see it. Blank = worked out from the share roots below.</span>
           </div>
           <div class="field" style="flex:2;min-width:260px;">
             <label for="slurmRepoDir">HPC repo parent dir <span style="color:var(--accent)">*</span> <button type="button" class="param-icon" data-param-help="slurm-repo-dir" data-config-key="slurm.hpc_repo_dir" aria-label="About the repo parent dir"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
@@ -1982,6 +2025,60 @@
 
   </main><!-- .content -->
 </div><!-- .layout -->
+
+<!-- ── Mask editor (js/segmentation-editor.js) ── -->
+<dialog class="seg-editor" id="segEditor" aria-labelledby="segEditorTitle">
+  <div class="section-head">
+    <h2 class="section-title" id="segEditorTitle"></h2>
+    <div class="section-actions">
+      <button type="button" id="segEditorClose">Close</button>
+      <button type="button" class="primary" id="segEditorSave" title="Ctrl+S">Save correction</button>
+    </div>
+  </div>
+  <div class="seg-editor-bar" role="toolbar" aria-label="Editing tools">
+    <div class="seg-tools">
+      <button type="button" data-seg-tool="select" title="V">Select</button>
+      <button type="button" data-seg-tool="brush" title="B">Brush</button>
+      <button type="button" data-seg-tool="erase" title="E">Erase</button>
+      <button type="button" data-seg-tool="split" title="S">Split</button>
+      <button type="button" data-seg-tool="merge" title="M">Merge</button>
+      <button type="button" data-seg-tool="link" title="L">Link</button>
+      <button type="button" data-seg-tool="pan" title="H, or hold Space">Pan</button>
+    </div>
+    <div class="seg-tools">
+      <button type="button" id="segEditorNew" title="N">New cell</button>
+      <button type="button" id="segEditorDelete" title="Delete">Delete cell</button>
+    </div>
+    <div class="seg-tools">
+      <button type="button" id="segEditorUndo" title="Ctrl+Z">Undo</button>
+      <button type="button" id="segEditorRedo" title="Ctrl+Shift+Z">Redo</button>
+    </div>
+    <label class="check-option">Brush radius (px)
+      <input type="number" id="segEditorBrush" value="3" min="0" max="50" step="1" title="[ and ]"></label>
+    <label class="check-option" title="O"><input type="checkbox" id="segEditorOutlines" checked>Outlines</label>
+    <div class="seg-tools">
+      <button type="button" id="segEditorZoomOut" title="-" aria-label="Zoom out">−</button>
+      <span class="seg-zoom" id="segEditorZoom"></span>
+      <button type="button" id="segEditorZoomIn" title="+" aria-label="Zoom in">+</button>
+      <button type="button" id="segEditorFit" title="0">Fit</button>
+    </div>
+  </div>
+  <p class="field-help" id="segEditorHint"></p>
+  <canvas id="segEditorCanvas" tabindex="0" aria-label="The frame and its cells. Arrow keys move the cross, Enter puts the tool down and lifts it." aria-describedby="segEditorHint"></canvas>
+  <p class="field-help">Wheel: zoom. Space and drag: move. Without a mouse: the arrow keys move a cross (Shift: 10 pixels), Enter puts the tool down and lifts it.</p>
+  <p class="seg-editor-status" id="segEditorStatus" role="status"></p>
+</dialog>
+
+<!-- ── One question before a step that cannot be undone (utils.js askFirst) ── -->
+<dialog class="ask-dialog" id="askDialog" aria-labelledby="askQuestion">
+  <form method="dialog">
+    <p id="askQuestion"></p>
+    <div class="section-actions">
+      <button value="no" autofocus>Cancel</button>
+      <button value="yes" id="askYes"></button>
+    </div>
+  </form>
+</dialog>
 
 <script type="module" src="/static/app.js"></script>
 <script type="module" src="/static/js/param-help.js"></script>

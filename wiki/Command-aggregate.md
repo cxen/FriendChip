@@ -98,6 +98,7 @@ Per experiment, with `Growth_rates_analysis/` abbreviated to `A/`:
 | `A/factors.json` + `A/factors.csv` | The grouping factor and the dose. |
 | `A/cm_concentrations.csv` | The older table of doses per position, when the two files above are missing or bind no factor. |
 | `A/cell_identity.json` | The identity columns. |
+| `A/figure_colours.json` | `figure_colours`. Without the file, the config as it is now gives them. |
 | `A/whole_chamber/data_quality/data_quality_verdict.json` | `dq_trustworthy`. |
 | `A/whole_chamber/time_analysis/` + `Tiff/_frame_times.json` | `unified_growth_time.parquet`. |
 | `friendchip_config.json` | Microscope, colour preset, experiment group, declared splits, dose splits and declared exclusions. |
@@ -119,6 +120,7 @@ Each row keeps its member's own columns and gains these:
 | `dq_trustworthy` | The `data_quality` verdict: `True` or `False`. Empty when there is no verdict, or none that can be read. |
 | `declared_excluded`, `declared_exclusion_reason` | Whether `growth_analysis.excluded_positions` excludes the position, and why. |
 | `expt_config` | The experiment's colour preset: `ProtAux`, `AuxProt`, `AuxAux` or `AuxAuxSwapped`. From `growth_significance.expt_config`, then `general.experiment_type`, then the sample sheet. |
+| `figure_colours` | The colours the experiment's own figures draw its channels in, when they are not the usual ones, as JSON: `{"phase": "#6FA8DC"}` on a label-free experiment. `{}` means the usual colours, and blank that neither file nor config says. |
 | `identity_strain`, `identity_culture` | The strain name and Culture word the sample sheet gives for that position and channel. |
 | `identity_role` | `prototroph`, `auxotroph`, or blank for any other word. |
 | `identity_label`, `identity_colour` | The cell type and the colour the member's figures use. |
@@ -261,3 +263,16 @@ The notebook shows the growth rates of one experiment configuration at a time ([
 
 On an aggregate with identity columns, `expt_config` only fills in the colour of a cell type with no
 `identity_colour`. When the members' presets differ, both commands use none.
+
+### The cells of a label-free member
+
+On a label-free or reporter experiment, `Phase` is the cells, and the experiment's figures draw it in their own
+colour. The study's figures and notebooks follow the colour in `figure_colours`:
+
+| What the members record for a cell type | Its colour in the study |
+|---|---|
+| The same colour | That colour |
+| Different colours, or one member its own and another the usual one | The usual colour (grey for `Phase`). The log and the notebook's sidebar say so |
+| Nothing, in some members | The other members' answer |
+
+An aggregate or database built before the column existed draws `Phase` grey. Rebuild it to get the colours.

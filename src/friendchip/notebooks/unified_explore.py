@@ -1443,6 +1443,64 @@ def _(
             ).alias("channel"),
         )
 
+    def recorded_group_colours(votes):
+        """``({group: colour}, note)`` from ``(group, channel, record)`` per member
+        and channel, ``record`` being the member's `figure_colours` text. A copy of
+        `_helpers.scope.recorded_group_colours` (this file cannot import
+        FriendChip), held to it by `RecordedFigureColoursParityTests`: a group
+        takes a recorded colour only when every member that says anything records
+        that one; where members differ it keeps its usual colour, and the note
+        says so."""
+        import json
+        import re
+
+        seen = {}
+        for group, channel, text in votes:
+            try:
+                record = json.loads(text)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            own = {
+                str(ch).lower(): c.upper() for ch, c in record.items()
+                if isinstance(c, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", c)
+            }
+            seen.setdefault(str(group), set()).add(own.get(str(channel).lower(), ""))
+        agreed = {g: c for g, cs in seen.items() if len(cs) == 1 for c in cs if c}
+        differ = "; ".join(
+            f"{g} ({', '.join(c or 'the usual colour' for c in sorted(cs))})"
+            for g, cs in sorted(seen.items()) if len(cs) > 1
+        )
+        return agreed, (
+            "Members record different figure colours, so the usual one is drawn: "
+            f"{differ}."
+        ) if differ else ""
+
+    def follow_recorded_colours(rows):
+        """``(rows, note)``: ``rows`` with each cell type's recorded figure colour
+        as its `identity_colour`, the colour every view draws it in. A copy of
+        the study runners' `_helpers.scope.follow_recorded_colours`, held to it by
+        `RecordedFigureColoursParityTests`: read over the WHOLE table, before any
+        scope, split or gate, as they do."""
+        if not {"figure_colours", "channel"} <= set(rows.columns):
+            return rows, ""
+        typed = by_cell_type(rows)
+        on = "fluor_channel" if "fluor_channel" in typed.columns else "channel"
+        agreed, note = recorded_group_colours(
+            typed.select("channel", pl.col(on).alias("on"), "figure_colours")
+            .unique().iter_rows()
+        )
+        if not agreed:
+            return rows, note
+        drawn = pl.Series(
+            "identity_colour", [agreed.get(str(g)) for g in typed["channel"]],
+            dtype=pl.String,
+        )
+        if "identity_colour" in rows.columns:
+            drawn = drawn.fill_null(rows["identity_colour"].cast(pl.String))
+        return rows.with_columns(drawn), note
+
     def cell_type_colours(pairs):
         """``{cell type: colour}`` from ``(cell type, identity_colour)`` pairs,
         reconciled as the study runners reconcile their members' records: a copy
@@ -1940,7 +1998,9 @@ def _(
         cell_type_table,
         dose_group_factor,
         fit_dose_response,
+        follow_recorded_colours,
         greulich_input,
+        group_level_text,
         study_preset,
     )
 
@@ -2026,7 +2086,9 @@ def _(Path, hashlib, json):
         `_resolve_split_ranges` reads them, plus
         `growth_time_analysis.selected_splits`), by folder name. With splits
         declared, the unsplit run's flat files are left out, even when the
-        selection names the root; with none, every folder is read."""
+        selection names the root; with none, every folder is read,
+        unless the config says there are no splits and flat files stand beside
+        them: the splits were removed (`splits_were_removed`)."""
         _ta = root / "whole_chamber" / "time_analysis"  # scope-door-exempt: a copy of _helpers.growth_time_files
         if not _ta.is_dir():
             return []
@@ -2060,6 +2122,14 @@ def _(Path, hashlib, json):
         out = []
         if not declared:
             out += sorted(_ta.glob("all_positions_*.csv"))
+        _any_selected = any(
+            _split_token(x) for s in cfg.values() if isinstance(s, dict)
+            and isinstance(s.get("selected_splits"), (list, tuple))
+            for x in s["selected_splits"]
+            if x is not None and str(x).strip() not in _ROOT_SPLIT_NAMES)
+        if out and isinstance(_splits, dict) and not _any_selected and (
+                _splits.get("split_ranges") == []):
+            return out
         for _sub in sorted(q for q in _ta.iterdir() if q.is_dir()):
             if declared and _split_token(_sub.name) not in kept:
                 continue
@@ -2325,9 +2395,13 @@ def _(mo):
 
 
 @app.cell(hide_code=True)
-def _(CM_AXIS, Path, alt, study_root_input, read_aggregate, mo, pl):
+def _(
+    CM_AXIS, Path, alt, follow_recorded_colours, study_root_input, read_aggregate, mo,
+    pl,
+):
     _base = study_root_input.value.strip()
     _load_error = ""
+    recorded_colours_note = ""
     # The legacy default, only until `resolve_axis` reads the members' own
     # `factors.json`. Kept EQUAL to `CM_AXIS`: a second literal of
     # the same axis is how the unit came to disagree with itself in one file.
@@ -2350,6 +2424,7 @@ def _(CM_AXIS, Path, alt, study_root_input, read_aggregate, mo, pl):
         else:
             try:
                 growth_all, axis = read_aggregate(csv_path)
+                growth_all, recorded_colours_note = follow_recorded_colours(growth_all)
             except Exception as _exc:  # noqa: BLE001 - besteffort
                 growth_all = pl.DataFrame()
                 _load_error = str(_exc)
@@ -2410,6 +2485,7 @@ def _(CM_AXIS, Path, alt, study_root_input, read_aggregate, mo, pl):
         csv_path,
         growth_all,
         level_x,
+        recorded_colours_note,
     )
 
 
@@ -2949,7 +3025,7 @@ def _(
         _details = []
         if _by_reason:
             _details.append(
-                "**Declared exclusions**: out of the study runners' statistics; "
+                "**Declared exclusions**: out of the study statistics; "
                 "each member's own per-position outputs keep them.\n\n"
                 "| Acquisition | Positions | Reason |\n|---|---|---|\n"
                 + "\n".join(
@@ -2959,7 +3035,7 @@ def _(
             )
         if _sparse:
             _details.append(
-                f"**Sparse chambers**: {_reason}, the default (the study runners' "
+                f"**Sparse chambers**: {_reason}, the default (the study statistics' "
                 "threshold: an aggregate has no single experiment's config).\n\n"
                 "| Acquisition | Split | Chamber · cell type (cells/frame) |\n"
                 "|---|---|---|\n"
@@ -2974,7 +3050,7 @@ def _(
         if _coupled:
             _details.append(
                 "**Partner below the gate**: in a dose split, a pair whose either "
-                "strain is below the threshold leaves for both (the study runners' "
+                "strain is below the threshold leaves for both (the study statistics' "
                 "coupled gate); the chamber's own count is fine.\n\n"
                 "| Acquisition | Split | Chamber · cell type (own cells/frame) |\n"
                 "|---|---|---|\n"
@@ -3011,7 +3087,7 @@ def _(
             f"**{len(_dq_dropped)} acquisition(s) left out of every view:** "
             f"{', '.join(_dq_dropped)}: their `data_quality` verdict is "
             "untrustworthy (`dq_trustworthy` is False). The study statistics and "
-            "the warehouse leave them out too."
+            "the database leave them out too."
         ), kind="warn"), sparse_note], gap=0.3)
     return dose_axis, growth_df, growth_trusted_df, sparse_note
 
@@ -3244,6 +3320,7 @@ def _(
     growth_df,
     mo,
     pl,
+    recorded_colours_note,
     study_preset,
 ):
     #: WHICH CHANNEL IS WHICH CELL TYPE for the configuration in view, never
@@ -3279,7 +3356,7 @@ def _(
     #: members' one declared value, none when they disagree, never the most
     #: common one.
     colour_preset = study_preset(_counts, CHANNEL_COLORS)
-    _notes = []
+    _notes = [recorded_colours_note] if recorded_colours_note else []
     # The members' own identity table: the rows are keyed by cell
     # type, each drawn in its members' identity colour as the study runners
     # reconcile them (`cell_type_colours`) — any vocabulary. A cell type no member colours takes its channel's colour
@@ -3321,7 +3398,7 @@ def _(
                 f", coloured as `{colour_preset}`, the one binding declared"
                 if colour_preset != "default" else
                 ", so no binding applies and the channels keep their fluorophore "
-                "colours, as the study runners draw them"
+                "colours, as the study's figures draw them"
             )
             + "; a channel's pooled means mix strains. Rebuild the aggregate with "
             "`friendchip aggregate` to group by cell type."
@@ -3596,20 +3673,38 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(growth_split_df, metric_dropdown, mo, pl, chosen_experiment, split_select):
+def _(
+    growth_split_df, metric_dropdown, mo, pl, chosen_experiment, scope_select,
+    split_select,
+):
     #: A metric the aggregate lacks — outright, or for some acquisitions — is
     #: SAID, never drawn as an empty chart or quietly replaced. `aggregate` writes
     #: the biomass-weighted and cell-number columns blank for a member analysed
     #: before they existed, and those rows then drop out of
     #: this metric's panels only. The two reported rates are required columns.
+    #: The two rates over every cell of the channel exist for the whole chamber
+    #: only: `growth_analysis` writes neither for an interface scope, so there no
+    #: re-run fills them.
     _metric = metric_dropdown.value or "growth_rate_all_windows"
     _rerun = (
         "Re-run `friendchip growth_analysis` on the members that lack it, then "
         "`friendchip aggregate`."
     )
+    _whole_only = _metric in (
+        "growth_rate_cell_number_all_windows",
+        "growth_rate_biomass_weighted_whole_channel",
+    )
+    # scope-door-exempt: template copy (cannot import io.scopes)
+    _interface = (scope_select.value or "whole_chamber") != "whole_chamber"
     _text = ""
     if growth_split_df.is_empty() or _metric in ("growth_rate", "growth_rate_all_windows"):
         pass
+    elif _whole_only and _interface:
+        _text = (
+            f"`{_metric}` needs every cell of the chamber, so it exists for the "
+            "whole chamber only. Choose the whole chamber as the analysis scope, or "
+            "another growth metric."
+        )
     elif _metric not in growth_split_df.columns:
         _text = (
             f"`{_metric}` is not in this `unified_growth_data.csv`: it was "
@@ -3908,15 +4003,18 @@ def _(AXIS_SHORT, chosen_acq_df, chosen_rows_df, format_level, growth_view, mo, 
     if chosen_rows_df.is_empty():
         _position_counts = pl.DataFrame()
     else:
+        # A replicate is one ACQUISITION (`biological_replicate`: a date on a
+        # microscope), and Pos01 of two acquisitions is two chambers.
         _position_counts = _with_level_label(
             chosen_rows_df.group_by(["channel", "level"])
             .agg(
                 pl.col("analysis_value").count().alias("n_rows"),
-                pl.col("date").n_unique().alias("n_dates"),
-                pl.col("position").n_unique().alias("n_positions"),
+                pl.col("biological_replicate").n_unique().alias("n_acquisitions"),
+                pl.struct("biological_replicate", "position").n_unique()
+                .alias("n_positions"),
             )
             .sort(["channel", "level"])
-        ).select([AXIS_SHORT, "channel", "n_rows", "n_dates", "n_positions"])
+        ).select([AXIS_SHORT, "channel", "n_rows", "n_acquisitions", "n_positions"])
     growth_panel = mo.vstack([
         growth_view,
         mo.md("### Coverage"),
@@ -4321,7 +4419,7 @@ def _(
     else:
         _fit_source = mo.md(
             f"_The notebook fits `{_metric}` itself. **`growth_model` has no fit "
-            "for this metric**: the runner fits only the two reported rates and "
+            "for this metric**: the stage fits only the two reported rates and "
             "their biomass-weighted twins, so there is no stored verdict to set "
             f"this curve against. {_se_is}._"
         )
@@ -4517,7 +4615,7 @@ def _(
         "Each dose against the drug-free level, per cell type, pooled over the "
         "study's acquisitions as `growth_significance_multi` pools them. Boxes: "
         "one value per acquisition (its positions averaged), raw rates; above "
-        "each dose, the runner's family-wise adjusted p (red = rejected)."
+        "each dose, the stage's family-wise adjusted p (red = rejected)."
     )]
 
     def _token_of(cell_type):
@@ -4752,8 +4850,8 @@ def _(gtime_axis_select, mo):
 @app.cell(hide_code=True)
 def _(
     by_cell_type, chosen_channels, chosen_experiment, growth_df, growth_trusted_df,
-    gtime_axis_select, gtime_bin_select, gtime_stitch_toggle, metric_dropdown,
-    pl, scope_select, split_select, time_all,
+    group_level_text, gtime_axis_select, gtime_bin_select, gtime_stitch_toggle,
+    metric_dropdown, pl, scope_select, split_select, time_all,
 ):
     #: One row per acquisition x channel x split x level x POSITION x bin. The
     #: time course carries no gate of its own: a row is KEPT only where the
@@ -4836,6 +4934,9 @@ def _(
                 - pl.col("hours").min().over(["biological_replicate", "split_label"])
             ).alias("split_hours")
         )
+        # Spelt as the stages spell it: a stored `12.0` is `12`.
+        _level = pl.col("level").cast(pl.String).map_elements(
+            group_level_text, return_dtype=pl.String, skip_nulls=True)
         # A position with no recorded frame times whose member's configured frame
         # interval is no interval has no hours (`growth_time_clock`):
         # it cannot sit on an hours axis, so it is named under the chart, never
@@ -4845,7 +4946,7 @@ def _(
                 pl.col("hours").is_null() & pl.col("mean_growth_rate").is_not_null()
             )
             .select(
-                "biological_replicate", "position", pl.col("level").cast(pl.String)
+                "biological_replicate", "position", _level
             )
             .unique()
             if _clock != "frame" else pl.DataFrame()
@@ -4856,7 +4957,7 @@ def _(
             _t.filter(_x.is_not_null() & pl.col("mean_growth_rate").is_not_null())
             .with_columns(
                 _bin.alias("x"),
-                pl.col("level").cast(pl.String),
+                _level,
                 pl.col("split_label").alias("split"),
             )
             .group_by([
@@ -4895,8 +4996,8 @@ def _(
              13: 2.160, 14: 2.145, 15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101,
              19: 2.093, 20: 2.086, 21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064,
              25: 2.060, 26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042}
-    #: Rows the chart may inline (~0.5 kB each, escaped into the page); marimo
-    #: replaces the whole tab set with a callout past 5 MB.
+    #: Rows the chart may inline (~0.5 kB each, escaped into the page), to
+    #: keep the tab light for the browser.
     _ROW_BUDGET = 5000
     _stitch = gtime_stitch_toggle.value
     _clock = gtime_axis_select.value
@@ -4938,7 +5039,7 @@ def _(
     if time_all.is_empty():
         gtime_chart = mo.callout(mo.md(
             "**No `unified_growth_time.parquet` beside the CSV.** It was "
-            "aggregated before the growth time course was (2026-11-17). Re-run "
+            "aggregated by an older FriendChip, without the growth time course. Re-run "
             "`friendchip aggregate --study <dir>`; the members' existing "
             "`growth_time_analysis` output is enough."
         ), kind="warn")

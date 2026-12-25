@@ -381,7 +381,9 @@ def latest_release() -> ReleaseInfo | None:
         # The installs this answer was given to (`_outdated`): the same answer
         # given again adds this install, so installs of different versions each
         # ask once, never each other's ask over again.
-        entry = cache.get("release")
+        # Read again: another process may have asked while this one did, and its
+        # install would drop out of the list.
+        entry = _read_cache().get("release")
         given = (
             _given_to(entry)
             if isinstance(entry, dict)

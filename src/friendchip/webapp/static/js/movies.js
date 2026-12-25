@@ -1,6 +1,6 @@
 /* movies.js — Movies tab */
 
-import { storedOn, api, log, escapeText, _shipped, availablePositions, renderPositionBoxes, chamberBoxValues, chambersByImage, availableChannels, renderEmptyState, noneDetected, elsewhereNote, setTerminalLines, _splitRow, wireAutosave, autoSave, debounce, saveAdjustedNote, showSaveAdjusted, fillSelect, optionEl, presetLabel, hasUnsavedEdits, asTyped } from './utils.js';
+import { setMenu, storedOn, api, log, escapeText, _shipped, availablePositions, renderPositionBoxes, chamberBoxValues, chambersByImage, availableChannels, renderEmptyState, noneDetected, elsewhereNote, setTerminalLines, _splitRow, wireAutosave, autoSave, debounce, saveAdjustedNote, showSaveAdjusted, fillSelect, optionEl, presetLabel, hasUnsavedEdits, asTyped } from './utils.js';
 import { state } from './state.js';
 
 // Auto-save the movies settings section. Used both by the debounced section
@@ -32,7 +32,8 @@ const _PRESET_ALIASES = { "p+a": "ProtAux", "a+a": "AuxAux", "custom": "default"
 
 function _canonicalPreset(name) {
   const raw = String(name || "default");
-  return _PRESET_ALIASES[raw.toLowerCase()] || raw;
+  const known = Object.keys(MOVIES_COLOR_PRESETS).find(k => k.toLowerCase() === raw.toLowerCase());
+  return _PRESET_ALIASES[raw.toLowerCase()] || known || raw;
 }
 
 // Same colour, whatever CSS form it is written in (both through the browser's parser).
@@ -216,21 +217,13 @@ function _channelEls(ch) {
 }
 
 // The backgrounds a cell paint subtracts, in `REPORTER_BACKGROUNDS`' order (the
-// first is the default), and the units a range is typed in, `CONFIG_CHOICES`'
-// `movies.channels.*.range_unit`. A saved value is read against the
-// WHOLE list: the reload once knew only gap and outside, so a saved local came
-// back as gap and was saved over.
+// first is the default). The list once lacked local, so a saved local came back
+// as gap and was saved over; a value it lacks is now shown as stored (`setMenu`).
 const PAINT_BACKGROUNDS = ["gap", "outside", "local", "band"];
-const RANGE_UNITS = ["counts", "percentile"];
 // What a percentile range starts at when the unit is switched with the fields
 // empty: the bright tail, leaving the dim bulk dark. The histogram under the row
 // is how to see whether the cut lands between the two.
 const PERCENTILE_PROPOSAL = [99, 99.9];
-
-function _choice(value, valid) {
-  const v = String(value ?? "").trim().toLowerCase();
-  return valid.includes(v) ? v : valid[0];
-}
 
 // A number field's value, or null when blank or unreadable. 0 is a real value.
 function _numberOrNull(el) {
@@ -291,7 +284,7 @@ function _buildLevelControls(ch, {
     el.className = cls; el.dataset.channel = ch;
     el.setAttribute("aria-label", `${ch} ${label}`);
     for (const [v, text] of options) el.appendChild(optionEl(v, text));
-    el.value = options.some(([v]) => v === value) ? value : options[0][0];
+    setMenu(el, value || options[0][0]);
     return el;
   };
   const paintSel = mkSelect("movies-ch-paint", paint,
@@ -300,16 +293,17 @@ function _buildLevelControls(ch, {
     + "reporter mean minus the chosen background (expression mode, after lineage); "
     + "the range is then in counts above that background.";
   const bgSel = mkSelect("movies-ch-paint-background",
-    _choice(paintBackground, PAINT_BACKGROUNDS),
+    paintBackground,
     PAINT_BACKGROUNDS.map(v => [v, `${v} bg`]), "paint background");
   bgSel.title = "The background subtracted from each cell's mean: gap (between the "
-    + "cells, in the chamber, one per frame), outside (beyond the crop rectangle) or "
-    + "local (the cell-free pixels around each cell). Named on the frame.";
+    + "cells, in the chamber, one per frame), outside (beyond the crop rectangle), "
+    + "local (the cell-free pixels around each cell), or band (the cell-free pixels at "
+    + "the cell's depth, across the chamber). Named on the frame.";
   // What the two numbers are in: counts (raw, or above the paint
   // background for cells), or percentiles of the experiment's readings, which the
   // movie resolves to counts once per run. The preview draws those readings under
   // the row with the min and max marked, and says the counts they came to.
-  unitSel = mkSelect("movies-ch-range-unit", _choice(rangeUnit, RANGE_UNITS),
+  unitSel = mkSelect("movies-ch-range-unit", rangeUnit,
     [["counts", "counts"], ["percentile", "pct"]], "range unit");
   unitSel.title = "What the range is in: counts, or percentiles (0-100) of the "
     + "experiment's readings, turned into counts once per movie run. A good start in "
@@ -531,9 +525,9 @@ function renderMoviesChannels(config) {
       displayMax: typeof savedCh.display_max === "number" ? savedCh.display_max : null,
       smoothPx: typeof savedCh.smooth_px === "number" ? savedCh.smooth_px : 0,
       isPhase: key === "phase",
-      paint: savedCh.paint === "cell" ? "cell" : "image",
-      paintBackground: _choice(savedCh.paint_background, PAINT_BACKGROUNDS),
-      rangeUnit: _choice(savedCh.range_unit, RANGE_UNITS),
+      paint: savedCh.paint,
+      paintBackground: savedCh.paint_background,
+      rangeUnit: savedCh.range_unit,
     }));
   }
   // Cosmetic: a check that cannot run leaves the rows as drawn.
@@ -762,11 +756,13 @@ function getMoviesSettings() {
   const useSplitRanges = document.getElementById("moviesUseSplitRanges")?.checked;
   const frameStart = document.getElementById("moviesFrameStart")?.value;
   const frameEnd = document.getElementById("moviesFrameEnd")?.value;
-  const activePreset = document.querySelector(".movies-preset.active")?.dataset.preset;
+  // No button pressed: the config holds a preset none of them is, sent back as stored.
+  const activePreset = document.querySelector(".movies-preset.active")?.dataset.preset
+    ?? state.currentConfig?.movies?.colour_preset;
   const layout = document.getElementById("moviesLayout")?.value;
   const srcType = document.getElementById("moviesSource")?.value || "tiff";
   const procMode = document.getElementById("moviesProcessing")?.value || "none";
-  const tiffSource = _TIFF_SOURCE_REVERSE[`${srcType}:${procMode}`];
+  const tiffSource = _TIFF_SOURCE_REVERSE[`${srcType}:${procMode}`] ?? srcType;
   const settings = {
     // Sent as typed, so the save can say what it cuts (12.5 saves 12, and says
     // so). A blank or missing box is NaN, sent as null, which the
@@ -916,13 +912,17 @@ export function populateMoviesTab(config) {
   const fpsEl = document.getElementById("moviesFps"); if (fpsEl) fpsEl.value = mv.fps ?? _shipped("movies.fps");
   const qualEl = document.getElementById("moviesQuality"); if (qualEl) qualEl.value = mv.quality ?? _shipped("movies.quality");
   const boostEl = document.getElementById("moviesBoostFactor"); if (boostEl) boostEl.value = mv.boost_factor ?? _shipped("movies.boost_factor");
-  const layout = mv.layout || _shipped("movies.layout");
-  const layoutEl = document.getElementById("moviesLayout"); if (layoutEl) layoutEl.value = layout;
-  const gpuEncEl = document.getElementById("moviesGpuEncode"); if (gpuEncEl) gpuEncEl.value = mv.gpu_encode || _shipped("movies.gpu_encode");
-  const tiffSource = mv.tiff_source || _shipped("movies.tiff_source");
-  const [srcType, procMode] = _TIFF_SOURCE_MAP[tiffSource] || ["tiff", "none"];
-  const srcEl = document.getElementById("moviesSource"); if (srcEl) srcEl.value = srcType;
-  const procEl = document.getElementById("moviesProcessing"); if (procEl) procEl.value = procMode;
+  const storedLayout = mv.layout || _shipped("movies.layout");
+  const layoutEl = document.getElementById("moviesLayout");
+  setMenu(layoutEl, storedLayout);
+  const layout = layoutEl?.value ?? storedLayout;
+  const gpuEncEl = document.getElementById("moviesGpuEncode"); setMenu(gpuEncEl, mv.gpu_encode || _shipped("movies.gpu_encode"));
+  // One key, two menus. A value that is no pair of theirs stands whole in the
+  // Source menu, and the save sends it back from there.
+  const tiffSource = String(mv.tiff_source || _shipped("movies.tiff_source")).trim();
+  const [srcType, procMode] = _TIFF_SOURCE_MAP[tiffSource.toLowerCase()] || [tiffSource, "none"];
+  setMenu(document.getElementById("moviesSource"), srcType);
+  setMenu(document.getElementById("moviesProcessing"), procMode);
   _updateProcessingOptions(srcType);
   _updateLifSectionVisibility(srcType);
   const useSplit = storedOn(mv.use_split_ranges ?? _shipped("movies.use_split_ranges"));
