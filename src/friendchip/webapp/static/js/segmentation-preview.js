@@ -7,6 +7,7 @@
 
 import { $, api, asTyped, askFirst, configSourceKey, fillSelect } from './utils.js';
 import { closeEditor, initSegEditor, openCorrection } from './segmentation-editor.js';
+import { forgetTraining, initSegTraining, trainingFollows } from './segmentation-training.js';
 import { state } from './state.js';
 
 let _asked = 0;     // an answer to an earlier question, or another experiment's, is dropped
@@ -24,6 +25,7 @@ export function fillSegPreview(positions, channels) {
     fillSelect(sel, values);
     if (values.includes(picked)) sel.value = picked;
   }
+  _span();
   const experiment = configSourceKey(state.currentConfig);
   if (experiment && experiment !== _listed) {
     _listed = experiment;
@@ -37,17 +39,44 @@ export function forgetSegPreview() {
   _shown = null;
   closeEditor();
   _drawList([], []);
+  forgetTraining();
   $("segPreviewPanels").style.display = "none";
+  $("segPreviewLegend").style.display = "none";
   $("segPreviewRun").disabled = false;
   $("segPreviewFrame").value = "";
+  delete $("segPreviewFrame").dataset.of;
   _say("");
+}
+
+/** The frame box takes the frames that a run reads of the picked channel, and no other. */
+async function _span() {
+  const box = $("segPreviewFrame");
+  const picked = { position: $("segPreviewPosition").value, channel: $("segPreviewChannel").value };
+  const key = `${configSourceKey(state.currentConfig)}/${picked.position}/${picked.channel}`;
+  if (!picked.position || !picked.channel || key === box.dataset.of) return;
+  box.dataset.of = key;
+  box.removeAttribute("max");
+  box.min = "0";
+  try {
+    const res = await api("/api/segmentation/frames", { method: "POST", body: picked });
+    if (!res.ok || box.dataset.of !== key) return;
+    const { first, last } = await res.json();
+    box.min = first;
+    box.max = last;
+    box.title = `Frames ${first} to ${last}`;
+    if (box.value !== "") box.value = Math.min(Math.max(Number(box.value), first), last);
+  } catch (err) {
+    console.warn("[friendchip] the frames of the channel could not be asked", err);
+  }
 }
 
 const _cells = n => `${n} ${n === 1 ? "cell" : "cells"}`;
 
 function _show(data) {
   $("segPreviewImage").src = data.image;
-  $("segPreviewCaption").textContent = `Preview: ${_cells(data.cells)}`;
+  const out = data.edgeCells ? `, ${data.edgeCells} more at the rim left out` : "";
+  $("segPreviewCaption").textContent = `Preview: ${_cells(data.cells)}${out}`;
+  $("segPreviewLegend").style.display = data.rim ? "" : "none";
   const saved = data.savedImage;
   $("segPreviewSavedCard").style.display = saved ? "" : "none";
   if (saved) {
@@ -120,7 +149,7 @@ async function _delete(correction) {
 function _drawList(corrections, unreadable) {
   const status = $("segCorrectionsStatus");
   if (unreadable.length) status.textContent = `Not readable as a correction: ${unreadable.join(", ")}.`;
-  $("segCorrectionsField").style.display = corrections.length || unreadable.length ? "" : "none";
+  $("segCorrectionsEmpty").style.display = corrections.length ? "none" : "";
   $("segCorrections").replaceChildren(...corrections.map(correction => {
     const row = document.createElement("li");
     const text = document.createElement("span");
@@ -148,6 +177,7 @@ async function _list() {
     if (!res.ok || experiment !== _listed) return;
     const data = await res.json();
     _drawList(data.corrections, data.unreadable);
+    trainingFollows(data.corrections, data.minCorrections);
   } catch (err) {
     console.warn("[friendchip] the saved corrections could not be listed", err);
   }
@@ -158,9 +188,11 @@ export function initSegPreview(settings) {
   const field = $("segPreviewField");
   // Its own boxes are no settings: a change in one must not reach the page's autosave.
   for (const type of ["input", "change"]) field.addEventListener(type, evt => evt.stopPropagation());
+  for (const id of ["segPreviewPosition", "segPreviewChannel"]) $(id).addEventListener("change", _span);
   $("segPreviewRun").addEventListener("click", () => _preview(settings()));
   for (const [id, start] of [["segPreviewCorrect", "preview"], ["segPreviewSavedCorrect", "saved"]]) {
     $(id).addEventListener("click", evt => _correct(evt.currentTarget, $("segPreviewStatus"), _shown.frame, start, _shown.labels));
   }
   initSegEditor(_list);
+  initSegTraining(settings);
 }

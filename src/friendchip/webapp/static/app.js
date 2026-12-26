@@ -1,6 +1,6 @@
 /* app.js — FriendChip webapp entry point */
 
-import { api, token, log, appendTerminalLine, applyJobProgress, renderEmptyState, forgetUnsavedEdits, configSourceKey } from './js/utils.js';
+import { api, token, log, appendTerminalLine, applyJobProgress, renderEmptyState, forgetUnsavedEdits, configSourceKey, keepNumbersInRange } from './js/utils.js';
 import { state } from './js/state.js';
 import {
   initSetup,
@@ -664,6 +664,7 @@ if (_strip) {
     try { localStorage.setItem("friendchip-stage-strip", _strip.open ? "open" : "closed"); } catch (_) {}
   });
 }
+keepNumbersInRange();
 initSetup();
 // The scan this page cached is preferred over the config on the next save, so an
 // import drops it before the page is drawn from the config it wrote.

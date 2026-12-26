@@ -67,7 +67,7 @@ step is done when its outputs exist, and the next step is locked until then. **R
 
 - **Processing**: Bio2TIFF, Crop / Stabilisation and Pipeline Settings, then the optional Movies and Optical
   Flow.
-- **Viewers**: Tracking Viewer, Lineage Cladogram.
+- **Utilities**: Segmentation Workbench, Tracking Viewer, Lineage Cladogram.
 - **System**: Notifications, Inspect, HPC / SLURM, Advanced JSON.
 - **Pipeline Status**, at the bottom: the overall state and one dot per stage. Click it to see the stages.
 
@@ -161,7 +161,11 @@ Only Bio2TIFF and Movies run from the webapp. You start every other stage from t
 - **Proximity & interface** holds the interface distances and threshold, which define the `interface_<R>um`
   scopes, the radius sweep, and the limits of the interaction model's screening length ℓ<sub>s</sub>.
 
-**Preview** (Pipeline Settings → Segmentation) shows what the Omnipose settings on the page do to one frame:
+**The Segmentation Workbench** (under Utilities) holds the Omnipose settings and three things to do with them:
+preview a frame, correct its masks, and train a model on the corrections. Its settings are saved as you type,
+like those of Pipeline Settings.
+
+**Preview** shows what the Omnipose settings on the page do to one frame:
 
 1. Pick a **Position** and a **Channel**. Leave **Frame** blank for the middle frame.
 2. Press **Preview**. The first one also starts Omnipose, so it takes longer than the next.
@@ -172,6 +176,9 @@ Only Bio2TIFF and Movies run from the webapp. You start every other stage from t
 - The segmentation stage's own code makes it, so a run with the same settings on the same computer gives the
   same mask. The exception is a run that had to change its settings because Omnipose failed on a frame. The
   page says so when that run made the saved mask.
+- Cells shown in blue are border cells: they touch the rim of the frame and are not segmented on purpose, by
+  any run and any model. The editor shades the rim in the same blue.
+- The **Frame** box takes only the frames that a run reads of that channel.
 - A channel whose masks come only from Phase has no preview: preview Phase. Where Omnipose's masks of a
   channel only help to colour the cells, the page says so.
 - It needs the `omnipose` environment on the computer that runs the webapp. If it is missing, the page gives
@@ -182,9 +189,9 @@ Only Bio2TIFF and Movies run from the webapp. You start every other stage from t
 | Constant | Value |
 |---|---|
 | `friendchip.webapp.segmentation_sidecar.SIDECAR_IDLE_S` | 600 |
+| `friendchip.runners.segmentation.BOUNDARY_THICKNESS_PX` | 3 |
 
-**Correct a mask by hand** from the preview, to make examples that Omnipose can be trained on. Training itself
-is not in the webapp yet.
+**Correct a mask by hand** from the preview, to make examples that Omnipose can be trained on (below).
 
 1. Press **Correct the preview…** or **Correct the saved mask…** under the picture you want to start from.
 2. Correct the cells with the tools below. **Undo** and **Redo** go back and forward through every step.
@@ -228,10 +235,75 @@ training looks for:
 | `<frame>_links.txt` | the links, one pair of numbers per line; empty when there are none |
 | `<frame>_pair.json` | the frame it is from, what it started from, and the segmentation settings on the page |
 
-- No stage reads this folder. A correction changes no saved mask, no setting and no result.
+- No stage reads the corrections. A correction changes no saved mask, no setting and no result.
 - A frame has one correction. The page asks before it replaces one that you did not open.
 - A correction keeps its own image. If you move the crop later, it still fits its labels.
 - [[Work Locally]] copies corrections back by default, because no run can make them again.
+
+**Train a model** on the corrections, when Omnipose keeps making the same mistake on your images and no setting
+helps:
+
+1. Correct ten or more frames in which Omnipose does badly, from several positions.
+2. Under **Train**, pick **Phase** or **Fluorescence** and press **Train on the corrections**. The menu says how
+   many corrections each has. The training starts from the built-in model and takes some minutes on a GPU, and
+   much longer without one.
+3. Look at the picture of the new model and read its table (below).
+4. If the model is better, press **Use as the Phase model**, or pick it in the **Phase model** menu under
+   **Set**, which lists every model trained in the experiment. The next segmentation run does every frame of the channel again and names the model file in its log. To
+   go back, pick the built-in model in the menu.
+
+- A training changes no setting, no mask and no result. Until you press **Use**, a model is only listed.
+- Choosing a model also ticks, under **Use these settings on**, the channels it was trained on: a model is used only there.
+- The corrections of both fluorescence channels train one model.
+- Training always starts from the built-in model, never from one you trained before. After more corrections,
+  train again on all of them.
+- The corrections are trained at the pre-smoothing now on the page, as a run would segment them.
+- A few made-up frames without cells are trained on too, so that the model does not learn that every frame is
+  crowded.
+- After the training, the edge of the cells is set on the frames the model learned from, so that the **Mask
+  threshold** on the page gives cells as wide as your corrections. If you change that setting later, train again.
+- **Stop**, closing the webapp or a failure saves nothing. The preview waits until a training ends.
+- It has been tried on an NVIDIA GPU only. It needs several GB of free GPU memory, and uses fewer examples per step when less is free. With too little,
+  the page says how much is missing.
+- A model is three files of one name in `Segmentation_training/models/`: the network, a `.json` with the
+  corrections it learned from, those held out, the settings and the table's numbers, and a `.png`, the
+  picture. Delete them to remove a model.
+- **To use a model in another experiment**, copy the three files into that experiment's
+  `Segmentation_training/models/`. It is then listed there and in the menu. The setting holds the
+  path from the experiment folder, so the experiment can move with its model.
+
+**How to read the picture and the table.** Some corrections are held out: the model never learns from them.
+Both models then segment those frames, as a run would. The picture shows one piece of a held-out frame
+three times: as you corrected it, by the built-in model and by the trained one. It is the piece where the models
+are most often wrong or disagree, because a whole frame of a thousand cells shows no single one. A cell in red
+matches none of yours. The table counts the whole of every held-out frame.
+
+| Row | What it says | Better is |
+|---|---|---|
+| Cells found, overlap over 50%, 75%, 90% | cells whose outline agrees with your correction by at least that much, out of all found, missed and extra cells | higher |
+| Cells found in empty frames | how many cells the model finds in a few made-up frames of noise, which hold none | lower |
+| Cells gone in the next frame | cells with no counterpart one frame later. Some do leave through the opening | lower |
+| Cells that appear from nowhere | cells with no counterpart one frame earlier | lower |
+| Cells that merge with another | two cells that become one in the next frame, which bacteria do not do | lower |
+| Cells that change size by over a quarter | cells whose area jumps between two frames | lower |
+| Cells with a ragged outline | cells that fill little of their convex hull | lower |
+
+- The rows about the next frame come from a few frames in a row around a held-out one, and need no correction.
+- Whole positions are held out, because two frames of one position show mostly the same cells. With corrections
+  from one position only, its last frames are held out, and the page says that the numbers are then too good.
+- Compare the two columns, not a column with 100%. A model that gains on the held-out cells but has more ragged
+  outlines or merged cells can still track worse.
+- With one or two held-out frames, a small difference means nothing. Look at the masks too: put the model in the
+  box and press **Preview** on frames you did not correct.
+
+| Constant | Value |
+|---|---|
+| `friendchip.webapp.model_training.MIN_CORRECTIONS` | 2 |
+| `friendchip.webapp.model_training.HELD_OUT_SHARE` | 0.2 |
+| `friendchip.webapp.model_training.TRAINING_STEPS` | 250 |
+| `friendchip.webapp.model_training.FOLLOWED_FRAMES` | 9 |
+| `friendchip.webapp.model_training.AREA_JUMP` | 0.25 |
+| `friendchip.webapp.model_training.RAGGED_SOLIDITY` | 0.85 |
 
 **In the Tracking Viewer**, press **Scan Datasets**, then pick a position, channel and split.
 
@@ -590,7 +662,7 @@ These five sizes are in pixels, chosen on images at 0.13 µm per pixel. They do 
 |---|---|---|
 | `tracking.max_distance` | how far a cell that overlaps nothing in the next frame may move and still be linked (default 50 px) | Pipeline Settings → Tracking & Lineage → **Max distance (px)** |
 | `growth_of.margin` | how far the region for optical-flow growth stays from every edge of the field (default 30 px) | Optical Flow → **Margin (px)** |
-| Omnipose's smallest object | objects under `OMNIPOSE_MIN_SIZE_PX` px are dropped; an area, counted in pixels | Pipeline Settings → Segmentation → **Smallest object (px)** (`segmentation.omnipose.min_size`), for the channels in **Applies to**; other channels use the constant below |
+| Omnipose's smallest object | objects under `OMNIPOSE_MIN_SIZE_PX` px are dropped; an area, counted in pixels | Pipeline Settings → Segmentation → **Smallest object (px)** (`segmentation.omnipose.min_size`), for the channels in **Use these settings on**; other channels use the constant below |
 | Omnipose's edge cleaning | a tracked mask within `BOUNDARY_THICKNESS_PX` px of the crop's edge is removed | fixed |
 | the stabilisation's second search | when the fine alignment of a frame fails, the rectangle is looked for up to `_MAX_SHIFT` px to each side, and the shift cannot be larger | fixed |
 

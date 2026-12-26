@@ -6,6 +6,65 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.7.0] — 2026-12-26
+
+### Highlights
+
+- **Train Omnipose on your own corrections.** Correct a few frames in the webapp, train from the
+  built-in model, and compare both models on corrections kept out of the training. Nothing changes until
+  you choose the new model.
+- **A Segmentation Workbench.** The Omnipose settings, the one-frame preview, the corrections and the
+  training are in one place under Utilities. The preview shows the border cells, which a run leaves out
+  on purpose.
+- **A brightfield model.** `bact_bf_omni` (Lo et al. 2024) can be chosen as the Phase model, and
+  FriendChip downloads it. Its licence is CC BY-NC 4.0.
+- **Reporter experiments in small, packed chambers.** The band background is now measured for every
+  cell there; most had none.
+
+### Upgrading from 1.6.0
+
+- **What the nine stages that keep an unchanged split do after this upgrade** (`friendchip status`
+  names their kept splits):
+
+  | Stage | What changed | What to do |
+  |---|---|---|
+  | `growth_time_analysis` | nothing | nothing |
+  | `growth_significance` | nothing | nothing |
+  | `single_cell_analysis` | nothing | nothing |
+  | `interaction_model` | nothing | nothing |
+  | `growth_movies` | nothing | nothing |
+  | `growth_radius_movies` | nothing | nothing |
+  | `growth_radius_analysis` | nothing | nothing |
+  | `growth_depth_analysis` | nothing | nothing |
+  | `lineage_selection` | nothing | nothing |
+
+- **No mask, growth rate, test or fit changed.** An experiment is not segmented again.
+- **A reporter experiment is the exception**: the next `lineage` run measures its tables
+  again, and the next run of each analysis that reads them redoes it, without `--force`.
+
+### Added
+
+- **Train Omnipose on your corrected masks** in the webapp, from the built-in model. A picture and a table
+  compare both models on corrections held out of the training; nothing changes until you choose the new one.
+- **A Segmentation Workbench** under Utilities holds the Omnipose settings, the preview, the corrections and
+  the training. The preview shows in blue the border cells, which are not segmented on purpose.
+- **A brightfield model, `bact_bf_omni`** (Lo et al. 2024), can be chosen as the Phase model. It is downloaded
+  from Zenodo in its latest version; its licence is CC BY-NC 4.0.
+- **Number boxes keep to their range**: a value typed past the largest allowed one snaps back to it.
+- **`pixi run -e omnipose check-training`**: checks, after a change to that environment, that training keeps
+  the cells.
+
+### Changed
+
+- **The picture comparing two models says why its piece was chosen** and marks in red the cells that match
+  none of yours. **Applies to** is now **Use these settings on**.
+
+### Fixed
+
+- **Reporter experiments: the band background is measured in small, packed chambers** too, where most cells
+  had none. Values measured before stay the same. The next `lineage` run measures these experiments' tables
+  again.
+
 ## [1.6.0] — 2026-12-25
 
 ### Highlights
@@ -1407,7 +1466,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/cxen/FriendChip/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/cxen/FriendChip/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/cxen/FriendChip/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/cxen/FriendChip/compare/v1.4.0...v1.5.0

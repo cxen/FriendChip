@@ -79,6 +79,7 @@ from friendchip.ui.console import (
 )
 from friendchip.webapp._ssh import is_ssh_session, ssh_server_host
 from friendchip.webapp.busy import webapp_busy
+from friendchip.webapp.model_training import ModelTraining
 from friendchip.webapp.segmentation_sidecar import SegmentationSidecar
 from friendchip.webapp.settings_patches import (
     _acquisition_patch,
@@ -2215,6 +2216,7 @@ class ServerState:
         self.tracking_state: Any = None
         self.tracking_lock = threading.Lock()
         self.segmentation_sidecar = SegmentationSidecar()
+        self.model_training = ModelTraining(self.segmentation_sidecar)
         self.sse_clients: list[queue.Queue[str]] = []
         self.sse_lock = threading.Lock()
         self.flask_app: Flask | None = None  # set by create_flask_app
@@ -2243,6 +2245,7 @@ class ServerState:
         return self._wsgi_server.server_address  # type: ignore[return-value]
 
     def shutdown(self) -> None:
+        self.model_training.stop()
         self.segmentation_sidecar.stop()
         if self._wsgi_server is not None:
             self._wsgi_server.shutdown()

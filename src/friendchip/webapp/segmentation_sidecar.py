@@ -2,7 +2,8 @@
 
 The webapp runs in the ``bioio`` environment and Omnipose in ``omnipose``, so a second
 process, the sidecar, makes the previews. It loads the network once and then answers in
-about a second. This file is both ends: `SegmentationSidecar` is the webapp's, and
+about a second. It also trains a network on the user's corrections (`model_training`).
+This file is both ends: `SegmentationSidecar` is the webapp's, and
 ``python -m friendchip.webapp.segmentation_sidecar`` is the process.
 
 The machine can have other users. The sidecar listens on this computer only, and every
@@ -17,9 +18,11 @@ without a request, which gives the GPU memory back.
 # line, no environment and no log. It then holds that pipe open: the system closes it when
 # the webapp ends, however it ends, and the sidecar takes the end of its input as its own.
 #
-# It runs one preview at a time and starts no workers, so it is no second door of the
-# execution layer ([INV-25]). Its GPU memory and CPU threads are capped as those of one
-# segmentation worker are ([INV-14], [INV-16], [INV-17], [INV-19], [INV-20]).
+# It runs one preview or training at a time and starts no workers, so it is no second door
+# of the execution layer ([INV-25]). For a preview its GPU memory and CPU threads are capped
+# as those of one segmentation worker are ([INV-14], [INV-16], [INV-17], [INV-19],
+# [INV-20]); a training needs more GPU memory and has a cap of its own
+# (`model_training.batch_for`).
 
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ import http.client
 import json
 import logging
 import os
+import queue
 import secrets
 import select
 import signal
@@ -37,7 +41,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
@@ -65,6 +69,10 @@ SIDECAR_MAX_REQUEST = 1024 * 1024
 _ENVIRONMENT = "omnipose"
 #: The outline colour, blue-green-red: amber, legible on a grey image.
 _OUTLINE_BGR = (0, 200, 255)
+#: The colour of a cell that is pointed out: red.
+_MARKED_BGR = (60, 60, 255)
+#: The colour of what a run leaves out at the rim of the frame: a blue no cell has.
+_LEFT_OUT_BGR = (255, 140, 60)
 #: A small image is enlarged by a whole factor up to this many pixels a side.
 _DRAWN_SIDE = 1600
 
@@ -101,37 +109,82 @@ class SegmentationSidecar:
             config: The open config: its source directory, and the CPU limit.
             request: ``position``, ``channel``, ``frame`` and ``segmentation``.
         """
-        root = Path(source_directory(config)).resolve()
-        with self._lock:
-            running = self._process is not None and self._process.poll() is None
-            if not running or self._root != root:
-                self.stop()
-                self._start(root, config)
-            # No proxy is asked, whatever the environment names: the token goes to
-            # this computer only.
-            connection = http.client.HTTPConnection(
-                "127.0.0.1", self._port, timeout=SIDECAR_ANSWER_S
-            )
-            try:
-                connection.request(
-                    "POST",
-                    "/preview",
-                    body=json.dumps(request),
-                    headers={
-                        "Authorization": f"Bearer {self._token}",
-                        "Content-Type": "application/json",
-                    },
-                )
-                response = connection.getresponse()
-                status, answer = response.status, json.loads(response.read())
-            except (OSError, http.client.HTTPException, ValueError) as exc:
-                raise SidecarError(self._ended("ended before it answered")) from exc
-            finally:
-                connection.close()
+        with (
+            self._lock,
+            self._asked(config, "/preview", request) as response,
+        ):
+            status, answer = response.status, json.loads(response.read())
             if status >= 500:
                 # Start clean next time: a failure can leave GPU memory taken.
                 self.stop()
             return status, answer
+
+    def train(
+        self,
+        config: Mapping[str, Any],
+        request: Mapping[str, Any],
+        follow: Callable[[dict[str, Any]], None],
+    ) -> dict[str, Any]:
+        """Train a model (`model_training.train_model`); what the page shows of it.
+
+        It takes minutes, and a preview asked for meanwhile waits. Raises `SidecarError`
+        with the reason when there is no model at the end, `stop` included.
+
+        Args:
+            config: The open config: its source directory, and the CPU limit.
+            request: ``role`` and ``segmentation``.
+            follow: Told each step. What it raises ends the training.
+        """
+        with self._lock:
+            try:
+                with self._asked(config, "/train", request) as response:
+                    said: dict[str, Any] = {}
+                    for line in response:
+                        said = json.loads(line)
+                        if "model" in said:
+                            return said["model"]
+                        if "error" in said:
+                            raise SidecarError(said["error"])
+                        follow(said)
+                    raise SidecarError(self._ended("ended before it was done"))
+            finally:
+                # What a training leaves on the GPU goes with its process.
+                self.stop()
+
+    @contextlib.contextmanager
+    def _asked(
+        self, config: Mapping[str, Any], path: str, request: Mapping[str, Any]
+    ) -> Generator[http.client.HTTPResponse]:
+        """The sidecar's response to ``request``, from one of this experiment.
+
+        One that failed, or that belongs to another experiment, is replaced. An answer
+        that breaks off is a `SidecarError`. The caller holds the lock.
+        """
+        root = Path(source_directory(config)).resolve()
+        running = self._process is not None and self._process.poll() is None
+        if not running or self._root != root:
+            self.stop()
+            self._start(root, config)
+        # No proxy is asked, whatever the environment names: the token goes to
+        # this computer only.
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self._port, timeout=SIDECAR_ANSWER_S
+        )
+        try:
+            connection.request(
+                "POST",
+                path,
+                body=json.dumps(request),
+                headers={
+                    "Authorization": f"Bearer {self._token}",
+                    "Content-Type": "application/json",
+                },
+            )
+            yield connection.getresponse()
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise SidecarError(self._ended("ended before it answered")) from exc
+        finally:
+            connection.close()
 
     def stop(self) -> None:
         """End the sidecar, if one is running, and wait for it."""
@@ -224,6 +277,12 @@ class _Previewer:
         self._network: Any = None
         self._network_key: tuple[str, bool] | None = None
         self._last_used = time.monotonic()
+        self._draft: Path | None = None
+
+    def discard_draft(self) -> None:
+        """Remove the unfinished model of a training that this process's end cuts off."""
+        if self._draft is not None:
+            self._draft.unlink(missing_ok=True)
 
     def idle_for(self) -> float:
         """Seconds since the last preview ended; 0 while one runs."""
@@ -246,16 +305,19 @@ class _Previewer:
                     frame_number=request.get("frame"),
                     load_model=self._load,
                 )
+                rim = shown.rim
                 return {
                     "frame": shown.frame_number,
                     "cells": _n_cells(shown.labels),
-                    "image": _outlined(shown.image, shown.labels),
+                    "edgeCells": _n_cells(shown.at_edge),
+                    "rim": rim,
+                    "image": _outlined(shown.image, shown.labels, shown.at_edge, rim),
                     "savedCells": None
                     if shown.saved is None
                     else _n_cells(shown.saved),
                     "savedImage": None
                     if shown.saved is None
-                    else _outlined(shown.image, shown.saved),
+                    else _outlined(shown.image, shown.saved, None, rim),
                     "identical": shown.saved is not None
                     and bool((shown.saved == shown.labels).all()),
                     "notes": list(shown.notes),
@@ -266,6 +328,46 @@ class _Previewer:
             finally:
                 _release_gpu_cache()
                 self._last_used = time.monotonic()
+
+    def training(self, request: Mapping[str, Any]) -> Generator[dict[str, Any]]:
+        """Train the model ``request`` asks for: each step, then the model or an error.
+
+        The training has a thread of its own, so that a step is said when it is done and
+        not when the next one is asked for.
+        """
+        from friendchip.webapp.model_training import train_model
+
+        steps: queue.Queue[dict[str, Any]] = queue.Queue()
+
+        def say(step: dict[str, Any]) -> None:
+            if "draft" in step:
+                self._draft = Path(step.pop("draft"))
+            steps.put(step)
+
+        def train() -> None:
+            with self._lock:
+                try:
+                    # The training needs the memory that a previewed network holds.
+                    self._network = self._network_key = None
+                    _release_gpu_cache()
+                    config = self._config(request)
+                    model = train_model(config, str(request.get("role")), say)
+                    steps.put({"model": model})
+                except ValueError as exc:  # a refusal, with its reason
+                    steps.put({"error": str(exc)})
+                except Exception as exc:
+                    logging.getLogger("friendchip.segmentation").exception(
+                        "training failed"
+                    )
+                    steps.put({"error": f"{type(exc).__name__}: {exc}"})
+                finally:
+                    self._last_used = time.monotonic()
+
+        threading.Thread(target=train, daemon=True).start()
+        said: dict[str, Any] = {}
+        while not said.keys() & {"model", "error"}:
+            said = steps.get()
+            yield said
 
     def _config(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """The experiment's saved config with the request's segmentation settings."""
@@ -372,25 +474,69 @@ def png_url(picture: np.ndarray) -> str:
     return "data:image/png;base64," + base64.b64encode(png.tobytes()).decode()
 
 
-def _outlined(image: np.ndarray, labels: np.ndarray) -> str:
-    """``image`` in grey with each cell of ``labels`` outlined, as a PNG data URL."""
+def outlined(
+    grey: np.ndarray,
+    labels: np.ndarray,
+    *,
+    at_edge: np.ndarray | None = None,
+    rim: int = 0,
+    marked: np.ndarray | None = None,
+    drawn_side: int = _DRAWN_SIDE,
+) -> np.ndarray:
+    """``grey`` in blue-green-red with each cell of ``labels`` outlined.
+
+    Args:
+        grey: An 8-bit picture of the frame (`grey_picture`).
+        labels: The cells to outline.
+        at_edge: Cells that a run leaves out, outlined in another colour.
+        rim: The width in pixels of the frame's rim, drawn as a line; 0 draws none.
+        marked: Cells of ``labels`` to point out, outlined in red.
+        drawn_side: A small picture is enlarged by a whole factor up to this side.
+    """
     import numpy as np
 
     from friendchip.runners.segmentation import _label_outlines
 
-    grey = grey_picture(image)
     # Enlarged before the outlines are found, so a line is thin beside a cell.
-    factor = max(1, _DRAWN_SIDE // max(grey.shape))
+    factor = max(1, drawn_side // max(grey.shape))
     block = np.ones((factor, factor), np.uint16)
     drawn = np.repeat(np.kron(grey, block)[..., None], 3, axis=-1)
     drawn = drawn.astype(np.uint8)
+    if rim and min(grey.shape) > 4 * rim:
+        at, line = rim * factor, max(1, factor // 2)
+        for rows, columns in (
+            (slice(at, at + line), slice(at, -at)),
+            (slice(-at - line, -at), slice(at, -at)),
+            (slice(at, -at), slice(at, at + line)),
+            (slice(at, -at), slice(-at - line, -at)),
+        ):
+            drawn[rows, columns] = _LEFT_OUT_BGR
+    if at_edge is not None:
+        # Filled, to be seen at a glance in a picture of a thousand cells.
+        left_out = np.kron(at_edge, block) > 0
+        tint = np.array(_LEFT_OUT_BGR, np.float32)
+        drawn[left_out] = (0.5 * drawn[left_out] + 0.5 * tint).astype(np.uint8)
+        drawn[_label_outlines(np.kron(at_edge, block)) > 0] = _LEFT_OUT_BGR
     drawn[_label_outlines(np.kron(labels, block)) > 0] = _OUTLINE_BGR
-    return png_url(drawn)
+    if marked is not None:
+        # Tinted as well: one outline among hundreds is not seen.
+        inside = np.kron(marked, block) > 0
+        red = np.array(_MARKED_BGR, np.float32)
+        drawn[inside] = (0.6 * drawn[inside] + 0.4 * red).astype(np.uint8)
+        drawn[_label_outlines(np.kron(marked, block)) > 0] = _MARKED_BGR
+    return drawn
+
+
+def _outlined(
+    image: np.ndarray, labels: np.ndarray, at_edge: np.ndarray | None, rim: int
+) -> str:
+    """The frame with its cells outlined, as a PNG data URL."""
+    return png_url(outlined(grey_picture(image), labels, at_edge=at_edge, rim=rim))
 
 
 def _sidecar_app(previewer: _Previewer, token: str) -> Flask:
-    """The sidecar's one route, behind the token check."""
-    from flask import Flask, jsonify, request
+    """The sidecar's two routes, behind the token check."""
+    from flask import Flask, Response, jsonify, request
     from flask.typing import ResponseReturnValue
 
     app = Flask("friendchip-segmentation-sidecar", static_folder=None)
@@ -413,11 +559,16 @@ def _sidecar_app(previewer: _Previewer, token: str) -> Flask:
             logging.getLogger("friendchip.segmentation").exception("preview failed")
             return jsonify({"error": f"{type(exc).__name__}: {exc}"}), 500
 
+    @app.route("/train", methods=["POST"])
+    def _train() -> ResponseReturnValue:
+        lines = (json.dumps(s) + "\n" for s in previewer.training(request.get_json()))
+        return Response(lines, mimetype="application/x-ndjson")
+
     return app
 
 
 def main() -> None:
-    """Serve previews until the webapp ends or asks for none for ``SIDECAR_IDLE_S``."""
+    """Serve the webapp until it ends or asks for nothing for ``SIDECAR_IDLE_S``."""
     from werkzeug.serving import make_server
 
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
@@ -433,6 +584,7 @@ def main() -> None:
     while previewer.idle_for() < SIDECAR_IDLE_S:
         if select.select([webapp], [], [], SIDECAR_POLL_S)[0]:
             break
+    previewer.discard_draft()
     # Not a return: a preview still running would hold the interpreter's exit.
     os._exit(0)
 

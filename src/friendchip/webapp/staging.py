@@ -81,7 +81,7 @@ PUSH_BACK_SETS: dict[str, dict[str, Any]] = {
         "label": "Corrected masks",
         "paths": (TRAINING_DIR_NAME,),
         "default": True,
-        "note": "The frames you corrected by hand. Cannot be made again.",
+        "note": "The frames you corrected by hand, and models trained on them.",
     },
     # Its one tree is the experiment's TIFF root, `paths.tiff_directory`, resolved
     # per call by `_tree_paths`: never a spelled name here.

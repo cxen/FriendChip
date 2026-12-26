@@ -41,6 +41,12 @@ from friendchip.image.channels import channel_has_no_strain as _channel_has_no_s
 from friendchip.image.channels import declared_for_position as _declared_for_position
 from friendchip.image.channels import position_pair as _position_pair
 from friendchip.io.discovery import is_real_data_file
+from friendchip.io.model_store import (
+    ZENODO_MODELS,
+    ModelUnavailable,
+    cached_model,
+    fetch_latest,
+)
 from friendchip.io.splits import VERIFICATIONS_DIR_NAME
 from friendchip.runners._helpers import (
     CONFIG_CHOICES,
@@ -572,6 +578,11 @@ OMNIPOSE_BUILTIN_MODELS: tuple[str, ...] = (
 )
 
 
+#: Models of other authors, offered by name and downloaded from Zenodo in their latest
+#: version (`io.model_store`).
+OMNIPOSE_DOWNLOADED_MODELS: tuple[str, ...] = tuple(ZENODO_MODELS)
+
+
 def _resolve_model_name(channel: str) -> str:
     """The network a channel's role runs with when no model key names another."""
     return "bact_phase_omni" if is_phase_channel(channel) else "bact_fluor_omni"
@@ -603,14 +614,15 @@ def _omnipose_model_setting(config: Mapping[str, Any], key: str) -> str:
             f"{setting} = {value!r} is not a model name or a path to a model file."
         )
     name = value.strip()
-    if not name or name in OMNIPOSE_BUILTIN_MODELS:
+    if not name or name in (*OMNIPOSE_BUILTIN_MODELS, *OMNIPOSE_DOWNLOADED_MODELS):
         return name
     config_dir = Path(source_directory(config) or "/")
     path = anchor_path(name, config_dir / DEFAULT_CONFIG_FILENAME)
     if not (os.path.isfile(path) and os.access(path, os.R_OK)):
         raise ConfigRefusedError(
             f"{setting} = {value!r} is neither a built-in Omnipose model "
-            f"({', '.join(OMNIPOSE_BUILTIN_MODELS)}) nor a model file that can be "
+            f"({', '.join((*OMNIPOSE_BUILTIN_MODELS, *OMNIPOSE_DOWNLOADED_MODELS))}) "
+            "nor a model file that can be "
             f"read (looked for {path}; a relative path starts at the folder "
             "holding friendchip_config.json)."
         )
@@ -656,6 +668,28 @@ def _unused_omnipose_models(config: Mapping[str, Any]) -> str | None:
     )
 
 
+def _model_files_in_use(config: Mapping[str, Any]) -> str | None:
+    """A line naming each model file that a channel is segmented with, or `None`.
+
+    The counterpart of `_unused_omnipose_models`: a model of the user's own changes
+    every mask, so the run says that it is in use.
+    """
+    covered = _omnipose_channels(config)
+    used = []
+    for key, phase in (("model_phase", True), ("model_fluorescence", False)):
+        model = _omnipose_model_setting(config, key)
+        channels = [c for c in covered if is_phase_channel(c) == phase]
+        if not channels or not model or model in OMNIPOSE_BUILTIN_MODELS:
+            continue
+        if model in OMNIPOSE_DOWNLOADED_MODELS:
+            # Fetched here, on the driver, so that every worker loads one file.
+            said = f"with the model {model}. {fetch_latest(model)[1]}"
+        else:
+            said = f"with the model file {model}."
+        used.append(f"Omnipose segments {', '.join(channels)} {said}")
+    return " ".join(used) or None
+
+
 @functools.lru_cache(maxsize=16)
 def _file_digest(path: str, _stamp: tuple[int, int]) -> str:
     """sha256 of the file at ``path``; its size and time only key the cache."""
@@ -671,6 +705,12 @@ def _omnipose_model_record(model: str) -> str:
     """
     if model in OMNIPOSE_BUILTIN_MODELS:
         return model
+    if model in OMNIPOSE_DOWNLOADED_MODELS:
+        # By its content too: a newer version on Zenodo segments again.
+        here = cached_model(model)
+        if here is None:
+            return model
+        model = str(here)
     stat = os.stat(model)
     return _file_digest(model, (stat.st_size, stat.st_mtime_ns))
 
@@ -686,6 +726,9 @@ def _load_omnipose_model(model: str, *, use_gpu: bool) -> Any:
 
     if model in OMNIPOSE_BUILTIN_MODELS:
         return models.CellposeModel(gpu=use_gpu, model_type=model)
+    if model in OMNIPOSE_DOWNLOADED_MODELS:
+        # The run fetched the latest before its workers started; a preview fetches here.
+        model = str(cached_model(model) or fetch_latest(model)[0])
     import torch  # ty: ignore[import-not-found]
 
     try:
@@ -1086,6 +1129,27 @@ def _describe_rung(params: Mapping[str, Any], rung: int) -> str:
     return ", ".join(f"{k}={variant[k]}" for k in variant if variant[k] != params[k])
 
 
+def _omnipose_input(image: np.ndarray, presmooth_sigma: float) -> np.ndarray:
+    """``image`` as Omnipose is given it: one plane, pre-smoothed, then `normalize99`.
+
+    The one preparation: the stage and the preview segment with it, and a model is
+    trained on it (`webapp.model_training`), so a trained model sees what it learned.
+    """
+    from cellpose_omni import transforms  # ty: ignore[import-not-found]
+    from omnipose.utils import normalize99  # ty: ignore[import-not-found]
+
+    img = transforms.move_min_dim(image)
+    if len(img.shape) > 2:
+        image = np.mean(img, axis=-1)
+    if presmooth_sigma > 0:
+        from scipy.ndimage import gaussian_filter
+
+        image = gaussian_filter(
+            np.asarray(image, dtype=np.float32), float(presmooth_sigma)
+        )
+    return normalize99(image)
+
+
 def _segment_channel(
     images: list[np.ndarray],
     channel: str,
@@ -1118,29 +1182,19 @@ def _segment_channel(
     ``normalize99``. It reaches Omnipose's input only: the callers keep their own
     arrays for the GFP/mCherry derivation, which reads raw intensities.
     """
-    from cellpose_omni import transforms  # ty: ignore[import-not-found]
-    from omnipose.utils import normalize99  # ty: ignore[import-not-found]
-
     _suppress_omnipose_logging()
 
     for k, _ in enumerate(images):
-        img = transforms.move_min_dim(images[k])
-        if len(img.shape) > 2:
-            images[k] = np.mean(img, axis=-1)
-        if presmooth_sigma > 0:
-            from scipy.ndimage import gaussian_filter
-
-            images[k] = gaussian_filter(
-                np.asarray(images[k], dtype=np.float32), float(presmooth_sigma)
-            )
-        images[k] = normalize99(images[k])
+        images[k] = _omnipose_input(images[k], presmooth_sigma)
 
     model = (load_model or _load_omnipose_model)(
         model_name or _resolve_model_name(channel), use_gpu=use_gpu
     )
 
     params: dict[str, Any] = {
-        "channels": [0, 0],
+        # Omnipose's own networks take two channels, the second empty; a network of
+        # one channel takes the image as it is.
+        "channels": None if getattr(model, "nchan", 2) == 1 else [0, 0],
         "rescale": None,
         "mask_threshold": float(mask_threshold),
         "flow_threshold": float(flow_threshold),
@@ -5432,6 +5486,13 @@ def run(
     if unused_models:
         logger.warning(unused_models)
         _emit(progress_callback, f"WARNING: {unused_models}")
+    try:
+        own_models = _model_files_in_use(config)
+    except ModelUnavailable as exc:
+        return StageResult("segmentation", 1, str(exc))
+    if own_models:
+        logger.info(own_models)
+        _emit(progress_callback, own_models)
 
     positions = _resolve_positions(config)
     if not positions:
@@ -5676,6 +5737,8 @@ class SegmentationFrame:
     saved: np.ndarray | None
     evidence: bool
     notes: tuple[str, ...]
+    #: The first and the last frame a run reads of this channel here.
+    span: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen=True)
@@ -5684,11 +5747,16 @@ class SegmentationPreview:
 
     ``labels`` equals the mask file a run with the same config writes for the frame;
     ``saved`` is that file as it is now, None when there is none to compare.
+    ``at_edge`` holds the cells that Omnipose found and the run leaves out because they
+    touch the rim of the frame, ``rim`` pixels wide; where masks are not edge-cleaned
+    it is empty and ``rim`` is 0.
     """
 
     frame_number: int
     image: np.ndarray
     labels: np.ndarray
+    at_edge: np.ndarray
+    rim: int
     saved: np.ndarray | None
     notes: tuple[str, ...]
 
@@ -5829,8 +5897,9 @@ def read_segmentation_frame(
             notes.append(
                 f"The run that saved the mask could not use its settings: {why}."
             )
+    span = (_frame_number_from_name(files[0]), _frame_number_from_name(files[-1]))
     return SegmentationFrame(
-        shown, path, image, saved_path, saved, evidence, tuple(notes)
+        shown, path, image, saved_path, saved, evidence, tuple(notes), span
     )
 
 
@@ -5875,7 +5944,11 @@ def preview_frame(
         load_model=load_model,
         **_omnipose_eval_settings(config, channel),
     )
+    found = _saved_labels(masks[0]).copy()
     masks, field_dropped = _finish_masks(masks, evidence=frame.evidence)
+    at_edge = np.zeros_like(found)
+    if not frame.evidence:
+        at_edge = np.where(_clean_boundary(found.copy()) == 0, found, 0)
 
     notes = list(frame.notes)
     if not _omnipose_applies_to(config, channel):
@@ -5893,7 +5966,13 @@ def preview_frame(
     if field_dropped:
         notes.append("A label covering the whole field was dropped.")
     return SegmentationPreview(
-        frame.number, frame.image, _saved_labels(masks[0]), frame.saved, tuple(notes)
+        frame.number,
+        frame.image,
+        _saved_labels(masks[0]),
+        at_edge.astype(np.uint16),
+        0 if frame.evidence else BOUNDARY_THICKNESS_PX,
+        frame.saved,
+        tuple(notes),
     )
 
 

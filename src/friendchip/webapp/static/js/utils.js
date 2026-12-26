@@ -88,6 +88,21 @@ export const $ = (id) => document.getElementById(id);
  * values are position / channel / file / factor names read off disk or the
  * sheet, and markup would let a quote or angle bracket in one break out
  *. Nodes cannot be parsed as markup at all. */
+/* A number box keeps to its own `min` and `max` (user, 2026-12-26): what is typed past
+ * the largest allowed value snaps back to it at once, and what is left below the
+ * smallest when the box is left. Not below while typing: "1" is on the way to "15".
+ * Listens first, so whoever saves the box reads the value that is shown. */
+export function keepNumbersInRange(root = document) {
+  const snap = evt => {
+    const box = evt.target;
+    if (!(box instanceof HTMLInputElement) || box.type !== "number" || box.value === "") return;
+    const value = Number(box.value), low = Number(box.min), high = Number(box.max);
+    if (box.max !== "" && value > high) box.value = box.max;
+    else if (evt.type === "change" && box.min !== "" && value < low) box.value = box.min;
+  };
+  for (const type of ["input", "change"]) root.addEventListener(type, snap, true);
+}
+
 export function optionEl(value, label = value) {
   const opt = document.createElement("option");
   opt.value = value;

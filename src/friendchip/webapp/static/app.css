@@ -582,7 +582,8 @@ header { position: relative; }
  * put the two inputs at different heights ("legos dropped on the floor", user
  * 2026-10-27). The subgrid gives every field in a row the same label height,
  * so the controls share one line and the help sits under its own control. */
-.stage-acc-body .field-row {
+.stage-acc-body .field-row,
+#section-segmentation #segOmniposeField > .field-row {
   /* The rendered height of a text input (measured: 32px), so a checkbox can
    * sit on the inputs' line without stretching with a taller neighbour. */
   --field-control-h: 32px;
@@ -596,6 +597,7 @@ header { position: relative; }
 /* `> div > .field`: the denoise method's parameter groups are `display:
  * contents` wrappers, so their fields are this grid's items too. */
 .stage-acc-body .field-row > .field,
+#section-segmentation #segOmniposeField > .field-row > .field,
 .stage-acc-body .field-row > div:not(.field) > .field {
   min-width: 0;
   grid-row: span 3;
@@ -1165,11 +1167,36 @@ pre {
 /* The segmentation preview beside the saved mask; one above the other when narrow. */
 .seg-preview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--space-4); max-width: 1100px; }
 #segPreviewRun { justify-self: start; }
+#segWorkbenchLink { justify-self: start; width: fit-content; }
 .seg-preview .preview-card button { margin-top: var(--space-3); }
 #segCorrectionsField { margin-top: var(--space-5); }
 .seg-corrections { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; max-width: 560px; }
 .seg-corrections li { display: flex; align-items: center; gap: var(--space-3); }
 .seg-corrections span { flex: 1; font-variant-numeric: tabular-nums; }
+#segTrainingProgress { width: min(100%, 560px); accent-color: var(--accent); }
+.seg-models { display: grid; gap: var(--space-5); max-width: 640px; margin-top: var(--space-4); font-size: 13px; }
+.seg-models table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.seg-models caption { padding-bottom: var(--space-2); text-align: left; text-wrap: pretty; }
+.seg-models th, .seg-models td { padding: var(--space-1) var(--space-3) var(--space-1) 0; text-align: right; font-weight: normal; }
+.seg-models th:first-child { text-align: left; }
+.seg-models thead { color: var(--text-muted); white-space: nowrap; }
+.seg-models button { margin-top: var(--space-3); }
+.seg-models code { overflow-wrap: anywhere; }
+.seg-models figure { margin: var(--space-3) 0; }
+/* The picture is three pieces of 600 px with gaps of 36 px: the heads sit over them. */
+.seg-models figcaption { display: grid; grid-template-columns: repeat(3, 1fr); column-gap: calc(100% * 36 / 1872); color: var(--text-muted); }
+.seg-models img { display: block; width: 100%; margin-bottom: var(--space-2); }
+.seg-swatch { display: inline-block; width: 10px; height: 10px; margin: 0 var(--space-1) 0 var(--space-3); border-radius: 2px; }
+.seg-swatch:first-child { margin-left: 0; }
+.seg-swatch--kept { background: rgb(255, 200, 0); }
+.seg-swatch--out { background: rgb(60, 140, 255); }
+#segOmniposeField > .field-row :is(input, select) { max-width: 100%; }
+#segOmniposeField > .field-row > .field > .check-option { min-height: var(--field-control-h); justify-self: start; }
+#segTileField > .check-option { grid-row: 2; }
+#segModelPhaseField, #segModelFluorescenceField, #segOmniChannelsField { grid-column: span 2; }
+#segModelPhase, #segModelFluorescence { width: 100%; }
+#segOmniChannelsField > .check-group { min-height: var(--field-control-h); align-items: center; }
+.phase-label .param-icon { margin-left: calc(-1 * var(--space-1)); }
 
 /* The dialogs float over the page: shadow, no border. */
 dialog { border: none; border-radius: var(--radius-lg); background: var(--surface); color: var(--text); box-shadow: var(--shadow-pop); }

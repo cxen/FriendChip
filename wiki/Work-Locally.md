@@ -55,7 +55,7 @@ moving it.
 |---|---|---|
 | Analysis results (`Growth_rates_analysis/`) | **on** | every table and figure |
 | Tracking + lineage tables (`Tracking/`) | **on** | per-cell data the analyses read; can be tens of GB |
-| Corrected masks (`Segmentation_training/`) | **on** | the frames you corrected by hand, which no run can make again |
+| Corrected masks (`Segmentation_training/`) | **on** | the frames you corrected by hand, which no run can make again, and the models trained on them |
 | Stage logs (`Logs/`) | **on** | the log of each stage's run |
 | Stage reports and notification state (`.friendchip/`) | **on** | the stage reports `friendchip status` reads, and the record of which notification thread belongs to the experiment |
 | Segmentation masks | off | can be made again by running segmentation |

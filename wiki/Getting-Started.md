@@ -124,9 +124,13 @@ After a change to the `omnipose` environment, also run `pixi run -e omnipose che
 stored frames of the demo and compares the cells with a recorded result. It uses the GPU; `--device cpu` runs
 it without one.
 
+If you train models in the webapp, run `pixi run -e omnipose check-training` too. It trains Omnipose for a few
+steps on those frames and checks that the cells stay as they were.
+
 After a change to the `tracking` environment, run `pixi run -e tracking check-tracks`, and again with
 `--device cpu`. It tracks 27 stored frames of the demo and compares the links and divisions with a recorded
-result. The exit codes below are the same for both checks, reading "cells" as "links and divisions".
+result. The exit codes below are the same for all three checks. For `check-tracks`, read "cells" as "links and
+divisions".
 
 | Exit code | Meaning |
 |---|---|
@@ -285,7 +289,7 @@ my_experiment/
 ├── Tiff/                        # bio2tiff export (crop/stab applied on the fly)
 ├── Denoised_images/             # denoising
 ├── Segmentation_masks/          # segmentation + accessory_masks
-├── Segmentation_training/       # masks you corrected by hand in the webapp, if any
+├── Segmentation_training/       # masks you corrected by hand in the webapp, and models trained on them, if any
 ├── Tracking/                    # tracking + lineage (+ per-position lineage/ dirs)
 ├── Growth_rates_analysis/       # every growth_* analysis, significance, single_cell, etc.
 └── Movies/                      # movies (side tool)

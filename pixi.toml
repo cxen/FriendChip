@@ -2,7 +2,7 @@
 authors = ["cxen <c_x_@outlook.com>"]
 channels = ["conda-forge"]
 name = "friendchip"
-version = "1.6.0"
+version = "1.7.0"
 platforms = ["osx-arm64", "linux-64"]
 
 [environments]
@@ -287,6 +287,8 @@ segment = { cmd = "friendchip segment", description = "Segment cells with Omnipo
 # verify-env shows that the packages import, never that they segment as before: a new torch
 # or Omnipose can move masks unseen. Run it after any change to this env.
 check-masks = { cmd = "python scripts/check_masks.py", description = "Segment a few stored frames and compare the masks with the recorded result" }
+# Omnipose's training is corrected from the outside, which a new Omnipose can undo.
+check-training = { cmd = "python scripts/check_training.py", description = "Train Omnipose for a few steps and check that it keeps the cells" }
 
 # --------------------------------------------------------------------------------
 # Tracking environment

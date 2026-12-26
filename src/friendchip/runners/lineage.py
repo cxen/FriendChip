@@ -1271,6 +1271,11 @@ _FOOTPRINT_MIN_FRAMES = 3
 #: 0.66 of its band reading against ``local`` (isolated ON cells 0.85).
 #: Converted to an odd pixel count by `_band_px`.
 REPORTER_BAND_UM = 4.0
+#: Fewer cell-free pixels than this in a cell's band is no estimate: the cell reads NaN.
+#: Its own number, not the frame background's 100: a small packed chamber has fewer free
+#: pixels in a band, and at 100 one of 171 cells a frame read NaN for 78% of them. At 25
+#: every cell of it is measured, and a band that held 100 reads as before.
+REPORTER_BAND_MIN_FREE_PIXELS = 25
 
 
 def _band_px(pixel_size_um: float) -> int:
@@ -1293,7 +1298,7 @@ def _reporter_band_backgrounds(
     the frame; with ``chamber`` (`_chamber_footprint`) only those inside it. The
     chamber's depth runs along the rows, so the band follows the field along the
     chamber like ``local``, and the median over a whole band is not carried by
-    one cluster's spill. NaN below `_REPORTER_MIN_BACKGROUND_PIXELS`
+    one cluster's spill. NaN below `REPORTER_BAND_MIN_FREE_PIXELS`
     free pixels in the band.
     """
     free_mask = cells == 0
@@ -1316,7 +1321,7 @@ def _reporter_band_backgrounds(
             pixels = image[lo:hi][free_mask[lo:hi]]
             by_row[r] = (
                 float(np.median(pixels))
-                if pixels.size >= _REPORTER_MIN_BACKGROUND_PIXELS
+                if pixels.size >= REPORTER_BAND_MIN_FREE_PIXELS
                 else float("nan")
             )
         out[i] = by_row[r]
@@ -2118,6 +2123,7 @@ def _lineage_job_params(
             # column and reads "params changed" here, so it is measured again.
             "band_px": _band_px(_resolve_pixel_size_um(config)),
             "band_statistic": "median",
+            "band_min_free_px": REPORTER_BAND_MIN_FREE_PIXELS,
         }
     return params
 

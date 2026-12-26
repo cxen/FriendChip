@@ -97,7 +97,11 @@
     </button>
 
     <div class="sidebar-divider"></div>
-    <div class="sidebar-label">Viewers</div>
+    <div class="sidebar-label">Utilities</div>
+
+    <button class="nav-item" data-section="segmentation">
+      <div class="nav-text"><span class="nav-title">Segmentation Workbench</span></div>
+    </button>
 
     <button class="nav-item" data-section="tracking-viewer">
       <div class="nav-text"><span class="nav-title">Tracking Viewer</span></div>
@@ -632,94 +636,9 @@
             <input type="number" id="segMaxGpuJobs" class="w-sm" value="" min="0" max="64" step="1">
             <p class="field-help">0 = the Compute ceiling. Gains flatten past 6.</p>
           </div>
-          <div class="field" id="segOmniposeField">
-            <label>Omnipose masks</label>
-            <div class="field-row">
-              <div class="field" id="segMaskThresholdField">
-                <label for="segMaskThreshold">Mask threshold<button type="button" class="param-icon" data-param-help="seg-mask-threshold" data-config-key="segmentation.omnipose.mask_threshold" aria-label="About Mask threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
-                <input type="number" id="segMaskThreshold" class="w-sm" value="" min="-10" max="5" step="0.5">
-              </div>
-              <div class="field" id="segTileField">
-                <label class="check-option">
-                  <input type="checkbox" id="segTile" checked> Tile frames<button type="button" class="param-icon" data-param-help="seg-tile" data-config-key="segmentation.omnipose.tile" aria-label="About Tile frames"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button>
-                </label>
-              </div>
-              <div class="field" id="segPresmoothSigmaField">
-                <label for="segPresmoothSigma">Pre-smooth &sigma; (px)<button type="button" class="param-icon" data-param-help="seg-presmooth-sigma" data-config-key="segmentation.omnipose.presmooth_sigma" aria-label="About Pre-smooth sigma"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
-                <input type="number" id="segPresmoothSigma" class="w-sm" value="" min="0" max="3" step="0.1">
-              </div>
-              <div class="field" id="segMinSizeField">
-                <label for="segMinSize">Smallest object (px)<button type="button" class="param-icon" data-param-help="seg-min-size" data-config-key="segmentation.omnipose.min_size" aria-label="About Smallest object"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
-                <input type="number" id="segMinSize" class="w-sm" value="" min="0" max="100000" step="1">
-              </div>
-              <div class="field" id="segFlowThresholdField">
-                <label for="segFlowThreshold">Flow threshold<button type="button" class="param-icon" data-param-help="seg-flow-threshold" data-config-key="segmentation.omnipose.flow_threshold" aria-label="About Flow threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
-                <input type="number" id="segFlowThreshold" class="w-sm" value="" min="0" max="10" step="0.1">
-              </div>
-            </div>
-            <div class="field-row">
-              <div class="field" id="segModelPhaseField">
-                <label for="segModelPhase">Phase model<button type="button" class="param-icon" data-param-help="seg-model-phase" data-config-key="segmentation.omnipose.model_phase" aria-label="About Phase model"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
-                <input type="text" id="segModelPhase" class="w-lg" list="segOmniposeModels" placeholder="bact_phase_omni" spellcheck="false">
-              </div>
-              <div class="field" id="segModelFluorescenceField">
-                <label for="segModelFluorescence">Fluorescence model<button type="button" class="param-icon" data-param-help="seg-model-fluorescence" data-config-key="segmentation.omnipose.model_fluorescence" aria-label="About Fluorescence model"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
-                <input type="text" id="segModelFluorescence" class="w-lg" list="segOmniposeModels" placeholder="bact_fluor_omni" spellcheck="false">
-              </div>
-              <datalist id="segOmniposeModels">
-                <option value="bact_phase_omni"></option>
-                <option value="bact_fluor_omni"></option>
-                <option value="worm_omni"></option>
-                <option value="worm_bact_omni"></option>
-                <option value="worm_high_res_omni"></option>
-                <option value="cyto2_omni"></option>
-              </datalist>
-            </div>
-            <p class="field-help field-warn" id="segModelNote" role="status" style="display:none"></p>
-            <div class="field">
-              <label>Applies to<button type="button" class="param-icon" data-param-help="seg-omni-channels" data-config-key="segmentation.omnipose.channels" aria-label="About Applies to"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
-              <div id="segOmniChannels" class="check-group"></div>
-            </div>
-            <p class="field-help">Cells vanish for single frames → <strong>-4 / untiled</strong>. Whole frames collapse → <strong>pre-smooth σ 0.7</strong>.</p>
-          </div>
-          <div class="field" id="segPreviewField">
-            <label>Preview<button type="button" class="param-icon" data-param-help="seg-preview" data-config-key="" aria-label="About Preview"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></label>
-            <div class="field-row">
-              <div class="field">
-                <label for="segPreviewPosition">Position</label>
-                <select id="segPreviewPosition" class="w-sm"></select>
-              </div>
-              <div class="field">
-                <label for="segPreviewChannel">Channel</label>
-                <select id="segPreviewChannel" class="w-sm"></select>
-              </div>
-              <div class="field">
-                <label for="segPreviewFrame">Frame</label>
-                <input type="number" id="segPreviewFrame" class="w-sm" value="" min="0" step="1" placeholder="middle">
-              </div>
-              <div class="field">
-                <label>&nbsp;</label>
-                <button type="button" id="segPreviewRun">Preview</button>
-              </div>
-            </div>
-            <p class="field-help" id="segPreviewStatus" role="status"></p>
-            <div class="seg-preview" id="segPreviewPanels" style="display:none">
-              <div class="preview-card">
-                <div class="side-label" id="segPreviewCaption"></div>
-                <div class="preview-box"><img id="segPreviewImage" alt="The frame, its cells outlined at the settings on this page"></div>
-                <button type="button" id="segPreviewCorrect">Correct the preview…</button>
-              </div>
-              <div class="preview-card" id="segPreviewSavedCard">
-                <div class="side-label" id="segPreviewSavedCaption"></div>
-                <div class="preview-box"><img id="segPreviewSavedImage" alt="The same frame, its cells outlined from the saved mask"></div>
-                <button type="button" id="segPreviewSavedCorrect">Correct the saved mask…</button>
-              </div>
-            </div>
-            <div class="field" id="segCorrectionsField" style="display:none">
-              <div class="side-label">Saved corrections</div>
-              <ul class="seg-corrections" id="segCorrections"></ul>
-              <p class="field-help" id="segCorrectionsStatus" role="status"></p>
-            </div>
+          <div class="field" id="segWorkbenchField">
+            <label>Omnipose</label>
+            <button type="button" id="segWorkbenchLink">Settings, preview and training…</button>
           </div>
           <div class="field" id="gfpDerivationField">
             <label>GFP derivation</label>
@@ -1847,6 +1766,148 @@
       </div>
     </section>
 
+    <!-- ── Segmentation Workbench ── -->
+    <section class="section" id="section-segmentation">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">Segmentation Workbench</h2>
+        </div>
+        <p class="field-help field-warn" id="segWorkbenchAdjusted" role="status" style="display:none"></p>
+        <div class="phase-label">1 · Set</div>
+        <div class="settings-group">
+          <div class="field" id="segOmniposeField">
+            <div class="field-row">
+              <div class="field" id="segMaskThresholdField">
+                <label for="segMaskThreshold">Mask threshold<button type="button" class="param-icon" data-param-help="seg-mask-threshold" data-config-key="segmentation.omnipose.mask_threshold" aria-label="About Mask threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
+                <input type="number" id="segMaskThreshold" class="w-sm" value="" min="-10" max="5" step="0.5">
+              </div>
+              <div class="field" id="segPresmoothSigmaField">
+                <label for="segPresmoothSigma">Pre-smooth &sigma; (px)<button type="button" class="param-icon" data-param-help="seg-presmooth-sigma" data-config-key="segmentation.omnipose.presmooth_sigma" aria-label="About Pre-smooth sigma"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+                <input type="number" id="segPresmoothSigma" class="w-sm" value="" min="0" max="3" step="0.1">
+              </div>
+              <div class="field" id="segMinSizeField">
+                <label for="segMinSize">Smallest object (px)<button type="button" class="param-icon" data-param-help="seg-min-size" data-config-key="segmentation.omnipose.min_size" aria-label="About Smallest object"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-grid"></use></svg></button></label>
+                <input type="number" id="segMinSize" class="w-sm" value="" min="0" max="100000" step="1">
+              </div>
+              <div class="field" id="segFlowThresholdField">
+                <label for="segFlowThreshold">Flow threshold<button type="button" class="param-icon" data-param-help="seg-flow-threshold" data-config-key="segmentation.omnipose.flow_threshold" aria-label="About Flow threshold"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-overlap"></use></svg></button></label>
+                <input type="number" id="segFlowThreshold" class="w-sm" value="" min="0" max="10" step="0.1">
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field" id="segModelPhaseField">
+                <label for="segModelPhase">Phase model<button type="button" class="param-icon" data-param-help="seg-model-phase" data-config-key="segmentation.omnipose.model_phase" aria-label="About Phase model"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+                <select id="segModelPhase">
+                  <optgroup label="Default">
+                    <option value="">bact_phase_omni</option>
+                  </optgroup>
+                  <optgroup label="Trained in this experiment" data-trained hidden></optgroup>
+                  <optgroup label="Downloaded from Zenodo">
+                    <option value="bact_bf_omni">bact_bf_omni (brightfield)</option>
+                  </optgroup>
+                  <optgroup label="Other built-in">
+                    <option value="bact_fluor_omni">bact_fluor_omni</option>
+                    <option value="worm_omni">worm_omni</option>
+                    <option value="worm_bact_omni">worm_bact_omni</option>
+                    <option value="worm_high_res_omni">worm_high_res_omni</option>
+                    <option value="cyto2_omni">cyto2_omni</option>
+                  </optgroup>
+                </select>
+              </div>
+              <div class="field" id="segModelFluorescenceField">
+                <label for="segModelFluorescence">Fluorescence model<button type="button" class="param-icon" data-param-help="seg-model-fluorescence" data-config-key="segmentation.omnipose.model_fluorescence" aria-label="About Fluorescence model"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></label>
+                <select id="segModelFluorescence">
+                  <optgroup label="Default">
+                    <option value="">bact_fluor_omni</option>
+                  </optgroup>
+                  <optgroup label="Trained in this experiment" data-trained hidden></optgroup>
+                  <optgroup label="Other built-in">
+                    <option value="bact_phase_omni">bact_phase_omni</option>
+                    <option value="worm_omni">worm_omni</option>
+                    <option value="worm_bact_omni">worm_bact_omni</option>
+                    <option value="worm_high_res_omni">worm_high_res_omni</option>
+                    <option value="cyto2_omni">cyto2_omni</option>
+                  </optgroup>
+                </select>
+              </div>
+              <div class="field" id="segOmniChannelsField">
+                <label>Use these settings on<button type="button" class="param-icon" data-param-help="seg-omni-channels" data-config-key="segmentation.omnipose.channels" aria-label="About Use these settings on"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-palette"></use></svg></button></label>
+                <div id="segOmniChannels" class="check-group"></div>
+              </div>
+              <div class="field" id="segTileField">
+                <label class="check-option">
+                  <input type="checkbox" id="segTile" checked> Tile frames<button type="button" class="param-icon" data-param-help="seg-tile" data-config-key="segmentation.omnipose.tile" aria-label="About Tile frames"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button>
+                </label>
+              </div>
+            </div>
+            <p class="field-help field-warn" id="segModelNote" role="status" style="display:none"></p>
+            <p class="field-help">Cells vanish for single frames → <strong>-4 / untiled</strong>. Whole frames collapse → <strong>pre-smooth σ 0.7</strong>. Unticked channels use the default settings and model.</p>
+          </div>
+        </div>
+        <div class="phase-label">2 · Preview<button type="button" class="param-icon" data-param-help="seg-preview" data-config-key="" aria-label="About Preview"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-frames"></use></svg></button></div>
+        <div class="settings-group">
+          <div class="field" id="segPreviewField">
+            <div class="field-row">
+              <div class="field">
+                <label for="segPreviewPosition">Position</label>
+                <select id="segPreviewPosition" class="w-sm"></select>
+              </div>
+              <div class="field">
+                <label for="segPreviewChannel">Channel</label>
+                <select id="segPreviewChannel" class="w-sm"></select>
+              </div>
+              <div class="field">
+                <label for="segPreviewFrame">Frame</label>
+                <input type="number" id="segPreviewFrame" class="w-sm" value="" min="0" step="1" placeholder="middle">
+              </div>
+              <div class="field">
+                <label>&nbsp;</label>
+                <button type="button" id="segPreviewRun">Preview</button>
+              </div>
+            </div>
+            <p class="field-help" id="segPreviewStatus" role="status"></p>
+            <p class="field-help seg-legend" id="segPreviewLegend" style="display:none"><span class="seg-swatch seg-swatch--kept"></span>kept <span class="seg-swatch seg-swatch--out"></span>border cells: not segmented on purpose</p>
+            <div class="seg-preview" id="segPreviewPanels" style="display:none">
+              <div class="preview-card">
+                <div class="side-label" id="segPreviewCaption"></div>
+                <div class="preview-box"><img id="segPreviewImage" alt="The frame, its cells outlined at the settings on this page"></div>
+                <button type="button" id="segPreviewCorrect">Correct the preview…</button>
+              </div>
+              <div class="preview-card" id="segPreviewSavedCard">
+                <div class="side-label" id="segPreviewSavedCaption"></div>
+                <div class="preview-box"><img id="segPreviewSavedImage" alt="The same frame, its cells outlined from the saved mask"></div>
+                <button type="button" id="segPreviewSavedCorrect">Correct the saved mask…</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="phase-label">3 · Correct</div>
+        <div class="settings-group">
+          <div class="field" id="segCorrectionsField">
+                          <p class="field-help" id="segCorrectionsEmpty">None yet. Press <strong>Correct…</strong> under a preview.</p>
+            <ul class="seg-corrections" id="segCorrections"></ul>
+            <p class="field-help" id="segCorrectionsStatus" role="status"></p>
+          </div>
+        </div>
+        <div class="phase-label">4 · Train<button type="button" class="param-icon" data-param-help="seg-training" data-config-key="" aria-label="About Train a model"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-source"></use></svg></button></div>
+        <div class="settings-group">
+          <div class="field" id="segTrainingField">
+            <div class="field-row">
+              <select id="segTrainingRole" aria-label="What to train">
+                <option value="phase">Phase</option>
+                <option value="fluorescence">Fluorescence</option>
+              </select>
+              <button type="button" id="segTrainingStart">Train on the corrections</button>
+              <button type="button" id="segTrainingStop" style="display:none">Stop</button>
+            </div>
+            <progress id="segTrainingProgress" max="1" value="0" aria-label="Training" style="display:none"></progress>
+            <p class="field-help" id="segTrainingStatus" role="status"></p>
+            <div class="seg-models" id="segModels"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ── Tracking Viewer ── -->
     <section class="section" id="section-tracking-viewer">
       <div class="section-card section-card--full">
@@ -2056,6 +2117,7 @@
     <label class="check-option">Brush radius (px)
       <input type="number" id="segEditorBrush" value="3" min="0" max="50" step="1" title="[ and ]"></label>
     <label class="check-option" title="O"><input type="checkbox" id="segEditorOutlines" checked>Outlines</label>
+    <span class="field-help seg-legend" id="segEditorRim" style="display:none"><span class="seg-swatch seg-swatch--out"></span>border: cells that touch it are not segmented on purpose</span>
     <div class="seg-tools">
       <button type="button" id="segEditorZoomOut" title="-" aria-label="Zoom out">−</button>
       <span class="seg-zoom" id="segEditorZoom"></span>

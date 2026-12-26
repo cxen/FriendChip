@@ -255,12 +255,13 @@ NaN, never 0.
   some cell covered in at least `REPORTER_LOCAL_FOOTPRINT_SHARE` of the frames since a cell first
   covered it. Where a crop holds two chambers, a box that crosses the wall mixes them.
 - **NaN.** The local background is NaN for a cell whose box holds fewer than
-  `REPORTER_LOCAL_MIN_FREE_PIXELS` cell-free pixels on average. The gap, outside and band backgrounds
-  are NaN when too few pixels are free.
+  `REPORTER_LOCAL_MIN_FREE_PIXELS` cell-free pixels on average, and the band background for one whose
+  band holds fewer than `REPORTER_BAND_MIN_FREE_PIXELS`. The gap and outside backgrounds are NaN when too few
+  pixels are free.
 
 **How to read them.** No background is established as the right one. Read the four together, and keep a
 condition where the reporter should be off as your control. A share of bright cells counted on the
-local background is too small where bright cells cluster: check it against the gap background.
+local background is too small where bright cells cluster: check it against the band and gap backgrounds.
 
 | Constant | Value |
 |---|---|
@@ -268,6 +269,7 @@ local background is too small where bright cells cluster: check it against the g
 | `friendchip.runners.lineage.REPORTER_LOCAL_FOOTPRINT_SHARE` | 0.5 (share of the frames since a cell first covered a pixel that makes it part of the chamber) |
 | `friendchip.runners.lineage.REPORTER_LOCAL_MIN_FREE_PIXELS` | 10 (cell-free pixels a cell's box must hold on average, or it reads NaN) |
 | `friendchip.runners.lineage.REPORTER_BAND_UM` | 4.0 (µm, the height of the band background's band of chamber depth; an odd pixel count at the experiment's pixel size) |
+| `friendchip.runners.lineage.REPORTER_BAND_MIN_FREE_PIXELS` | 25 (cell-free pixels a cell's band must hold, or it reads NaN) |
 
 ##### A position whose reporter readout is wrong but whose growth is fine
 
@@ -539,11 +541,19 @@ better for tracking and took 80% longer.
 - **A built-in's name:** `bact_phase_omni`, `bact_fluor_omni`, `worm_omni`, `worm_bact_omni`,
   `worm_high_res_omni` or `cyto2_omni`. Omnipose downloads a built-in the first time it is used. A
   computer with no internet access needs the file in `~/.cellpose/models/` beforehand.
-- **The path of a model file** that Omnipose's own training saved. The model must be a 2D network. `~`
-  works, and a relative path starts at the folder holding `friendchip_config.json`. *Work locally* does
-  not copy a model: use an absolute path, or copy the file yourself.
+- **`bact_bf_omni`**, a brightfield model for bacteria by Lo et al. (2024, doi:10.1101/2024.11.25.625259),
+  for the Phase model. It is not part of Omnipose: FriendChip downloads it from Zenodo
+  (doi:10.5281/zenodo.14225611) into the same folder. Every segmentation run that uses it asks Zenodo for the
+  latest version and, when there is a newer one, downloads it and segments the channel again. Without
+  internet access the file on the computer is used. Its licence is CC BY-NC 4.0: non-commercial use only.
+- **The path of a model file** that the webapp trained on your corrections
+  ([[Configuration and the Webapp]]) or Omnipose's own training saved. The model must be a 2D
+  network. `~` works, and a relative path starts at the folder holding `friendchip_config.json`. *Work locally*
+  copies the models that the webapp trained and no other: for one of your own, use an absolute path or copy the
+  file yourself.
 
-Only the two default networks have been checked with this pipeline.
+Only the two default networks have been checked with this pipeline. `bact_bf_omni` was run on one frame, to see
+that it loads and finds cells; it has not been judged on brightfield data.
 
 **Refused values.** The run stops before it reads a frame and names the setting. `plan`,
 `friendchip verify segmentation` and the webapp's save refuse the same values:

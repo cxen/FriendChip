@@ -510,9 +510,9 @@ export function populatePipelineSettings(config) {
   if (segFlowThreshold) segFlowThreshold.value = segOmni.flow_threshold ?? _shipped("segmentation.omnipose.flow_threshold");
   // Blank = the built-in model, which the placeholder names.
   const segModelPhase = document.getElementById("segModelPhase");
-  if (segModelPhase) segModelPhase.value = segOmni.model_phase ?? "";
+  setMenu(segModelPhase, segOmni.model_phase ?? "", { exact: true });
   const segModelFluorescence = document.getElementById("segModelFluorescence");
-  if (segModelFluorescence) segModelFluorescence.value = segOmni.model_fluorescence ?? "";
+  setMenu(segModelFluorescence, segOmni.model_fluorescence ?? "", { exact: true });
   renderCheckboxGroup("segOmniChannels", stageChannelOptions, Array.isArray(segOmni.channels) ? segOmni.channels : ["Phase"]);
   const lin = config.lineage || {};
   renderCheckboxGroup("lineageChannels", stageChannelOptions, Array.isArray(lin.channels) ? lin.channels : []);
@@ -1008,6 +1008,7 @@ function _exclusionListTexts(config) {
 // section's heading; hidden when the save changed nothing.
 function _showPipelineAdjusted(text) {
   showSaveAdjusted("pipelineSaveAdjusted", text);
+  showSaveAdjusted("segWorkbenchAdjusted", text);
 }
 // Each note beside the boxes it is about: a stored model this machine cannot use
 // under the model boxes, interface distances sharing one radius bundle under the
@@ -1067,7 +1068,12 @@ function wirePipelineAutosave() {
     };
     root.addEventListener("input", trigger);
     root.addEventListener("change", trigger);
+    // The Omnipose settings are on the Segmentation Workbench and saved with these.
+    const workbench = document.getElementById("section-segmentation");
+    for (const type of ["input", "change"]) workbench?.addEventListener(type, trigger);
   }
+  document.getElementById("segWorkbenchLink")?.addEventListener("click", () =>
+    document.querySelector('[data-section="segmentation"]')?.click());
 
   document.getElementById("validatePipeline").onclick = async () => {
     const res = await api("/api/validate", { method: "POST", body: {} });

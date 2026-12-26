@@ -358,6 +358,8 @@ class OpenCorrection:
     links: Links
     digest: str
     saved: str | None
+    #: The width of the frame's rim: a run leaves out every cell that touches it.
+    rim: int = 0
 
 
 def _read_frame(
@@ -411,13 +413,13 @@ def open_correction(
             raise CorrectionRefused(
                 "The frame is no longer the one previewed. Press Preview again."
             )
-        return OpenCorrection(read.image, None, set(), now, None)
+        return OpenCorrection(read.image, None, set(), now, None, _rim(read.evidence))
     if read.saved is None:
         raise CorrectionRefused("There is no saved mask of this frame.")
     labels = read.saved.astype(np.uint16)
     if not np.array_equal(labels, read.saved):
         raise CorrectionRefused("The saved mask does not hold 16-bit labels.")
-    return OpenCorrection(read.image, labels, set(), now, None)
+    return OpenCorrection(read.image, labels, set(), now, None, _rim(read.evidence))
 
 
 def open_pair(
@@ -433,7 +435,15 @@ def open_pair(
     """
     pair = _existing(config, position, channel, frame)
     image, labels, links = read_pair(pair)
-    return OpenCorrection(image, labels, links, image_digest(image), pair.saved)
+    rim = _rim(not pair.record.get("edge_cleaned", True))
+    return OpenCorrection(image, labels, links, image_digest(image), pair.saved, rim)
+
+
+def _rim(evidence: bool) -> int:
+    """The rim of a frame whose masks are edge-cleaned; 0 for evidence masks."""
+    from friendchip.runners.segmentation import BOUNDARY_THICKNESS_PX
+
+    return 0 if evidence else BOUNDARY_THICKNESS_PX
 
 
 def _existing(
@@ -546,6 +556,7 @@ def _record(
         ),
         "source_fingerprint": fingerprint_inputs([read.path]),
         "started_from": start,
+        "edge_cleaned": not read.evidence,
         # As the mask is now, at the save.
         **(
             {"mask_fingerprint": fingerprint_inputs([read.mask_path])}

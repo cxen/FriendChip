@@ -10,6 +10,7 @@ import { LabelEdit, decodeLabels, encodeLabels } from './label-edit.js';
 
 const OUTLINE = "rgb(255, 200, 0)";      // the preview's amber
 const PICKED = [0, 212, 255];
+const RIM = "rgba(60, 140, 255, .45)";   // the preview's blue for what a run leaves out
 const MIN_ZOOM = 0.1, MAX_ZOOM = 40;
 
 const HINTS = {
@@ -55,6 +56,8 @@ export async function openCorrection(frame, start, labels = null) {
     outlines: null, tint: null, stale: true,
   };
   $("segEditorTitle").textContent = `Correct ${frame.position} ${frame.channel}, frame ${frame.frame}`;
+  _open.rim = data.rim;
+  $("segEditorRim").style.display = data.rim ? "" : "none";
   $("segEditorOutlines").checked = true;
   $("segEditorSave").disabled = false;
   $("segEditor").showModal();
@@ -190,6 +193,15 @@ function _draw() {
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(_open.image, 0, 0);
   ctx.drawImage(_open.tint, 0, 0);
+  const rim = _open.rim;
+  if (rim) {  // every run leaves out the cells that touch this band
+    const { width: fw, height: fh } = _open.edit;
+    ctx.fillStyle = RIM;
+    ctx.fillRect(0, 0, fw, rim);
+    ctx.fillRect(0, fh - rim, fw, rim);
+    ctx.fillRect(0, rim, rim, fh - 2 * rim);
+    ctx.fillRect(fw - rim, rim, rim, fh - 2 * rim);
+  }
   if ($("segEditorOutlines").checked) {
     ctx.strokeStyle = OUTLINE;
     ctx.lineWidth = 1.5 * px;
