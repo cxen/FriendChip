@@ -337,6 +337,7 @@ CONFIG_CHOICES: dict[str, tuple[str, ...]] = {
         "legacy",
     ),
     "segmentation.gfp_derivation.identity_rule": ("validated", "mask_only", "plane"),
+    "tracking.method": ("strack", "packtrack"),
     # The movie renderer's colour tables: "default" and every role preset. A
     # hand-edited "protaux" drew the default colours while the webapp's save
     # accepted it.

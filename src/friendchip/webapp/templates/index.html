@@ -684,6 +684,13 @@
             </div>
             <div class="field-row">
               <div class="field">
+                <label for="trackMethod">Method<button type="button" class="param-icon" data-param-help="track-method" data-config-key="tracking.method" aria-label="About Tracking method"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-momentum"></use></svg></button></label>
+                <select id="trackMethod">
+                  <option value="packtrack">PackTrack</option>
+                  <option value="strack">STRACK</option>
+                </select>
+              </div>
+              <div class="field">
                 <label for="trackMaxDist">Max distance <span class="label-hint">px</span><button type="button" class="param-icon" data-param-help="track-max-dist" data-config-key="tracking.max_distance" aria-label="About Max distance"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons/param-icons.svg#ic-distance"></use></svg></button></label>
                 <input type="number" id="trackMaxDist" class="w-sm" value="" min="1" max="2000" step="1">
               </div>
@@ -716,7 +723,7 @@
                 <input type="number" id="trackMaxGpuJobs" class="w-sm" value="" min="0" max="64" step="1">
               </div>
             </div>
-            <p class="field-help">Defaults: 50 px, 30°, momentum 0.5, area band 0.7–1.3. 0 GPU jobs = the Compute ceiling.</p>
+            <p class="field-help">Default: PackTrack, which uses none of the others. STRACK: 50 px, 30°, momentum 0.5, area band 0.7–1.3. 0 GPU jobs = the Compute ceiling.</p>
           </div>
           <div class="field" id="lineageOptionsField">
             <label>Lineage options</label>

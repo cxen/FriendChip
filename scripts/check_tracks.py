@@ -354,6 +354,10 @@ def track(
         with tempfile.TemporaryDirectory(prefix="fc-check-tracks-") as tmp:
             directory = Path(tmp)
             config = check_masks._config(directory, overrides or {})
+            # The recorded tracks are this method's, and so is the device question.
+            config["tracking"]["method"] = (overrides or {}).get(
+                "tracking.method", "strack"
+            )
             max_distance, max_angle = stage._tracking_limits(config)
             options = {**stage._tracking_options(config), "use_gpu": device == "gpu"}
             params = stage._tracking_job_params(max_distance, max_angle, options)

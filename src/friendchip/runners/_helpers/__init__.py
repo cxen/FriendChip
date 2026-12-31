@@ -40,6 +40,7 @@ if TYPE_CHECKING:  # for type checkers and editors only; never at runtime
         wall_from_profile,
         walls_recorded,
     )
+    from .cell_shape import perimeter_and_solidity
     from .cleanup import friendchip_tempdir
     from .colour import colour_rgba, format_colour_hex, parse_colour
     from .compute import (
@@ -313,6 +314,14 @@ if TYPE_CHECKING:  # for type checkers and editors only; never at runtime
         write_cell_identity,
         write_profile,
     )
+    from .flow_frames import (
+        _compute_global_range,
+        _load_gray_image,
+        _prepare_image,
+        _roi_tuple,
+        _rotation_of,
+        _sidecar_from_config,
+    )
     from .imaging import (
         _MAX_SHIFT,
         DEFAULT_DENOISING_METHOD,
@@ -349,6 +358,7 @@ if TYPE_CHECKING:  # for type checkers and editors only; never at runtime
         _to_gray,
         _to_uint8_norm,
         configured_denoised_dir,
+        crop_mask_shape_refusal,
         denoised_fluorescence_channels,
         denoised_geometry_refusal,
         denoising_param_refusal,
@@ -422,6 +432,16 @@ if TYPE_CHECKING:  # for type checkers and editors only; never at runtime
         split_lineage,
         window_outside_span,
         window_planes,
+    )
+    from .packtrack import (
+        PACK_STEP_LINEAGE_COLUMNS,
+        PACK_STEP_TABLE_COLUMNS,
+        PACKTRACK_LINKING,
+        FrameLinks,
+        PackCells,
+        cell_steps,
+        image_motion,
+        link_frame_pair,
     )
     from .parallel import (
         _VALID_BACKENDS,
@@ -811,6 +831,8 @@ _SUBMODULE_FOR: dict[str, str] = {
     "_effective_gpu_ceiling": "allocation",
     "_effective_gpu_count": "allocation",
     "_under_slurm": "allocation",
+    # cell_shape
+    "perimeter_and_solidity": "cell_shape",
     # cleanup
     "friendchip_tempdir": "cleanup",
     # colour
@@ -838,6 +860,20 @@ _SUBMODULE_FOR: dict[str, str] = {
     "switch_summary": "timeline",
     "window_summaries": "timeline",
     "MIN_CELLS_PER_BIN": "depth_time",
+    "_compute_global_range": "flow_frames",
+    "_load_gray_image": "flow_frames",
+    "_prepare_image": "flow_frames",
+    "_roi_tuple": "flow_frames",
+    "_rotation_of": "flow_frames",
+    "_sidecar_from_config": "flow_frames",
+    "PACKTRACK_LINKING": "packtrack",
+    "PACK_STEP_LINEAGE_COLUMNS": "packtrack",
+    "PACK_STEP_TABLE_COLUMNS": "packtrack",
+    "PackCells": "packtrack",
+    "FrameLinks": "packtrack",
+    "cell_steps": "packtrack",
+    "image_motion": "packtrack",
+    "link_frame_pair": "packtrack",
     "BACK_WALL_MAX_PX": "back_wall",
     "BACK_WALL_METHOD": "back_wall",
     "BackWall": "back_wall",
@@ -1159,6 +1195,7 @@ _SUBMODULE_FOR: dict[str, str] = {
     "_load_stab_shifts": "imaging",
     "phase_frame_numbers": "imaging",
     "raw_tiffs_refusal": "imaging",
+    "crop_mask_shape_refusal": "imaging",
     "_normalize99": "imaging",
     "_normalize_for_denoise": "imaging",
     "_prepare_ecc_input": "imaging",
@@ -1702,6 +1739,20 @@ __all__ = [
     "cropped_positions",
     "measure_back_walls",
     "wall_from_profile",
+    "_compute_global_range",
+    "_load_gray_image",
+    "_prepare_image",
+    "_roi_tuple",
+    "_rotation_of",
+    "_sidecar_from_config",
+    "PACKTRACK_LINKING",
+    "PACK_STEP_LINEAGE_COLUMNS",
+    "PACK_STEP_TABLE_COLUMNS",
+    "PackCells",
+    "FrameLinks",
+    "cell_steps",
+    "image_motion",
+    "link_frame_pair",
     "STORED_SIGNAL_NOTE",
     "MAP_EXIT_SPEED",
     "MAP_GROWTH",
@@ -1997,6 +2048,7 @@ __all__ = [
     "_frame_number_strict",
     "FrameIndex",
     "friendchip_tempdir",
+    "perimeter_and_solidity",
     "_get_channel_metadata",
     "CULTURE_COLOURS",
     "OTHER_CULTURE_COLOURS",
@@ -2148,6 +2200,7 @@ __all__ = [
     "_load_stab_shifts",
     "phase_frame_numbers",
     "raw_tiffs_refusal",
+    "crop_mask_shape_refusal",
     "load_strains",
     "log_resume_decision",
     "logger",

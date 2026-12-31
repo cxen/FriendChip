@@ -1,7 +1,7 @@
 {
   "schema_version": 12,
-  "last_updated": "2026-12-26T12:05:00.778768+00:00",
-  "friendchip_version": "1.7.0",
+  "last_updated": "2026-12-31T17:05:37.270420+00:00",
+  "friendchip_version": "1.8.0",
   "general": {
     "experiment_type": null,
     "experiment_group": null
@@ -170,6 +170,7 @@
   },
   "tracking": {
     "channels": [],
+    "method": "packtrack",
     "max_distance": 50,
     "max_angle": 30,
     "use_gpu": true,

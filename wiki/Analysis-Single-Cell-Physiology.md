@@ -480,7 +480,7 @@ A recorded division is **valid** when all three hold:
 
 | Criterion | Rule | The artefact it catches |
 |---|---|---|
-| containment | both daughters' birth masks lie ≥ `_DIV_CONTAINMENT_MIN` inside the mother's last-frame mask, dilated `_DIV_CONTAINMENT_DILATION_PX` px | a neighbour or a fragment linked as a daughter |
+| containment | both daughters' birth masks lie ≥ `_DIV_CONTAINMENT_MIN` inside the mother's last-frame mask, dilated `_DIV_CONTAINMENT_DILATION_PX` px. On tracks made with `tracking.method: packtrack`, at her place or where the images say she moved, whichever holds them better | a neighbour or a fragment linked as a daughter |
 | persistence | the track of the smaller daughter (by birth area) lasts ≥ `_DIV_PERSISTENCE_MIN_FRAMES` frames, every segment counted | one-frame fragments |
 | no re-merge | both daughters are followed by maximum overlap for `_DIV_REMERGE_WINDOW_FRAMES` frames, and no single label covers ≥ `_DIV_REMERGE_COVERAGE` of the two while each has ≥ `_DIV_REMERGE_DAUGHTER_ON_LABEL` of its pixels on it | a cut that heals |
 

@@ -10,7 +10,7 @@ import json
 import math
 import os
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, overload
 
@@ -741,6 +741,30 @@ def _find_sample_image_cached(
     if sample is not None:
         return sample
     return None
+
+
+def crop_mask_shape_refusal(
+    frame_shape: Sequence[int], mask_shape: Sequence[int]
+) -> str | None:
+    """Why a position's crop no longer fits its masks, or ``None``.
+
+    Segmentation cut its masks from the crop rectangle as it was then; when the
+    rectangle has been redrawn since, the cropped frames differ in size from the
+    masks and nothing measured on them lines up.
+
+    Args:
+        frame_shape: ``(height, width)`` of a raw frame through today's crop.
+        mask_shape: ``(height, width)`` of the position's segmentation masks.
+    """
+    frame = tuple(int(v) for v in frame_shape)
+    mask = tuple(int(v) for v in mask_shape)
+    if frame == mask:
+        return None
+    return (
+        f"the crop rectangle gives {frame[1]}x{frame[0]} px frames but the masks are "
+        f"{mask[1]}x{mask[0]} px: the crop was redrawn after segmentation. Re-run "
+        "segmentation and tracking for this position, or restore its crop"
+    )
 
 
 def raw_tiffs_refusal(

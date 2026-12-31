@@ -1074,6 +1074,12 @@ def default_config(source_dir: str | Path | None = None) -> dict[str, Any]:
             # Measured on the 2026-08-13 experiment: 60 of 180 tracking jobs were Phase, and
             # again in lineage. List Phase here to track it too.
             "channels": [],
+            # How cells are linked: "strack", or "packtrack" (the image's own motion, one
+            # solution per frame pair; it needs the Phase TIFFs and reads none of the
+            # settings below but the channels). Both write the same folder, so a change
+            # re-tracks. PackTrack since the two were compared on two whole experiments,
+            # on the same masks.
+            "method": "packtrack",
             "max_distance": 50,
             "max_angle": 30,
             # Request, ANDed with detection: false forces the CPU path on a GPU box

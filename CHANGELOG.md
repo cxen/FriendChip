@@ -6,6 +6,44 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.8.0] — 2026-12-31
+
+### Highlights
+
+- **A new default tracker, PackTrack.** It reads from the Phase images how the packed cells moved, and
+  links each cell to where that motion took it. Fast cells near the chamber opening are followed far
+  better than before.
+- **Growth rates of fast-growing cells rise.** On two whole experiments the drug-free prototroph read
+  about 7% higher; slow cells, and the auxotroph's results, did not move.
+- **The earlier tracker stays available** as `tracking.method: strack`, with unchanged results.
+- **`lineage` is up to three times faster**, with the same tables.
+- **Tracking no longer needs a GPU** with PackTrack.
+
+### Upgrading from 1.7.0
+
+- **Tracking is done again with PackTrack** on any experiment whose config does not name
+  `tracking.method`, and every later stage follows. To keep an experiment on the earlier tracker, set
+  `tracking.method` to `strack` before running.
+- **PackTrack needs the Phase TIFFs** of every tracked frame. A position without them is refused by
+  name.
+- **The nine stages that keep an unchanged split** (`growth_time_analysis`, `growth_significance`,
+  `single_cell_analysis`, `interaction_model`, `growth_movies`, `growth_radius_movies`,
+  `growth_radius_analysis`, `growth_depth_analysis`, `lineage_selection`) did not change. After an
+  experiment is tracked again, run them with `--force`, so that no split is kept from the earlier tracks.
+- **The demo's growth rates moved** with the tracker: Green 0.261 to 0.283 per hour, Red 0.098 to 0.100.
+
+### Added
+
+- **PackTrack, a second tracking method, now the default.** `tracking.method: packtrack` links cells by
+  the motion in the Phase images and solves each frame as a whole. `strack` selects the earlier method.
+
+### Changed
+
+- **`lineage` is up to three times faster**, with the same tables. Perimeter and solidity are measured on the whole
+  image at once, and the table is held in memory between steps.
+- **The division check follows a moving mother** on PackTrack's tracks: daughters count at her place or
+  where the images say she went.
+
 ## [1.7.0] — 2026-12-26
 
 ### Highlights
@@ -1466,7 +1504,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/cxen/FriendChip/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/cxen/FriendChip/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/cxen/FriendChip/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/cxen/FriendChip/compare/v1.5.0...v1.5.1

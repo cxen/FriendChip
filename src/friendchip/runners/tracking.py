@@ -23,6 +23,7 @@ import platform
 import sys
 import time
 from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -45,35 +46,56 @@ from friendchip.io.splits import (
 )
 from friendchip.runners._helpers import (
     FORCED_REASON,
+    PACK_STEP_TABLE_COLUMNS,
+    PACKTRACK_LINKING,
     SEGMENTATION_DIR_NAME,
     TRACKING_BUDGET,
     TRACKING_OUTPUT_DIR,
     ConfigRefusedError,
     GpuExecutionPlan,
+    PackCells,
     ProgressCallback,
     ResumeDecision,
     _apply_worker_caps,
+    _as_exported,
+    _compute_global_range,
+    _emit,
+    _find_phase_channel_dir,
     _frame_number_strict,
+    _load_image,
+    _n_workers,
     _now_utc,
     _plan_gpu_execution,
+    _position_frame_shape,
+    _prepare_image,
     _resolve_backend,
     _resolve_channels,
     _resolve_frame_range_for_position,
     _resolve_positions,
     _resolve_split_ranges,
     _section,
+    _sidecar_from_config,
     _test_reduce_positions,
+    _tiff_root,
+    config_choice,
     config_switch,
+    crop_mask_shape_refusal,
+    crop_stab_geometry_refusal,
     fingerprint_inputs,
     fingerprint_params,
     force_recompute,
+    image_motion,
     inputs_fingerprint_matches,
+    link_frame_pair,
     log_resume_decision,
+    raw_tiffs_refusal,
     report_job_progress,
     resolve_channel_scope,
+    restore_export_contrast,
     run_jobs_parallel,
     save_csv_atomic,
     save_json_atomic,
+    source_position,
     split_skipped_channels,
 )
 from friendchip.stages.base import ResumePreview, StageResult
@@ -86,7 +108,17 @@ SPLIT_EXCLUDE_DIRS = frozenset({"masks", "midap_tracking"})
 # Compute budget (GPU/RAM per-job constants) lives in _helpers.TRACKING_BUDGET —
 # the single calibration table shared with segmentation; _plan_gpu_execution uses it.
 
+#: ``tracking.method``: the image's own motion instead of STRACK.
+PACKTRACK_METHOD = "packtrack"
+
+
+def _by_packtrack(options: Mapping[str, Any]) -> bool:
+    """Whether resolved tracking options name PackTrack; STRACK when they name none."""
+    return "method" in options and options["method"] == PACKTRACK_METHOD
+
+
 _TRACKING_OPTION_DEFAULTS: dict[str, object] = {
+    "method": "packtrack",
     # A REQUEST, not a detection: run() ANDs it with the CuPy probe, so False
     # forces the CPU path on a box that has a GPU. The paths are NOT
     # device-independent: the GPU uses float32 + cuCIM, the CPU float64 +
@@ -1245,6 +1277,8 @@ def _process_tp(
     Returns False, writing no table, when ``tp`` is past the end or a frame cannot be
     read at ``tp >= 1``. A malformed option raises before anything is written.
     """
+    if _by_packtrack(options):
+        return _process_tp_packtrack(tp, files, Path(output_dir), state=state)
     use_gpu = bool(options.get("use_gpu", True))
     use_momentum = bool(options.get("use_momentum", True))
     momentum_weight = float(options.get("momentum_weight", 0.5))
@@ -1335,6 +1369,258 @@ def _process_tp(
     )
     _write_tracking_table(output_dir, tp, table, state, inputs.device_label)
 
+    return True
+
+
+# ---------------------------------------------------------------------------
+# tracking.method: packtrack — links from the image's own motion
+# ---------------------------------------------------------------------------
+
+
+class PackSource(NamedTuple):
+    """What a worker needs to read one position's Phase images as its masks were cut."""
+
+    images: dict[int, Path]  # absolute frame number -> raw Phase TIFF
+    sidecar: dict[str, Any]  # crop, turn and stabilisation shifts (optical_flow's)
+    restore_contrast: bool  # a raw export is stretched as read
+
+
+def _phase_images(config: Mapping[str, Any], pos: str) -> dict[int, Path]:
+    """``{absolute frame number: raw Phase TIFF}`` of one position; empty with none.
+
+    A stand-in fluorescence folder is never taken for Phase: its brightness changes
+    with the strain, and the motion must be the whole pack's.
+    """
+    from friendchip.image.channels import is_phase_channel
+
+    pos_dir = _tiff_root(
+        config, Path(source_directory(config)).expanduser()
+    ) / source_position(config, pos)
+    phase = _find_phase_channel_dir(pos_dir) if pos_dir.is_dir() else None
+    if phase is None or not is_phase_channel(phase.name):
+        return {}
+    images: dict[int, Path] = {}
+    for path in sorted(phase.glob("*.tif")):
+        if not path.name.startswith("."):
+            with contextlib.suppress(ValueError):
+                images[_frame_number_strict(path)] = path
+    return images
+
+
+def _pack_source(config: Mapping[str, Any], pos: str) -> PackSource | str:
+    """One position's `PackSource`, or why its images cannot be used.
+
+    Resolved on the driver, where the config is. The masks were cut with this crop, turn
+    and shift, so a position whose geometry or raw frames any stage refuses is refused
+    here too, by name ([INV-06]).
+    """
+    images = _phase_images(config, pos)
+    if not images:
+        return "tracking.method is packtrack, which reads the Phase TIFFs, and there are none"
+    root = _tiff_root(config, Path(source_directory(config)).expanduser())
+    phase = next(iter(images.values())).parent.name
+    refusal = crop_stab_geometry_refusal(
+        config,
+        pos,
+        frame_shape=lambda: _position_frame_shape(root, source_position(config, pos)),
+    ) or raw_tiffs_refusal(config, pos, root, [phase])
+    if refusal:
+        return refusal
+    return PackSource(
+        images=images,
+        sidecar=_sidecar_from_config(config, pos, root),
+        restore_contrast=restore_export_contrast(
+            config, root, source_position(config, pos), phase
+        ),
+    )
+
+
+def _tracking_inputs(
+    files: Sequence[Path], images: Mapping[int, Path] | None
+) -> list[Path]:
+    """The files a group's tables are computed from: the masks, and PackTrack's images.
+
+    The one list run, verify and the preview fingerprint. An image missing here changes
+    the fingerprint, so the group reads as changed; the run itself refuses it.
+    """
+    if images is None:
+        return list(files)
+    frames = [_frame_number_strict(path) for path in files]
+    return [*files, *(images[f] for f in frames if f in images)]
+
+
+#: The most one job keeps of a chamber's motion for its next channel, bytes. A chamber
+#: of 60 um over 600 frames takes 0.4 GB; a larger one measures it again.
+PACK_KEEP_BYTES = 768 * 2**20
+#: Motion is kept as whole numbers of 1 / this px, which is what `cell_steps` reads.
+_KEPT_STEPS_PER_PX = 64
+
+
+class _PackReader:
+    """The motion between a position's Phase frames, prepared as `optical_flow` does.
+
+    One reader serves every channel of the position: the images and the motion are the
+    whole pack's, so the first channel's motion is kept for the next.
+    """
+
+    def __init__(self, source: PackSource, *, keep: bool = False) -> None:
+        self.images = source.images
+        self._source = source
+        self._room = PACK_KEEP_BYTES if keep else 0
+        self._kept: dict[tuple[int, int], np.ndarray] = {}
+        self._last: tuple[int, np.ndarray] | None = None
+        self._tools: tuple[Any, tuple[float, float] | None] | None = None
+
+    def _read(self, frame: int) -> np.ndarray:
+        """The Phase image of ``frame``, cropped and registered as its mask."""
+        if self._last is not None and self._last[0] == frame:
+            return self._last[1]
+        path = self.images.get(frame)
+        if path is None:
+            raise FileNotFoundError(f"no Phase image for frame {frame}")
+        if self._tools is None:
+            import cv2  # type: ignore[import-untyped]
+
+            self._tools = (
+                cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)),
+                _compute_global_range(
+                    [self.images[f] for f in sorted(self.images)],
+                    self._source.sidecar,
+                    restore_contrast=self._source.restore_contrast,
+                ),
+            )
+        clahe, global_range = self._tools
+        raw = _as_exported(
+            _load_image(path),
+            path.parent.name,
+            restore_contrast=self._source.restore_contrast,
+        )
+        if raw is None:
+            raise OSError(f"unreadable Phase image: {path.name}")
+        image = _prepare_image(
+            raw,
+            self._source.sidecar,
+            frame,
+            apply_clahe=True,
+            global_range=global_range,
+            clahe=clahe,
+        )
+        self._last = (frame, image)
+        return image
+
+    def motion(self, before: int, after: int) -> np.ndarray:
+        """`image_motion` from frame ``before`` to ``after``."""
+        kept = self._kept.get((before, after))
+        if kept is not None:
+            return kept.astype(np.float32) / _KEPT_STEPS_PER_PX
+        earlier = self._read(before)
+        motion = image_motion(earlier, self._read(after))
+        whole = np.rint(motion * _KEPT_STEPS_PER_PX)
+        small = whole.astype(np.int16)
+        if small.nbytes <= self._room and np.array_equal(small, whole):
+            self._room -= small.nbytes
+            self._kept[before, after] = small
+        return motion
+
+
+@dataclass
+class _PackFrame:
+    """One timepoint's cells; the next timepoint's mothers."""
+
+    path: Path
+    frame: int
+    cells: PackCells
+
+
+def _read_pack_frame(path: Path) -> _PackFrame:
+    from skimage import io as skimage_io  # type: ignore[import-untyped]
+
+    labels = np.asarray(skimage_io.imread(path))
+    return _PackFrame(path, _frame_number_strict(path), PackCells(labels))
+
+
+def _pack_founding_table(tp: int, daughter: PackCells) -> Any:
+    """Every cell of ``daughter`` as a new track: the first frame, or one after none."""
+    xy = np.stack([daughter.x, daughter.y], axis=1).astype(np.float32)
+    table = _founding_tracking_table(
+        tp, _Cells(ids=daughter.ids, xy=xy, angle=np.zeros(daughter.n, np.float32))
+    )
+    for name in PACK_STEP_TABLE_COLUMNS:
+        table[name] = np.full(len(table), np.nan)
+    return table
+
+
+def _process_tp_packtrack(
+    tp: int, files: Sequence[Path], output_dir: Path, *, state: dict[str, Any]
+) -> bool:
+    """`_process_tp` for ``tracking.method: packtrack``: the same table, plus the steps.
+
+    ``state["pack_reader"]`` gives the motion. ``Pctg_matching`` is the share of the
+    daughter lying on her mother once the mother is moved by the predicted step, and
+    ``Distance_to_mother`` the plain distance between the two centroids.
+    """
+    reader: _PackReader = state["pack_reader"]
+    if tp >= len(files):
+        logger.error("tp=%s is past the end of a %d-frame split", tp, len(files))
+        return False
+    carried = state.get(_CARRIED_FRAME_KEY)
+    try:
+        daughter = _read_pack_frame(files[tp])
+        if tp == 0:
+            mother = None
+        elif isinstance(carried, _PackFrame) and carried.path == files[tp - 1]:
+            mother = carried
+        else:
+            mother = _read_pack_frame(files[tp - 1])
+        if mother is not None and mother.cells.n and daughter.cells.n:
+            motion = reader.motion(mother.frame, daughter.frame)
+            for cells in (mother.cells, daughter.cells):
+                refusal = crop_mask_shape_refusal(
+                    motion.shape[1:], cells.index_image.shape
+                )
+                if refusal:
+                    raise ValueError(refusal)
+    except (OSError, ValueError) as exc:
+        logger.error("tp=%s: could not read the frames (%s)", tp, exc)
+        return False
+    state[_CARRIED_FRAME_KEY] = daughter
+    b = daughter.cells
+    if mother is None or not (mother.cells.n and b.n):
+        table = _pack_founding_table(tp, b)
+        _write_tracking_table(output_dir, tp, table, state, "all new tracks")
+        return True
+
+    a = mother.cells
+    links = link_frame_pair(a, b, motion)
+    m, d = links.mothers, links.daughters
+    own = np.stack([b.x, b.y], axis=1).astype(np.float32)
+    theirs = np.stack([a.x, a.y], axis=1).astype(np.float32)
+    linked = {
+        "Timepoint": np.full(d.size, tp, dtype=np.int64),
+        "Mask_nb": b.ids[d],
+        "Centroid_x": own[d, 0],
+        "Centroid_y": own[d, 1],
+        "Mother_mask": a.ids[m],
+        "Pctg_matching": links.coverage,
+        "Centroid_x_mother": theirs[m, 0],
+        "Centroid_y_mother": theirs[m, 1],
+        "Distance_to_mother": np.hypot(b.x[d] - a.x[m], b.y[d] - a.y[m]),
+    }
+    new = np.setdiff1d(np.arange(b.n), d)
+    unlinked = _unlinked_rows(
+        tp,
+        _Cells(ids=b.ids, xy=own, angle=np.zeros(b.n, np.float32)),
+        new,
+        np.zeros(new.size, dtype=np.int64),
+    )
+    table = _tracking_table([(d + 1, linked), unlinked])
+    for axis, name in (
+        (1, PACK_STEP_TABLE_COLUMNS[0]),
+        (0, PACK_STEP_TABLE_COLUMNS[1]),
+    ):
+        steps = np.full(new.size, np.nan)
+        table[name] = np.concatenate([links.steps[m, axis], steps])
+    _write_tracking_table(output_dir, tp, table, state, "packtrack")
     return True
 
 
@@ -1480,6 +1766,7 @@ def _process_split(
     progress_total: int | None = None,
     worked: list[str] | None = None,
     span: tuple[int, int] | None = None,
+    pack: _PackReader | None = None,
 ) -> bool:
     """Track one split: one CSV per timepoint, then the manifest.
 
@@ -1496,7 +1783,8 @@ def _process_split(
     part of the resume decision.
 
     ``worked``, when given, gets the split's label if it was not resumed, for reporting
-    only. ``progress_offset`` and ``progress_total`` give one dashboard
+    only. ``pack`` gives the position's motion under
+    ``tracking.method: packtrack``; its images are inputs of the tables. ``progress_offset`` and ``progress_total`` give one dashboard
     bar across a channel's groups.
     """
     # Resume from the manifest CO-LOCATED with the outputs, validated against
@@ -1505,11 +1793,12 @@ def _process_split(
     # re-running printed "Pos03/Phase — done" three times and finished in 19.8 s
     # having written nothing, because the skip test was `if ckpt.get("completed")`
     # and validated nothing ([INV-21]).
+    inputs = _tracking_inputs(files, pack.images if pack is not None else None)
     if resume:
         decision = _split_is_complete(
             output_dir,
             expected=len(files),
-            inputs=files,
+            inputs=inputs,
             params=_tracking_job_params(max_distance, max_angle, options, span=span),
             force=force,
             span=span,
@@ -1571,6 +1860,8 @@ def _process_split(
     )
 
     state: dict[str, Any] = {}
+    if pack is not None:
+        state["pack_reader"] = pack
 
     bar_total = progress_total if progress_total is not None else len(files)
     for tp in range(len(files)):
@@ -1595,7 +1886,7 @@ def _process_split(
         "num_files": len(files),
         "files_processed": [str(_best_relative(f, source_dir)) for f in files],
         "tracking_output_dir": str(_best_relative(output_dir, source_dir)),
-        "inputs_fingerprint": fingerprint_inputs(files),
+        "inputs_fingerprint": fingerprint_inputs(inputs),
         "params_sha256": fingerprint_params(
             _tracking_job_params(max_distance, max_angle, options, span=span)
         ),
@@ -1708,7 +1999,21 @@ def _tracking_job_params(
 
     Anything that does move an assignment belongs here; the manifest records the
     hash and :func:`_split_is_complete` refuses to resume across a change.
+
+    ``tracking.method: packtrack`` reads none of STRACK's settings, so its record holds the
+    method alone; STRACK's holds no method, so its hash is the one recorded before
+    there was a choice.
     """
+    if _by_packtrack(options):
+        return {
+            "method": PACKTRACK_METHOD,
+            "linking": PACKTRACK_LINKING,
+            **(
+                {"tracked_span": [int(span[0]), int(span[1])]}
+                if span is not None
+                else {}
+            ),
+        }
     return {
         "max_distance": max_distance,
         "max_angle": max_angle,
@@ -1953,6 +2258,7 @@ def _process_channel(
     force: bool = False,
     frame_range: tuple[int, int] | None = None,
     worked: list[str] | None = None,
+    pack: _PackReader | None = None,
 ) -> bool:
     t0 = time.monotonic()
     channel_dir = masks_root / pos / channel
@@ -2001,6 +2307,7 @@ def _process_channel(
             progress_total=tp_total,
             worked=worked,
             span=span,
+            pack=pack,
         )
         tp_done += len(root_files)
         if ok:
@@ -2023,6 +2330,7 @@ def _process_channel(
             progress_offset=tp_done,
             progress_total=tp_total,
             worked=worked,
+            pack=pack,
         )
         tp_done += len(split_files)
         if ok:
@@ -2148,13 +2456,13 @@ def verify_tracking_outputs(
                 # Same params run() would use, so verify and run cannot disagree
                 # about whether these outputs match the CURRENT settings ([INV-11]).
                 root_span = span if split_name == "" else None
+                options = _tracking_options(config)
+                images = _phase_images(config, pos) if _by_packtrack(options) else None
                 decision = _split_is_complete(
                     out_dir,
                     expected=n_expected,
-                    inputs=list(files),
-                    params=_tracking_job_params(
-                        *limits, _tracking_options(config), span=root_span
-                    ),
+                    inputs=_tracking_inputs(files, images),
+                    params=_tracking_job_params(*limits, options, span=root_span),
                     span=root_span,
                 )
                 if not decision.complete:
@@ -2249,13 +2557,14 @@ def preview_resume(config: Mapping[str, Any], *, test: bool = False) -> ResumePr
         span = _root_span(
             split_ranges or [], frame_ranges.get(pos), groups, test_frame_count
         )
+        images = _phase_images(config, pos) if _by_packtrack(options) else None
         for split_name, files in sorted(groups.items()):
             out_dir = _split_output_dir(tracking_root / pos / channel, split_name)
             root_span = span if split_name == "" else None
             decision = _split_is_complete(
                 out_dir,
                 expected=len(files),
-                inputs=list(files),
+                inputs=_tracking_inputs(files, images),
                 params=_tracking_job_params(*limits, options, span=root_span),
                 force=force_recompute(config),
                 span=root_span,
@@ -2338,6 +2647,7 @@ def _tracking_options(config: Mapping[str, Any]) -> dict[str, Any]:
         options[key] = config_switch(
             config, f"tracking.{key}", default=bool(_TRACKING_OPTION_DEFAULTS[key])
         )
+    options["method"] = config_choice(config, "tracking.method")
     for key in ("momentum_weight", "division_area_band"):
         if key in tracking:
             options[key] = tracking[key]
@@ -2349,8 +2659,8 @@ def _tracking_options(config: Mapping[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _track_channel_job(
-    job: tuple[str, str],
+def _track_channels_job(
+    job: tuple[str, tuple[str, ...]],
     *,
     masks_root: Path,
     tracking_root: Path,
@@ -2364,8 +2674,12 @@ def _track_channel_job(
     frame_ranges: Mapping[str, tuple[int, int] | None],
     plan: GpuExecutionPlan,
     force: bool = False,
-) -> tuple[str, bool, bool]:
+    pack_sources: Mapping[str, PackSource] | None = None,
+) -> list[tuple[str, bool, bool]]:
     """Single-arg adapter so ``run_jobs_parallel`` can drive ``_process_channel``.
+
+    A STRACK job is one channel. A PackTrack job is a position with all its channels, one
+    after the other, because they share the image motion.
 
     Module-level (picklable by reference) for the out-of-process backends. When
     ``plan.init_gpu_in_worker`` is set the worker runs out-of-process and owns its own
@@ -2376,10 +2690,10 @@ def _track_channel_job(
     is overwritten with the per-worker result. For an in-process backend
     (thread/serial) the main process already detected and warmed the shared context,
     so the worker trusts the ``options`` it was handed. Returns ``(label, ok,
-    changed)`` so the caller can attribute per-job success without needing the job
+    changed)`` per channel so the caller can attribute per-job success without needing the job
     to be hashable; ``changed`` is False when every split resumed.
     """
-    pos, channel = job
+    pos, channels = job
     opts = dict(options)
     # A CPU plan never sets init_gpu_in_worker, but the user's request is honoured
     # here too so a worker cannot switch the GPU back on behind a `use_gpu: false`.
@@ -2389,23 +2703,37 @@ def _track_channel_job(
             opts["use_gpu"] = _warmup_gpu_kernels()
         else:
             opts["use_gpu"] = False
-    ok = _process_channel(
-        pos=pos,
-        channel=channel,
-        masks_root=masks_root,
-        tracking_root=tracking_root,
-        source_dir=source_dir,
-        split_ranges=split_ranges,
-        options=opts,
-        max_distance=max_distance,
-        max_angle=max_angle,
-        test_frame_count=test_frame_count,
-        resume=resume,
-        force=force,
-        frame_range=frame_ranges.get(pos),
-        worked=(worked := []),
-    )
-    return (f"{pos}/{channel}", ok, bool(worked))
+    source = (pack_sources or {}).get(pos)
+    pack = _PackReader(source, keep=len(channels) > 1) if source is not None else None
+    done: list[tuple[str, bool, bool]] = []
+    for channel in channels:
+        worked: list[str] = []
+        try:
+            ok = _process_channel(
+                pos=pos,
+                channel=channel,
+                masks_root=masks_root,
+                tracking_root=tracking_root,
+                source_dir=source_dir,
+                split_ranges=split_ranges,
+                options=opts,
+                max_distance=max_distance,
+                max_angle=max_angle,
+                test_frame_count=test_frame_count,
+                resume=resume,
+                force=force,
+                frame_range=frame_ranges.get(pos),
+                worked=worked,
+                pack=pack,
+            )
+        except Exception as exc:
+            if len(channels) == 1:
+                raise
+            # One channel's failure is its own: the position's others are tracked.
+            logger.exception("Error tracking %s/%s: %s", pos, channel, exc)
+            ok, worked = False, [channel]
+        done.append((f"{pos}/{channel}", ok, bool(worked)))
+    return done
 
 
 # ---------------------------------------------------------------------------
@@ -2548,8 +2876,11 @@ def run(
     compute_cfg = _section(config, "compute")
     requested_backend = _resolve_backend(None, compute_cfg)
     out_of_process = requested_backend in ("native", "process")
-    gpu_requested = bool(options.get("use_gpu", True))
-    if not gpu_requested:
+    by_packtrack = _by_packtrack(options)
+    gpu_requested = bool(options.get("use_gpu", True)) and not by_packtrack
+    if by_packtrack:
+        logger.info("tracking.method=packtrack runs on the CPU; the GPU is not probed")
+    elif not gpu_requested:
         logger.info("tracking.use_gpu=false: CPU path forced, the GPU is not probed")
     gpu_available = gpu_requested and _ensure_cupy()
     if gpu_available:
@@ -2590,6 +2921,34 @@ def run(
             f"({len(positions)} position(s) × {len(channels)} channel(s) all absent)",
         )
 
+    # PackTrack reads each position's Phase images. A position whose images cannot be used
+    # fails by name and the others go on.
+    pack_sources: dict[str, PackSource] = {}
+    refused: list[str] = []
+    if by_packtrack:
+        wanted = list(dict.fromkeys(pos for pos, _ in jobs))
+        # raw-pool-exempt: folder listings on a network share overlap; not a job loop
+        with ThreadPoolExecutor(max_workers=_n_workers(len(wanted), cap=6)) as pool:
+            sources = list(pool.map(partial(_pack_source, config), wanted))
+        for pos, source in zip(wanted, sources, strict=True):
+            if isinstance(source, str):
+                logger.error("%s: %s", pos, source)
+                refused.append(f"{pos} ({source})")
+            else:
+                pack_sources[pos] = source
+        jobs = [job for job in jobs if job[0] in pack_sources]
+        if not jobs:
+            return StageResult(
+                "tracking", 1, f"Tracking refused for: {', '.join(refused)}"
+            )
+    # One job per channel; PackTrack takes a position's channels together.
+    work = [
+        (pos, tuple(ch for p, ch in jobs if p == pos))
+        for pos in dict.fromkeys(pos for pos, _ in jobs)
+    ]
+    if not by_packtrack:
+        work = [(pos, (ch,)) for pos, ch in jobs]
+
     # Centralised probe->size->cap (`_plan_gpu_execution`, shared with segmentation).
     # GPU path: multi-process, concurrency = min(VRAM, cores, RAM) bounded by
     # ``compute.max_gpu_jobs``, real VRAM capped in each worker ([INV-14]), each
@@ -2599,10 +2958,11 @@ def run(
     plan = _plan_gpu_execution(
         config,
         on_gpu=gpu_available and out_of_process,
-        n_jobs=len(jobs),
+        n_jobs=len(work),
         positions=positions,
         budget=TRACKING_BUDGET,
-        cpu_fallback_cap=4,
+        # PackTrack has no GPU path: one single-threaded job per core, held by RAM.
+        cpu_fallback_cap=_n_workers(len(work), cap=len(work)) if by_packtrack else 4,
         cpu_fallback_backend=None,
     )
     # The device is the PLAN's, never the probe's: the fallback (a thread/serial
@@ -2617,6 +2977,8 @@ def run(
     compute_label = (
         "GPU (CuPy)"
         if plan.on_gpu
+        else "CPU (tracking.method=packtrack)"
+        if by_packtrack
         else "CPU (tracking.use_gpu=false)"
         if not gpu_requested
         else f"CPU (GPU visible; backend={requested_backend} / allocation plans the "
@@ -2625,13 +2987,16 @@ def run(
         else "CPU"
     )
 
+    settings = (
+        PACKTRACK_LINKING
+        if by_packtrack
+        else f"momentum={options.get('use_momentum', False)}, "
+        f"max_dist={max_distance}, max_angle={max_angle}"
+    )
     logger.info(
-        "Tracking: compute=%s, momentum=%s, max_dist=%d, max_angle=%d, "
-        "backend=%s, %s=%d",
+        "Tracking: compute=%s, %s, backend=%s, %s=%d",
         compute_label,
-        options.get("use_momentum", False),
-        max_distance,
-        max_angle,
+        settings,
         backend or "native",
         # The CPU fallback's cap is a CPU worker count, not GPU jobs.
         "gpu_jobs" if plan.on_gpu else "cpu_jobs",
@@ -2640,18 +3005,30 @@ def run(
     if progress_callback:
         progress_callback(
             f"Tracking: compute={compute_label}, "
-            f"momentum={'on' if options.get('use_momentum') else 'off'}, "
-            f"{len(positions)} position(s) × {len(channels)} channel(s)"
+            + (
+                "method=packtrack, "
+                if by_packtrack
+                else f"momentum={'on' if options.get('use_momentum') else 'off'}, "
+            )
+            + f"{len(positions)} position(s) × {len(channels)} channel(s)"
         )
 
-    failed: list[str] = []
+    ram_per_job = plan.ram_per_job_bytes
+    if by_packtrack and ram_per_job is not None:
+        ram_per_job += PACK_KEEP_BYTES
+
+    def _report_channels(_job: Any, done: list[tuple[str, bool, bool]]) -> None:
+        for label, _ok, _changed in done:
+            _emit(progress_callback, f"Tracking {label} — done")
+
+    failed: list[str] = list(refused)
     #: Did any job do work rather than resume? Reported, never read ([INV-21]).
     outputs_changed = False
     try:
         results, exec_failures = run_jobs_parallel(
-            jobs,
+            work,
             partial(
-                _track_channel_job,
+                _track_channels_job,
                 masks_root=masks_root,
                 tracking_root=tracking_root,
                 source_dir=source_dir,
@@ -2664,27 +3041,24 @@ def run(
                 force=force,
                 frame_ranges=frame_ranges,
                 plan=plan,
+                pack_sources=pack_sources,
             ),
             config=config,
             backend=backend,
             num_gpus=plan.num_gpus,
             cap=plan.cap,
-            ram_per_job_bytes=plan.ram_per_job_bytes,
-            on_result=(
-                (lambda job, res: progress_callback(f"Tracking {res[0]} — done"))
-                if progress_callback
-                else None
-            ),
+            ram_per_job_bytes=ram_per_job,
+            on_result=_report_channels,
             progress_callback=progress_callback,
         )
-        for label, ok, changed in results:
+        for label, ok, changed in (one for job in results for one in job):
             if not ok:
                 failed.append(label)
             outputs_changed = outputs_changed or changed
         for job, exc in exec_failures:
-            label = f"{job[0]}/{job[1]}"
-            logger.error("Error tracking %s: %s", label, exc)
-            failed.append(label)
+            labels = [f"{job[0]}/{channel}" for channel in job[1]]
+            logger.error("Error tracking %s: %s", ", ".join(labels), exc)
+            failed.extend(labels)
             outputs_changed = True  # a worker that died may have written part
     finally:
         try:

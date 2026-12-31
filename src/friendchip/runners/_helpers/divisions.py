@@ -29,6 +29,7 @@ from .lineage_outputs import (
     MASK_STACK_H5_NAME as DIVISION_MASK_FILE,
 )
 from .lineage_outputs import SplitLineage, lineage_files, window_planes
+from .packtrack import PACK_STEP_LINEAGE_COLUMNS
 from .scope import logger
 
 __all__ = [
@@ -105,7 +106,8 @@ DIVISION_CHECKS: tuple[str, ...] = (
 )
 
 #: The lineage-table columns validation reads: the mask label and bounding box of
-#: each row, and the daughters each dividing track names.
+#: each row, the daughters each dividing track names, and, where tracking followed the
+#: image's motion, the step it predicted (absent from a STRACK table).
 DIVISION_LINEAGE_COLUMNS: tuple[str, ...] = (
     "labelID",
     "trackID_d1",
@@ -114,6 +116,7 @@ DIVISION_LINEAGE_COLUMNS: tuple[str, ...] = (
     "edges_min_col",
     "edges_max_row",
     "edges_max_col",
+    *PACK_STEP_LINEAGE_COLUMNS,
 )
 
 
@@ -181,8 +184,15 @@ def _check_one_division(
     area_small: float,
     area_large: float,
     small_lifetime: int,
+    step: tuple[int, int] = (0, 0),
 ) -> dict[str, Any]:
-    """The three criteria for one division whose mother's last plane is ``i_m``."""
+    """The three criteria for one division whose mother's last plane is ``i_m``.
+
+    ``step`` is how far the images say the mother moved into the next plane, in whole
+    ``(rows, columns)``. Containment then counts at her place or where she went,
+    whichever holds the daughters better: near the opening a mother moves by more than
+    her width in a frame, and her real daughters lie off her old place.
+    """
     from scipy import ndimage as ndi  # only this view needs it
 
     sy, sx = crop
@@ -200,6 +210,11 @@ def _check_one_division(
     # (a) containment
     grown = ndi.binary_dilation(mom, iterations=_DIV_CONTAINMENT_DILATION_PX)
     containment = min(float(grown[small].mean()), float(grown[large].mean()))
+    if step != (0, 0):
+        moved = ndi.shift(grown.astype(np.uint8), step, order=0) > 0
+        containment = max(
+            containment, min(float(moved[small].mean()), float(moved[large].mean()))
+        )
     # (c) no re-merge: follow both daughters by maximum overlap
     remerged = False
     cur1, cur2 = small, large
@@ -231,6 +246,18 @@ def _check_one_division(
         "division_fail_persistence": small_lifetime < _DIV_PERSISTENCE_MIN_FRAMES,
         "division_fail_remerge": remerged,
     }
+
+
+def _predicted_step(row: Any) -> tuple[int, int]:
+    """The whole ``(rows, columns)`` step tracking recorded into ``row``'s frame, or none.
+
+    ``row`` is a daughter's first row, whose step is her mother's. A STRACK table has no
+    such column, and its divisions are judged at the mother's place alone, as before.
+    """
+    x, y = (row.get(name) for name in PACK_STEP_LINEAGE_COLUMNS)
+    if x is None or y is None or pd.isna(x) or pd.isna(y):
+        return (0, 0)
+    return (round(float(y)), round(float(x)))
 
 
 def small_daughter_divisions(raw: pd.DataFrame) -> set[int]:
@@ -401,6 +428,7 @@ def validate_divisions(
                 float(rs[_AREA]),
                 float(rl[_AREA]),
                 int(lifetime.loc[ds]),
+                _predicted_step(rs),
             )
         except (ValueError, IndexError, KeyError) as exc:
             logger.debug("Division of track %d not checkable: %s", mother, exc)

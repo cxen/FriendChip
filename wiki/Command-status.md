@@ -260,10 +260,11 @@ Some stages read an input only under a setting:
 | Stage | Also reads | Only when |
 |---|---|---|
 | `segmentation` | `denoising` | `segmentation.use_denoised` is on |
+| `tracking` | `bio2tiff` | `tracking.method` is `packtrack`, which reads the Phase frames |
 | `optical_flow` | `denoising` | `optical_flow.denoised_method` names a method |
 | `movies` | `lineage`, `growth_analysis`, `denoising` | `lineage` and `growth_analysis`: a channel the movie draws paints its cells (`movies.channels.*.paint` is `cell`). `denoising`: `movies.tiff_source` is `crop_stab_denoised`. |
 
-- `segmentation` and `optical_flow` are judged by the config as it is now.
+- `segmentation`, `tracking` and `optical_flow` are judged by the config as it is now.
 - `movies` is judged by what the movie on disk was drawn with, which its report records in
   `details.cell_painted_channels` and `details.tiff_source`.
 - A stage with no report flags nothing.

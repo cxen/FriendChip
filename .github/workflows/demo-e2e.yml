@@ -170,10 +170,10 @@ jobs:
           import csv
           import sys
 
-          # growth_rate_all_windows (1/h) per channel, recorded 2026-12-01 at 1.0.4.
+          # growth_rate_all_windows (1/h) per channel, recorded 2026-12-31 at 1.8.0 (PackTrack).
           # A release MEANT to move growth rates updates these two in the same
           # release; otherwise a failure here means something broke.
-          expected = {"Green": 0.26087, "Red": 0.09767}
+          expected = {"Green": 0.28270, "Red": 0.09991}
           tolerance = 0.02
           path = "demo/Growth_rates_analysis/whole_chamber/growth_data.csv"
           with open(path, newline="") as handle:

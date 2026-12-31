@@ -363,7 +363,8 @@ function updateStageSummaries() {
 
   const rule = _v("segIdentityRule") || _shipped("segmentation.gfp_derivation.identity_rule");
   _accMeta("seg", _c("segDeriveGFP") ? `Omnipose · identity ${_IDENTITY_RULE_LABELS[rule] ?? rule}` : "Omnipose · GFP segmented");
-  _accMeta("track", `${_v("trackMaxDist")} px · ${_c("trackUseMomentum") ? "momentum on" : "momentum off"}`);
+  _accMeta("track", _v("trackMethod") === "packtrack" ? "PackTrack"
+    : `STRACK · ${_v("trackMaxDist")} px · ${_c("trackUseMomentum") ? "momentum on" : "momentum off"}`);
   _accMeta("growth", `whole chamber + interface · min ${_v("growthMinImageNumber")} frames`);
   _accMeta("growthtime", `per scope · min ${_v("growthTimeMinFrames")} frames`);
   _accMeta("growthviz", `smoothing ${_v("growthSmoothingWindow")} · α ${_v("growthSigAlpha")}`);
@@ -478,6 +479,8 @@ export function populatePipelineSettings(config) {
   const trk = config.tracking || {};
   const stageChannelOptions = selChannels.length ? selChannels : allChannels;
   renderCheckboxGroup("trackChannels", stageChannelOptions, Array.isArray(trk.channels) ? trk.channels : []);
+  const trackMethod = document.getElementById("trackMethod");
+  setMenu(trackMethod, trk.method || _shipped("tracking.method"));
   const trackMaxDist = document.getElementById("trackMaxDist");
   if (trackMaxDist) trackMaxDist.value = trk.max_distance ?? _shipped("tracking.max_distance");
   const trackMaxAngle = document.getElementById("trackMaxAngle");
@@ -868,6 +871,7 @@ function _buildPipelineBody() {
       segRatioThreshold: parseFloat(document.getElementById("segRatioThreshold")?.value ?? ""),
       segPlaneFloor: parseFloat(document.getElementById("segPlaneFloor")?.value ?? ""),
       segMinCorroborated: parseFloat(document.getElementById("segMinCorroborated")?.value ?? ""),
+      trackMethod: document.getElementById("trackMethod")?.value,
       trackMaxDist: parseFloat(document.getElementById("trackMaxDist")?.value ?? ""),
       trackMaxAngle: parseFloat(document.getElementById("trackMaxAngle")?.value ?? ""),
       trackUseGpu: document.getElementById("trackUseGpu")?.checked,

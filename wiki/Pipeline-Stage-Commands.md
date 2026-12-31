@@ -640,7 +640,10 @@ since.
 pixi run -e tracking friendchip tracking --config <exp>/friendchip_config.json
 ```
 
-Links each cell's masks from frame to frame into tracks, and calls divisions. It builds on the ideas of
+Links each cell's masks from frame to frame into tracks, and calls divisions. There are two methods,
+chosen with `tracking.method`: `packtrack` (default, *PackTrack* below) and `strack`.
+
+`strack` builds on the ideas of
 STrack (Todorov, Miguel Trabajo and van der Meer 2023, *mSphere* 8(2):e00658-22,
 [doi:10.1128/msphere.00658-22](https://doi.org/10.1128/msphere.00658-22)) and the Image Analysis Applet
 (A. Vaidyanathan); see
@@ -658,8 +661,9 @@ writes under `Tracking/Verifications/PosNN/<Channel>/…`.
 | `Mask_nb` | The cell's label in that frame's mask. |
 | `Centroid_x`, `Centroid_y` | The cell's centroid. |
 | `Mother_mask` | The label of the linked cell in the previous frame; 0 when unlinked. |
-| `Pctg_matching` | The overlap percentage of an overlap link; 0 for a distance link. |
+| `Pctg_matching` | The overlap percentage of an overlap link; 0 for a distance link. Under `packtrack`, the share of the cell lying on its mother once she is moved by the predicted step. |
 | `Centroid_x_mother`, `Centroid_y_mother`, `Distance_to_mother` | The linked cell's centroid, and the distance to it. |
+| `Step_x`, `Step_y` | Only under `packtrack`: the step, in pixels, the images predicted for the linked cell. Empty when unlinked. |
 
 `tracking_manifest.json`, beside `tracking_output/`, lists the masks tracked and the settings used. It
 reads `completed: false` while the channel is being tracked.
@@ -669,6 +673,7 @@ reads `completed: false` while the channel is being tracked.
 | Key | Default | What it does |
 |---|---|---|
 | `tracking.channels` | `[]` | The channels to track. Empty means the **strain channels**: Phase is left out unless it is the only channel. Add Phase for one track set of all cells in the Tracking Viewer. A name that is not selected is dropped with a warning. |
+| `tracking.method` | `packtrack` | `packtrack` links by the motion in the Phase images and reads none of the settings below. `strack` links by overlap, then distance. |
 | `tracking.max_distance` | `50` | The farthest a cell that overlaps nothing in the next frame may move, in pixels. Raise it when fast cells lose their tracks; lower it when distant cells are joined. 0 turns distance links off. |
 | `tracking.max_angle` | `30` | The division cone, in degrees (below). 0 means no mother gets a second daughter. |
 | `tracking.division_area_band` | `[0.7, 1.3]` | The allowed sum of the two daughters' areas, as a multiple of the mother's. Blank turns the check off. |
@@ -682,7 +687,7 @@ pixels*). `max_distance` and `max_angle` are whole numbers: a fraction is cut do
 warning. Changing `max_distance`, `max_angle`,
 `division_area_band` or a momentum setting tracks every channel again.
 
-**How cells are linked.** Masks that overlap in consecutive frames are linked first. Cells left over are
+**How `strack` links cells.** Masks that overlap in consecutive frames are linked first. Cells left over are
 then linked by distance.
 
 **How a division is called.** A mother gets a second daughter when both conditions hold:
@@ -701,7 +706,36 @@ then linked by distance.
 
 How fast the mother moved does not change the strength.
 
-**GPU and CPU.** The two can differ in a rare link: one in 5.9 million in a full comparison, from a cell
+#### PackTrack: linking by image motion
+
+With `tracking.method: packtrack`, FriendChip reads from the Phase images how the whole pack moved, and links each
+cell to where the motion took it. Where cells near the opening move by a large part of their length
+per frame, `strack` tends to link a cell to the neighbour that took its place.
+
+1. The motion between two frames is measured with OpenCV's DIS optical flow. A cell's predicted step is the
+   median motion under its mask.
+2. Each possible link is scored on overlap after that step, distance from the predicted place, growth in
+   area, length and orientation.
+3. A division is scored as one event with two daughters: their joint area, how well they line up with the
+   mother, and how evenly they share her area.
+4. One solution is found for the whole frame, so a cell is not taken early by a neighbour.
+
+What to know before using it:
+
+- **It needs the Phase TIFFs** of every tracked frame. A position without them is refused by name.
+- **It runs on the CPU**, one chamber per core. A chamber's channels are tracked one after the other, because
+  they share the motion.
+- **It replaces the tracks.** Both methods write the same folder. Copy `Tracking/` first if you want to
+  compare them, and run every later stage again.
+- **Divisions are checked differently.** `lineage` carries the steps to its table as `pack_step_x` and
+  `pack_step_y`, and the division check then also looks for the daughters where the mother went
+  ([[Analysis Single-Cell Physiology]], 2a). This linker already asks for almost the same thing, so passing
+  that check says less than it does for `strack`. Do not compare the two methods by their share of valid
+  divisions.
+- It was tuned on one experiment and compared with `strack` on two whole ones, on two microscopes. Where a
+  packed chamber rearranges within one frame interval, neither method follows every cell.
+
+**GPU and CPU.** With `strack`, the two can differ in a rare link: one in 5.9 million in a full comparison, from a cell
 whose orientation is an exact tie. Compare a re-run only with a run on the same device. The CPU was
 about 5 times slower, and runs at most 4 position and channel pairs at once. It is used with
 `use_gpu: false`, when no GPU is usable, or when `compute.backend` is `thread` or `serial`. The log
@@ -752,11 +786,13 @@ Tracking from an older version can be in one folder per split, or in a `CA/` fol
 | A channel was never acquired at a position. | Skipped and named (`not_acquired`). |
 | The sheet declares that a channel holds no strain at a position. | Skipped and named (`declared_absent`). |
 | The sheet declares several strains at a position and a channel's images are missing. | **The whole stage stops** with rc=1 before tracking anything, and names each pair. |
+| `method` is `packtrack` and a position has no Phase TIFFs, or its crop cannot be applied. | That position fails by name with rc=1; the others are tracked. |
 | `max_distance` or `max_angle` is negative, text, `null` or `true`. | Refused before any job starts, naming the key and the value. |
 | `division_area_band` is not two numbers with 0 < low < high. | Refused the same way. |
 | An earlier, longer run left tables past the last frame. | The run deletes them. |
 
-**Resuming.** A channel is tracked again when its masks or the tracking settings change. The device is not
+**Resuming.** A channel is tracked again when its masks, the method or the method's settings change, and
+under `packtrack` also when the Phase images do. The device is not
 part of that check. `outputs_changed` in the stage report says whether any table was rewritten.
 
 ### `lineage`
@@ -800,6 +836,7 @@ their file names. The log says so.
 | `area`, `edges_min_row`, `edges_min_col`, `edges_max_row`, `edges_max_col`, `y`, `x`, `minor_axis_length`, `major_axis_length` | Size, bounding box, centroid and axes, in pixels of the cropped frame. |
 | `perimeter`, `solidity` | The outline's length in pixels, and the area over the area of the convex hull. Circularity is 4π · area / perimeter² ([[Analysis Single-Cell Physiology]], view 1d). |
 | `intensity_mean`, `intensity_min`, `intensity_max` | Intensity on the channel's own frames, divided by the job's brightest pixel: 0–1 (below). |
+| `pack_step_x`, `pack_step_y` | Only when tracking used `packtrack`: the step, in pixels, the images predicted for the cell this row continues. Empty on a track that starts here. |
 | `assignment_confidence` | How strongly the cell shows the colour it was called (below). Only on the green and the red channel of the derivation. |
 
 With `acquisition.fluorescence_is_expression` on, the reporter columns follow, in raw counts (*The reporter

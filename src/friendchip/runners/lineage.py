@@ -12,7 +12,7 @@ result. Per position, channel and split, it writes to
 * ``segmentations_strack.h5``: the original mask stack ("segmentations").
 
 Cell properties are measured with cuCIM on the GPU, or scikit-image on the CPU.
-Perimeter and solidity always use scikit-image (`_SHAPE_PROP_NAMES`).
+Perimeter and solidity come from the host on either route (`perimeter_and_solidity`).
 
 Builds on ideas of the Image Analysis Applet (A. Vaidyanathan), written for FriendChip
 from a behaviour specification; see THIRD_PARTY_NOTICES, which also has the MIT notice
@@ -70,6 +70,8 @@ from friendchip.runners._helpers import (
     FILE_POSITIONS_KEY,
     LINEAGE_BUDGET,
     LINEAGE_DIR_NAME,
+    PACK_STEP_LINEAGE_COLUMNS,
+    PACK_STEP_TABLE_COLUMNS,
     RAW_LINEAGE_CSV_NAME,  # lineage-door-exempt: the name of the table it writes
     REPORTER_BACKGROUNDS,
     SEGMENTATION_DIR_NAME,
@@ -101,6 +103,7 @@ from friendchip.runners._helpers import (
     _test_reduce_positions,
     _tiff_root,
     config_switch,
+    crop_mask_shape_refusal,
     crop_stab_geometry_refusal,
     force_recompute,
     gpu_fft_module,
@@ -110,6 +113,7 @@ from friendchip.runners._helpers import (
     log_resume_decision,
     manifest_contradicts_disk,
     not_acquired_frames,
+    perimeter_and_solidity,
     raw_tiffs_refusal,
     report_job_progress,
     reporter_background_column,
@@ -857,38 +861,52 @@ def _write_hdf5_files(
         # index↔frame mapping stored as DATA rather than left as a convention
         # each consumer re-derives (the absolute-frame-numbering plan).
         datasets["frames"] = frame_numbers.astype(np.int32)
-    save_h5_atomic(data_file, datasets)
+    save_h5_atomic(data_file, datasets, shuffle=True)
     save_h5_atomic(seg_file, {"segmentations": segmentations.astype(np.int32)})
     return data_file, seg_file
 
 
-class _CsvText:
-    """The lineage table between its post-processing steps, as CSV TEXT.
+class _HeldTable:
+    """The lineage table between its post-processing steps, in memory.
 
-    `_add_cell_props`, `_apply_absolute_frames` and the confidence merge
-    each did read_csv -> modify -> write on the same file: four writes and three
-    reads of a ~200k-row table per job, over SMB. Holding the table as
-    a DataFrame instead would change dtypes (a CSV round trip is where an int
-    column with a NaN becomes float, where "01" becomes 1), so the chain keeps
-    EXACTLY the same pandas calls and only points them at a string; the file is
-    written once at the end (`save_text_atomic`). Byte-identical by construction.
+    `_add_cell_props`, `_apply_absolute_frames` and the confidence merge each did
+    read_csv -> modify -> write on the same file, over SMB. The table is parsed
+    once from the text it starts as, so its dtypes are a CSV's, and printed once at the
+    end (`save_text_atomic`). `read` and `write` take what pandas' calls took, and the
+    text is the one those round trips gave.
     """
 
     def __init__(self, text: str) -> None:
-        self.text = text
-
-    def read(self, **kwargs: Any) -> Any:
         import io
 
         import pandas as pd
 
-        return pd.read_csv(io.StringIO(self.text), **kwargs)
+        self._table = pd.read_csv(io.StringIO(text))
+        self._index_label: str | None = None
 
-    def write(self, df: Any, **kwargs: Any) -> None:
-        self.text = df.to_csv(**kwargs)  # atomic-exempt: in-memory string, no file
+    def read(self, *, index_col: int | None = None) -> Any:
+        """The table as `pandas.read_csv` would give it; the caller may change it."""
+        table = (
+            self._table.copy()
+            if self._index_label is None
+            else self._table.reset_index(names=self._index_label)
+        )
+        return table if index_col is None else table.set_index(table.columns[index_col])
+
+    def write(self, df: Any, *, index: bool, index_label: str | None = None) -> None:
+        """Hold ``df``, with its index as the first column when ``index`` is set."""
+        self._table = df
+        self._index_label = (index_label or "") if index else None
+
+    @property
+    def text(self) -> str:
+        """The table as CSV."""
+        return self._table.to_csv(  # atomic-exempt: in-memory string, no file
+            index=self._index_label is not None, index_label=self._index_label
+        )
 
 
-def _chain_read(csv_file: Path, buf: _CsvText | None, **kwargs: Any) -> Any:
+def _chain_read(csv_file: Path, buf: _HeldTable | None, **kwargs: Any) -> Any:
     if buf is not None:
         return buf.read(**kwargs)
     import pandas as pd
@@ -896,7 +914,9 @@ def _chain_read(csv_file: Path, buf: _CsvText | None, **kwargs: Any) -> Any:
     return pd.read_csv(str(csv_file), **kwargs)
 
 
-def _chain_write(csv_file: Path, df: Any, buf: _CsvText | None, **kwargs: Any) -> None:
+def _chain_write(
+    csv_file: Path, df: Any, buf: _HeldTable | None, **kwargs: Any
+) -> None:
     if buf is not None:
         buf.write(df, **kwargs)
     else:
@@ -958,7 +978,7 @@ def _add_identity_confidence(
     seg_dir: Path,
     mask_files: list[Path],
     *,
-    buf: _CsvText | None = None,
+    buf: _HeldTable | None = None,
     red_only: Callable[[], bool] | None = None,
 ) -> None:
     """Merge ``identity_confidence.json`` into the lineage CSV as ``assignment_confidence``.
@@ -1024,8 +1044,45 @@ def _add_identity_confidence(
         logger.warning("Could not write assignment_confidence to %s: %s", csv_file, exc)
 
 
+def _add_pack_steps(
+    csv_file: Path, tracking_dir: Path, n_frames: int, *, buf: _HeldTable | None = None
+) -> None:
+    """Carry the predicted steps of a PackTrack tracking into the lineage table.
+
+    Adds ``PACK_STEP_LINEAGE_COLUMNS``: the step, in px, tracking predicted for the cell
+    each row continues, NaN on a track's founder. A STRACK tracking has none, and its
+    lineage table gets no column. ``frame`` must still be the stack index, which is the
+    tracking table's number.
+    """
+    import pandas as pd
+
+    names = list(PACK_STEP_TABLE_COLUMNS)
+
+    def steps(path: Path) -> Any | None:
+        header = pd.read_csv(path, nrows=0).columns
+        if not set(names) <= set(header):
+            return None
+        table = pd.read_csv(path, usecols=["Timepoint", "Mask_nb", *names])
+        return table.astype({"Timepoint": np.int64, "Mask_nb": np.int64})
+
+    tables = [tracking_dir / f"tracking_table_time{t}.csv" for t in range(1, n_frames)]
+    if not tables or steps(tables[0]) is None:
+        return
+    found = [t for t in _read_images_ordered(tables, steps) if t is not None and len(t)]
+    if not found:
+        return
+    x, y = (
+        pd.concat(found).set_index(["Timepoint", "Mask_nb"])[name] for name in names
+    )
+    df = _chain_read(csv_file, buf)
+    cells = pd.MultiIndex.from_frame(df[["frame", "labelID"]].astype(np.int64))
+    for name, step in zip(PACK_STEP_LINEAGE_COLUMNS, (x, y), strict=True):
+        df[name] = step.reindex(cells).to_numpy()
+    _chain_write(csv_file, df, buf, index=False)
+
+
 def _blank_intensity(
-    csv_file: Path, stack_indices: list[int], *, buf: _CsvText | None = None
+    csv_file: Path, stack_indices: list[int], *, buf: _HeldTable | None = None
 ) -> None:
     """Set the intensity columns to NaN on rows at the given POSITIONAL frames.
 
@@ -1193,22 +1250,18 @@ def _shape_props_stack(labels: np.ndarray) -> Any:
             one written to ``tracking_strack.h5``.
     """
     import pandas as pd
-    from skimage.measure import regionprops_table
 
     parts = []
     for stack_ix in range(int(labels.shape[0])):
-        measured = regionprops_table(
-            np.asarray(labels[stack_ix]), properties=("label", *_SHAPE_PROP_NAMES)
-        )
-        n = len(measured["label"])
-        if not n:
+        cells, *measured = perimeter_and_solidity(np.asarray(labels[stack_ix]))
+        if not cells.size:
             continue
         parts.append(
             pd.DataFrame(
                 {
-                    "frame": np.full(n, stack_ix, dtype=np.int64),
-                    "trackID": measured["label"],
-                    **{name: measured[name] for name in _SHAPE_PROP_NAMES},
+                    "frame": np.full(cells.size, stack_ix, dtype=np.int64),
+                    "trackID": cells.astype(np.int64),
+                    **dict(zip(_SHAPE_PROP_NAMES, measured, strict=True)),
                 }
             )
         )
@@ -1216,7 +1269,7 @@ def _shape_props_stack(labels: np.ndarray) -> Any:
 
 
 def _merge_props_into_csv(
-    props_df: Any, csv_file: Path, *, buf: _CsvText | None = None
+    props_df: Any, csv_file: Path, *, buf: _HeldTable | None = None
 ) -> None:
     """Left-merge a props DataFrame into the lineage CSV on (frame, trackID)."""
     df = _chain_read(csv_file, buf)
@@ -1433,30 +1486,6 @@ def _reporter_local_backgrounds(
         local = cell_sums / cell_counts
     local[~(mean_free >= REPORTER_LOCAL_MIN_FREE_PIXELS)] = np.nan
     return local
-
-
-def crop_mask_shape_refusal(
-    frame_shape: Sequence[int], mask_shape: Sequence[int]
-) -> str | None:
-    """Why a position's crop no longer fits its masks, or ``None``.
-
-    Segmentation cut its masks from the crop rectangle as it was then; when the
-    rectangle has been redrawn since, the cropped frames differ in size from the
-    masks and nothing measured on them lines up.
-
-    Args:
-        frame_shape: ``(height, width)`` of a raw frame through today's crop.
-        mask_shape: ``(height, width)`` of the position's segmentation masks.
-    """
-    frame = tuple(int(v) for v in frame_shape)
-    mask = tuple(int(v) for v in mask_shape)
-    if frame == mask:
-        return None
-    return (
-        f"the crop rectangle gives {frame[1]}x{frame[0]} px frames but the masks are "
-        f"{mask[1]}x{mask[0]} px: the crop was redrawn after segmentation. Re-run "
-        "segmentation and tracking for this position, or restore its crop"
-    )
 
 
 def _outside_chamber_background(
@@ -1770,7 +1799,7 @@ def _add_reporter_columns(
     rotation_deg: float,
     local_box_px: int,
     band_px: int,
-    buf: _CsvText | None = None,
+    buf: _HeldTable | None = None,
 ) -> int:
     """Merge a reporter's mean and its backgrounds into the table.
 
@@ -1853,7 +1882,7 @@ def _add_cell_props_device(
     labels: np.ndarray,
     csv_file: Path,
     *,
-    buf: _CsvText | None = None,
+    buf: _HeldTable | None = None,
 ) -> bool:
     """The device route: one job's cell properties via cuCIM on CuPy, merged in.
 
@@ -1887,7 +1916,7 @@ def _add_cell_props_cpu(
     labels: np.ndarray,
     csv_file: Path,
     *,
-    buf: _CsvText | None = None,
+    buf: _HeldTable | None = None,
 ) -> None:
     """Append regionprops columns to CSV via scikit-image (CPU fallback)."""
     from skimage.measure import regionprops_table as skimage_rp_table
@@ -1904,7 +1933,7 @@ def _add_cell_props(
     csv_file: Path,
     *,
     use_gpu: bool = True,
-    buf: _CsvText | None = None,
+    buf: _HeldTable | None = None,
 ) -> None:
     """Compute and append cell properties to the lineage CSV from in-memory stacks.
 
@@ -1932,7 +1961,7 @@ def _apply_absolute_frames(
     output_dir: Path,
     frame_numbers: list[int],
     *,
-    buf: _CsvText | None = None,
+    buf: _HeldTable | None = None,
     layout: TrackedLayout | None = None,
 ) -> bool:
     """Rewrite the CSV's positional ``frame`` as the absolute number, + a marker.
@@ -2623,11 +2652,11 @@ def _process_lineage_task(
         seg_stack,
         np.asarray(frame_numbers, dtype=np.int32) if frame_numbers else None,
     )
-    # The table is post-processed in memory and written ONCE (see _CsvText).
+    # The table is post-processed in memory and written ONCE (see _HeldTable).
     output_dir.mkdir(parents=True, exist_ok=True)
     # lineage-door-exempt: the writer spells what it writes
     csv_file = output_dir / RAW_LINEAGE_CSV_NAME
-    csv_buf = _CsvText(
+    csv_buf = _HeldTable(
         track_df.to_csv(index=True, index_label="globalID")  # atomic-exempt: in-memory
     )
 
@@ -2710,6 +2739,10 @@ def _process_lineage_task(
             buf=csv_buf,
             red_only=partial(_is_red_only_position, channel, pos_name, config),
         )
+
+    # The images' own steps, when tracking followed them: division validation looks
+    # for a moving mother's daughters where she went.
+    _add_pack_steps(csv_file, tracking_dir, effective_n, buf=csv_buf)
 
     # Last, so the props merge and the confidence join above still see the
     # positional frame.

@@ -1984,6 +1984,8 @@ def _config_paints_cells(config: Mapping[str, Any]) -> bool:
 SEGMENTATION_DENOISED_SETTING = "segmentation.use_denoised"
 #: The setting that has optical flow read a denoised set: a method name.
 OPTICAL_FLOW_DENOISED_SETTING = "optical_flow.denoised_method"
+#: ... under which tracking links by the Phase images, not the masks alone.
+TRACKING_METHOD_SETTING = "tracking.method"
 #: The enumerated setting whose ``crop_stab_denoised`` has the movies read the
 #: denoised set.
 MOVIES_SOURCE_SETTING = "movies.tiff_source"
@@ -2001,6 +2003,13 @@ def _segmentation_reads_denoised(config: Mapping[str, Any]) -> bool:
     return config_switch(
         config, SEGMENTATION_DENOISED_SETTING, default=False, invalid=True
     )
+
+
+def _tracking_reads_the_images(config: Mapping[str, Any]) -> bool:
+    """Whether tracking reads the exported Phase frames: only PackTrack does."""
+    from friendchip.runners._helpers.scope import config_choice
+
+    return config_choice(config, TRACKING_METHOD_SETTING, warn=False) == "packtrack"
 
 
 def _optical_flow_reads_denoised(config: Mapping[str, Any]) -> bool:
@@ -2057,6 +2066,7 @@ def _movies_read_denoised(config: Mapping[str, Any]) -> bool:
 #: them, these as ``reads_when`` (upstream to setting).
 CONDITIONAL_CONSUMES: dict[str, dict[str, str]] = {
     "segmentation": {"denoising": SEGMENTATION_DENOISED_SETTING},
+    "tracking": {"bio2tiff": TRACKING_METHOD_SETTING},
     "optical_flow": {"denoising": OPTICAL_FLOW_DENOISED_SETTING},
     "movies": {
         "lineage": MOVIES_CELL_PAINT_SETTING,
@@ -2069,6 +2079,7 @@ CONDITIONAL_CONSUMES: dict[str, dict[str, str]] = {
 _READ_CONDITIONS: dict[str, Callable[[Mapping[str, Any]], bool]] = {
     MOVIES_CELL_PAINT_SETTING: _a_movie_paints_cells,
     SEGMENTATION_DENOISED_SETTING: _segmentation_reads_denoised,
+    TRACKING_METHOD_SETTING: _tracking_reads_the_images,
     OPTICAL_FLOW_DENOISED_SETTING: _optical_flow_reads_denoised,
     MOVIES_SOURCE_SETTING: _movies_read_denoised,
 }

@@ -1896,6 +1896,17 @@ def _build_pipeline_settings_patch(
     # experiment's set, which must keep Phase for the stages before these two).
     trk_channels = _comma_list(payload.get("trackChannels"))
     lin_channels = _comma_list(payload.get("lineageChannels"))
+    trk_method = _kept_menu_value(
+        config,
+        "tracking.method",
+        payload.get("trackMethod"),
+        _resolve_choice(
+            payload.get("trackMethod"),
+            CONFIG_CHOICES["tracking.method"],
+            trk_def["method"],
+            setting="tracking.method",
+        ),
+    )
     trk_max_dist = _pw("trackMaxDist", trk_def["max_distance"])
     trk_max_angle = _pw("trackMaxAngle", trk_def["max_angle"])
     trk_use_gpu = _pb("trackUseGpu", trk_def["use_gpu"], "tracking.use_gpu")
@@ -2339,6 +2350,7 @@ def _build_pipeline_settings_patch(
         },
         "tracking": {
             "channels": trk_channels,
+            "method": trk_method,
             "max_distance": trk_max_dist,
             "max_angle": trk_max_angle,
             "use_gpu": trk_use_gpu,
