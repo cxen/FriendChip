@@ -40,6 +40,8 @@ STACKS: dict[str, list[str]] = {
     "bioio": [
         "numpy", "pandas", "scipy", "skimage", "tifffile", "h5py",
         "cv2", "matplotlib", "statsmodels", "seaborn", "psutil",
+        # The compiled disc counts: lost, the slower numpy path runs silently.
+        "numba", "llvmlite",
         # growth-database's warehouse (it was checked only under the
         # retired notebook env, so no env that ships it imported it).
         "duckdb",

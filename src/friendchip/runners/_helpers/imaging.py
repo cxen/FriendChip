@@ -1057,6 +1057,21 @@ def _write_stab_sidecar(
         logger.warning("Stabilisation sidecar not written (%s): %s", sidecar_path, exc)
 
 
+def label_outlines(labels: np.ndarray) -> np.ndarray:
+    """``labels`` on each cell's outline and 0 elsewhere.
+
+    The one outline of a label image: the shadow mask subtracts it and the
+    segmentation preview draws it. Segmentation wrote it beside every mask as
+    ``<stem>_cp_outlines.tif`` until 2027-01-01.
+
+    Args:
+        labels: A 2-D label image, 0 = background.
+    """
+    from skimage.segmentation import find_boundaries
+
+    return np.where(find_boundaries(labels, mode="inner"), labels, np.uint16(0))
+
+
 def _load_image(path: Path, *, mode: str = "keep") -> np.ndarray | None:
     """Read a TIFF via tifffile, preserving the native dtype.
 

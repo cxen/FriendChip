@@ -59,6 +59,7 @@ from friendchip.runners._helpers import (
     optical_flow_job_dir,
     read_job_manifest,
     reporter_channels,
+    retired_mask_type_refusal,
     run_jobs_parallel,
     save_json_atomic,
     save_text_atomic,
@@ -1006,6 +1007,10 @@ def _process_channel(
     frame_minutes: Mapping[int, float] | None = None,
     tiff_root: Path | None = None,
 ) -> dict[str, Any] | None:
+    retired = retired_mask_type_refusal([mask_type])
+    if retired is not None:
+        logger.warning("%s/%s: %s", pos, channel, retired)
+        return None
     mask_suffix = _MASK_SUFFIX_MAP.get(mask_type, f"_{mask_type}.tif")
     mask_dir = masks_root / pos / channel
     if not mask_dir.is_dir():
@@ -1302,7 +1307,14 @@ def _job_provenance(
     """
     mask_suffix = _MASK_SUFFIX_MAP.get(mask_type, f"_{mask_type}.tif")
     mask_dir = masks_root / pos / channel
-    mask_files = _collect_masks(mask_dir, mask_suffix) if mask_dir.is_dir() else []
+    # A retired mask set has no masks: the worker skips it with the reason, and
+    # an outline file an older segmentation left is never an input.
+    retired = retired_mask_type_refusal([mask_type]) is not None
+    mask_files = (
+        _collect_masks(mask_dir, mask_suffix)
+        if mask_dir.is_dir() and not retired
+        else []
+    )
     if split_name:
         mask_files = _filter_by_split(mask_files, split_ranges, split_name)
 

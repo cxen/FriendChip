@@ -25,7 +25,7 @@ import contextlib
 import itertools
 import logging
 import textwrap
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial
@@ -411,14 +411,105 @@ _COL_SOURCE = "source_trackID"
 # ---------------------------------------------------------------------------
 
 
-def _per_track_growth(track: pd.DataFrame) -> float:
+class _TrackRows:
+    """One track's rows of a table whose columns were read as numbers once.
+
+    The per-track helpers below take a track as its own table or as this: the
+    rows' positions into columns coerced once for the whole table, where a table
+    and a coercion per track and helper was most of the stage's time (73.6 s to
+    4.7 s over 12 tables for six of them, every value the same).
+    """
+
+    __slots__ = ("_columns", "_keys", "_rows")
+
+    def __init__(
+        self,
+        columns: Mapping[str, np.ndarray],
+        keys: Mapping[str, np.ndarray],
+        rows: np.ndarray,
+    ) -> None:
+        self._columns = columns
+        self._keys = keys
+        self._rows = rows
+
+    def __len__(self) -> int:
+        return int(self._rows.size)
+
+    def has(self, column: str) -> bool:
+        return column in self._columns
+
+    def numbers(self, column: str) -> np.ndarray:
+        return self._columns[column][self._rows]
+
+    def keys(self, column: str) -> np.ndarray:
+        return self._keys[column][self._rows]
+
+
+_Track = pd.DataFrame | _TrackRows
+
+
+def _numeric_columns(
+    table: pd.DataFrame, columns: Iterable[str]
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Each of ``columns`` the table holds, as numbers: ``(float64, as coerced)``.
+
+    The second keeps the dtype the coercion gave (integers stay integers): rows
+    are ordered on it, as a sort of the coerced column ordered them.
+    """
+    numbers: dict[str, np.ndarray] = {}
+    keys: dict[str, np.ndarray] = {}
+    for column in columns:
+        if column not in table.columns or column in numbers:
+            continue
+        coerced = pd.to_numeric(table[column], errors="coerce")
+        numbers[column] = coerced.to_numpy(dtype=float, na_value=np.nan)
+        keys[column] = (
+            coerced.to_numpy()
+            if isinstance(coerced.dtype, np.dtype)
+            else numbers[column]
+        )
+    return numbers, keys
+
+
+def _has(track: _Track, column: str) -> bool:
+    if isinstance(track, _TrackRows):
+        return track.has(column)
+    return column in track.columns
+
+
+def _numbers(track: _Track, column: str) -> np.ndarray:
+    """A track's column as float64 in row order, what is not a number as NaN."""
+    if isinstance(track, _TrackRows):
+        return track.numbers(column)
+    return pd.to_numeric(track[column], errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
+    )
+
+
+def _order_by(track: _Track, column: str, kept: np.ndarray) -> np.ndarray:
+    """The order that sorts the ``kept`` rows by ``column``, on its coerced dtype
+    and with pandas' default sort, so rows sharing a value fall as they did."""
+    if isinstance(track, _TrackRows):
+        keys = track.keys(column)
+    else:
+        coerced = pd.to_numeric(track[column], errors="coerce")
+        keys = (
+            coerced.to_numpy()
+            if isinstance(coerced.dtype, np.dtype)
+            else coerced.to_numpy(dtype=float, na_value=np.nan)
+        )
+    return np.argsort(keys[kept], kind="quicksort")
+
+
+def _per_track_growth(track: _Track) -> float:
     """Mean signed per-window growth over a track's frames (NaN if none)."""
-    vals = pd.to_numeric(track[_COL_GROWTH], errors="coerce").dropna()
-    return float(vals.mean()) if not vals.empty else float("nan")
+    vals = _numbers(track, _COL_GROWTH)
+    vals = vals[~np.isnan(vals)]
+    return float(vals.mean()) if vals.size else float("nan")
 
 
 def _growth_window_sum(
-    track: pd.DataFrame, has_growth: bool, *, counted_from: float | None = None
+    track: _Track, has_growth: bool, *, counted_from: float | None = None
 ) -> dict[str, float]:
     """Sum and count of a track's signed per-window growth values.
 
@@ -428,30 +519,29 @@ def _growth_window_sum(
     """
     if not has_growth:
         return {"growth_window_sum": _NAN, "n_growth_windows": 0}
-    rows = track
+    vals = _numbers(track, _COL_GROWTH)
     if counted_from is not None:
-        frames = pd.to_numeric(track[_COL_FRAME], errors="coerce")
-        rows = track[frames >= counted_from]
-    vals = pd.to_numeric(rows[_COL_GROWTH], errors="coerce").dropna()
+        vals = vals[_numbers(track, _COL_FRAME) >= counted_from]
+    vals = vals[~np.isnan(vals)]
     return {"growth_window_sum": float(vals.sum()), "n_growth_windows": int(vals.size)}
 
 
-def _track_log_area_r2(track: pd.DataFrame) -> float:
+def _track_log_area_r2(track: _Track) -> float:
     """R² of the per-track log(area)-vs-frame linear fit (growth-fit quality).
 
     Track-QC metric (review Part 3 viz-gap 4): a measure of how clean the
     exponential-growth assumption is for each track. R² = (Pearson r between
     frame and log area)². NaN when <3 valid positive-area frames or no variance.
     """
-    sub = track[[_COL_FRAME, _COL_AREA]].copy()
-    sub[_COL_FRAME] = pd.to_numeric(sub[_COL_FRAME], errors="coerce")
-    sub[_COL_AREA] = pd.to_numeric(sub[_COL_AREA], errors="coerce")
-    sub = sub.dropna()
-    sub = sub[sub[_COL_AREA] > 0]
-    if len(sub) < 3:
+    frames = _numbers(track, _COL_FRAME)
+    area = _numbers(track, _COL_AREA)
+    kept = ~(np.isnan(frames) | np.isnan(area))
+    frames, area = frames[kept], area[kept]
+    positive = area > 0
+    frames, area = frames[positive], area[positive]
+    if frames.size < 3:
         return float("nan")
-    frames = sub[_COL_FRAME].to_numpy(dtype=float)
-    log_area = np.log(sub[_COL_AREA].to_numpy(dtype=float))
+    log_area = np.log(area)
     if frames.std() == 0 or log_area.std() == 0:
         return float("nan")
     try:
@@ -461,33 +551,29 @@ def _track_log_area_r2(track: pd.DataFrame) -> float:
     return float(r * r)
 
 
-def _negative_window_fraction(track: pd.DataFrame) -> float:
+def _negative_window_fraction(track: _Track) -> float:
     """Fraction of a track's signed growth windows that are negative.
 
     Track-QC metric (review Part 3 viz-gap 4): the share of data the positive-only
     growth filter (§1.1) discards. NaN when the track has no valid growth windows.
     """
-    vals = pd.to_numeric(track[_COL_GROWTH], errors="coerce").dropna()
-    if vals.empty:
+    vals = _numbers(track, _COL_GROWTH)
+    vals = vals[~np.isnan(vals)]
+    if vals.size == 0:
         return float("nan")
     return float((vals < 0).mean())
 
 
-def _ordered_growth(track: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+def _ordered_growth(track: _Track) -> tuple[np.ndarray, np.ndarray]:
     """Frame-ordered (frame, signed-growth) arrays for a track, NaNs dropped."""
-    sub = track[[_COL_FRAME, _COL_GROWTH]].copy()
-    sub[_COL_FRAME] = pd.to_numeric(sub[_COL_FRAME], errors="coerce")
-    sub[_COL_GROWTH] = pd.to_numeric(sub[_COL_GROWTH], errors="coerce")
-    sub = sub.dropna().sort_values(_COL_FRAME)
-    return (
-        sub[_COL_FRAME].to_numpy(dtype=float),
-        sub[_COL_GROWTH].to_numpy(dtype=float),
-    )
+    frames = _numbers(track, _COL_FRAME)
+    growth = _numbers(track, _COL_GROWTH)
+    kept = ~(np.isnan(frames) | np.isnan(growth))
+    order = _order_by(track, _COL_FRAME, kept)
+    return frames[kept][order], growth[kept][order]
 
 
-def _track_growth_autocorr(
-    track: pd.DataFrame, max_lag: int
-) -> list[tuple[int, float]]:
+def _track_growth_autocorr(track: _Track, max_lag: int) -> list[tuple[int, float]]:
     """Within-track autocorrelation of signed growth at lags 1 to `max_lag` (D1).
 
     Returns ``[(lag, acf), ...]``. The estimate is the biased one: every lag is divided
@@ -527,20 +613,22 @@ def _track_growth_autocorr(
     return out
 
 
-def _first_observed_frame(track: pd.DataFrame) -> float:
+def _first_observed_frame(track: _Track) -> float:
     """The track's first observed frame — independent of any growth estimate."""
-    fr = pd.to_numeric(track[_COL_FRAME], errors="coerce").dropna()
-    return float(fr.min()) if not fr.empty else _NAN
+    fr = _numbers(track, _COL_FRAME)
+    fr = fr[~np.isnan(fr)]
+    return float(fr.min()) if fr.size else _NAN
 
 
-def _last_observed_frame(track: pd.DataFrame) -> float:
+def _last_observed_frame(track: _Track) -> float:
     """The track's last observed frame; frames it is missing from do not move it."""
-    fr = pd.to_numeric(track[_COL_FRAME], errors="coerce").dropna()
-    return float(fr.max()) if not fr.empty else _NAN
+    fr = _numbers(track, _COL_FRAME)
+    fr = fr[~np.isnan(fr)]
+    return float(fr.max()) if fr.size else _NAN
 
 
 def _track_lag_time(
-    track: pd.DataFrame, *, threshold: float, dt_h: float
+    track: _Track, *, threshold: float, dt_h: float
 ) -> tuple[float, str]:
     """Growth-resumption lag (h), from track birth to the first growing window (D3).
 
@@ -576,7 +664,7 @@ def _track_lag_time(
 
 
 def _track_size_homeostasis(
-    track: pd.DataFrame, *, split_frame: float | None, px2: float
+    track: _Track, *, split_frame: float | None, px2: float
 ) -> tuple[float, float, float]:
     """Birth / division / added cell size (µm²) for a fully-observed cell cycle (D2).
 
@@ -588,22 +676,24 @@ def _track_size_homeostasis(
     """
     if split_frame is None:
         return (_NAN, _NAN, _NAN)
-    fr = pd.to_numeric(track[_COL_FRAME], errors="coerce")
-    ar = pd.to_numeric(track[_COL_AREA], errors="coerce")
-    sub = pd.DataFrame({"f": fr, "a": ar}).dropna()
-    sub = sub[sub["a"] > 0].sort_values("f")
-    if sub.empty:
+    frames = _numbers(track, _COL_FRAME)
+    area = _numbers(track, _COL_AREA)
+    kept = ~(np.isnan(frames) | np.isnan(area))
+    kept[kept] = area[kept] > 0
+    if not kept.any():
         return (_NAN, _NAN, _NAN)
-    at_split = sub[sub["f"] == split_frame]["a"]
-    if at_split.empty:
+    order = _order_by(track, _COL_FRAME, kept)
+    frames, area = frames[kept][order], area[kept][order]
+    at_split = area[frames == split_frame]
+    if at_split.size == 0:
         return (_NAN, _NAN, _NAN)
-    birth = float(sub["a"].iloc[0]) * px2
-    division = float(at_split.iloc[-1]) * px2
+    birth = float(area[0]) * px2
+    division = float(at_split[-1]) * px2
     return (birth, division, division - birth)
 
 
 def _track_depth_um(
-    track: pd.DataFrame,
+    track: _Track,
     orientation: ChamberAnchor | None,
     pixel_size_um: float,
     chamber_depth_um: float = DEFAULT_CHAMBER_DEPTH_UM,
@@ -617,10 +707,11 @@ def _track_depth_um(
     it is not a no-op there. The EXIT rule (``_track_end_fate``) stays relative
     to the imaged edge and does not use this.
     """
-    if orientation is None or _COL_Y not in track.columns:
+    if orientation is None or not _has(track, _COL_Y):
         return _NAN
     side, crop_h_px, buffer_px, _measured = orientation
-    y = pd.to_numeric(track[_COL_Y], errors="coerce").dropna().to_numpy(dtype=float)
+    y = _numbers(track, _COL_Y)
+    y = y[~np.isnan(y)]
     if y.size == 0:
         return _NAN
     return float(
@@ -652,7 +743,7 @@ _END_FATES: tuple[str, ...] = ("divided", "exited", "lost", "window_end", "unkno
 
 
 def _track_end_fate(
-    track: pd.DataFrame,
+    track: _Track,
     *,
     divided: bool,
     window_last: float | None,
@@ -662,11 +753,13 @@ def _track_end_fate(
 ) -> tuple[str, float]:
     """How a track ended, and its centroid depth (µm from the opening) at its
     last frame. The exit test reads the depth inside the crop instead."""
-    frames = pd.to_numeric(track[_COL_FRAME], errors="coerce")
+    frames = _numbers(track, _COL_FRAME)
+    observed = bool((~np.isnan(frames)).any())
     end_depth = _NAN
     in_crop = _NAN
-    if orientation is not None and _COL_Y in track.columns and frames.notna().any():
-        last_y = pd.to_numeric(track.loc[frames.idxmax(), _COL_Y], errors="coerce")
+    if orientation is not None and _has(track, _COL_Y) and observed:
+        # The row of the last frame; the first such row when a frame repeats.
+        last_y = _numbers(track, _COL_Y)[int(np.nanargmax(frames))]
         if np.isfinite(last_y):
             side, crop_h_px, buffer_px, _measured = orientation
             in_crop = float(
@@ -684,7 +777,7 @@ def _track_end_fate(
             )
     if divided:
         return "divided", end_depth
-    if window_last is not None and frames.notna().any() and frames.max() >= window_last:
+    if window_last is not None and observed and np.nanmax(frames) >= window_last:
         return "window_end", end_depth
     if not np.isfinite(in_crop):
         return "unknown", end_depth
@@ -987,11 +1080,37 @@ def _analyse_channel_csv(
     has_area = _COL_AREA in df.columns
     frame_no = pd.to_numeric(df[_COL_FRAME], errors="coerce")
     window_last = float(frame_no.max()) if frame_no.notna().any() else None
-    for tid, track in df.groupby(_COL_TRACK):
+    # Every column the track loop reads, as numbers once for the table; a track
+    # is then its rows' positions (`_TrackRows`). Tracks in the order a
+    # groupby yields them, rows in table order; a row with no track id is in none.
+    numbers, sort_keys = _numeric_columns(
+        df,
+        (
+            _COL_FRAME,
+            _COL_AREA,
+            _COL_GROWTH,
+            _COL_SPLIT,
+            _COL_MOTHER,
+            _COL_Y,
+            "trackID_d1",
+            "trackID_d2",
+        ),
+    )
+    track_ids = df[_COL_TRACK].to_numpy()
+    group_no = (
+        pd.to_numeric(df.groupby(_COL_TRACK).ngroup(), errors="coerce")
+        .fillna(-1)
+        .to_numpy(dtype=np.int64)
+    )
+    by_group = np.argsort(group_no, kind="stable")
+    by_group = by_group[group_no[by_group] >= 0]
+    starts = np.flatnonzero(np.diff(group_no[by_group], prepend=-1))
+    for rows in np.split(by_group, starts[1:]) if by_group.size else []:
         try:
-            tid_int = int(tid)
+            tid_int = int(track_ids[rows[0]])
         except (TypeError, ValueError):
             continue
+        track = _TrackRows(numbers, sort_keys, rows)
         n_frames = int(len(track))
         gr = _per_track_growth(track) if has_growth else float("nan")
         growth_by_track[tid_int] = gr
@@ -1009,24 +1128,25 @@ def _analyse_channel_csv(
         # daughter's birth verdict is taken only from the division that named it.
         named: dict[str, float] = {"trackID_d1": _NAN, "trackID_d2": _NAN}
         if has_split:
-            split_rows = track[pd.to_numeric(track[_COL_SPLIT], errors="coerce") == 1]
-            divided = not split_rows.empty
+            split_rows = track.numbers(_COL_SPLIT) == 1
+            divided = bool(split_rows.any())
             if divided:
-                split_f = pd.to_numeric(
-                    split_rows[_COL_FRAME], errors="coerce"
-                ).dropna()
-                if not split_f.empty:
+                split_f = track.numbers(_COL_FRAME)[split_rows]
+                split_f = split_f[~np.isnan(split_f)]
+                if split_f.size:
                     split_frame_no = float(split_f.max())
                 for col in named:
-                    if col in split_rows.columns:
-                        d = pd.to_numeric(split_rows[col], errors="coerce").dropna()
-                        if not d.empty:
-                            named[col] = float(d.iloc[-1])
+                    if track.has(col):
+                        d = track.numbers(col)[split_rows]
+                        d = d[~np.isnan(d)]
+                        if d.size:
+                            named[col] = float(d[-1])
         mother_id = 0
         if has_mother:
-            m = pd.to_numeric(track[_COL_MOTHER], errors="coerce").dropna()
-            if not m.empty:
-                mother_id = int(m.iloc[0])
+            m = track.numbers(_COL_MOTHER)
+            m = m[~np.isnan(m)]
+            if m.size:
+                mother_id = int(m[0])
                 mother_by_track[tid_int] = mother_id
         # (D2) Size homeostasis needs a fully observed cycle: born from a division and
         # dividing. Only then are birth and division size real and not the movie's
@@ -1113,12 +1233,7 @@ def _analyse_channel_csv(
                 # only when it happens there. `n_frames` / `divided` stay whole: the
                 # cycle views and the track QC read them.
                 "n_frames_kdiv": (
-                    int(
-                        (
-                            pd.to_numeric(track[_COL_FRAME], errors="coerce")
-                            >= kdiv_from
-                        ).sum()
-                    )
+                    int((track.numbers(_COL_FRAME) >= kdiv_from).sum())
                     if kdiv_from is not None
                     else n_frames
                 ),

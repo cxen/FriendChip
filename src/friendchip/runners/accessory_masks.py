@@ -22,6 +22,7 @@ from friendchip.runners._helpers import (
     _resolve_positions,
     _test_reduce_positions,
     accessory_masks_not_needed,
+    label_outlines,
     manifest_contradicts_disk,
     read_job_manifest,
     reporter_channels,
@@ -46,7 +47,21 @@ ACCESSORY_MANIFEST_NAME = "_accessory_masks_job.json"
 # narrower set (see `verify_accessory_masks_outputs`), so widening the contract
 # to include the outline does not report every already-processed experiment as
 # stale — the same discipline as an absent fingerprint being optional.
-INPUTS_SCOPE = "masks+outlines"
+#
+# Records written until 2027-01-01 carry `LEGACY_FILE_SCOPE`: the shadow was the
+# binary minus an outline FILE, the legacy `_outlines.jpeg` or segmentation's
+# `_cp_outlines.tif`, and both were inputs. Segmentation writes no outline file
+# any more and the outline is computed from the mask, so the inputs
+# are the masks and a legacy `_outlines.jpeg` where one exists. A record of the
+# older scope is compared against the files it hashed, so a tree processed
+# before the change verifies as it did while those files are untouched.
+INPUTS_SCOPE = "masks+legacy_outlines"
+LEGACY_FILE_SCOPE = "masks+outlines"
+
+# back-compat: 2027-01-01 records written while the shadow came from this file.
+# The outline file segmentation wrote beside every mask until 2027-01-01. Never
+# read for a shadow now; named only to compare a `LEGACY_FILE_SCOPE` record.
+_RETIRED_OUTLINE_SUFFIX = "_cp_outlines.tif"
 
 # Per-position RAM budget for the adaptive-concurrency paradigm (probe→size→cap),
 # passed to run_jobs_parallel(ram_per_job_bytes=…). A worker holds ONE frame at a
@@ -69,8 +84,7 @@ def _derived_path(mask_path: Path, kind: str) -> Path:
     """The file of *kind* (a `_MASK_SUFFIX_MAP` key) that sits beside *mask_path*.
 
     One spelling of every suffix this stage reads or writes, shared with the
-    consumers (optical_flow, growth_of) that select by the same map — a hand-kept
-    copy drifted once already (`_outlines` vs `_cp_outlines.tif`).
+    consumers (optical_flow, growth_of) that select by the same map.
     """
     return mask_path.parent / f"{_mask_stem(mask_path)}{_MASK_SUFFIX_MAP[kind]}"
 
@@ -203,43 +217,54 @@ def _collect_mask_files(
     return files
 
 
-def _outline_for_mask(mask_path: Path) -> Path | None:
-    """The outline this mask's shadow is derived from, or None if it has none.
+def _legacy_outline_for_mask(mask_path: Path) -> Path | None:
+    """The legacy ``_outlines.jpeg`` beside this mask, or None.
 
     ONE resolver, because the shadow's identity depends on this choice: the
     worker derives the shadow from what this returns and ``_job_inputs_by_dir``
-    records the same file, so replacing, adding or deleting an outline moves the
-    input fingerprint the verifier reads. While the precedence lived inline in
-    ``_process_mask``, the manifest called the output "fully determined by
-    ``_cp_masks.tif``" and a re-drawn outline left a stale shadow verifying clean.
+    records the same file, so replacing, adding or deleting one moves the input
+    fingerprint the verifier reads.
 
-    Precedence is unchanged: legacy ``_outlines.jpeg`` (written by the legacy
-    Segmentation.py), then FriendChip segmentation's ``_cp_outlines.tif``.
+    Precedence: a legacy ``_outlines.jpeg`` (written by the legacy
+    Segmentation.py) where one exists, else the outline computed from the mask
+    (`label_outlines`). A ``_cp_outlines.tif`` an older segmentation left is
+    never read: it may be older than the mask beside it.
     """
     # back-compat: (2026-10-17) the legacy Segmentation.py outline, not a
     # FriendChip output, so not in `_MASK_SUFFIX_MAP`; needed while a pre-FriendChip
     # tree exists.
     legacy = mask_path.parent / f"{_mask_stem(mask_path)}_outlines.jpeg"
-    for candidate in (legacy, _derived_path(mask_path, "outlines")):
-        if candidate.exists():
-            return candidate
-    return None
+    return legacy if legacy.exists() else None
 
 
-def _process_mask(mask_path: Path) -> tuple[dict[str, str], list[str], list[str]]:
-    """Generate binary (and shadow when outline file present) from a cp_masks TIFF.
+def _file_outline_for_mask(mask_path: Path) -> Path | None:
+    """The outline FILE a `LEGACY_FILE_SCOPE` record hashed for this mask, or None.
+
+    The legacy ``_outlines.jpeg``, then the ``_cp_outlines.tif`` segmentation
+    wrote until 2027-01-01. For comparing such a record only; no shadow is
+    derived from the second.
+    """
+    legacy = _legacy_outline_for_mask(mask_path)
+    if legacy is not None:
+        return legacy
+    retired = mask_path.parent / f"{_mask_stem(mask_path)}{_RETIRED_OUTLINE_SUFFIX}"
+    return retired if retired.exists() else None
+
+
+def _process_mask(mask_path: Path) -> tuple[dict[str, str], list[str]]:
+    """Generate the binary and the shadow mask from a cp_masks TIFF.
 
     Binary mask: labels > 0 → uint8 255, background → 0.
-    Shadow mask: binary minus cellpose outline pixels (written alongside input).
+    Shadow mask: binary minus each cell's outline pixels (written alongside input).
+    The outline is computed from the mask (`label_outlines`), so every mask has a
+    shadow; a legacy ``_outlines.jpeg`` beside the mask is read instead.
 
-    Returns (outputs, errors, removed) where outputs maps mask type to written
-    path and removed names derived files deleted because their input is gone.
+    Returns (outputs, errors) where outputs maps mask type to written path.
     """
     from skimage import io as skio
 
     results: dict[str, str] = {}
     errors: list[str] = []
-    removed: list[str] = []
 
     try:
         cp_mask = skio.imread(str(mask_path))
@@ -249,53 +274,38 @@ def _process_mask(mask_path: Path) -> tuple[dict[str, str], list[str], list[str]
         save_tiff_atomic(bin_path, binary_arr)
         results["binary"] = str(bin_path)
 
-        # Shadow mask: subtract cellpose outline pixels if an outline file exists.
-        # Legacy Segmentation.py writes _outlines.jpeg (bright uint8 pixels).
-        # FriendChip segmentation writes _cp_outlines.tif (uint16 label pixels,
-        # non-zero where a boundary was detected).
-        outline_path = _outline_for_mask(mask_path)
+        # Shadow mask: subtract the outline pixels. Legacy Segmentation.py wrote
+        # _outlines.jpeg (bright uint8 pixels); otherwise the outline is what
+        # segmentation used to write as _cp_outlines.tif, computed here from the
+        # same labels by the same function, so the shadow is the one the file
+        # gave.
+        legacy_path = _legacy_outline_for_mask(mask_path)
         shad_path = _derived_path(mask_path, "shadow")
-        if outline_path is None:
-            # No outline, no shadow — and a `_shadow.tif` sitting here came from a
-            # run whose outline has since been deleted. A derived output may not
-            # outlive the input that defines it ([INV-21]); left in place it is
-            # exactly the previous run's work answering this run's verifier.
-            if shad_path.exists():
-                try:
-                    shad_path.unlink()
-                    removed.append(str(shad_path))
-                except OSError as exc:
-                    errors.append(
-                        f"shadow {mask_path.name}: stale shadow not removed: {exc}"
-                    )
-        else:
-            try:
-                outline_img = skio.imread(str(outline_path))
+        try:
+            if legacy_path is None:
+                # any non-zero pixel is a boundary pixel
+                outline_mask = label_outlines(cp_mask).astype(bool)
+            else:
+                outline_img = skio.imread(str(legacy_path))
                 if outline_img.ndim >= 3:
                     outline_img = outline_img[:, :, 0]
+                # JPEG: pixels brighter than 240 (in uint8) are outlines
+                from skimage.util import img_as_ubyte
 
-                if outline_path.name.endswith(_MASK_SUFFIX_MAP["outlines"]):
-                    # uint16 label image: any non-zero pixel is a boundary pixel
-                    outline_mask = outline_img.astype(bool)
-                else:
-                    # JPEG: pixels brighter than 240 (in uint8) are outlines
-                    from skimage.util import img_as_ubyte
+                outline_mask = img_as_ubyte(outline_img) > 240
 
-                    outline_img = img_as_ubyte(outline_img)
-                    outline_mask = outline_img > 240
+            shadow = binary_arr.copy()
+            shadow[outline_mask] = 0
 
-                shadow = binary_arr.copy()
-                shadow[outline_mask] = 0
-
-                save_tiff_atomic(shad_path, shadow)
-                results["shadow"] = str(shad_path)
-            except Exception as exc:  # noqa: BLE001 - besteffort
-                errors.append(f"shadow {mask_path.name}: {exc}")
+            save_tiff_atomic(shad_path, shadow)
+            results["shadow"] = str(shad_path)
+        except Exception as exc:  # noqa: BLE001 - besteffort
+            errors.append(f"shadow {mask_path.name}: {exc}")
 
     except Exception as exc:  # noqa: BLE001 - besteffort
         errors.append(f"binary {mask_path.name}: {exc}")
 
-    return results, errors, removed
+    return results, errors
 
 
 def _masks_by_dir(mask_files: list[Path]) -> dict[Path, list[Path]]:
@@ -312,21 +322,31 @@ def _masks_by_dir(mask_files: list[Path]) -> dict[Path, list[Path]]:
     return by_dir
 
 
-def _job_inputs_by_dir(mask_files: list[Path]) -> dict[Path, list[Path]]:
+def _job_inputs_by_dir(
+    mask_files: list[Path], *, scope: str | None = INPUTS_SCOPE
+) -> dict[Path, list[Path]]:
     """Every input a directory's outputs were derived from, grouped by directory.
 
-    The binary mask comes from the ``_cp_masks.tif`` alone, but the shadow is the
-    binary MINUS the outline, so the outline is an input too — and a conditional
-    one: adding an outline to a frame that had none creates a shadow that was
-    never there, and deleting one leaves a shadow nothing can reproduce. Both are
-    invisible to a cp-only fingerprint, which is what the record used to carry. An absent outline contributes nothing, so its APPEARANCE moves
-    the fingerprint exactly as its replacement does.
+    The binary mask comes from the ``_cp_masks.tif`` alone, and so does the
+    shadow, unless a legacy ``_outlines.jpeg`` sits beside the mask: then the
+    shadow is the binary MINUS that file, which is an input too, and a
+    conditional one. An absent one contributes nothing, so its
+    APPEARANCE moves the fingerprint exactly as its replacement does.
+
+    ``scope`` is the record's ``inputs_scope``: `LEGACY_FILE_SCOPE` gives the
+    set such a record hashed (its outline file of either kind), no marker
+    (``None``) the masks alone.
     """
     by_dir: dict[Path, list[Path]] = {}
     for mask_path in mask_files:
         inputs = by_dir.setdefault(mask_path.parent, [])
         inputs.append(mask_path)
-        outline = _outline_for_mask(mask_path)
+        if scope == INPUTS_SCOPE:
+            outline = _legacy_outline_for_mask(mask_path)
+        elif scope == LEGACY_FILE_SCOPE:
+            outline = _file_outline_for_mask(mask_path)
+        else:
+            outline = None
         if outline is not None:
             inputs.append(outline)
     return by_dir
@@ -349,9 +369,9 @@ def _write_dir_manifests(
     setting — its outputs are fully determined by their inputs, and the config
     keys it reads (positions, channels, frame range) only choose *which*
     masks to process. So the staleness worth catching is the one the input
-    fingerprint sees: masks re-segmented (or outlines re-drawn) underneath
+    fingerprint sees: masks re-segmented (or a legacy outline re-drawn) underneath
     outputs derived from the previous ones, which existence alone can never
-    distinguish. ``inputs`` is therefore the masks AND their outlines
+    distinguish. ``inputs`` is therefore the masks AND any legacy outline
     (``_job_inputs_by_dir``), not the masks alone.
 
     Nothing under ``test``: a test run's record would name one frame as the
@@ -419,7 +439,6 @@ def _process_position(
     masks_processed = 0
     binary_written = 0
     shadow_written = 0
-    shadow_removed = 0
     all_errors: list[str] = []
     # A requested scope that supplies no input is not completed work: the loop
     # below used to `continue` past it and the position still reported ok with
@@ -443,13 +462,12 @@ def _process_position(
         # re-segmentation happen.
         written_by_dir: dict[Path, list[Path]] = {}
         for mask_path in mask_files:
-            outputs, errors, removed = _process_mask(mask_path)
+            outputs, errors = _process_mask(mask_path)
             masks_processed += 1
             if "binary" in outputs:
                 binary_written += 1
             if "shadow" in outputs:
                 shadow_written += 1
-            shadow_removed += len(removed)
             written_by_dir.setdefault(mask_path.parent, []).extend(
                 Path(pth) for pth in outputs.values()
             )
@@ -465,22 +483,19 @@ def _process_position(
         f"{pos_name}: {masks_processed} mask(s), {binary_written} binary, "
         f"{shadow_written} shadow"
     )
-    if shadow_removed:
-        msg += f", {shadow_removed} stale shadow(s) removed"
     if channels_without_masks:
         msg += f" (no in-scope mask under {', '.join(channels_without_masks)})"
     _emit(progress_callback, msg)
     # Every processed mask must write a _binary.tif (the always-expected output
     # verify checks). A per-mask binary failure therefore drops position ok so it
     # feeds rc, instead of leaving rc=0 while verification reports ok=False. A
-    # missing shadow is a conditional output and doesn't fail the position.
+    # missing shadow is reported in `errors` and doesn't fail the position.
     return {
         "pos": pos_name,
         "ok": binary_written == masks_processed,
         "masks_processed": masks_processed,
         "binary_written": binary_written,
         "shadow_written": shadow_written,
-        "shadow_removed": shadow_removed,
         "channels_without_masks": channels_without_masks,
         "errors": all_errors,
     }
@@ -519,7 +534,7 @@ def run(
 
     Reads positions and channels from config. For each mask file, writes:
       <stem>_binary.tif — binary (0/255) from cellpose label mask
-      <stem>_shadow.tif — binary minus cellpose outlines (only when outline file exists)
+      <stem>_shadow.tif — binary minus each cell's outline, computed from the mask
 
     Outputs are written alongside the input mask files inside Segmentation_masks/.
 
@@ -599,7 +614,6 @@ def run(
     total_masks = sum(r.get("masks_processed", 0) for r in results if r.get("ok"))
     total_binary = sum(r.get("binary_written", 0) for r in results if r.get("ok"))
     total_shadow = sum(r.get("shadow_written", 0) for r in results if r.get("ok"))
-    total_removed = sum(r.get("shadow_removed", 0) for r in results if r.get("ok"))
 
     # Report the losses, not just the survivors: a position whose channels held no
     # in-scope mask contributed nothing and used to be counted among the
@@ -638,8 +652,6 @@ def run(
             f"Accessory masks complete: {positions_ok} position(s), "
             f"{total_binary} binary + {total_shadow} shadow mask(s) written."
         )
-        if total_removed:
-            msg += f" {total_removed} stale shadow mask(s) removed."
         if positions_without_data:
             msg += (
                 f" {len(positions_without_data)} requested position(s) held no "
@@ -660,7 +672,6 @@ def run(
             "total_masks_processed": total_masks,
             "total_binary_written": total_binary,
             "total_shadow_written": total_shadow,
-            "total_shadow_removed": total_removed,
             "positions_without_data": positions_without_data,
             "results": results,
             "verification": verification,
@@ -741,23 +752,22 @@ def verify_accessory_masks_outputs(
                 max_files=job.max_frames,
             )
             # owns_dir=False: these directories are segmentation's, and hold its
-            # masks and outlines beside our binary/shadow pair — a whole-directory
+            # masks beside our binary/shadow pair — a whole-directory
             # file count means nothing here. The exact check it was ever a proxy
             # for is the one that applies: every recorded output still present.
             masks_in_position += len(mask_files)
             # Which inputs did the record on disk hash? One written before the
-            # outline joined the contract covers the masks alone, and holding it
-            # to the wider set would report every experiment processed before
-            # 2026-09-19 as "inputs changed".
-            masks_only = _masks_by_dir(mask_files)
+            # outline joined the contract covers the masks alone, and one written
+            # while the shadow came from an outline file covers that file too.
+            # Holding either to another set would report every experiment
+            # processed before the change as "inputs changed", so each is
+            # compared against the set it hashed.
             # Under test the record on disk (if any) is the FULL run's, over a
             # scope this check does not cover; a test run writes none (A2).
-            for out_dir, inputs in (
-                {} if job.test else _job_inputs_by_dir(mask_files)
-            ).items():
+            for out_dir in {} if job.test else _masks_by_dir(mask_files):
                 record = read_job_manifest(out_dir, ACCESSORY_MANIFEST_NAME)
-                if record is not None and record.get("inputs_scope") != INPUTS_SCOPE:
-                    inputs = masks_only.get(out_dir, [])
+                scope = INPUTS_SCOPE if record is None else record.get("inputs_scope")
+                inputs = _job_inputs_by_dir(mask_files, scope=scope).get(out_dir, [])
                 reason = manifest_contradicts_disk(
                     out_dir,
                     inputs=inputs,

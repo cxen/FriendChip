@@ -1380,13 +1380,6 @@ def _saved_labels(mask: np.ndarray) -> np.ndarray:
     return mask.astype(np.uint16, copy=False)
 
 
-def _label_outlines(labels: np.ndarray) -> np.ndarray:
-    """``labels`` on each cell's outline and 0 elsewhere."""
-    from skimage.segmentation import find_boundaries
-
-    return np.where(find_boundaries(labels, mode="inner"), labels, np.uint16(0))
-
-
 def _save_channel_masks(
     output_dir: Path,
     masks: list[np.ndarray],
@@ -1399,26 +1392,6 @@ def _save_channel_masks(
     for idx, src_path in enumerate(source_files):
         save_tiff_atomic(
             output_dir / f"{src_path.stem}_cp_masks.tif", _saved_labels(masks[idx])
-        )
-        total += 1
-    return total
-
-
-def _save_channel_outlines(
-    output_dir: Path,
-    masks: list[np.ndarray],
-    source_files: list[Path],
-) -> int:
-    """Save cell outlines as <stem>_cp_outlines.tif into output_dir.
-
-    Each outline pixel carries the cell label index; non-boundary pixels are 0.
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    total = 0
-    for idx, src_path in enumerate(source_files):
-        save_tiff_atomic(
-            output_dir / f"{src_path.stem}_cp_outlines.tif",
-            _label_outlines(_saved_labels(masks[idx])),
         )
         total += 1
     return total
@@ -2522,7 +2495,6 @@ def _derive_gfp_masks(
     )
     from scipy import ndimage as ndi
     from skimage.measure import label as label_make
-    from skimage.segmentation import find_boundaries
 
     from friendchip.runners._helpers import save_json_atomic
 
@@ -2921,10 +2893,9 @@ def _derive_gfp_masks(
         out_dir = gfp_output_dir / split if split else gfp_output_dir
         out_dir.mkdir(parents=True, exist_ok=True)
         gfp_stem = gfp_targets[key]
+        # No outline file beside it: accessory_masks computes the outline from
+        # the mask (`label_outlines`).
         _submit_write(out_dir / f"{gfp_stem}_cp_masks.tif", relabeled)
-        boundary = find_boundaries(relabeled, mode="inner")
-        outlines = np.where(boundary, relabeled, np.uint16(0))
-        _submit_write(out_dir / f"{gfp_stem}_cp_outlines.tif", outlines)
         if not derive_mcherry:
             return out_dir, gfp_stem, relabeled, None, None, None, 0
         # The mCherry channel from the same geometry: every Phase cell the
@@ -2969,10 +2940,6 @@ def _derive_gfp_masks(
         mch_dir.mkdir(parents=True, exist_ok=True)
         mch_stem = _derived_stem(phase_src.stem, phase_channel, mcherry_channel)
         _submit_write(mch_dir / f"{mch_stem}_cp_masks.tif", mch_relabeled)
-        mch_outlines = np.where(
-            find_boundaries(mch_relabeled, mode="inner"), mch_relabeled, np.uint16(0)
-        )
-        _submit_write(mch_dir / f"{mch_stem}_cp_outlines.tif", mch_outlines)
         return out_dir, gfp_stem, relabeled, mch_dir, mch_stem, mch_relabeled, n_orphans
 
     #: Totals over the carried frames, for the record and the log.
@@ -4560,7 +4527,8 @@ def _process_position(
         # owns_dir=False: `accessory_masks` writes `_binary.tif` / `_shadow.tif`
         # beside every mask here, so a whole-directory count reads 2-3x the manifest
         # and would re-segment a complete channel. Check that every recorded mask
-        # and outline is present instead (same shape as `lineage`).
+        # is present instead (same shape as `lineage`); an outline file an older
+        # record names is not asked for (`NO_LONGER_WRITTEN_SUFFIXES`).
         decision = _segmentation_resume_decision(
             output_root,
             pos,
@@ -4707,7 +4675,6 @@ def _process_position(
             targets.append((out_dir, masks, job_params))
             for target_dir, target_masks, target_params in targets:
                 n = _save_channel_masks(target_dir, target_masks, loaded)
-                _save_channel_outlines(target_dir, target_masks, loaded)
                 # LAST, and atomically: the manifest is the claim that this channel
                 # is done, so it may not exist until the masks it describes do — and
                 # not at all over a frame that could not be read: its `inputs` name
@@ -4717,10 +4684,9 @@ def _process_position(
                         target_dir,
                         stage="segmentation",
                         job=f"{pos}/{channel}",
+                        # The masks only: no outline file is written.
                         outputs=[
-                            target_dir / f"{src.stem}_cp_{kind}.tif"
-                            for src in loaded
-                            for kind in ("masks", "outlines")
+                            target_dir / f"{src.stem}_cp_masks.tif" for src in loaded
                         ],
                         inputs=files,
                         params=target_params,

@@ -210,7 +210,7 @@ rate is a relative change over one pair, not a fitted slope of ln(area) like `gr
 | Key | Default | What it does |
 |---|---|---|
 | `optical_flow.enabled` | `false` | Runs the stage. Off, it returns rc=0 with a note. |
-| `optical_flow.mask_types` | `["binary"]` | The mask sets to use, one output tree each. `accessory_masks` writes `binary` and `shadow`; segmentation writes `cp_masks` and `outlines`. |
+| `optical_flow.mask_types` | `["binary"]` | The mask sets to use, one output tree each. `accessory_masks` writes `binary` and `shadow`; segmentation writes `cp_masks`. `outlines` is retired and refused: segmentation writes no outline files any more. |
 | `optical_flow.pairing_mode` | `paired` | `paired` compares consecutive images of the channel. `unpaired` compares consecutive masks of the selected type. |
 | `optical_flow.denoised_method` | `null` | `paired` mode only. The name of a denoising **method** (`wavelet`, `tv`, …) whose images to read; blank = the raw TIFFs. |
 | `optical_flow.save_visualizations` | `true` | Draws the per-frame sheets and their movie. Off, the stage still writes the flow fields, the tables and the two run-level figures, and runs much faster. `--test` never draws the sheets. |

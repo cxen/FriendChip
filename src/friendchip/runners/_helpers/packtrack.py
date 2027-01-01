@@ -369,6 +369,10 @@ def _solve(gain: np.ndarray, used: Any, *, whole: bool) -> np.ndarray:
     """The cheapest shares in 0..1 that use no cell more than once."""
     from scipy.optimize import Bounds, LinearConstraint, milp
 
+    # The solver's presolve stays on for both steps. Off in the relaxed step it saved
+    # about 3 ms a frame pair and took the same set wherever the costs differed, but
+    # between two sets of exactly equal cost it took the other one in 29 of 2,000
+    # planted problems: the links would no longer be the same.
     solved = milp(
         gain,
         constraints=LinearConstraint(used, -np.inf, 1),

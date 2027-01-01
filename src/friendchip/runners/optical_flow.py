@@ -76,6 +76,7 @@ from friendchip.runners._helpers import (
     report_job_progress,
     reporter_channels,
     restore_export_contrast,
+    retired_mask_type_refusal,
     run_jobs_parallel,
     save_json_atomic,
     save_npy_atomic,
@@ -2839,7 +2840,8 @@ def _empty_scope_refusal(config: Mapping[str, Any], sc: _OfScope) -> str | None:
     """Why run refuses a scope with no position or no channel, or `None`.
 
     Run, verify and the preview all ask here ([INV-11]), so a config the run
-    refuses never verifies complete over nothing found. Under
+    refuses never verifies complete over nothing found. A retired
+    mask set (`retired_mask_type_refusal`) is refused here too. Under
     ``acquisition.fluorescence_is_expression`` `_resolve_channels` drops every
     reporter, so a ``channels.selected`` of reporters only leaves no channel; the
     refusal names them rather than calling the selection empty.
@@ -2851,6 +2853,9 @@ def _empty_scope_refusal(config: Mapping[str, Any], sc: _OfScope) -> str | None:
     """
     if not sc.positions:
         return "No positions selected (positions.selected)"
+    retired = retired_mask_type_refusal(sc.mask_types)
+    if retired is not None:
+        return f"optical_flow.mask_types: {retired}"
     if sc.channels:
         return None
     reporters = reporter_channels(config)

@@ -420,7 +420,7 @@ export const PARAM_HELP = {
 
   // ── Optical Flow ──────────────────────────────────────────────────────────
   "of-mask-types": { icon: "ic-source", title: "Mask types",
-    body: "<strong>binary</strong> (default) and <strong>shadow</strong> need the accessory_masks stage first; <strong>cp_masks</strong> and <strong>outlines</strong> come from segmentation.",
+    body: "<strong>binary</strong> (default) and <strong>shadow</strong> need the accessory_masks stage first; <strong>cp_masks</strong> comes from segmentation. <strong>outlines</strong> is retired and refused.",
     why: "The flow analysis needs to know where the cells are, and each kind of mask marks them differently." },
   "of-pairing": { icon: "ic-flow", title: "Pairing mode",
     body: "<strong>Paired</strong>: flow on the channel's images; the mask sets the low-speed cut and what the figures average over, and does not clip the stored field. <strong>Unpaired</strong>: flow on the masks.",

@@ -6,6 +6,49 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.9.0] — 2027-01-01
+
+### Highlights
+
+- **A speed release: no result changes.** Every table, mask and figure comes out as in 1.8.0.
+- **Segmentation writes half as many files.** It no longer saves an outline image beside every mask;
+  the one stage that used them computes the outline from the mask.
+- **Partner and own densities are counted about five times faster** (`proximity`,
+  `growth_radius_analysis`).
+- **`data_quality` and `single_cell_analysis` read their tables several times faster.**
+- **New lineage stacks open a few frames without reading the whole movie**, which matters most on a
+  network share.
+
+### Upgrading from 1.8.0
+
+- **Nothing has to be run again.** Masks, tracks and analyses made by 1.8.0 stay current.
+- **The `bioio` environment gains `numba`.** `friendchip self-update` installs it.
+- **The nine stages that keep an unchanged split** (`growth_time_analysis`, `growth_significance`,
+  `single_cell_analysis`, `interaction_model`, `growth_movies`, `growth_radius_movies`,
+  `growth_radius_analysis`, `growth_depth_analysis`, `lineage_selection`) did not change.
+- **Outline files are no longer used.** A `_cp_outlines.tif` on disk is never read or asked for and
+  can be deleted. Existing shadow masks stay valid; run `accessory_masks` once after deleting outlines,
+  and it writes identical ones.
+- **`optical_flow.mask_types: outlines` is refused.** Use `cp_masks`, `binary` or `shadow`.
+- **Every mask gets a shadow mask**, also one that had no outline file beside it.
+
+### Changed
+
+- **The counting step behind partner and own densities is about five times faster**, with the same
+  numbers (`proximity`, `growth_radius_analysis`). The `bioio` environment gains `numba` for it; without
+  `numba` the earlier code runs.
+- **Segmentation writes no `_cp_outlines.tif`**, which halves the files it writes and every mask
+  folder's listing. `accessory_masks` computes each outline from the mask and writes the same shadow
+  masks.
+- **A sample of frames reads faster from a lineage stack.** New `tracking_strack.h5`
+  and `segmentations_strack.h5` files hold one frame per chunk: same values, about 2% larger.
+  Stacks already written are read as before.
+- **`data_quality` recomputes growth rates about ten times faster.** The check reads
+  each column once per table where it built a table per track. Rates, counts and flags are unchanged.
+- **`single_cell_analysis` reads its tables several times faster.** Each track's
+  measures come from columns read as numbers once per table. Every output value is unchanged.
+
+
 ## [1.8.0] — 2026-12-31
 
 ### Highlights
@@ -1504,7 +1547,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/cxen/FriendChip/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/cxen/FriendChip/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/cxen/FriendChip/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/cxen/FriendChip/compare/v1.5.1...v1.6.0

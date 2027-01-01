@@ -23,8 +23,10 @@ so a change here makes every stored value out of date.
 # The label-id check above was on 20250612 Pos02.
 from __future__ import annotations
 
+import importlib
+import logging
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -164,6 +166,116 @@ def disk_row_spans(radius: float) -> tuple[np.ndarray, np.ndarray]:
     return dys[keep], (kernel.sum(axis=1)[keep] // 2).astype(np.int64)
 
 
+def _disc_count_rows(
+    rowcum: np.ndarray,
+    dys: np.ndarray,
+    hws: np.ndarray,
+    ys: np.ndarray,
+    xs: np.ndarray,
+    row0: int,
+    row1: int,
+    col0: int,
+    col1: int,
+) -> np.ndarray:
+    """`FrameDiskSampler.counts_at` as a loop over cells and disk rows.
+
+    The same clipping, in the same order, as `FrameDiskSampler._segments`; compiled
+    by `_compiled_kernels` when numba is installed. Every argument is int64, and the
+    bounds lie inside ``rowcum``'s frame (the caller checks: no index is checked here).
+    """
+    out = np.zeros(ys.size, dtype=np.int64)
+    for i in range(ys.size):
+        total = 0
+        for k in range(dys.size):
+            row = ys[i] + dys[k]
+            if row < row0 or row >= row1:
+                continue
+            hi = min(max(xs[i] + hws[k], col0 - 1), col1 - 1)
+            lo = min(max(xs[i] - hws[k], col0), col1)
+            if hi >= lo:
+                total += rowcum[row, hi + 1] - rowcum[row, lo]
+        out[i] = total
+    return out
+
+
+def _disc_area_rows(
+    dys: np.ndarray,
+    hws: np.ndarray,
+    ys: np.ndarray,
+    xs: np.ndarray,
+    row0: int,
+    row1: int,
+    col0: int,
+    col1: int,
+) -> np.ndarray:
+    """`FrameDiskSampler.area_at` as a loop over cells and disk rows (see
+    `_disc_count_rows`)."""
+    out = np.zeros(ys.size, dtype=np.int64)
+    for i in range(ys.size):
+        total = 0
+        for k in range(dys.size):
+            row = ys[i] + dys[k]
+            if row < row0 or row >= row1:
+                continue
+            hi = min(max(xs[i] + hws[k], col0 - 1), col1 - 1)
+            lo = min(max(xs[i] - hws[k], col0), col1)
+            if hi >= lo:
+                total += hi - lo + 1
+        out[i] = total
+    return out
+
+
+#: ``(counts, area)`` once resolved; ``None`` = the numpy gather serves every call.
+_KERNELS: tuple[Callable[..., np.ndarray], Callable[..., np.ndarray]] | None = None
+_KERNELS_RESOLVED = False
+
+
+def _compiled_kernels() -> (
+    tuple[Callable[..., np.ndarray], Callable[..., np.ndarray]] | None
+):
+    """The two disc loops compiled by numba, or None where they cannot be.
+
+    numba is optional: without it, with its JIT switched off, or when the compile
+    fails, the numpy gather runs and gives the same integers. The loops are compiled
+    once per process, eagerly, on one thread (no ``parallel``), so a worker's thread
+    cap needs nothing from here. The machine code is cached on disk where numba finds
+    a writable place (``NUMBA_CACHE_DIR``, else ``__pycache__`` beside this file, else
+    the account's own cache directory, so a read-only shared install still caches per
+    account); with none, it is compiled again in each process.
+    """
+    global _KERNELS, _KERNELS_RESOLVED
+    if _KERNELS_RESOLVED:
+        return _KERNELS
+    kernels = None
+    try:
+        numba = importlib.import_module("numba")
+    except ImportError:
+        numba = None
+    # A directory that merely shares the name imports as an empty package: no
+    # ``config`` there reads as the JIT being off.
+    jit_off = getattr(getattr(numba, "config", None), "DISABLE_JIT", True)
+    if numba is not None and not jit_off:
+        i8 = "int64[::1]"
+        cells = f"{i8}, {i8}, {i8}, {i8}, int64, int64, int64, int64"
+        count_sig = f"int64[::1](int64[:, ::1], {cells})"
+        area_sig = f"int64[::1]({cells})"
+        for cache in (True, False):
+            try:
+                kernels = (
+                    numba.njit(count_sig, nogil=True, cache=cache)(_disc_count_rows),
+                    numba.njit(area_sig, nogil=True, cache=cache)(_disc_area_rows),
+                )
+                break
+            except Exception as exc:  # noqa: BLE001 - besteffort
+                # No writable cache place, or a compile numba cannot do here:
+                # try without the cache, then leave the numpy gather in charge.
+                logging.getLogger(__name__).debug(
+                    "disc counts: numba compile (cache=%s) failed: %s", cache, exc
+                )
+    _KERNELS, _KERNELS_RESOLVED = kernels, True
+    return kernels
+
+
 # The field-vs-sample ratio below was measured on 20260820.
 class DiskSampler:
     """Disk-occupancy counts at CELL CENTROIDS from row prefix sums — no field.
@@ -176,6 +288,10 @@ class DiskSampler:
     ``(n_cells, rows)`` gather of segment sums. Exact int64 integers, where the
     FFT path was ``np.rint`` of a float that matched them in every tested case;
     the caller casts to the dtype its downstream arithmetic always used.
+
+    With numba installed the gather is a compiled loop over cells and disk rows on
+    the same prefix sums (`_compiled_kernels`), about ten times faster and the same
+    integers.
     """
 
     def __init__(self, radii: Sequence[float]) -> None:
@@ -230,8 +346,46 @@ class FrameDiskSampler:
         lo = np.clip(xs[:, None] - hws[None, :], col0, col1)
         return rows, in_rows, lo, hi
 
+    def _compiled_args(
+        self, radius: float, ys: np.ndarray, xs: np.ndarray
+    ) -> tuple[Any, ...] | None:
+        """The compiled loops' shared arguments, or None where the numpy gather must
+        serve: no compiled loop, or an input the loop does not index safely."""
+        dys, hws = self._spans[float(radius)]
+        if _compiled_kernels() is None:
+            return None
+        ys, xs = np.asarray(ys), np.asarray(xs)
+        row0, row1, col0, col1 = self.bounds
+        rowcum = self._rowcum
+        if not (
+            ys.ndim == 1
+            and xs.shape == ys.shape
+            and ys.dtype.kind in "iu"
+            and xs.dtype.kind in "iu"
+            and rowcum.ndim == 2
+            and rowcum.dtype == np.int64
+            and rowcum.flags.c_contiguous
+            and 0 <= row0 <= row1 <= rowcum.shape[0]
+            and 0 <= col0 <= col1 < rowcum.shape[1]
+        ):
+            return None
+        return (
+            np.ascontiguousarray(dys, dtype=np.int64),
+            np.ascontiguousarray(hws, dtype=np.int64),
+            np.ascontiguousarray(ys, dtype=np.int64),
+            np.ascontiguousarray(xs, dtype=np.int64),
+            int(row0),
+            int(row1),
+            int(col0),
+            int(col1),
+        )
+
     def counts_at(self, radius: float, ys: np.ndarray, xs: np.ndarray) -> np.ndarray:
         """Occupied pixels within *radius* of each ``(ys, xs)``, int64."""
+        args = self._compiled_args(radius, ys, xs)
+        kernels = _compiled_kernels()
+        if args is not None and kernels is not None:
+            return kernels[0](self._rowcum, *args)
         rows, in_rows, lo, hi = self._segments(radius, ys, xs)
         rows_c = np.clip(rows, 0, self.shape[0] - 1)
         seg = self._rowcum[rows_c, hi + 1] - self._rowcum[rows_c, lo]
@@ -241,6 +395,10 @@ class FrameDiskSampler:
     def area_at(self, radius: float, ys: np.ndarray, xs: np.ndarray) -> np.ndarray:
         """In-frame pixels of the disk at each ``(ys, xs)`` (the border-clipped
         divisor a dense convolution of a ones-frame gave), int64."""
+        args = self._compiled_args(radius, ys, xs)
+        kernels = _compiled_kernels()
+        if args is not None and kernels is not None:
+            return kernels[1](*args)
         _rows, in_rows, lo, hi = self._segments(radius, ys, xs)
         width = np.clip(hi - lo + 1, 0, None)
         return np.where(in_rows, width, 0).sum(axis=1)

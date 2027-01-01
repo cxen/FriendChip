@@ -495,7 +495,7 @@ def outlined(
     """
     import numpy as np
 
-    from friendchip.runners.segmentation import _label_outlines
+    from friendchip.runners._helpers import label_outlines
 
     # Enlarged before the outlines are found, so a line is thin beside a cell.
     factor = max(1, drawn_side // max(grey.shape))
@@ -516,14 +516,14 @@ def outlined(
         left_out = np.kron(at_edge, block) > 0
         tint = np.array(_LEFT_OUT_BGR, np.float32)
         drawn[left_out] = (0.5 * drawn[left_out] + 0.5 * tint).astype(np.uint8)
-        drawn[_label_outlines(np.kron(at_edge, block)) > 0] = _LEFT_OUT_BGR
-    drawn[_label_outlines(np.kron(labels, block)) > 0] = _OUTLINE_BGR
+        drawn[label_outlines(np.kron(at_edge, block)) > 0] = _LEFT_OUT_BGR
+    drawn[label_outlines(np.kron(labels, block)) > 0] = _OUTLINE_BGR
     if marked is not None:
         # Tinted as well: one outline among hundreds is not seen.
         inside = np.kron(marked, block) > 0
         red = np.array(_MARKED_BGR, np.float32)
         drawn[inside] = (0.6 * drawn[inside] + 0.4 * red).astype(np.uint8)
-        drawn[_label_outlines(np.kron(marked, block)) > 0] = _MARKED_BGR
+        drawn[label_outlines(np.kron(marked, block)) > 0] = _MARKED_BGR
     return drawn
 
 

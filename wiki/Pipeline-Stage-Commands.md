@@ -465,10 +465,12 @@ records that show what the rule did. This section lists the command's settings, 
 | File | What it holds |
 |---|---|
 | `<stem>_cp_masks.tif` | One frame's cells: uint16 labels, 0 = background. |
-| `<stem>_cp_outlines.tif` | Each cell's boundary pixels, carrying its label. |
 | `_job.json` | The record of what Omnipose segmented. `off_settings_frames` lists the frames that ran off your configured settings. |
 | `_derived_job.json` | The record of a derived channel. |
 | `identity_frames.json`, `identity_confidence.json` | What the identity rule did, per frame and per cell ([[Segmentation and Identity]] → *Records you can check*). |
+
+A `<stem>_cp_outlines.tif` beside a mask was written by a version before this one. No stage writes, reads
+or asks for those files, and you can delete them.
 
 The evidence masks go to `<Channel>_omnipose/`. They are never tracked.
 
@@ -608,8 +610,8 @@ stay as they are.
 | File | Content |
 |---|---|
 | `<stem>_binary.tif` | 255 inside a cell, 0 outside. One beside every `<stem>_cp_masks.tif` of the selected positions and channels, within each position's frame range. |
-| `<stem>_shadow.tif` | The binary minus the outline pixels, which separates touching cells. Written where an outline file exists: `<stem>_cp_outlines.tif` (any non-zero pixel), or a legacy `<stem>_outlines.jpeg` when there is one (pixels brighter than 240). |
-| `_accessory_masks_job.json` | The record: what the run wrote, and the masks and outlines it read. |
+| `<stem>_shadow.tif` | The binary minus each cell's outline pixels, which separates touching cells. One beside every binary. The outline is computed from the mask; a legacy `<stem>_outlines.jpeg` beside the mask is read instead (pixels brighter than 240). |
+| `_accessory_masks_job.json` | The record: what the run wrote, and the masks and legacy outlines it read. |
 
 **When to use:** before `optical_flow`, in either mode. `optical_flow.mask_types` (default `["binary"]`)
 asks for these masks, and `optical_flow` fails a job by name when the type it asks for is missing.
@@ -624,12 +626,14 @@ asks for these masks, and `optical_flow` fails a job by name when the type it as
 nothing. A switch that is not `true` or `false` is refused by name.
 
 **Re-run it after segmenting again.** Nothing does so automatically.
-`friendchip verify accessory_masks` reports a directory as stale when its masks or outlines have changed
-since.
+`friendchip verify accessory_masks` reports a directory as stale when its masks or legacy outlines have
+changed since.
 
 - **A shadow is optional.** A shadow that cannot be written does not fail the run. Its error is in
   `details.results[].errors`. Read that list when you use `shadow` masks.
-- **A shadow whose outline was deleted** is removed by the next run.
+- **A `<stem>_cp_outlines.tif` is never read.** A run before this version made the shadow from that file.
+  Such a folder still verifies while those files are there. Once you delete them it reads as stale
+  until the stage runs again, which writes the same shadows.
 - **Nothing in scope.** A run that finds no mask at all fails. A channel or position without masks is
   named by the run and by `verify` (`missing_positions`, `positions_without_data`).
 - **`--test`** writes its one frame in place and no record. The frame is identical to a full run's.

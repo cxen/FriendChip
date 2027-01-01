@@ -305,6 +305,13 @@ def _count_outputs(
     return n
 
 
+# back-compat: 2027-01-01 records written while segmentation saved outline files.
+#: Endings of outputs an older version recorded and no stage writes or reads any
+#: more: segmentation's outline files. A record naming one stands
+#: whether the file is still on disk or was deleted, so it is never demanded.
+NO_LONGER_WRITTEN_SUFFIXES: tuple[str, ...] = ("_cp_outlines.tif",)
+
+
 def job_is_complete(
     output_dir: Path,
     *,
@@ -325,7 +332,7 @@ def job_is_complete(
 
     ``owns_dir=False`` is for a directory shared with other outputs, or with a second
     stage. The file count means nothing there, so every recorded output must be present
-    instead.
+    instead, except one ending in `NO_LONGER_WRITTEN_SUFFIXES`.
 
     ``name`` selects the record when a directory holds more than one
     (:func:`job_manifest_path`).
@@ -407,7 +414,12 @@ def job_is_complete(
             )
 
     if deep or not owns_dir:
-        missing = [n for n in listed if not (output_dir / n).is_file()]
+        missing = [
+            n
+            for n in listed
+            if not n.endswith(NO_LONGER_WRITTEN_SUFFIXES)
+            and not (output_dir / n).is_file()
+        ]
         if missing:
             return ResumeDecision(
                 False, f"{len(missing)} recorded output(s) missing (e.g. {missing[0]})"

@@ -2854,7 +2854,6 @@ def _collect_masks(channel_dir: Path, mask_suffix: str) -> list[Path]:
 _MASK_SUFFIX_MAP: dict[str, str] = {
     # segmentation
     "cp_masks": "_cp_masks.tif",
-    "outlines": "_cp_outlines.tif",
     # accessory_masks (run it first, or these match nothing)
     "binary": "_binary.tif",
     "shadow": "_shadow.tif",
@@ -2864,10 +2863,39 @@ _MASK_SUFFIX_MAP: dict[str, str] = {
 # message. Keyed the same as _MASK_SUFFIX_MAP.
 _MASK_PRODUCER: dict[str, str] = {
     "cp_masks": "segmentation",
-    "outlines": "segmentation",
     "binary": "accessory_masks",
     "shadow": "accessory_masks",
 }
+
+
+#: Mask types no stage writes any more, each with what to say to a config or an
+#: old flow tree that names it. Segmentation wrote `_cp_outlines.tif` until
+#: 2027-01-01; a file of that name still on disk may be older than the
+#: masks beside it, so it is never read.
+RETIRED_MASK_TYPES: dict[str, str] = {
+    "outlines": (
+        "the 'outlines' mask set is retired: segmentation no longer writes "
+        "_cp_outlines.tif, and an outline file still on disk is not read. Set "
+        "optical_flow.mask_types to cp_masks, binary or shadow."
+    ),
+}
+
+
+def retired_mask_type_refusal(mask_types: Iterable[str]) -> str | None:
+    """Why a mask-type selection is refused for naming a retired set, or `None`.
+
+    Optical flow asks at its scope and `growth_of` per flow tree, so neither
+    looks for a file nothing writes.
+
+    Args:
+        mask_types: The mask-set names (``optical_flow.mask_types``, or one flow
+            tree's).
+    """
+    for mask_type in mask_types:
+        reason = RETIRED_MASK_TYPES.get(mask_type)
+        if reason is not None:
+            return reason
+    return None
 
 
 def member_config(exp_dir: Path) -> dict[str, Any] | None:
@@ -3197,7 +3225,8 @@ def _frame_number_from_name(path: Path) -> int:
 #: Stems this parser strips before looking for a frame number, LONGEST FIRST.
 #: Derived from `_MASK_SUFFIX_MAP` — the catalogue of what segmentation and
 #: accessory_masks actually write — plus historical spellings kept for masks on
-#: disk from other tools. It was a hand-kept literal list, and it had drifted:
+#: disk from other tools, and the `_cp_outlines` segmentation wrote until
+#: 2027-01-01. It was a hand-kept literal list, and it had drifted:
 #: it carried `_outlines` while the producer writes `_cp_outlines.tif`, so an
 #: outline mask stripped to `img_0007_cp` and the terminal-digit regex failed.
 #: `optical_flow` imports this as `_frame_number` and therefore dropped every

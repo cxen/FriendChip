@@ -225,6 +225,19 @@ def stream_csv_atomic(path: Path | str) -> Generator[Path]:
         raise
 
 
+def _frame_chunks(shape: tuple[int, ...]) -> tuple[int, ...] | bool:
+    """The chunk layout of a compressed stack: one frame per chunk, else h5py's own.
+
+    h5py's automatic chunks of a label stack are tens of frames deep, so a reader
+    of one plane inflates them all: a 12-frame sample of a lineage stack read
+    161 MB where 6.5 MB held its planes. Only a 3-D dataset with no
+    empty axis is a stack of frames; anything else keeps the automatic layout.
+    """
+    if len(shape) == 3 and all(int(n) > 0 for n in shape):
+        return (1, int(shape[1]), int(shape[2]))
+    return True
+
+
 def save_h5_atomic(
     path: Path,
     datasets: dict[str, np.ndarray],
@@ -241,7 +254,9 @@ def save_h5_atomic(
     (mostly zeros; `tracking_strack.h5`). Pass ``None`` for float32 fields:
     measured on a 120x351x437 optical-flow stack, gzip-4 saved 7 % of the bytes
     for a 100x slower write (1 617 vs 16 ms) and a 20x slower read, and lzf
-    saved nothing at all. Readers are codec-agnostic.
+    saved nothing at all. Readers are codec-agnostic. A gzipped 3-D
+    dataset is chunked one frame per chunk (`_frame_chunks`), so a reader of a
+    few planes inflates only those; an uncompressed one stays contiguous.
 
     Args:
         path: Destination HDF5 file; its parent directory is created if missing.
@@ -295,6 +310,7 @@ def save_h5_atomic(
                                 compression="gzip",
                                 compression_opts=4,
                                 shuffle=shuffle,
+                                chunks=_frame_chunks(np.shape(data)),
                             )
                         else:
                             fh.create_dataset(name, data=data, compression=compression)

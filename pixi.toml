@@ -2,7 +2,7 @@
 authors = ["cxen <c_x_@outlook.com>"]
 channels = ["conda-forge"]
 name = "friendchip"
-version = "1.8.0"
+version = "1.9.0"
 platforms = ["osx-arm64", "linux-64"]
 
 [environments]
@@ -105,6 +105,10 @@ pillow = "*"
 scikit-image = "*"
 pywavelets = "*"
 scipy = "*"
+# Optional at run time: compiles the disc-count loops of _helpers/density.py, which give
+# the numpy path's integers about five times sooner a frame; without it that
+# path runs. On the conda side so that numba, llvmlite and numpy are solved together.
+numba = "*"
 seaborn = "*"
 statsmodels = "*"
 # Stays for scripts/generate_logo.py, the maintainer script that draws the animated logo with
@@ -236,8 +240,8 @@ channel-priority = "disabled"
 # opencv-python-headless, which pixi installs *over* any conda build of the
 # same name. Declaring both gave mixed provenance on an ABI-sensitive env
 # (same class as the py3.14 torchvision/libjpeg collision) — the PyPI ones are
-# authoritative, so only they are installed. No env declares numba: src/'s one
-# direct import (_helpers/compute.py) is a guarded probe that skips without it.
+# authoritative, so only they are installed. Only bioio declares numba;
+# _helpers/compute.py's import here is a guarded probe that skips without it.
 [feature.omnipose.dependencies]
 python = "3.11.*"
 cmake = "*"
