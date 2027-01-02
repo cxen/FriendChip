@@ -25,7 +25,6 @@ import contextlib
 import gc
 import importlib
 import io
-import itertools
 import json
 import logging
 import re
@@ -33,7 +32,6 @@ import shutil
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
@@ -341,16 +339,6 @@ LINEAGE_TABLE_COLUMNS = (
 )
 
 
-@dataclass(slots=True)
-class _PendingTrack:
-    """A cell waiting to start (or continue) a track during the traversal."""
-
-    frame_ix: int
-    label: int
-    track: int
-    parent_track: int | None
-
-
 def _assign_tracks_dfs(
     lineage_dicts: list[dict[int, list[int]]],
     seg_stack: np.ndarray,
@@ -377,76 +365,77 @@ def _assign_tracks_dfs(
 
     n_stack = int(seg_stack.shape[0])
     n_links = len(lineage_dicts)
-    id_source = itertools.count(1)
+    next_id = 1
     written: set[tuple[int, int]] = set()
-    records: list[dict[str, Any]] = []
+    # One list per column and plain tuples on the stack: a dict per row and an
+    # object per pending cell were most of this walk's time.
+    frames: list[int] = []
+    labels: list[int] = []
+    tracks: list[int] = []
+    trees: list[int] = []
+    splits: list[int] = []
+    mothers: list[float] = []
     division_ids: dict[int, tuple[int, int]] = {}
+    nan = float("nan")
+    no_successors: list[int] = []  # never written to
 
-    def _successors(frame_ix: int, label: int) -> list[int]:
-        if frame_ix >= n_links:
-            return []
-        return list(lineage_dicts[frame_ix].get(label, ()))
-
-    def _walk_tree(root_frame: int, root_label: int) -> None:
-        tree_id = next(id_source)
-        work = [_PendingTrack(root_frame, root_label, tree_id, None)]
-        while work:
-            item = work.pop()
-            key = (item.frame_ix, item.label)
-            if key in written:
+    for root_frame in range(min(n_frames, n_stack)):
+        present = np.unique(seg_stack[root_frame])
+        for root_label in present[present > 0].tolist():
+            root_label = int(root_label)
+            if (root_frame, root_label) in written:
                 continue
-            written.add(key)
-            successors = _successors(item.frame_ix, item.label)
-            records.append(
-                {
-                    "frame": item.frame_ix,
-                    "labelID": item.label,
-                    "trackID": item.track,
-                    "lineageID": tree_id,
-                    "split": 1 if len(successors) == 2 else 0,
-                    "trackID_mother": (
-                        np.nan
-                        if item.parent_track is None
-                        else float(item.parent_track)
-                    ),
-                }
-            )
-            if item.frame_ix + 1 >= n_frames:
-                continue
-            next_frame = item.frame_ix + 1
-            if len(successors) == 1:
-                work.append(
-                    _PendingTrack(
-                        next_frame, int(successors[0]), item.track, item.parent_track
-                    )
-                )
-            elif len(successors) == 2:
-                first_id = next(id_source)
-                second_id = next(id_source)
-                division_ids[item.track] = (first_id, second_id)
-                # LIFO: the second-listed successor is pushed last, so its
-                # subtree is walked first.
-                work.append(
-                    _PendingTrack(next_frame, int(successors[0]), first_id, item.track)
-                )
-                work.append(
-                    _PendingTrack(next_frame, int(successors[1]), second_id, item.track)
-                )
+            tree_id = next_id
+            next_id += 1
+            # (frame, label, track, mother track or None)
+            work: list[tuple[int, int, int, int | None]] = [
+                (root_frame, root_label, tree_id, None)
+            ]
+            while work:
+                frame_ix, label, track, parent_track = work.pop()
+                key = (frame_ix, label)
+                if key in written:
+                    continue
+                written.add(key)
+                successors = no_successors
+                if frame_ix < n_links:
+                    successors = lineage_dicts[frame_ix].get(label, no_successors)
+                n_successors = len(successors)
+                frames.append(frame_ix)
+                labels.append(label)
+                tracks.append(track)
+                trees.append(tree_id)
+                splits.append(1 if n_successors == 2 else 0)
+                mothers.append(nan if parent_track is None else float(parent_track))
+                next_frame = frame_ix + 1
+                if next_frame >= n_frames:
+                    continue
+                if n_successors == 1:
+                    work.append((next_frame, int(successors[0]), track, parent_track))
+                elif n_successors == 2:
+                    first_id = next_id
+                    second_id = next_id + 1
+                    next_id += 2
+                    division_ids[track] = (first_id, second_id)
+                    # LIFO: the second-listed successor is pushed last, so its
+                    # subtree is walked first.
+                    work.append((next_frame, int(successors[0]), first_id, track))
+                    work.append((next_frame, int(successors[1]), second_id, track))
 
-    for frame_ix in range(min(n_frames, n_stack)):
-        present = np.unique(seg_stack[frame_ix])
-        for label in present[present > 0].tolist():
-            if (frame_ix, int(label)) not in written:
-                _walk_tree(frame_ix, int(label))
-
-    table = pd.DataFrame.from_records(
-        records,
-        columns=["frame", "labelID", "trackID", "lineageID", "split", "trackID_mother"],
-    )
-    if table.empty:
+    if not frames:
         empty = pd.DataFrame(columns=list(LINEAGE_TABLE_COLUMNS))
         empty.index = pd.RangeIndex(1, 1)
         return empty
+    table = pd.DataFrame(
+        {
+            "frame": frames,
+            "labelID": labels,
+            "trackID": tracks,
+            "lineageID": trees,
+            "split": splits,
+            "trackID_mother": mothers,
+        }
+    )
 
     for column in ("frame", "labelID", "trackID", "lineageID", "split"):
         table[column] = table[column].astype("int64")
@@ -469,6 +458,12 @@ def _assign_tracks_dfs(
 # ---------------------------------------------------------------------------
 # Relabel the mask stack from segmentation label to track id
 # ---------------------------------------------------------------------------
+
+
+#: `_relabel_stack_by_track` builds a per-frame lookup table only while the largest
+#: label is at most this many times the frame's pixel count (plus a uint16's range);
+#: above it the table would cost more than the search it replaces.
+_RELABEL_TABLE_MAX_FACTOR = 4
 
 
 def _relabel_stack_by_track(label_stack: np.ndarray, track_df: Any) -> np.ndarray:
@@ -517,12 +512,29 @@ def _relabel_stack_by_track(label_stack: np.ndarray, track_df: Any) -> np.ndarra
 
     slot_ids, slot_starts = np.unique(row_frames, return_index=True)
     slot_stops = np.append(slot_starts[1:], row_frames.size)
+    by_table = np.issubdtype(label_stack.dtype, np.integer)
     for slot, start, stop in zip(
         slot_ids.tolist(), slot_starts.tolist(), slot_stops.tolist(), strict=True
     ):
         keys = row_labels[start:stop]
         targets = row_tracks[start:stop]
         plane = label_stack[slot]
+        if plane.size == 0:
+            continue
+        if by_table:
+            low = int(plane.min())
+            top = int(plane.max())
+            if low >= 0 and top <= _RELABEL_TABLE_MAX_FACTOR * plane.size + 65535:
+                # One table per frame, every label to itself and a row's label
+                # to its track; a row whose label is not in the frame can match
+                # no pixel.
+                last_of_run = np.append(keys[1:] != keys[:-1], True)
+                usable = last_of_run & (keys >= 0) & (keys <= top)
+                table = np.arange(top + 1, dtype=relabelled.dtype)
+                table[keys[usable]] = targets[usable]
+                relabelled[slot] = table[plane]
+                continue
+        # Negative labels, a label far above the pixel count, a non-integer stack.
         hit_ix = np.searchsorted(keys, plane, side="right") - 1
         safe_ix = np.clip(hit_ix, 0, keys.size - 1)
         matched = (hit_ix >= 0) & (keys[safe_ix] == plane)
@@ -861,9 +873,73 @@ def _write_hdf5_files(
         # index↔frame mapping stored as DATA rather than left as a convention
         # each consumer re-derives (the absolute-frame-numbering plan).
         datasets["frames"] = frame_numbers.astype(np.int32)
-    save_h5_atomic(data_file, datasets, shuffle=True)
+    # The Phase images are stored as they are: gzip saved a third of their bytes
+    # for most of the stack's write time; the labels stay compressed.
+    save_h5_atomic(data_file, datasets, uncompressed=("images",))
     save_h5_atomic(seg_file, {"segmentations": segmentations.astype(np.int32)})
     return data_file, seg_file
+
+
+def _table_csv_text(table: Any, *, index: bool, index_label: str | None) -> str:
+    """The text pandas prints for ``table`` with these index options, byte for byte.
+
+    A table of plain NumPy float32/float64 and integer columns, under unique column
+    names and (when written) a plain integer index, is printed a column at a time and
+    the rows joined: pandas' own conversion per value, without its row-by-row writer. The header line is pandas'. Every other table (no rows, a text, bool
+    or extension column, one field a row, which the csv module quotes when empty) is
+    pandas' text unchanged.
+    """
+    import os
+
+    import pandas as pd
+
+    def by_pandas() -> str:
+        return table.to_csv(  # atomic-exempt: in-memory string, no file
+            index=index, index_label=index_label
+        )
+
+    if type(table) is not pd.DataFrame or len(table) == 0:
+        return by_pandas()
+    columns = table.columns
+    if isinstance(columns, pd.MultiIndex) or not columns.is_unique:
+        return by_pandas()
+    if len(columns) + (1 if index else 0) < 2:
+        return by_pandas()
+
+    def plain(dtype: Any, kinds: str) -> bool:
+        return (
+            isinstance(dtype, np.dtype)
+            and dtype.kind in kinds
+            and (dtype.kind != "f" or dtype.itemsize in (4, 8))
+        )
+
+    if not all(plain(dtype, "fiu") for dtype in table.dtypes.tolist()):
+        return by_pandas()
+    fields: list[list[str]] = []
+    if index:
+        row_index = table.index
+        if isinstance(row_index, pd.MultiIndex) or not plain(row_index.dtype, "iu"):
+            return by_pandas()
+        fields.append(list(map(str, row_index.to_numpy().tolist())))
+    for position in range(len(columns)):
+        values = table.iloc[:, position].to_numpy()
+        if values.dtype.kind != "f":
+            fields.append(list(map(str, values.tolist())))
+        elif values.dtype.itemsize == 8:
+            # A float64 is a Python float, whose repr is the text NumPy gives it
+            # (the shortest that reads back, the same exponent rule) at under half
+            # the time; a missing value is written as nothing.
+            fields.append(["" if v != v else repr(v) for v in values.tolist()])
+        else:
+            # pandas' own conversion: a float32 prints in float32 form.
+            text = values.astype(str)
+            text[np.isnan(values)] = ""
+            fields.append(text.tolist())
+    header = table.iloc[:0].to_csv(  # atomic-exempt: in-memory string, no file
+        index=index, index_label=index_label
+    )
+    sep = os.linesep
+    return header + sep.join(map(",".join, zip(*fields, strict=True))) + sep
 
 
 class _HeldTable:
@@ -901,8 +977,10 @@ class _HeldTable:
     @property
     def text(self) -> str:
         """The table as CSV."""
-        return self._table.to_csv(  # atomic-exempt: in-memory string, no file
-            index=self._index_label is not None, index_label=self._index_label
+        return _table_csv_text(
+            self._table,
+            index=self._index_label is not None,
+            index_label=self._index_label,
         )
 
 
@@ -2656,9 +2734,7 @@ def _process_lineage_task(
     output_dir.mkdir(parents=True, exist_ok=True)
     # lineage-door-exempt: the writer spells what it writes
     csv_file = output_dir / RAW_LINEAGE_CSV_NAME
-    csv_buf = _HeldTable(
-        track_df.to_csv(index=True, index_label="globalID")  # atomic-exempt: in-memory
-    )
+    csv_buf = _HeldTable(_table_csv_text(track_df, index=True, index_label="globalID"))
 
     if not skip_cell_props:
         _emit(

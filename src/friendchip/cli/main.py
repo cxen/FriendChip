@@ -2559,11 +2559,16 @@ def run_reanalyse_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) -> int:
+def run_cleanup_command(
+    *,
+    apply: bool = False,
+    config_path: str | None = None,
+    outlines: bool = False,
+) -> int:
     """Remove the temporary files a killed run left behind.
 
-    Files and directories only: ``native`` workers stop by themselves when their driver
-    is gone, and nothing can tell one of them from another user's process.
+    Files and directories only: ``native`` workers stop by themselves once their
+    driver is gone, and nothing tells one from another user's process.
 
     With ``--config`` it also sweeps that experiment for:
 
@@ -2573,23 +2578,35 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
     * stale cuts (``lineage/splits/<split>/``) of splits that
       ``growth_analysis.selected_splits`` leaves out.
 
+    ``--outlines`` adds the outline files an earlier version wrote beside the
+    masks: pipeline outputs, so only when asked.
+
     With a config, the temps are listed but never removed while a live run holds the
-    config. The tracking folders and the cuts are held back too.
+    config. The tracking folders, the cuts and the outline files are held back too.
 
     A dry run unless ``--apply``. Returns 1 when ``--apply`` left something behind,
-    checked on disk. A dry run returns 0.
+    checked on disk.
 
     Args:
         apply: Delete what is found (``--apply``); ``False`` lists it only.
         config_path: Path to one experiment's ``friendchip_config.json`` (``--config``),
             to sweep it as listed above. ``None`` sweeps the temporary frame directories
             only.
+        outlines: Also sweep that experiment's outline files (``--outlines``);
+            refused without ``config_path``.
     """
+    if outlines and not config_path:
+        print_error(
+            "--outlines needs --config <experiment>/friendchip_config.json: it "
+            "sweeps one experiment's Segmentation_masks/."
+        )
+        return 1
     from friendchip.runners._helpers.cleanup import (
         cleanup,
         sweep_left_out_stale_cuts,
         sweep_macos_junk,
         sweep_orphan_temps,
+        sweep_outline_files,
         sweep_superseded_tracking,
     )
 
@@ -2599,6 +2616,7 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
     temps = None
     superseded = None
     left_out_cuts = None
+    outline_files = None
     live_pid: int | None = None
     if config_path:
         from friendchip.absent_channels import sweep_absent_channel_masks
@@ -2629,6 +2647,13 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
                 experiment_root / "Tracking",
                 apply=apply and live_pid is None,
             )
+            if outlines:
+                # A live run may be a segmentation from before 1.9.0 writing them,
+                # or an accessory_masks whose record hashed them: listed, none
+                # removed.
+                outline_files = sweep_outline_files(
+                    experiment_root, apply=apply and live_pid is None
+                )
 
     if (
         report.empty
@@ -2637,6 +2662,10 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
         and not (temps and (temps.found or temps.skipped))
         and not (superseded and (superseded.found or superseded.skipped))
         and not (left_out_cuts and (left_out_cuts.found or left_out_cuts.skipped))
+        and not (
+            outline_files
+            and (outline_files.found or outline_files.orphans or outline_files.skipped)
+        )
     ):
         print_success("Nothing to clean up.")
         return 0
@@ -2652,6 +2681,8 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
         _print_superseded_tracking(superseded, apply=apply, live_pid=live_pid)
     if left_out_cuts is not None:
         _print_left_out_stale_cuts(left_out_cuts, apply=apply, live_pid=live_pid)
+    if outline_files is not None:
+        _print_outline_files(outline_files, apply=apply, live_pid=live_pid)
     if not report.empty:
         if report.failures:
             print_warning(report.summary())
@@ -2672,8 +2703,56 @@ def run_cleanup_command(*, apply: bool = False, config_path: str | None = None) 
         or (temps and temps.failures)
         or (superseded and superseded.failures)
         or (left_out_cuts and left_out_cuts.failures)
+        or (outline_files and outline_files.failures)
     )
     return 1 if failed else 0
+
+
+def _print_outline_files(found: Any, *, apply: bool, live_pid: int | None) -> None:
+    """Outline files of an earlier version: a capped list of folders, the count and
+    total size, the orphans kept, and what accessory_masks says afterwards."""
+    shown = 20
+    folders = list(found.per_dir.items())
+    for folder, n in folders[:shown]:
+        print_info(f"  outlines:    {folder}/  ({n} file(s))")
+    if len(folders) > shown:
+        print_info(f"  ... and {len(folders) - shown} more folder(s)")
+    what = (
+        f"outline file(s) of an earlier version in {len(folders)} mask folder(s), "
+        f"which no stage reads, {found.bytes_found / 2**20:.1f} MiB"
+    )
+    if found.found:
+        if live_pid is not None:
+            print_warning(
+                f"{len(found.found)} {what}, listed, none removed: a run is live for "
+                f"this config (pid {live_pid}). Re-run when it ends."
+            )
+        elif apply:
+            line = (
+                f"Removed: {len(found.removed)} of {len(found.found)} outline "
+                f"file(s) of an earlier version in {len(folders)} mask folder(s)"
+            )
+            (print_warning if found.failures else print_success)(line)
+        else:
+            print_success(f"Would remove: {len(found.found)} {what}")
+        if found.accessory_dirs:
+            print_warning(
+                f"{len(found.accessory_dirs)} of these folder(s) hold an "
+                "accessory_masks record made from the outline files. Once they are "
+                'removed, `friendchip verify accessory_masks` reads "inputs '
+                'changed" there until accessory_masks runs once more; that run '
+                "writes identical shadow masks."
+            )
+    for path in found.orphans[:shown]:
+        print_warning(f"  left: {path}  (no mask of the same name beside it)")
+    if len(found.orphans) > shown:
+        print_warning(f"  ... and {len(found.orphans) - shown} more left")
+    for path, why in found.skipped:
+        print_warning(f"  left: {path}/  ({why})")
+    for path, reason in found.failures[:shown]:
+        print_error(f"  could not remove: {path}  ({reason})")
+    if len(found.failures) > shown:
+        print_error(f"  ... and {len(found.failures) - shown} more not removed")
 
 
 def _print_absent_channels(absent: Any, *, apply: bool) -> None:
@@ -4621,9 +4700,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--apply",
         action="store_true",
         help=(
-            "Delete what is found (default: list only). With --config, temp files "
-            "and tracking folders are listed, never removed, while a live run "
-            "holds this config."
+            "Delete what is found (default: list only). With --config, what it "
+            "finds is listed, never removed, while a live run holds this config."
         ),
     )
     p_cleanup.add_argument(
@@ -4631,13 +4709,24 @@ def build_parser() -> argparse.ArgumentParser:
         dest="config",
         help=(
             "Also sweep this experiment: mask, TIFF and denoised folders of "
-            "no-strain channels, macOS junk, orphaned temp files, "
-            "superseded tracking folders and stale split cuts."
+            "no-strain channels, macOS junk, orphaned temp files, superseded "
+            "tracking folders and stale split cuts."
+        ),
+    )
+    p_cleanup.add_argument(
+        "--outlines",
+        action="store_true",
+        help=(
+            "With --config: also sweep the <stem>_cp_outlines.tif files an "
+            "earlier version wrote beside each mask. One with no mask beside "
+            "it is kept."
         ),
     )
     p_cleanup.set_defaults(
         func=lambda a: run_cleanup_command(
-            apply=bool(a.apply), config_path=getattr(a, "config", None)
+            apply=bool(a.apply),
+            config_path=getattr(a, "config", None),
+            outlines=bool(a.outlines),
         )
     )
 

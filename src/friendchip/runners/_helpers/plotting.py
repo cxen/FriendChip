@@ -9,7 +9,8 @@ import os
 import re
 import tempfile
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -939,6 +940,185 @@ def active_reporter_exclusions(excluded: Any, labels: Any = None):
         yield
     finally:
         _ACTIVE_REPORTER_EXCLUSIONS.value = previous
+
+
+#: Every per-thread value a figure's text is read from, by the `FigureContext`
+#: field that carries it into another process. A new ``threading.local`` in this
+#: module that a draw reads belongs here and on `FigureContext`.
+_CONTEXT_LOCALS: dict[str, threading.local] = {
+    "axis": _ACTIVE_AXIS,
+    "scope": _ACTIVE_SCOPE,
+    "scope_whole": _ACTIVE_SCOPE_WHOLE,
+    "exclusions": _ACTIVE_EXCLUSIONS,
+    "left_out": _ACTIVE_LEFT_OUT,
+    "reporter_exclusions": _ACTIVE_REPORTER_EXCLUSIONS,
+    "footnote": _ACTIVE_FOOTNOTE,
+    "left_out_entries": _ACTIVE_LEFT_OUT_ENTRIES,
+}
+
+
+def _context_env() -> dict[str, str]:
+    """The environment variables a figure save reads, by `FigureContext` field."""
+    return {"dpi_cap": FIGURE_DPI_CAP_ENV, "strict_notes": STRICT_FIGURE_NOTES_ENV}
+
+
+#: rcParams never copied into a worker: the backend is the process's own.
+_RC_NOT_CARRIED = frozenset({"backend", "backend_fallback", "interactive"})
+
+
+@dataclass(frozen=True)
+class FigureContext:
+    """What a figure's text and resolution are read from outside its arguments,
+    as the values stood on the thread that asked for the figure.
+
+    The active axis, scope, exclusions and footnotes are per-thread state, and a
+    figure drawn in another process starts with none of them: it would lose its
+    foot caption and its axis check. `capture_figure_context` reads them and
+    `applied_figure_context` sets them again where the figure is drawn. Every
+    field is the resolved value (tuples of text, a `GroupAxis`), never the
+    arguments of the block that set it, so nothing is resolved twice.
+    """
+
+    axis: Any = None
+    scope: str | None = None
+    scope_whole: str | None = None
+    exclusions: tuple[tuple[str, str], ...] | None = None
+    left_out: tuple[tuple[str, str], ...] | None = None
+    reporter_exclusions: tuple[tuple[str, str], ...] | None = None
+    footnote: str | None = None
+    left_out_entries: tuple[tuple[str, str | None, tuple[str, ...]], ...] | None = None
+    dpi_cap: str | None = None
+    strict_notes: str | None = None
+
+
+def capture_figure_context() -> FigureContext:
+    """The calling thread's figure context, ready to pickle: the active axis,
+    scope, exclusions and footnotes, and the two environment variables a save
+    reads (the resolution ceiling and the strict-notes switch)."""
+    return FigureContext(
+        **{
+            name: getattr(local, "value", None)
+            for name, local in _CONTEXT_LOCALS.items()
+        },
+        **{name: os.environ.get(var) for name, var in _context_env().items()},
+    )
+
+
+def _context_values(context: FigureContext) -> dict[str, Any]:
+    """Each field of *context* by name, for `applied_figure_context`. A field
+    missing here is a `KeyError` at the first draw, never a caption silently
+    dropped in a worker."""
+    return {
+        "axis": context.axis,
+        "scope": context.scope,
+        "scope_whole": context.scope_whole,
+        "exclusions": context.exclusions,
+        "left_out": context.left_out,
+        "reporter_exclusions": context.reporter_exclusions,
+        "footnote": context.footnote,
+        "left_out_entries": context.left_out_entries,
+        "dpi_cap": context.dpi_cap,
+        "strict_notes": context.strict_notes,
+    }
+
+
+def figure_rc_params() -> dict[str, Any]:
+    """This process's matplotlib rcParams, without the backend's own, for
+    `applied_figure_context`: a worker starts from the defaults, the driver may
+    not be on them."""
+    import matplotlib
+
+    return {k: v for k, v in matplotlib.rcParams.items() if k not in _RC_NOT_CARRIED}
+
+
+@contextlib.contextmanager
+def applied_figure_context(context: FigureContext, rc: Mapping[str, Any] | None = None):
+    """Draw inside the block as the thread that captured *context* would have.
+
+    Sets every per-thread value and both environment variables to the captured
+    ones, including the unset ones, and puts back what was there on exit, so one
+    figure's context never reaches the next.
+
+    Args:
+        context: What `capture_figure_context` returned where the figure was
+            asked for.
+        rc: The asking process's rcParams (`figure_rc_params`); those that differ
+            here are set, and put back on exit. `None` leaves rcParams alone.
+    """
+    previous = {
+        name: getattr(local, "value", None) for name, local in _CONTEXT_LOCALS.items()
+    }
+    previous_env = {var: os.environ.get(var) for var in _context_env().values()}
+    previous_rc: dict[str, Any] = {}
+    values = _context_values(context)
+    try:
+        for name, local in _CONTEXT_LOCALS.items():
+            local.value = values[name]
+        for name, var in _context_env().items():
+            _set_env(var, values[name])
+        if rc:
+            import matplotlib
+
+            # `Any`: the stubs type each rcParam's value, a copied one is opaque.
+            live: Any = matplotlib.rcParams
+            for key, value in rc.items():
+                if key in _RC_NOT_CARRIED or key not in live:
+                    continue
+                current = live[key]
+                if _same_rc_value(current, value):
+                    continue
+                previous_rc[key] = current
+                live[key] = value
+        yield
+    finally:
+        if previous_rc:
+            import matplotlib
+
+            restored: Any = matplotlib.rcParams
+            for key, value in previous_rc.items():
+                restored[key] = value
+        for var, value in previous_env.items():
+            _set_env(var, value)
+        for name, local in _CONTEXT_LOCALS.items():
+            local.value = previous[name]
+
+
+def _set_env(var: str, value: str | None) -> None:
+    """Set *var* to *value*, or unset it for `None`."""
+    if value is None:
+        os.environ.pop(var, None)
+    else:
+        os.environ[var] = value
+
+
+def _same_rc_value(a: Any, b: Any) -> bool:
+    """Whether two rcParams values are the same; a pair that cannot be compared
+    counts as different, so it is set."""
+    try:
+        return bool(a == b)
+    except (TypeError, ValueError):
+        return False
+
+
+def over_budget_notes() -> list[tuple[str, int, str]]:
+    """A copy of the over-budget captions recorded in this process so far."""
+    with _OVER_BUDGET_LOCK:
+        return list(_OVER_BUDGET_NOTES)
+
+
+def record_over_budget_notes(notes: Iterable[tuple[str, int, str]]) -> None:
+    """Add the over-budget captions a worker process recorded to this process's
+    list, each once, in the order given.
+
+    Args:
+        notes: ``(file name, words, caption prose)`` entries, as
+            `over_budget_notes` returns them in the worker.
+    """
+    with _OVER_BUDGET_LOCK:
+        for note in notes:
+            entry = (str(note[0]), int(note[1]), str(note[2]))
+            if entry not in _OVER_BUDGET_NOTES:
+                _OVER_BUDGET_NOTES.append(entry)
 
 
 #: The words of prose a figure's foot caption may carry: the scope line and every

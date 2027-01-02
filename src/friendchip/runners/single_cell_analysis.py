@@ -435,6 +435,11 @@ class _TrackRows:
     def __len__(self) -> int:
         return int(self._rows.size)
 
+    @property
+    def first_row(self) -> int:
+        """The table position of the track's first row."""
+        return int(self._rows[0])
+
     def has(self, column: str) -> bool:
         return column in self._columns
 
@@ -526,13 +531,9 @@ def _growth_window_sum(
     return {"growth_window_sum": float(vals.sum()), "n_growth_windows": int(vals.size)}
 
 
-def _track_log_area_r2(track: _Track) -> float:
-    """R² of the per-track log(area)-vs-frame linear fit (growth-fit quality).
-
-    Track-QC metric (review Part 3 viz-gap 4): a measure of how clean the
-    exponential-growth assumption is for each track. R² = (Pearson r between
-    frame and log area)². NaN when <3 valid positive-area frames or no variance.
-    """
+def _frames_and_log_area(track: _Track) -> tuple[np.ndarray, np.ndarray] | None:
+    """A track's frames and log(area) over its valid positive-area rows, in row
+    order; None when fewer than 3 are left."""
     frames = _numbers(track, _COL_FRAME)
     area = _numbers(track, _COL_AREA)
     kept = ~(np.isnan(frames) | np.isnan(area))
@@ -540,8 +541,21 @@ def _track_log_area_r2(track: _Track) -> float:
     positive = area > 0
     frames, area = frames[positive], area[positive]
     if frames.size < 3:
+        return None
+    return frames, np.log(area)
+
+
+def _track_log_area_r2(track: _Track) -> float:
+    """R² of the per-track log(area)-vs-frame linear fit (growth-fit quality).
+
+    Track-QC metric (review Part 3 viz-gap 4): a measure of how clean the
+    exponential-growth assumption is for each track. R² = (Pearson r between
+    frame and log area)². NaN when <3 valid positive-area frames or no variance.
+    """
+    series = _frames_and_log_area(track)
+    if series is None:
         return float("nan")
-    log_area = np.log(area)
+    frames, log_area = series
     if frames.std() == 0 or log_area.std() == 0:
         return float("nan")
     try:
@@ -549,6 +563,40 @@ def _track_log_area_r2(track: _Track) -> float:
     except (ValueError, FloatingPointError):
         return float("nan")
     return float(r * r)
+
+
+def _log_area_r2_by_track(tracks: Sequence[_Track]) -> np.ndarray:
+    """``_track_log_area_r2`` of each of ``tracks``, in their order.
+
+    The tracks of one length are correlated in one call, a row each, where a
+    call per track was most of the per-track loop: 4.0 s to 0.19 s over 22k
+    tracks, every value the same bit for bit. A length whose call
+    raises is answered track by track, as each was before.
+    """
+    out = np.full(len(tracks), np.nan)
+    by_length: dict[int, list[tuple[int, np.ndarray, np.ndarray]]] = {}
+    for i, track in enumerate(tracks):
+        series = _frames_and_log_area(track)
+        if series is not None:
+            by_length.setdefault(series[0].size, []).append((i, *series))
+    for same_length in by_length.values():
+        where = np.array([i for i, _, _ in same_length])
+        frames = np.stack([f for _, f, _ in same_length])
+        log_area = np.stack([a for _, _, a in same_length])
+        varies = (frames.std(axis=1) != 0) & (log_area.std(axis=1) != 0)
+        if not varies.any():
+            continue
+        try:
+            r = np.asarray(
+                pearsonr(frames[varies], log_area[varies], axis=-1).statistic,
+                dtype=float,
+            )
+        except (ValueError, FloatingPointError):
+            for i in where[varies].tolist():
+                out[i] = _track_log_area_r2(tracks[i])
+            continue
+        out[where[varies]] = r * r
+    return out
 
 
 def _negative_window_fraction(track: _Track) -> float:
@@ -1105,12 +1153,17 @@ def _analyse_channel_csv(
     by_group = np.argsort(group_no, kind="stable")
     by_group = by_group[group_no[by_group] >= 0]
     starts = np.flatnonzero(np.diff(group_no[by_group], prepend=-1))
-    for rows in np.split(by_group, starts[1:]) if by_group.size else []:
+    tracks = [
+        _TrackRows(numbers, sort_keys, rows)
+        for rows in (np.split(by_group, starts[1:]) if by_group.size else [])
+    ]
+    # Every track's R² at once, by its place in ``tracks``.
+    r2_by_track = _log_area_r2_by_track(tracks) if has_area else None
+    for k, track in enumerate(tracks):
         try:
-            tid_int = int(track_ids[rows[0]])
+            tid_int = int(track_ids[track.first_row])
         except (TypeError, ValueError):
             continue
-        track = _TrackRows(numbers, sort_keys, rows)
         n_frames = int(len(track))
         gr = _per_track_growth(track) if has_growth else float("nan")
         growth_by_track[tid_int] = gr
@@ -1118,7 +1171,7 @@ def _analyse_channel_csv(
         # rests on). R² of the per-track log(area)-vs-frame fit (the growth fit
         # quality) and the negative-window fraction (the data the positive-only
         # filter of §1.1 discards).
-        r_squared = _track_log_area_r2(track) if has_area else float("nan")
+        r_squared = float(r2_by_track[k]) if r2_by_track is not None else float("nan")
         neg_window_frac = (
             _negative_window_fraction(track) if has_growth else float("nan")
         )

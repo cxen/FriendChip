@@ -835,6 +835,82 @@ FIELD_LABEL_MAX_FRACTION = 0.25
 BOUNDARY_THICKNESS_PX = 3
 
 
+def _small_unsigned(mask: Any) -> bool:
+    """Whether ``mask`` is an unsigned label image of 16 bits or fewer: the masks the
+    stage saves, and the only ones the lookup tables below serve."""
+    return (
+        isinstance(mask, np.ndarray)
+        and mask.dtype.kind == "u"
+        and mask.dtype.itemsize <= 2
+    )
+
+
+def _in_labels(mask: np.ndarray, labels: Any) -> np.ndarray:
+    """``np.isin(mask, labels)``, by one lookup table where ``mask`` is
+    `_small_unsigned` and the labels are integers; numpy's own call otherwise."""
+    wanted = np.asarray(labels)
+    if not _small_unsigned(mask) or wanted.dtype.kind not in "ui":
+        return np.isin(mask, labels)
+    top = int(np.iinfo(mask.dtype).max)
+    table = np.zeros(top + 1, dtype=bool)
+    # A label the mask's type cannot hold is in no pixel.
+    table[wanted[(wanted >= 0) & (wanted <= top)]] = True
+    return table[mask]
+
+
+class _LabelCounts:
+    """One label image's pixels per label, counted once and shared by the reads of
+    a frame: which labels are present, a per-label mean, a per-label area.
+
+    Each answer is the array ``np.unique`` / ``scipy.ndimage.mean`` / ``np.bincount``
+    gave, bit for bit: the mean is scipy's own two counts and its division, without
+    its repeated passes over the labels. A mask that is not `_small_unsigned`, or
+    is empty, is handed to those calls as before. The mask must not be
+    written to while this is in use.
+    """
+
+    __slots__ = ("counts", "flat", "mask")
+
+    def __init__(self, mask: np.ndarray) -> None:
+        self.mask = mask
+        self.flat: np.ndarray | None = None
+        self.counts: np.ndarray | None = None
+        if _small_unsigned(mask) and mask.size:
+            self.flat = mask.ravel().astype(np.intp, copy=False)
+            self.counts = np.bincount(self.flat)
+
+    def present(self) -> np.ndarray:
+        """``np.unique(mask)``: every value the mask holds, ascending, in its dtype."""
+        if self.counts is None:
+            return np.unique(self.mask)
+        return np.flatnonzero(self.counts).astype(self.mask.dtype)
+
+    def areas(self, index: np.ndarray) -> np.ndarray:
+        """``np.bincount(mask.ravel())[index]``: the pixels of each label."""
+        if self.counts is None:
+            return np.bincount(self.mask.ravel())[index]
+        return self.counts[index]
+
+    def mean(self, values: np.ndarray, index: Any) -> Any:
+        """``scipy.ndimage.mean(values, labels=mask, index=index)``."""
+        if (
+            self.counts is not None
+            and self.flat is not None
+            and isinstance(values, np.ndarray)
+            and values.shape == self.mask.shape
+            and values.dtype.kind in "buif"
+            and not np.isscalar(index)
+            and index is not None
+        ):
+            idx = np.asanyarray(index, np.int_)
+            if idx.ndim and bool(((idx >= 0) & (idx < self.counts.size)).all()):
+                sums = np.bincount(self.flat, weights=values.ravel())
+                return sums[idx] / self.counts[idx].astype(np.float64)
+        from scipy import ndimage as ndi
+
+        return ndi.mean(values, labels=self.mask, index=index)
+
+
 def _drop_field_labels(mask: np.ndarray) -> tuple[np.ndarray, int]:
     """Zero every label covering > `FIELD_LABEL_MAX_FRACTION` of ``mask``.
 
@@ -851,7 +927,7 @@ def _drop_field_labels(mask: np.ndarray) -> tuple[np.ndarray, int]:
     if big.size == 0:
         return mask, 0
     out = mask.copy()
-    out[np.isin(out, big)] = 0
+    out[_in_labels(out, big)] = 0
     return out, int(big.size)
 
 
@@ -911,7 +987,7 @@ def _drop_blob_labels(
     if blobs.size == 0:
         return mask, 0
     out = mask.copy()
-    out[np.isin(out, blobs)] = 0
+    out[_in_labels(out, blobs)] = 0
     return out, int(blobs.size)
 
 
@@ -1163,8 +1239,15 @@ def _segment_channel(
     model_name: str | None = None,
     off_settings: dict[int, str] | None = None,
     load_model: Callable[..., Any] | None = None,
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    keep_flows: bool = False,
+) -> tuple[list[np.ndarray], list[Any]]:
     """Run Omnipose on a list of pre-normalised images. Returns (masks, flows).
+
+    Omnipose is given `EVAL_CHUNK_FRAMES` frames a call, and ``flows`` is empty unless
+    ``keep_flows``: Omnipose returns eight arrays a frame beside its mask, which the
+    stage never reads, and they held most of a worker's memory. The masks
+    are those of one call over the whole list, since Omnipose works through a list
+    one image at a time; a fallback rung still applies to every frame of the list.
 
     ``model_name`` is a built-in network's name or a model file's path
     (`_omnipose_model`); `None` is the built-in of the channel's role. Every fallback
@@ -1216,17 +1299,39 @@ def _segment_channel(
     _sparse_token = "Expected n_neighbors <= n_samples_fit"
     _recoverable = (_sparse_token, _gradient_token)
 
+    def _eval_chunks(
+        m: Any, imgs: list[np.ndarray], variant: Mapping[str, Any]
+    ) -> tuple[list[np.ndarray], list[Any]]:
+        """``m.eval`` over ``imgs`` at one rung, `EVAL_CHUNK_FRAMES` frames a call.
+
+        A chunk that raises ends the whole list at this rung, as one call over it
+        did: the caller then moves every frame to the next rung or to the per-frame
+        loop, never one chunk alone. Each chunk's flows and styles are dropped before
+        the next chunk runs.
+        """
+        chunk_masks: list[np.ndarray] = []
+        chunk_flows: list[Any] = []
+        for start in range(0, len(imgs), EVAL_CHUNK_FRAMES):
+            masks_arr, flows_arr, _ = m.eval(
+                imgs[start : start + EVAL_CHUNK_FRAMES], **variant
+            )
+            chunk_masks.extend(masks_arr)
+            if keep_flows:
+                chunk_flows.extend(flows_arr)
+            del masks_arr, flows_arr, _
+        return chunk_masks, chunk_flows
+
     def _eval_variants(
         m: Any, imgs: list[np.ndarray], context: str, rung_used: list[int] | None = None
-    ) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    ) -> tuple[list[np.ndarray], list[Any]]:
         variants = _omnipose_ladder(params)
         last_exc: Exception | None = None
         for idx, variant in enumerate(variants):
             try:
-                masks_arr, flows_arr, _ = m.eval(imgs, **variant)
+                masks_arr, flows_arr = _eval_chunks(m, imgs, variant)
                 if rung_used is not None:
                     rung_used.append(idx)
-                return list(masks_arr), list(flows_arr)
+                return masks_arr, flows_arr
             except ValueError as exc:
                 # One sparse frame fails the whole batch call, and the cluster=False
                 # rungs below would then run EVERY frame of it off the configured
@@ -1274,7 +1379,8 @@ def _segment_channel(
                     model, [image], f"{channel} frame {idx + 1}", used
                 )
                 masks.append(sm[0])
-                flows.append(sf[0])
+                if keep_flows:
+                    flows.append(sf[0])
                 if used and used[0] > 0:
                     what = _describe_rung(params, used[0])
                     logger.warning(
@@ -1304,11 +1410,17 @@ def _segment_channel(
                 blank = np.zeros(image.shape[-2:], dtype=np.uint16)
                 h, w = blank.shape
                 masks.append(blank)
-                flows.append(np.zeros((2, h, w), dtype=np.float32))
+                if keep_flows:
+                    flows.append(np.zeros((2, h, w), dtype=np.float32))
 
     del model
     return masks, flows
 
+
+#: Frames given to Omnipose in one call. It works through a list one image at a
+#: time, so the size changes no mask; it bounds the flows a worker holds at once,
+#: which the RAM budget counts (`SEGMENTATION_BUDGET`).
+EVAL_CHUNK_FRAMES = SEGMENTATION_BUDGET.ram_chunk_frames
 
 #: Set once the missing-Omnipose warning has been given (said once per process).
 _CLEAN_BOUNDARY_WARNED = False
@@ -1380,21 +1492,53 @@ def _saved_labels(mask: np.ndarray) -> np.ndarray:
     return mask.astype(np.uint16, copy=False)
 
 
+def _in_order(fn: Callable[[Any], Any], items: Sequence[Any]) -> list[Any]:
+    """``fn`` of each item, in the items' order, the calls overlapped on threads.
+
+    For a job's own file reads and writes on a network share, which answers
+    concurrent requests (`DERIVE_IO_THREADS`): only the waiting overlaps, and the
+    results come back as a serial loop gives them. The first failure, in the items'
+    order, is raised once the calls already started have ended; none is started
+    after it.
+    """
+    if len(items) < 2:
+        return [fn(item) for item in items]
+    # raw-pool-exempt: one job's own share reads/writes, in order, 8 measured
+    pool = ThreadPoolExecutor(
+        max_workers=min(DERIVE_IO_THREADS, len(items)), thread_name_prefix="segment-io"
+    )
+    try:
+        return list(pool.map(fn, items))
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _save_mask(job: tuple[Path, np.ndarray]) -> None:
+    """Write one mask file, atomically; the 16-bit copy lives only for the write."""
+    path, mask = job
+    save_tiff_atomic(path, _saved_labels(mask))
+
+
 def _save_channel_masks(
     output_dir: Path,
     masks: list[np.ndarray],
     source_files: list[Path],
 ) -> int:
-    """Save masks as <stem>_cp_masks.tif into output_dir."""
+    """Save masks as <stem>_cp_masks.tif into output_dir.
+
+    The writes overlap (`_in_order`); every one has ended when this returns, and one
+    that failed is raised, so no record is written over a missing mask.
+    """
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    total = 0
-    for idx, src_path in enumerate(source_files):
-        save_tiff_atomic(
-            output_dir / f"{src_path.stem}_cp_masks.tif", _saved_labels(masks[idx])
-        )
-        total += 1
-    return total
+    written = _in_order(
+        _save_mask,
+        [
+            (output_dir / f"{src_path.stem}_cp_masks.tif", masks[idx])
+            for idx, src_path in enumerate(source_files)
+        ],
+    )
+    return len(written)
 
 
 # ---------------------------------------------------------------------------
@@ -1667,22 +1811,24 @@ def _single_marker_call(
     phase_mask: np.ndarray,
     phase_labels: np.ndarray,
     marker_image: np.ndarray | None,
+    *,
+    counts: _LabelCounts | None = None,
 ) -> tuple[np.ndarray, int, int]:
     """``(is the labelled strain's, confirmed cells, cells the signal added)`` of one
     frame, by `SINGLE_MARKER_RULE`.
 
     ``overlap`` is each label's share under the marker's masks, in ``phase_labels``'
     order. With no marker image, or too few confirmed cells to say what a labelled cell
-    looks like, the masks decide alone.
+    looks like, the masks decide alone. ``counts`` is ``phase_mask``'s, when the
+    caller already holds it.
     """
-    from scipy import ndimage as ndi
-
     masked = overlap >= MASK_MAJORITY_OVERLAP
     confirmed = overlap > OVERLAP_CONFIRMED
     n_confirmed = int(confirmed.sum())
     if marker_image is None or n_confirmed < SINGLE_MARKER_MIN_CONFIRMED:
         return masked, n_confirmed, 0
-    means = np.atleast_1d(ndi.mean(marker_image, labels=phase_mask, index=phase_labels))
+    counts = counts if counts is not None else _LabelCounts(phase_mask)
+    means = np.atleast_1d(counts.mean(marker_image, phase_labels))
     signal = np.clip(
         means - np.percentile(marker_image, SINGLE_MARKER_FLOOR_PCT), 0.0, None
     )
@@ -2121,16 +2267,15 @@ def _label_confidences(
     with no signal above background in either channel scores 0 — nothing supports
     its call. Absent (not a default) when ``refs`` is None.
     """
-    from scipy import ndimage as ndi
-
     share: dict[str, float] = {}
     calibrated: dict[str, float] = {}
-    labels = np.unique(mask)
+    counts = _LabelCounts(mask)
+    labels = counts.present()
     labels = labels[labels != 0]
     if not labels.size:
         return share, calibrated
-    mc_means = np.atleast_1d(ndi.mean(raw_mc_img, labels=mask, index=labels))
-    gfp_means = np.atleast_1d(ndi.mean(raw_gfp_img, labels=mask, index=labels))
+    mc_means = np.atleast_1d(counts.mean(raw_mc_img, labels))
+    gfp_means = np.atleast_1d(counts.mean(raw_gfp_img, labels))
     ratio = mc_means / (mc_means + gfp_means + 1e-6)
     own_share = (
         ratio
@@ -2160,20 +2305,16 @@ def _frame_signals(
     phase_labels: np.ndarray,
     raw_mc_img: np.ndarray,
     raw_gfp_img: np.ndarray,
+    *,
+    counts: _LabelCounts | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Per-cell mean above the frame's own dark floor, both channels, one C pass each."""
-    from scipy import ndimage as ndi
-
+    """Per-cell mean above the frame's own dark floor, both channels, one C pass each;
+    ``counts`` is ``phase_mask``'s, when the caller already holds it."""
+    counts = counts if counts is not None else _LabelCounts(phase_mask)
     bg_mc = float(np.percentile(raw_mc_img, BACKGROUND_PERCENTILE))
     bg_gfp = float(np.percentile(raw_gfp_img, BACKGROUND_PERCENTILE))
-    mc = (
-        np.atleast_1d(ndi.mean(raw_mc_img, labels=phase_mask, index=phase_labels))
-        - bg_mc
-    )
-    gfp = (
-        np.atleast_1d(ndi.mean(raw_gfp_img, labels=phase_mask, index=phase_labels))
-        - bg_gfp
-    )
+    mc = np.atleast_1d(counts.mean(raw_mc_img, phase_labels)) - bg_mc
+    gfp = np.atleast_1d(counts.mean(raw_gfp_img, phase_labels)) - bg_gfp
     return np.clip(mc, 0.0, None), np.clip(gfp, 0.0, None)
 
 
@@ -2493,7 +2634,6 @@ def _derive_gfp_masks(
         gfp_mask_dir_name=gfp_mask_dir_name,
         carry_frames=carry_frames,
     )
-    from scipy import ndimage as ndi
     from skimage.measure import label as label_make
 
     from friendchip.runners._helpers import save_json_atomic
@@ -2818,7 +2958,6 @@ def _derive_gfp_masks(
         plane_refs = _plane_position_reference(
             [k for k in common if k not in carry_keys],
             _read_frame,
-            ndi=ndi,
         )
         logger.info(
             "%s: plane references mCherry=%s GFP=%s (floor %.2f, corroboration >= %d)",
@@ -2885,7 +3024,7 @@ def _derive_gfp_masks(
         ]
         not_gfp = [lab for lab, cls in classification.items() if cls != GFP_CLASS]
         if not_gfp:
-            gfp_mask[np.isin(phase_mask, not_gfp)] = 0
+            gfp_mask[_in_labels(phase_mask, not_gfp)] = 0
         relabeled = label_make(gfp_mask, background=0).astype(np.uint16, copy=False)
         if np.any(relabeled):
             relabeled = _clean_boundary(relabeled).astype(np.uint16, copy=False)
@@ -2906,12 +3045,13 @@ def _derive_gfp_masks(
         # like the GFP side so the two channels are built identically.
         mch_mask = phase_mask.copy()
         if mcherry_labels:
-            mch_mask[~np.isin(phase_mask, mcherry_labels)] = 0
+            mch_mask[~_in_labels(phase_mask, mcherry_labels)] = 0
         else:
             mch_mask[:] = 0
         n_orphans = 0
         if mcherry_mask is not None:
-            omni_labels = np.unique(mcherry_mask)
+            omni_counts = _LabelCounts(mcherry_mask)
+            omni_labels = omni_counts.present()
             omni_labels = omni_labels[omni_labels != 0]
             if not mch_present:
                 # No corroborated mCherry population in this frame: an Omnipose
@@ -2922,16 +3062,12 @@ def _derive_gfp_masks(
                 omni_labels = omni_labels[:0]
             if omni_labels.size:
                 touch = np.atleast_1d(
-                    ndi.mean(
-                        (phase_mask > 0).astype(np.float64),
-                        labels=mcherry_mask,
-                        index=omni_labels,
-                    )
+                    omni_counts.mean((phase_mask > 0).astype(np.float64), omni_labels)
                 )
                 orphan = omni_labels[touch < ORPHAN_MAX_PHASE_TOUCH]
                 n_orphans = int(orphan.size)
                 if orphan.size and not carry_keys:
-                    extra = np.isin(mcherry_mask, orphan) & (phase_mask == 0)
+                    extra = _in_labels(mcherry_mask, orphan) & (phase_mask == 0)
                     mch_mask[extra] = mcherry_mask[extra] + np.uint16(phase_mask.max())
         mch_relabeled = label_make(mch_mask, background=0).astype(np.uint16, copy=False)
         if np.any(mch_relabeled):
@@ -3092,7 +3228,7 @@ def _derive_gfp_masks(
                 prev_phase, prev_key = this_phase, key
                 carry_order.append(key)
                 if key in carry_keys:
-                    labs = np.unique(this_phase)
+                    labs = _LabelCounts(this_phase).present()
                     carry_labels[key] = labs[labs != 0].tolist()
                     continue
             phase_mask, mcherry_mask, raw_mc_img, raw_gfp_img, gfp_evidence = loaded
@@ -3102,16 +3238,15 @@ def _derive_gfp_masks(
             # ndi.mean of the binary mCherry mask over each phase label is exactly
             # that label's overlap fraction (overlap pixels / label area), computed
             # for all cells in one C pass rather than a per-region Python loop.
-            phase_labels = np.unique(phase_mask)
+            phase_counts = _LabelCounts(phase_mask)
+            phase_labels = phase_counts.present()
             phase_labels = phase_labels[phase_labels != 0]
             classification: dict[int, int] = dict.fromkeys(phase_labels.tolist(), 0)
             overlap_by_label: dict[int, float] = {}
             if phase_labels.size:
                 overlap_frac = np.atleast_1d(
-                    ndi.mean(
-                        (mcherry_mask > 0).astype(np.float64),
-                        labels=phase_mask,
-                        index=phase_labels,
+                    phase_counts.mean(
+                        (mcherry_mask > 0).astype(np.float64), phase_labels
                     )
                 )
                 for lab, frac in zip(
@@ -3128,6 +3263,7 @@ def _derive_gfp_masks(
                     phase_mask,
                     phase_labels,
                     raw_mc_img,
+                    counts=phase_counts,
                 )
                 classification = {
                     lab: MCH_CLASS if is_marked else GFP_CLASS
@@ -3183,7 +3319,11 @@ def _derive_gfp_masks(
                     [overlap_by_label.get(lab, 0.0) for lab in labels_list]
                 )
                 mc_sig, gfp_sig = _frame_signals(
-                    phase_mask, phase_labels, raw_mc_img, raw_gfp_img
+                    phase_mask,
+                    phase_labels,
+                    raw_mc_img,
+                    raw_gfp_img,
+                    counts=phase_counts,
                 )
                 plane_cls = _plane_call(
                     overlap_arr,
@@ -3224,12 +3364,8 @@ def _derive_gfp_masks(
                 and raw_gfp_img is not None
                 and phase_labels.size
             ):
-                mc_means = np.atleast_1d(
-                    ndi.mean(raw_mc_img, labels=phase_mask, index=phase_labels)
-                )
-                gfp_means = np.atleast_1d(
-                    ndi.mean(raw_gfp_img, labels=phase_mask, index=phase_labels)
-                )
+                mc_means = np.atleast_1d(phase_counts.mean(raw_mc_img, phase_labels))
+                gfp_means = np.atleast_1d(phase_counts.mean(raw_gfp_img, phase_labels))
                 # A cell the mCherry mask covers by less than MASK_MAJORITY_OVERLAP is
                 # decided on a calibrated ratio. No raw-ratio bar fits both
                 # microscopes, because a raw ratio has no background term and no channel
@@ -3272,29 +3408,21 @@ def _derive_gfp_masks(
                     < A3_WASHOUT_FRAME_SHARE
                 )
                 # The small-object rule (A3_MIN_AREA_UM2) reads each cell's area.
-                area_um2 = (
-                    np.bincount(phase_mask.ravel())[phase_labels] * pixel_size_um**2
-                )
+                area_um2 = phase_counts.areas(phase_labels) * pixel_size_um**2
                 # The GFP evidence cover per cell; None on a frame without
                 # evidence, which then runs the rule as it was before the evidence.
                 gfp_cov: np.ndarray | None = None
                 if gfp_evidence is not None:
                     gfp_cov = np.atleast_1d(
-                        ndi.mean(
-                            (gfp_evidence > 0).astype(np.float64),
-                            labels=phase_mask,
-                            index=phase_labels,
+                        phase_counts.mean(
+                            (gfp_evidence > 0).astype(np.float64), phase_labels
                         )
                     )
                     gfp_evidence_used = True
                 # Share of each cell under a dropped evidence blob.
                 under = (
                     np.atleast_1d(
-                        ndi.mean(
-                            blob_px.astype(np.float32),
-                            labels=phase_mask,
-                            index=phase_labels,
-                        )
+                        phase_counts.mean(blob_px.astype(np.float32), phase_labels)
                     )
                     if blob_px is not None
                     else np.zeros(len(labels_list))
@@ -3377,8 +3505,8 @@ def _derive_gfp_masks(
                 and raw_mc_img is not None
                 and raw_gfp_img is not None
             ):
-                cell_mc = ndi.mean(raw_mc_img, labels=phase_mask, index=phase_labels)
-                cell_gfp = ndi.mean(raw_gfp_img, labels=phase_mask, index=phase_labels)
+                cell_mc = phase_counts.mean(raw_mc_img, phase_labels)
+                cell_gfp = phase_counts.mean(raw_gfp_img, phase_labels)
                 cell_overlap = [
                     overlap_by_label.get(lab, 0.0) for lab in phase_labels.tolist()
                 ]
@@ -3804,8 +3932,6 @@ def _presence_windows(
 def _plane_position_reference(
     keys: list[tuple],
     read_frame: Any,
-    *,
-    ndi: Any,
 ) -> tuple[float | None, float | None]:
     """The position's bright-cell reference per channel: the median over a subsample
     of frames of each frame's own reference (`_plane_reference_from_frame`), so one
@@ -3821,18 +3947,17 @@ def _plane_position_reference(
         phase_mask, mcherry_mask, raw_mc_img, raw_gfp_img = loaded[:4]
         if raw_mc_img is None or raw_gfp_img is None:
             continue
-        labels = np.unique(phase_mask)
+        counts = _LabelCounts(phase_mask)
+        labels = counts.present()
         labels = labels[labels != 0]
         if not labels.size:
             continue
         overlap = np.atleast_1d(
-            ndi.mean(
-                (mcherry_mask > 0).astype(np.float64),
-                labels=phase_mask,
-                index=labels,
-            )
+            counts.mean((mcherry_mask > 0).astype(np.float64), labels)
         )
-        mc_sig, gfp_sig = _frame_signals(phase_mask, labels, raw_mc_img, raw_gfp_img)
+        mc_sig, gfp_sig = _frame_signals(
+            phase_mask, labels, raw_mc_img, raw_gfp_img, counts=counts
+        )
         mc_ref, gfp_ref = _plane_reference_from_frame(overlap, mc_sig, gfp_sig)
         if mc_ref is not None:
             mc_refs.append(mc_ref)
@@ -4438,8 +4563,8 @@ def _process_position(
     if refusal is not None:
         return {"pos": pos, "ok": False, "error": refusal}
 
-    # Channel granularity, not frame: Omnipose segments a channel's whole frame
-    # list in one batched eval, so there is no per-frame loop to report from.
+    # Channel granularity, not frame: a channel's whole frame list goes to one
+    # `_segment_channel` call, so there is no per-frame loop to report from.
     for ch_idx, channel_dir in enumerate(channel_dirs):
         channel = channel_dir.name
         src_dir, apply_transform, files, first_fn_for_shifts = resolved[channel]
@@ -4586,16 +4711,20 @@ def _process_position(
         restore = apply_transform and restore_export_contrast(
             config, tiff_root, pos, channel
         )
-        for src_path in files:
-            img = _load_channel_frame(
-                src_path,
-                channel,
+        # Read on a few threads, kept in the listing's order (`_in_order`).
+        read_frames = _in_order(
+            partial(
+                _load_channel_frame,
+                channel=channel,
                 restore_contrast=restore,
                 roi=roi,
                 shifts=shifts,
                 rotation=rotation,
                 first_frame_number=first_fn_for_shifts,
-            )
+            ),
+            files,
+        )
+        for src_path, img in zip(files, read_frames, strict=True):
             if img is None:
                 # Skipped, as always — but COUNTED and named: a
                 # transient share error used to leave a hole no run would refill.
@@ -4603,6 +4732,7 @@ def _process_position(
                 continue
             images.append(img)
             loaded.append(src_path)
+        del read_frames
 
         if unreadable:
             unreadable_sources[channel] = unreadable
@@ -4633,7 +4763,7 @@ def _process_position(
         tic = time.time()
         off_settings: dict[int, str] = {}
         try:
-            masks, flows = _segment_channel(
+            masks, _ = _segment_channel(
                 images,
                 channel,
                 use_gpu=use_gpu,
@@ -4649,6 +4779,8 @@ def _process_position(
             _emit(progress_callback, f"  {pos}/{channel_failures[-1]}")
             continue
         _emit(progress_callback, f"  {pos}/{channel}: done in {time.time() - tic:.1f}s")
+        # The normalised frames are read by nothing below.
+        del images
 
         # The tracked copy of an evidence directory is cleaned from the uncleaned
         # masks BEFORE anything else touches them.
@@ -4719,7 +4851,7 @@ def _process_position(
             channel_failures.append(f"{channel}: failed to save masks: {exc}")
             _emit(progress_callback, f"  {pos}/{channel_failures[-1]}")
 
-        del images, masks, flows
+        del masks
         gc.collect()
         report_job_progress(ch_idx + 1, len(channel_dirs))
 

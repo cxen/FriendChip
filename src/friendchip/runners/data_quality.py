@@ -848,23 +848,63 @@ def _lineage_invariants(
     has_mother = _COL_MOTHER in df.columns
     has_first = _COL_FIRST in df.columns and _COL_LAST in df.columns
 
-    for tid, track in df.groupby(_COL_TRACK):
+    # One grouped pass in place of a table slice per track. Groups are
+    # numbered as a groupby yields them, so every dict and list below fills in the
+    # order the per-track loop filled it; a row with no track id is in no group.
+    group_no = (
+        pd.to_numeric(df.groupby(_COL_TRACK).ngroup(), errors="coerce")
+        .fillna(-1)
+        .to_numpy(dtype=np.int64)
+    )
+    in_group = group_no >= 0
+    group_of_row, first_row = np.unique(group_no[in_group], return_index=True)
+    group_key = df[_COL_TRACK].to_numpy()[in_group][first_row]
+    # A track id that is no integer names no track: skipped, frames and mother.
+    tid_of: dict[int, int] = {}
+    for g, key in zip(group_of_row.tolist(), group_key.tolist(), strict=True):
         try:
-            tid_i = int(cast(Any, tid))
+            tid_of[g] = int(cast(Any, key))
         except (TypeError, ValueError):
             continue
-        frames = pd.to_numeric(track[_COL_FRAME], errors="coerce").dropna().astype(int)
-        if not frames.empty:
-            lo, hi = int(frames.min()), int(frames.max())
+    if tid_of:
+        frame_no = pd.to_numeric(df[_COL_FRAME], errors="coerce")
+        with_frame = (frame_no.notna() & in_group).to_numpy()
+        spans = (
+            frame_no[with_frame]
+            .astype(int)
+            .groupby(group_no[with_frame])
+            .agg(["min", "max", "nunique"])
+        )
+        for g, lo, hi, n_distinct in zip(
+            spans.index.tolist(),
+            spans["min"].tolist(),
+            spans["max"].tolist(),
+            spans["nunique"].tolist(),
+            strict=True,
+        ):
+            if g not in tid_of:
+                continue
+            tid_i = tid_of[g]
             first_by_track[tid_i] = lo
             last_by_track[tid_i] = hi
-            # contiguity
-            if set(frames.tolist()) != set(range(lo, hi + 1)):
+            # contiguity: every frame from the first to the last is there
+            if n_distinct != hi - lo + 1:
                 bad_contig.append(tid_i)
         if has_mother:
-            m = pd.to_numeric(track[_COL_MOTHER], errors="coerce").dropna()
-            if not m.empty:
-                mom = int(m.iloc[0])
+            mother_no = pd.to_numeric(df[_COL_MOTHER], errors="coerce")
+            with_mother = (mother_no.notna() & in_group).to_numpy()
+            mother_group, mother_row = np.unique(
+                group_no[with_mother], return_index=True
+            )
+            # The first mother value of each track, in table order.
+            first_mother = mother_no.to_numpy()[with_mother][mother_row]
+            for g, value in zip(
+                mother_group.tolist(), first_mother.tolist(), strict=True
+            ):
+                if g not in tid_of:
+                    continue
+                tid_i = tid_of[g]
+                mom = int(value)
                 mother_by_track[tid_i] = mom
                 n_daughters[mom] = n_daughters.get(mom, 0) + 1
                 # mother must be a known track
@@ -1508,14 +1548,6 @@ def _tracking_qc(
         return {}, suspects, mass_ratios, []
 
     track_lengths: dict[int, int] = {}
-    centroid_by: dict[tuple[int, int], tuple[float, float]] = {}
-    area_by: dict[tuple[int, int], float] = {}
-    # Frames per track, accumulated in the SAME pass that fills centroid_by/area_by.
-    # The ID-switch loop below needs each track's frames in order; deriving them by
-    # filtering the flat (track, frame) keys per track is O(n_tracks x n_rows), which
-    # on a dense split (99k tracks x 979k rows) is 9.7e10 iterations — hours per
-    # position/channel. Keeping the index costs one append per row.
-    frames_by_track: dict[int, list[int]] = {}
     radii: list[float] = []
 
     has_xy = {_COL_X, _COL_Y} <= set(df_auth.columns)
@@ -1534,22 +1566,6 @@ def _tracking_qc(
         f_arr = np.full(tid_arr.shape, -1, dtype=int)
     for tid_i, n in zip(*np.unique(tid_arr, return_counts=True), strict=True):
         track_lengths[int(tid_i)] = int(n)
-    order = np.argsort(tid_arr, kind="stable")
-    tid_s, f_s = tid_arr[order], f_arr[order]
-    if has_xy:
-        xs = df_auth.loc[ok, _COL_X].to_numpy(dtype=float)[order]
-        ys = df_auth.loc[ok, _COL_Y].to_numpy(dtype=float)[order]
-        centroid_by = {
-            (int(a), int(b)): (float(x), float(y))
-            for a, b, x, y in zip(tid_s, f_s, xs, ys, strict=True)
-        }
-    if has_area:
-        ar = df_auth.loc[ok, _COL_AREA].to_numpy(dtype=float)[order]
-        area_by = {
-            (int(a), int(b)): float(v) for a, b, v in zip(tid_s, f_s, ar, strict=True)
-        }
-    for a, b in zip(tid_s, f_s, strict=True):
-        frames_by_track.setdefault(int(a), []).append(int(b))
     if has_major:
         radii = (
             pd.to_numeric(df_auth.loc[ok, _COL_MAJOR], errors="coerce").dropna() / 2.0
@@ -1558,46 +1574,58 @@ def _tracking_qc(
     median_radius = float(np.median(radii)) if radii else 0.0
 
     # ID-switch proxy: per track, consecutive-frame centroid jumps / area ratios.
+    # Rows ordered by (track, frame) and each neighbour compared with the next, in
+    # place of a dict entry per row and a loop per track. As before: a
+    # duplicated (track, frame) is read at its LAST row, so a repeated row fabricates
+    # no zero-jump pair; only frames one apart are compared (a NaN frame is -1);
+    # suspects are listed by track, then frame, the jump before the area.
     n_jump_switches = 0
     n_area_switches = 0
-    for tid_i in track_lengths:
-        # sorted(set(...)): the old per-track filter over the dict KEYS was implicitly
-        # de-duplicated, so a track with two rows on one frame must still yield that
-        # frame once — otherwise a duplicate row would fabricate a zero-jump pair.
-        frames = sorted(set(frames_by_track.get(tid_i, ())))
-        for a_f, b_f in zip(frames, frames[1:], strict=False):
-            if b_f != a_f + 1:
-                continue  # non-consecutive (e.g. division gap)
-            if has_xy and median_radius > 0:
-                (x0, y0), (x1, y1) = (
-                    centroid_by[(tid_i, a_f)],
-                    centroid_by[(tid_i, b_f)],
+    if tid_arr.size:
+        by_frame = np.lexsort((f_arr, tid_arr))  # stable: ties stay in table order
+        tid_o, f_o = tid_arr[by_frame], f_arr[by_frame]
+        is_last = np.ones(tid_o.size, dtype=bool)
+        is_last[:-1] = (tid_o[1:] != tid_o[:-1]) | (f_o[1:] != f_o[:-1])
+        by_frame, tid_o, f_o = by_frame[is_last], tid_o[is_last], f_o[is_last]
+        pair = np.flatnonzero((tid_o[1:] == tid_o[:-1]) & (f_o[1:] == f_o[:-1] + 1))
+        jump = np.zeros(pair.size)
+        ratio = np.zeros(pair.size)
+        jump_hit = np.zeros(pair.size, dtype=bool)
+        area_hit = np.zeros(pair.size, dtype=bool)
+        if has_xy and median_radius > 0:
+            xs = df_auth.loc[ok, _COL_X].to_numpy(dtype=float)[by_frame]
+            ys = df_auth.loc[ok, _COL_Y].to_numpy(dtype=float)[by_frame]
+            jump = np.hypot(xs[pair + 1] - xs[pair], ys[pair + 1] - ys[pair])
+            jump_hit = jump > id_switch_jump_factor * median_radius
+        if has_area:
+            ar = df_auth.loc[ok, _COL_AREA].to_numpy(dtype=float)[by_frame]
+            a0, a1 = ar[pair], ar[pair + 1]
+            both_positive = (a0 > 0) & (a1 > 0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ratio = np.maximum(a1 / a0, a0 / a1)
+            area_hit = both_positive & (ratio > area_ratio_max)
+        n_jump_switches = int(jump_hit.sum())
+        n_area_switches = int(area_hit.sum())
+        for k in np.flatnonzero(jump_hit | area_hit).tolist():
+            tid_i, b_f = int(tid_o[pair[k]]), int(f_o[pair[k] + 1])
+            if jump_hit[k]:
+                suspects.append(
+                    {
+                        _COL_TRACK: tid_i,
+                        _COL_FRAME: b_f,
+                        "reason": "centroid_jump",
+                        "value": round(float(jump[k]), 2),
+                    }
                 )
-                jump = float(np.hypot(x1 - x0, y1 - y0))
-                if jump > id_switch_jump_factor * median_radius:
-                    n_jump_switches += 1
-                    suspects.append(
-                        {
-                            _COL_TRACK: tid_i,
-                            _COL_FRAME: b_f,
-                            "reason": "centroid_jump",
-                            "value": round(jump, 2),
-                        }
-                    )
-            if has_area:
-                a0, a1 = area_by[(tid_i, a_f)], area_by[(tid_i, b_f)]
-                if a0 > 0 and a1 > 0:
-                    ratio = max(a1 / a0, a0 / a1)
-                    if ratio > area_ratio_max:
-                        n_area_switches += 1
-                        suspects.append(
-                            {
-                                _COL_TRACK: tid_i,
-                                _COL_FRAME: b_f,
-                                "reason": "area_ratio",
-                                "value": round(ratio, 2),
-                            }
-                        )
+            if area_hit[k]:
+                suspects.append(
+                    {
+                        _COL_TRACK: tid_i,
+                        _COL_FRAME: b_f,
+                        "reason": "area_ratio",
+                        "value": round(float(ratio[k]), 2),
+                    }
+                )
 
     # Mass conservation at division: Σ(daughter area@first) / (mother area@last).
     # A mother the jump gate cut is not checked, only counted: her rows here end
@@ -1818,6 +1846,81 @@ def _segment_view(df: pd.DataFrame) -> pd.DataFrame:
     if "source_trackID" in out.columns:
         out = out.drop(columns=["source_trackID"])
     return out[out[_COL_SEGMENT] >= 0]
+
+
+def _montage_candidates(
+    seg_qc: pd.DataFrame,
+    seg_means: pd.Series | None,
+    *,
+    min_track_frames: int,
+    pos: int,
+    channel: str,
+    growth_source: str,
+    track_flagged: set[Any],
+    segment_flagged: set[Any],
+) -> list[dict[str, Any]]:
+    """One montage candidate per kept jump-gate segment of ``seg_qc``.
+
+    Ordered by (lineage id, segment), so a table with no jump lists its tracks
+    in id order. One grouped pass over the table, where there was a slice per
+    segment: a segment's growth is ``seg_means`` at the gate's id of
+    its first row, and it divided when any of its rows records a division.
+    """
+    out: list[dict[str, Any]] = []
+    if seg_qc.empty:
+        return out
+    group_no = (
+        pd.to_numeric(
+            seg_qc.groupby([_COL_TRACK, _COL_SEGMENT]).ngroup(), errors="coerce"
+        )
+        .fillna(-1)
+        .to_numpy(dtype=np.int64)
+    )
+    in_group = group_no >= 0
+    groups, first_row, n_rows = np.unique(
+        group_no[in_group], return_index=True, return_counts=True
+    )
+    if not groups.size:
+        return out
+    tids = seg_qc[_COL_TRACK].to_numpy()[in_group][first_row].tolist()
+    segs = seg_qc[_COL_SEGMENT].to_numpy()[in_group][first_row].tolist()
+    gate_ids = seg_qc[_COL_SEGMENT_ID].to_numpy()[in_group][first_row].tolist()
+    mean_of: dict[Any, float] = {}
+    if seg_means is not None:
+        mean_of = dict(zip(seg_means.index.tolist(), seg_means.tolist(), strict=True))
+    divided = np.zeros(groups.size, dtype=bool)
+    if _COL_SPLIT in seg_qc.columns:
+        # A missing value under a nullable dtype is no division, as `.any()` read it.
+        is_split = (
+            (pd.to_numeric(seg_qc[_COL_SPLIT], errors="coerce") == 1)
+            .fillna(False)
+            .to_numpy(dtype=bool)
+        )
+        # groups is 0..n-1 without a gap: ngroup numbers only groups with a row.
+        divided = np.bincount(group_no[in_group & is_split], minlength=groups.size) > 0
+    for tid, seg, gate_id, n, has_division in zip(
+        tids, segs, gate_ids, n_rows.tolist(), divided.tolist(), strict=True
+    ):
+        try:
+            tid_i, seg_i = int(tid), int(seg)
+        except (TypeError, ValueError):
+            continue
+        if n < min_track_frames:
+            continue
+        out.append(
+            {
+                "pos": pos,
+                "channel": channel,
+                "trackID": tid_i,
+                _COL_SEGMENT: seg_i,
+                "growth": float(mean_of.get(gate_id, float("nan"))),
+                "growth_source": growth_source,
+                "divided": has_division,
+                "flagged": tid_i in track_flagged or (tid_i, seg_i) in segment_flagged,
+                "n_frames": n,
+            }
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -2414,42 +2517,16 @@ def _data_quality_job(
                 seg_qc.assign(**{_COL_TRACK: seg_qc[_COL_SEGMENT_ID]})
             )
             growth_source = MONTAGE_GROWTH_LN_AREA_PROXY
-        # Ordered by (lineage id, segment), so a table with no jump lists its
-        # tracks exactly as before.
-        for key, track in seg_qc.groupby([_COL_TRACK, _COL_SEGMENT]):
-            tid, seg = cast(tuple[Any, Any], key)
-            try:
-                tid_i, seg_i = int(tid), int(seg)
-            except (TypeError, ValueError):
-                continue
-            if len(track) < params["min_track_frames"]:
-                continue
-            g = float("nan")
-            if seg_means is not None:
-                g = float(seg_means.get(track[_COL_SEGMENT_ID].iloc[0], float("nan")))
-            divided = (
-                bool(
-                    (
-                        pd.to_numeric(track.get(_COL_SPLIT, 0), errors="coerce") == 1
-                    ).any()
-                )
-                if _COL_SPLIT in track.columns
-                else False
-            )
-            montage.append(
-                {
-                    "pos": pos_num,
-                    "channel": channel,
-                    "trackID": tid_i,
-                    _COL_SEGMENT: seg_i,
-                    "growth": g,
-                    "growth_source": growth_source,
-                    "divided": divided,
-                    "flagged": tid_i in track_flagged
-                    or (tid_i, seg_i) in segment_flagged,
-                    "n_frames": len(track),
-                }
-            )
+        montage = _montage_candidates(
+            seg_qc,
+            seg_means,
+            min_track_frames=params["min_track_frames"],
+            pos=pos_num,
+            channel=channel,
+            growth_source=growth_source,
+            track_flagged=track_flagged,
+            segment_flagged=segment_flagged,
+        )
     result["montage"] = montage
 
     result["ok"] = True

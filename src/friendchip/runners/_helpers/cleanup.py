@@ -1,8 +1,7 @@
 """Remove what an abnormally killed run left behind, and macOS junk files.
 
-Files and directories only, never a process. It takes only this user's directories, and
-never one whose creating process is alive. A dry run is the default; ``apply=True``
-deletes.
+Files and directories only, never a process: only this user's directories, and
+never one whose creating process is alive. A dry run unless ``apply=True``.
 
 * Temporary frame directories (``/tmp/frames_radius_*``) of a killed movie run.
 * `sweep_macos_junk`: ``.DS_Store`` and AppleDouble ``._*`` files in one experiment. A
@@ -12,10 +11,12 @@ deletes.
   tracking replaced, once its lineage is built.
 * `sweep_left_out_stale_cuts`: the stale cuts of splits that
   ``growth_analysis.selected_splits`` leaves out.
+* `sweep_outline_files`: the outline file an earlier version wrote beside every
+  mask. Only when asked for.
 
 The two tracking sweeps never follow a symbolic link (`reached_through_link`): in a
 scratch copy it can lead into the real experiment. Such a folder is listed in
-``skipped``. Segmentation's mask removers use the same rule.
+``skipped``.
 """
 
 from __future__ import annotations
@@ -49,8 +50,19 @@ from .lineage_outputs import (
     channel_lineages,
     split_lineage,
 )
-from .resume import manifest_contradicts_disk
-from .scope import left_out_stale_cuts, logger
+from .resume import (
+    ACCESSORY_MANIFEST_NAME,
+    ACCESSORY_OUTLINE_FILE_SCOPE,
+    OUTLINE_FILE_SUFFIX,
+    manifest_contradicts_disk,
+    read_job_manifest,
+)
+from .scope import (
+    _MASK_SUFFIX_MAP,
+    SEGMENTATION_DIR_NAME,
+    left_out_stale_cuts,
+    logger,
+)
 
 FRAME_DIR_GLOBS = ("frames_radius_*", "frames_*", "single_track_frames_*")
 
@@ -71,6 +83,9 @@ MACOS_DIRS_LEFT_ALONE = frozenset(
 )
 #: A zip's sidecar folder: removed only once the sweep has emptied it.
 MACOS_SIDECAR_DIR = "__MACOSX"
+
+#: The ending of the mask a removable outline file must sit beside.
+MASK_SUFFIX = _MASK_SUFFIX_MAP["cp_masks"]
 
 #: Marker embedded in a temp directory's name by `friendchip_tempdir`, so an
 #: orphan can be ATTRIBUTED instead of guessed at. Spelled once, in `io.tempnames`.
@@ -479,6 +494,105 @@ def sweep_orphan_temps(
         files = [p for p in report.found if p not in found_dirs]
         _unlink_confirmed(files, report.removed, report.failures)
         _rmtree_confirmed(found_dirs, report.removed, report.failures)
+    return report
+
+
+@dataclass
+class OutlineFilesReport:
+    """What `sweep_outline_files` found under one experiment's masks, and what became of it.
+
+    ``found`` is what a dry run lists and ``--apply`` removes, counted per folder in
+    ``per_dir``. ``orphans`` are outline files with no mask of the same stem beside
+    them: named, never removed.
+    """
+
+    root: Path
+    applied: bool = False
+    found: list[Path] = field(default_factory=list)
+    per_dir: dict[Path, int] = field(default_factory=dict)
+    orphans: list[Path] = field(default_factory=list)
+    #: Left on disk with the reason: a mask root reached through a symbolic link.
+    skipped: list[tuple[Path, str]] = field(default_factory=list)
+    #: Folders in ``per_dir`` whose accessory_masks record hashed the outline files:
+    #: it reads "inputs changed" once they are gone, until that stage runs again.
+    accessory_dirs: list[Path] = field(default_factory=list)
+    removed: list[Path] = field(default_factory=list)
+    failures: list[tuple[Path, str]] = field(default_factory=list)
+    bytes_found: int = 0
+
+
+def _record_hashed_outline_files(folder: Path) -> bool:
+    """Whether this folder's accessory_masks record was built from outline files."""
+    record = read_job_manifest(folder, ACCESSORY_MANIFEST_NAME)
+    return (
+        record is not None
+        and record.get("inputs_scope") == ACCESSORY_OUTLINE_FILE_SCOPE
+    )
+
+
+def sweep_outline_files(
+    experiment_root: str | Path, *, apply: bool = False
+) -> OutlineFilesReport:
+    """Find, and with ``apply`` delete, the outline files an earlier version left.
+
+    Segmentation wrote a ``<stem>_cp_outlines.tif`` beside every mask until
+    2027-01-01; no stage writes or reads one now. Only under the
+    experiment's ``Segmentation_masks/``, only a regular file of exactly that ending
+    (`OUTLINE_FILE_SUFFIX`; never a legacy ``_outlines.jpeg``, which
+    accessory_masks still reads), and only with ``<stem>_cp_masks.tif`` in the same
+    folder: an outline file without its mask is listed in ``orphans`` and kept. No
+    symbolic link is followed or removed, a mask root reached through one is left
+    whole (`reached_through_link`), and a run's staging directory is not entered.
+    The mask test reads the folder's one listing, with no extra round trip per
+    file. A removal counts only once disk confirms it. The caller refuses ``apply``
+    while a run holds the experiment's config.
+
+    Args:
+        experiment_root: The experiment's source directory, the parent of
+            ``Segmentation_masks/``.
+        apply: Remove what is found; ``False`` only lists it.
+    """
+    root = Path(experiment_root) / SEGMENTATION_DIR_NAME
+    report = OutlineFilesReport(root=root, applied=apply)
+    if not root.is_dir():
+        return report
+    linked = reached_through_link(root, root)
+    if linked is not None:
+        report.skipped.append((root, linked))
+        return report
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in MACOS_DIRS_LEFT_ALONE and staging_dir_owner(d) is None
+        ]
+        outlines = sorted(n for n in filenames if n.endswith(OUTLINE_FILE_SUFFIX))
+        if not outlines:
+            continue
+        names = set(filenames)
+        folder = Path(dirpath)
+        for name in outlines:
+            path = folder / name
+            try:
+                st = path.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if name[: -len(OUTLINE_FILE_SUFFIX)] + MASK_SUFFIX not in names:
+                report.orphans.append(path)
+                continue
+            report.found.append(path)
+            report.per_dir[folder] = report.per_dir.get(folder, 0) + 1
+            report.bytes_found += st.st_size
+        if (
+            folder in report.per_dir
+            and ACCESSORY_MANIFEST_NAME in names
+            and _record_hashed_outline_files(folder)
+        ):
+            report.accessory_dirs.append(folder)
+    if apply:
+        _unlink_confirmed(report.found, report.removed, report.failures)
     return report
 
 

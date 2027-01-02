@@ -470,7 +470,8 @@ records that show what the rule did. This section lists the command's settings, 
 | `identity_frames.json`, `identity_confidence.json` | What the identity rule did, per frame and per cell ([[Segmentation and Identity]] → *Records you can check*). |
 
 A `<stem>_cp_outlines.tif` beside a mask was written by a version before this one. No stage writes, reads
-or asks for those files, and you can delete them.
+or asks for those files. `friendchip cleanup --config <config> --outlines` lists them and, with `--apply`, deletes
+them ([[CLI Common Flags]] → *`friendchip cleanup`*).
 
 The evidence masks go to `<Channel>_omnipose/`. They are never tracked.
 
@@ -817,7 +818,7 @@ lineage tables, and none runs without them.
 |---|---|
 | `track_output_strack.csv` | One row per cell per frame (columns below). |
 | `track_output_strack_updated.csv` | The same table plus the growth fit's columns. `growth_analysis` writes it here later. |
-| `tracking_strack.h5` | `images` (the cropped, stabilised raw frames divided by the job's brightest pixel), `labels` (the masks relabelled to `trackID`) and `frames` (each slice's absolute frame number). |
+| `tracking_strack.h5` | `images` (the cropped, stabilised raw frames divided by the job's brightest pixel), `labels` (the masks relabelled to `trackID`) and `frames` (each slice's absolute frame number). `images` is stored uncompressed, which makes the stack quick to write and read and larger on disk; `labels` is compressed, one frame per chunk. |
 | `segmentations_strack.h5` | `segmentations`, the original masks. The division check of `single_cell_analysis` reads them. |
 | `lineage_manifest.json` | The first frame, and the numbers of frames, rows and tracks. |
 | `_job.json` | The resume record. |
@@ -911,6 +912,9 @@ then run again.
 
 With splits declared, run `growth_analysis` again after lineage rebuilds a channel. No stage reads a split's
 tables cut from an earlier build.
+
+A stack whose `images` are compressed holds the same values and counts as built: lineage does not build the
+channel again for it.
 
 The start line says `Cell properties mode: GPU` or `CPU`. The two write some values with different digits.
 Compare a re-run byte for byte only with a run on the same device.

@@ -13,7 +13,7 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -244,6 +244,7 @@ def save_h5_atomic(
     *,
     compression: str | None = "gzip",
     shuffle: bool = False,
+    uncompressed: Collection[str] = (),
 ) -> None:
     """Write an HDF5 file atomically with ESTALE retry for network filesystems.
 
@@ -264,8 +265,13 @@ def save_h5_atomic(
         compression: `"gzip"` (the default) writes gzip level 4; any other value, `None`
             (uncompressed) included, is passed to h5py's `create_dataset` as is.
         shuffle: Group the bytes of like significance before gzip. Half the time and 9 %
-            fewer bytes on lineage's float32 images.
+            fewer bytes on float32 images.
+        uncompressed: Names of ``datasets`` written without compression whatever
+            ``compression`` says, contiguous: for float32 images beside a label
+            stack.
     """
+    # Why `uncompressed`: gzip took 7.2 s of a 600-frame stack's write and 1.5 s of
+    # each read to save a third of the float32 images' bytes.
     import h5py  # type: ignore[import-untyped]
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -303,7 +309,9 @@ def save_h5_atomic(
             try:
                 with h5py.File(tmp, "w") as fh:
                     for name, data in datasets.items():
-                        if compression == "gzip":
+                        if name in uncompressed:
+                            fh.create_dataset(name, data=data)
+                        elif compression == "gzip":
                             fh.create_dataset(
                                 name,
                                 data=data,

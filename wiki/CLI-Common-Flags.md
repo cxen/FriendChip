@@ -311,6 +311,7 @@ Removes what a killed run left behind. **Without `--apply` it only lists.**
 friendchip cleanup                                                        # list temporary folders
 friendchip cleanup --config <experiment>/friendchip_config.json           # also list inside the experiment
 friendchip cleanup --config <experiment>/friendchip_config.json --apply   # delete what it lists
+friendchip cleanup --config <experiment>/friendchip_config.json --outlines  # also list old outline files
 ```
 
 Read the list before you add `--apply`. Deleted files cannot be brought back.
@@ -323,6 +324,7 @@ Read the list before you add `--apply`. Deleted files cannot be brought back.
 | orphaned temporary files and staging folders | yes | yes |
 | per-split tracking folders that a re-track replaced | yes | yes |
 | stale cuts of a split that `growth_analysis` leaves out | yes | yes |
+| outline files of an earlier version, beside the masks | with `--outlines` too | yes |
 
 **Held back** means that they are listed and none is removed, even with `--apply`. A run counts when its `--config`
 names this config. `batch`, `cleanup` and `notify` do not count. The check works on Linux only, and sees only runs on
@@ -432,6 +434,32 @@ You can remove the cut, and the stages then skip the split with a warning. Or se
 - Every position and channel under `Tracking/` is searched, whatever `positions.selected` says.
 
 `friendchip status` names them too ([[Command status]] → *Stale cuts of a split `growth_analysis` leaves out*).
+
+### `--config --outlines` — outline files of an earlier version
+
+Earlier versions wrote a `<stem>_cp_outlines.tif` beside every mask. No stage writes or reads these files now,
+and they double every listing of a mask folder. They are pipeline outputs, so `cleanup` looks for them only when you
+add `--outlines`:
+
+```bash
+friendchip cleanup --config <experiment>/friendchip_config.json --outlines           # list
+friendchip cleanup --config <experiment>/friendchip_config.json --outlines --apply   # delete
+```
+
+It lists each mask folder with its number of outline files, then the total number and size. A file is removed only
+when all of these hold:
+
+- it is under the experiment's `Segmentation_masks/`;
+- its name ends in `_cp_outlines.tif`;
+- the mask `<stem>_cp_masks.tif` is in the same folder.
+
+An outline file with no mask beside it is listed as `left` and kept. A `<stem>_outlines.jpeg` is never touched:
+`accessory_masks` still reads it. A mask folder reached through a symbolic link is left whole. `--outlines` without
+`--config` is refused, and the other `--config` sweeps run as usual.
+
+**Shadow masks.** `accessory_masks` once made each shadow from the outline file, and its record remembers that. When
+such a record exists, the command says so. After the removal, `friendchip verify accessory_masks` reports that
+folder's inputs as changed. Run `accessory_masks` once: it writes the same shadow masks from the masks alone.
 
 ## Edge cases
 

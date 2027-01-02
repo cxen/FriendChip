@@ -564,6 +564,8 @@ def _estimate_ram_job_bytes(
     bytes_per_pixel: float,
     *,
     baseline_bytes: int,
+    chunk_frames: int = 0,
+    chunk_bytes_per_pixel: float = 0.0,
 ) -> int | None:
     """Host-RAM budget per job, estimated from the data.
 
@@ -572,8 +574,9 @@ def _estimate_ram_job_bytes(
     weights and the library's buffers. The estimate is therefore an intercept plus a
     slope. A single factor cannot fit both short and long movies.
 
-    The segmentation slope is set to cover the longest movie measured, so it reserves a
-    little too much for short ones (`SEGMENTATION_BUDGET`).
+    A stage that works through its frames a chunk at a time also holds one chunk's
+    working arrays: ``chunk_bytes_per_pixel`` for each of at most ``chunk_frames``
+    frames, whatever the movie's length (`SEGMENTATION_BUDGET`).
 
     Returns ``None`` when either dimension is unknown, and the caller keeps its flat
     default.
@@ -583,8 +586,13 @@ def _estimate_ram_job_bytes(
     """
     if not pixels or pixels <= 0 or not frames or frames <= 0:
         return None
+    in_chunk = min(int(frames), max(0, int(chunk_frames)))
     return int(baseline_bytes) + int(
-        float(pixels) * float(frames) * float(bytes_per_pixel)
+        float(pixels)
+        * (
+            float(frames) * float(bytes_per_pixel)
+            + float(in_chunk) * float(chunk_bytes_per_pixel)
+        )
     )
 
 
@@ -655,11 +663,15 @@ class StageBudget:
     # not the whole export, so its frame count is that span's
     # (`_max_frame_count(over_split_hull=True)`).
     frames_over_split_hull: bool = False
+    # A stage that works through a job's frames `ram_chunk_frames` at a time holds
+    # `ram_chunk_bytes_per_pixel` more for each frame of ONE chunk.
+    ram_chunk_frames: int = 0
+    ram_chunk_bytes_per_pixel: float = 0.0
 
 
-# Calibrated from direct per-worker RSS at three clip lengths. The measured law is
-# AFFINE: 6.34 MiB/frame + 1.31 GiB baseline on a 179,469 px crop = 37 bytes/px/frame
-# up to 363 frames; raised to 45 to cover an 811-frame worker.
+# The law is AFFINE in the frame count, plus one chunk's flows. Measured while every
+# frame's flows were held: 1.31 GiB baseline + 45 bytes/px/frame covered an 811-frame
+# worker on a 179,469 px crop; 29 of the 45 were the flows.
 # The earlier "over-reserves ~3x" reading was WRONG: a 40-frame clip,
 # and per-worker RAM inferred by subtraction, which misses the baseline.
 SEGMENTATION_BUDGET = StageBudget(
@@ -667,13 +679,22 @@ SEGMENTATION_BUDGET = StageBudget(
     gpu_bytes_per_pixel=2600,
     min_gpu_bytes=512 * 2**20,
     default_gpu_bytes=2500 * 2**20,
-    # The slope is set to cover every measurement, not to fit them. 37 B/px fits 40-363
-    # frames to within 1% but under-reserves an 811-frame worker,
-    # measured over a whole run. 45 covers it and over-reserves shorter ones
-    # by 3-13%. Over-reserving only admits fewer workers; under-reserving risks the OOM
-    # killer. Pinned by `SegmentationRamBudgetIsCalibratedTests`. It applies when the
-    # frame count is known (`_max_frame_count`), else the flat default does.
-    ram_bytes_per_pixel=45,
+    # What a worker holds for EVERY frame of the channel, bytes per pixel. MEASURED on
+    # the chunked code: a worker of an 865-frame movie on a 164,866 px crop peaked at
+    # 5,512 MiB (a co-culture experiment, 2026-11-12). Less the baseline and
+    # one chunk's flows that is 29.6 a frame; 32 puts the estimate at 5,839 MiB, 6%
+    # over the peak, the margin the flows-held law had (7,461 estimated, 7,037 real).
+    # Counting the arrays in the stage's code gives only 20 (the normalised float64
+    # frame 8, Omnipose's int32 mask 4, its cleaned copy 4, the tracked copy 4): that
+    # count under-reserved the same worker by 31%, so it is a floor, never the value.
+    # Over-reserving only admits fewer workers; under-reserving risks the OOM killer.
+    # Pinned by `SegmentationRamBudgetIsCalibratedTests`. It applies when the frame
+    # count is known (`_max_frame_count`), else the flat default.
+    ram_bytes_per_pixel=32,
+    # One Omnipose call's frames (the stage's `EVAL_CHUNK_FRAMES`), and the flows it
+    # returns for each of them, dropped before the next call: the 29 measured above.
+    ram_chunk_frames=32,
+    ram_chunk_bytes_per_pixel=29,
     # The measured INTERCEPT: 1.31 GiB of model + interpreter + fixed buffers,
     # which a worker carries whatever the clip length. This was a `min_ram_bytes`
     # floor until 2026-08-11 — the same number, but `max()`-ed against the product
@@ -793,6 +814,8 @@ def _plan_gpu_execution(
             ),
             budget.ram_bytes_per_pixel,
             baseline_bytes=budget.ram_baseline_bytes,
+            chunk_frames=budget.ram_chunk_frames,
+            chunk_bytes_per_pixel=budget.ram_chunk_bytes_per_pixel,
         )
         or budget.default_ram_bytes
     )

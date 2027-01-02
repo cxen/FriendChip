@@ -21,6 +21,7 @@ from friendchip.config.adapters import (
     source_directory,
 )
 from friendchip.image.channels import is_phase_channel
+from friendchip.image.contrast import is_native_uint16_plane, uint16_percentiles
 from friendchip.io.splits import VERIFICATIONS_DIR_NAME
 from friendchip.runners._helpers import (
     _MAX_SHIFT,
@@ -220,6 +221,8 @@ def _normalise_frame(
     frame and position, so the background stays black, a dark channel stays dark,
     and brightness compares across time. `smooth_px` blurs the frame first. Phase
     keeps its own stretch and gamma; neither setting applies to it.
+    The per-frame stretch of an unsmoothed uint16 plane is computed per grey level
+    (`_stretch_uint16_plane`), the same plane bit for bit.
 
     A fluorescence channel painted per cell (`paint` mode ``cell``) draws no pixel
     of `arr`: each cell of `cells` is filled with its reporter reading mapped
@@ -241,6 +244,13 @@ def _normalise_frame(
             if cells is None:
                 raise ValueError("a channel painted per cell needs its frame's cells")
             return _paint_cells(cells, paint, arr.shape[:2])
+    # The per-frame stretch of the plane as read (no blur, no fixed range).
+    per_frame = is_phase or paint is None
+    if not per_frame:
+        paint = ChannelPaint.coerce(paint)
+        per_frame = not paint.smooth_px > 0 and paint.display_range is None
+    if per_frame and is_native_uint16_plane(arr):
+        return _stretch_uint16_plane(arr, is_phase=is_phase)
     img = np.ascontiguousarray(arr, dtype=np.float32)
     if not is_phase and paint is not None:
         paint = ChannelPaint.coerce(paint)
@@ -268,6 +278,29 @@ def _normalise_frame(
     if is_phase:
         np.power(img, 0.6, out=img)
     return img
+
+
+def _stretch_uint16_plane(arr: np.ndarray, *, is_phase: bool) -> np.ndarray:
+    """`_normalise_frame`'s per-frame stretch of an unsmoothed uint16 plane.
+
+    The same result bit for bit, computed per grey level: the two percentiles come
+    from one histogram (`uint16_percentiles`, numpy's own rule on the float32
+    values), and the subtract, divide, clip and Phase gamma run once over the
+    65,536 levels as a float32 table the plane then indexes.
+    """
+    region = _central_third(arr) if is_phase else arr
+    if region.size == 0:  # a degenerate frame: fall back to the whole one
+        region = arr
+    lo, hi = uint16_percentiles(region, (0.001, 99.9))
+    if abs(hi - lo) < 1e-6:
+        return np.zeros(arr.shape, dtype=np.float32)
+    table = np.arange(65536, dtype=np.float32)
+    table = (table - lo) / (hi - lo)
+    np.clip(table, 0.0, 1.0, out=table)
+    if is_phase:
+        np.power(table, 0.6, out=table)
+    # C-contiguous whatever the input's layout, as the per-pixel plane is.
+    return np.ascontiguousarray(table[arr])
 
 
 # ── Colour compositing ───────────────────────────────────────────────────────

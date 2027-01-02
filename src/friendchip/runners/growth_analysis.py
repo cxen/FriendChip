@@ -32,9 +32,9 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -1213,6 +1213,154 @@ def _fit_one_window(
     return float(rate), float(rmse), float(r_sq)
 
 
+#: The window lengths the batched fit serves: for these numpy sums a window's
+#: terms left to right, so `_fit_windows_batched` is bit for bit `_fit_one_window`.
+#: From 8 terms numpy's pairwise sum changes the order (results ~1e-14 apart), so
+#: any other length keeps the per-window loop.
+_BATCHED_WINDOW_LENGTHS = range(3, 8)
+
+#: Windows fitted per batch, which bounds the batched fit's working memory.
+_BATCH_WINDOWS = 1 << 16
+
+#: Windows of the once-per-process check that the batch equals the loop here.
+_BATCH_PROBE_WINDOWS = 256
+
+
+def _sum_left_to_right(terms: Any) -> Any:
+    """Each row's sum, its terms added in column order."""
+    total = terms[:, 0].copy()
+    for j in range(1, terms.shape[1]):
+        total += terms[:, j]
+    return total
+
+
+def _fit_windows_batched(
+    x: Any, y: Any, starts: Any, window_len: int, frame_interval_min: float
+) -> tuple[Any, Any, Any, Any]:
+    """`_fit_one_window` for every window at once: ``(rate, rmse, r², fitted)``.
+
+    ``x`` and ``y`` are float64 rows, a window being ``window_len`` consecutive
+    ones from each of ``starts``. ``fitted`` is False where `_fit_one_window`
+    returns None. Every step is that function's, in its order, with each sum taken
+    left to right: bit-identical for `_BATCHED_WINDOW_LENGTHS` only.
+    """
+    n = window_len
+    count = int(starts.size)
+    rate = np.empty(count, dtype=np.float64)
+    rmse = np.empty(count, dtype=np.float64)
+    r_sq = np.empty(count, dtype=np.float64)
+    fitted = np.empty(count, dtype=bool)
+    span = np.arange(n)
+    for lo in range(0, count, _BATCH_WINDOWS):
+        part = slice(lo, lo + _BATCH_WINDOWS)
+        idx = starts[part, None] + span
+        xs, ys = x[idx], y[idx]
+        # Every window is fitted here, the ones the caller then skips for an area
+        # <= 0 included: their infinities are expected, and say nothing.
+        with np.errstate(all="ignore"):
+            y_mean = _sum_left_to_right(ys) / n
+            dx = xs - (_sum_left_to_right(xs) / n)[:, None]
+            dy = ys - y_mean[:, None]
+            sxx = _sum_left_to_right(dx * dx)
+            slope = _sum_left_to_right(dx * dy) / sxx
+            rate[part] = (slope * 60) / frame_interval_min
+            resid_ss = _sum_left_to_right(
+                (ys - (y_mean[:, None] + slope[:, None] * dx)) ** 2
+            )
+            total_ss = _sum_left_to_right(dy**2)
+            r_sq[part] = np.where(total_ss > 0, 1 - resid_ss / total_ss, 0.0)
+            rmse[part] = np.sqrt(resid_ss / (n - 2))
+        fitted[part] = ~((sxx == 0) | np.isnan(slope))
+    return rate, rmse, r_sq, fitted
+
+
+@cache
+def _batched_fit_is_exact(window_len: int) -> bool:
+    """Whether the batched fit reproduces `_fit_one_window` bit for bit here.
+
+    The identity rests on how this numpy and its BLAS order a short sum, which a
+    build may change. So once per process and window length both are run on a
+    fixed set of windows, and the batch is used only when every bit agrees;
+    otherwise the per-window loop stays.
+    """
+    rng = np.random.default_rng(window_len)
+    n_rows = _BATCH_PROBE_WINDOWS + window_len - 1
+    x = np.cumsum(rng.uniform(0.5, 2.0, size=n_rows))
+    y = np.log(rng.uniform(0.3, 30.0, size=n_rows))
+    starts = np.arange(_BATCH_PROBE_WINDOWS)
+    rate, rmse, r_sq, fitted = _fit_windows_batched(x, y, starts, window_len, 3.0)
+    for k in range(_BATCH_PROBE_WINDOWS):
+        one = _fit_one_window(x[k : k + window_len], y[k : k + window_len], 3.0)
+        if one is None or not fitted[k]:
+            return False
+        if one != (float(rate[k]), float(rmse[k]), float(r_sq[k])):
+            return False
+    return True
+
+
+class _BatchedFits(NamedTuple):
+    """Every kept track's window fits, flat: a track's start at ``first[trackID]``."""
+
+    first: dict[int, int]
+    usable: list[bool]
+    rate: list[float]
+    rmse: list[float]
+    r_sq: list[float]
+
+
+def _batch_track_fits(
+    fit_queue: Sequence[int],
+    kept_rows: Mapping[int, Any],
+    *,
+    window_len: int,
+    x_all: Any,
+    log_area: Any,
+    area: Any,
+    frame_interval_min: float,
+    rsquared_threshold: float,
+) -> _BatchedFits | None:
+    """The sliding-window fits of every track in ``fit_queue``, or None for the loop.
+
+    None when the window length is not one of `_BATCHED_WINDOW_LENGTHS`, the values
+    are not float64, or this build's sums do not reproduce the loop
+    (`_batched_fit_is_exact`). ``usable`` folds the loop's three skips: an area
+    <= 0 in the window, no fit, and an r² under ``rsquared_threshold``.
+    """
+    if window_len not in _BATCHED_WINDOW_LENGTHS:
+        return None
+    if x_all.dtype != np.float64 or log_area.dtype != np.float64:
+        return None
+    if not _batched_fit_is_exact(window_len):
+        return None
+    tracks = [
+        t
+        for t in dict.fromkeys(fit_queue)
+        if kept_rows.get(t) is not None and kept_rows[t].size >= window_len
+    ]
+    if not tracks:
+        return _BatchedFits({}, [], [], [], [])
+    sizes = np.array([kept_rows[t].size for t in tracks], dtype=np.int64)
+    rows = np.concatenate([kept_rows[t] for t in tracks])
+    row_start = np.r_[0, np.cumsum(sizes)[:-1]]
+    n_windows = sizes - window_len + 1
+    window_start = np.r_[0, np.cumsum(n_windows)]
+    total = int(window_start[-1])
+    starts = np.repeat(row_start - window_start[:-1], n_windows) + np.arange(total)
+    rate, rmse, r_sq, usable = _fit_windows_batched(
+        x_all[rows], log_area[rows], starts, window_len, frame_interval_min
+    )
+    usable &= ~(area[rows][starts[:, None] + np.arange(window_len)] <= 0).any(axis=1)
+    if rsquared_threshold > 0:
+        usable &= ~(r_sq < rsquared_threshold)
+    return _BatchedFits(
+        dict(zip(tracks, window_start[:-1].tolist(), strict=True)),
+        usable.tolist(),
+        rate.tolist(),
+        rmse.tolist(),
+        r_sq.tolist(),
+    )
+
+
 def _gate_and_fit_lineage_table(
     table_csv: str,
     *,
@@ -1419,6 +1567,18 @@ def _gate_and_fit_lineage_table(
     neg_medians: dict[int, float] = {}
     unusable: dict[int, int] = {}
     summary_rows: list[dict[str, Any]] = []
+    # Every window in one pass where that is bit-identical to the loop (window
+    # lengths 3-7); None keeps the per-window fit below.
+    batched = _batch_track_fits(
+        fit_queue,
+        kept_rows,
+        window_len=window_len,
+        x_all=np.asarray(to_x(fit_frames), dtype=np.float64),
+        log_area=fit_log_area,
+        area=fit_area,
+        frame_interval_min=frame_interval_min,
+        rsquared_threshold=rsquared_threshold,
+    )
     for tid in fit_queue:
         rows = kept_rows.get(tid)
         if rows is None or rows.size < window_len:
@@ -1434,17 +1594,25 @@ def _gate_and_fit_lineage_table(
             else None
         )
         rates: list[float] = []
+        first = batched.first[tid] if batched is not None else 0
         for k in range(rows.size - window_len + 1):
-            if (a[k : k + window_len] <= 0).any():
-                continue
-            fit = _fit_one_window(
-                x[k : k + window_len], y[k : k + window_len], frame_interval_min
-            )
-            if fit is None:
-                continue
-            rate, rmse, r_sq = fit
-            if rsquared_threshold > 0 and r_sq < rsquared_threshold:
-                continue
+            if batched is not None:
+                if not batched.usable[first + k]:
+                    continue
+                rate = batched.rate[first + k]
+                rmse = batched.rmse[first + k]
+                r_sq = batched.r_sq[first + k]
+            else:
+                if (a[k : k + window_len] <= 0).any():
+                    continue
+                fit = _fit_one_window(
+                    x[k : k + window_len], y[k : k + window_len], frame_interval_min
+                )
+                if fit is None:
+                    continue
+                rate, rmse, r_sq = fit
+                if rsquared_threshold > 0 and r_sq < rsquared_threshold:
+                    continue
             rates.append(rate)
             label = int(track_frames[k + label_offset])
             # Rounded to 0.01 h^-1 on purpose: a stated Applet-parity behaviour,

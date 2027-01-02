@@ -6,6 +6,71 @@ All notable changes to FriendChip are documented here.
 
 ## [Unreleased]
 
+## [1.10.0] — 2027-01-02
+
+### Highlights
+
+- **A second speed release: results are the same.** Every table, mask, figure and movie was compared
+  byte for byte with 1.9.0, on the demo and on a real experiment.
+- **The analysis stages of an 8-chamber experiment took a third less time**, 759 s against 1,134 s.
+- **`growth_time_analysis` is five times faster** (252 s → 50 s): it draws its figures in worker
+  processes.
+- **One file changes: `tracking_strack.h5` is larger and faster.** Lineage stores the Phase images
+  uncompressed. The values are the same.
+- **A segmentation worker needs about 1.5 GiB less memory on a long movie**, so more positions are
+  segmented at once.
+- **`friendchip cleanup --outlines` removes the outline files** that versions before 1.9.0 left beside
+  the masks.
+
+### Upgrading from 1.9.0
+
+- **Nothing has to be run again.** Masks, tracking tables and lineage outputs made by 1.8.0 or 1.9.0
+  read as current: on four experiments `friendchip plan` skipped every segmentation, tracking and
+  lineage job.
+- **Lineage stacks written by 1.9.0 stay valid** and are not rewritten. Only a stack that lineage
+  builds from now on is stored the new way.
+- **The `tracking` environment gains `numba`.** `friendchip self-update` installs it. Without `numba`
+  the earlier code runs, as before.
+- **A GPU run of `interaction_model` holds about 0.7 GB more GPU memory** at its peak.
+- **The nine stages that keep an unchanged split** (`growth_time_analysis`, `growth_significance`,
+  `single_cell_analysis`, `interaction_model`, `growth_movies`, `growth_radius_movies`,
+  `growth_radius_analysis`, `growth_depth_analysis`, `lineage_selection`) write the same outputs.
+
+### Changed
+
+- **Lineage stores the Phase images in `tracking_strack.h5` uncompressed.** A 600-frame
+  stack is written about 7 s sooner, read about 1.4 s sooner, and is about 150 MB larger. Labels
+  stay compressed.
+- **`growth_time_analysis` draws its figures in worker processes**, one dispatch per
+  split: 252 s → 50 s on an 8-chamber experiment. Every figure is the same file; a split with few
+  figures is drawn as before.
+- **`growth_radius_analysis` counts its rings with compiled code**: 392 s → 276 s on the
+  same experiment. Without `numba` the earlier code runs.
+- **`interaction_model` is faster on the GPU**: 91 s → 66 s. A group's matrices go to
+  the card once, where they went once per call.
+- **`data_quality` (50 s → 38 s), `growth_analysis` (68 s → 59 s) and `single_cell_analysis`
+  (88 s → 79 s) are faster.** The growth fit handles a table's windows in one pass.
+- **Lineage builds a position faster**: 32 s → 22 s for one 865-frame position.
+- **The contrast stretch and movie frames are three to four times faster per frame on 16-bit images.** The division check of `single_cell_analysis` is about 1.8 times faster.
+- **A segmentation worker needs about 1.5 GiB less memory on a long movie**, so more
+  workers fit. Omnipose is given 32 frames a call, and the arrays it returns beside each mask are
+  dropped.
+- **Segmentation reads its frames and writes its masks on a few threads.** On a local
+  disk the stage took the same time (670 s, 663 s); on a network share it is not yet timed.
+- **Segmentation derives its masks with lookup tables.** The masks and both identity
+  records are the same.
+
+### Added
+
+- **`friendchip cleanup --config <config> --outlines` removes the outline files older versions left
+  beside the masks.** It only lists without `--apply`, keeps an outline file that has no
+  mask and any `_outlines.jpeg`, and refuses during a run.
+
+### Fixed
+
+- `friendchip verify accessory_masks` counts the binary masks it checked. Its pass message said
+  "0 output file(s) present and non-empty" whatever was on disk.
+
 ## [1.9.0] — 2027-01-01
 
 ### Highlights
@@ -1547,7 +1612,8 @@ All notable changes to FriendChip are documented here.
 
 This is the first release published here. The wiki documents every stage, command and setting.
 
-[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/cxen/FriendChip/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/cxen/FriendChip/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/cxen/FriendChip/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/cxen/FriendChip/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/cxen/FriendChip/compare/v1.6.0...v1.7.0

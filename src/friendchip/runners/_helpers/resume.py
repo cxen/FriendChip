@@ -309,7 +309,16 @@ def _count_outputs(
 #: Endings of outputs an older version recorded and no stage writes or reads any
 #: more: segmentation's outline files. A record naming one stands
 #: whether the file is still on disk or was deleted, so it is never demanded.
-NO_LONGER_WRITTEN_SUFFIXES: tuple[str, ...] = ("_cp_outlines.tif",)
+#: The ending of the outline file, the one `friendchip cleanup --outlines` removes.
+OUTLINE_FILE_SUFFIX = "_cp_outlines.tif"
+NO_LONGER_WRITTEN_SUFFIXES: tuple[str, ...] = (OUTLINE_FILE_SUFFIX,)
+
+#: The name of accessory_masks' record. It lives here, not in that runner, so that
+#: `friendchip cleanup` can read the record without loading the runner.
+ACCESSORY_MANIFEST_NAME = "_accessory_masks_job.json"
+#: The ``inputs_scope`` of an accessory_masks record written until 2027-01-01, while
+#: the shadow came from an outline FILE: such a record hashed that file.
+ACCESSORY_OUTLINE_FILE_SCOPE = "masks+outlines"
 
 
 def job_is_complete(

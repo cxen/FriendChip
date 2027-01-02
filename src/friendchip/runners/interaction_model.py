@@ -23,7 +23,8 @@ from __future__ import annotations
 import logging
 import math
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -739,6 +740,73 @@ def _field_for_lambda(
     return _field_from_kernel(_kernel_for_lambda(dist_padded, lam), supp_padded, beta)
 
 
+#: The most host bytes one group keeps on the device at once. A matrix past it is
+#: uploaded on every call, as before the copies were held.
+_DEVICE_HOLD_BYTES = 1024**3
+
+
+class _DeviceCopies:
+    """The float64 device copies of one group's host matrices, uploaded once each.
+
+    A copy is found by the identity of its host array (``is``, never its values) and
+    is only ever read: every operation on it makes a new array. The device path
+    alone asks for one; the numpy path never touches this.
+    """
+
+    def __init__(self) -> None:
+        self._held: list[tuple[Any, Any]] = []
+        self._bytes = 0
+
+    def get(self, cp: Any, host: Any) -> Any:
+        """``host`` on the device: the held copy, else a new upload (held if it fits)."""
+        for ref, dev in self._held:
+            if ref is host:
+                return dev
+        dev = cp.asarray(host, dtype=cp.float64)
+        size = int(getattr(host, "nbytes", 0))
+        if self._bytes + size <= _DEVICE_HOLD_BYTES:
+            self._held.append((host, dev))
+            self._bytes += size
+        return dev
+
+    def release(self) -> None:
+        """Drop every held copy, so the device memory goes back to its pool."""
+        self._held.clear()
+        self._bytes = 0
+
+
+#: The copies of the group being fitted; None outside a `_device_copies_held` block,
+#: where every call uploads its own, as before the copies were held.
+_DEVICE_COPIES: _DeviceCopies | None = None
+
+
+@contextmanager
+def _device_copies_held() -> Generator[None, None, None]:
+    """Hold the device copies of the matrices one group's fit evaluates.
+
+    A field evaluation used to upload its distance (and suppression) matrix every
+    time, 1,546 uploads in one measured run. Inside this block each host
+    matrix is uploaded once; on leaving, by return or by exception, the copies are
+    released. A block inside another keeps its own copies.
+    """
+    global _DEVICE_COPIES
+    outer = _DEVICE_COPIES
+    held = _DeviceCopies()
+    _DEVICE_COPIES = held
+    try:
+        yield
+    finally:
+        held.release()
+        _DEVICE_COPIES = outer
+
+
+def _on_device(cp: Any, host: Any) -> Any:
+    """``host`` as a float64 device array: the group's held copy, else a new upload."""
+    if _DEVICE_COPIES is None:
+        return cp.asarray(host, dtype=cp.float64)
+    return _DEVICE_COPIES.get(cp, host)
+
+
 def _kernel_for_lambda(dist_padded: np.ndarray, lam: float) -> Any:
     """``K0(d_ij / ℓ_s)`` per (receiver, donor) — the whole cost of the field.
 
@@ -752,7 +820,7 @@ def _kernel_for_lambda(dist_padded: np.ndarray, lam: float) -> Any:
     if cp is not None:
         from cupyx.scipy.special import k0 as _k0_dev  # ty: ignore[import-not-found]
 
-        return _k0_dev(cp.asarray(dist_padded, dtype=cp.float64) / lam)
+        return _k0_dev(_on_device(cp, dist_padded) / lam)
     from scipy.special import k0
 
     return np.asarray(k0(dist_padded / lam), dtype=float)
@@ -770,7 +838,7 @@ def _field_from_kernel(
     if cp is not None and isinstance(kern, cp.ndarray):
         if supp_padded is None or beta == 0.0:
             return cp.asnumpy(kern.sum(axis=1))
-        w_d = cp.maximum(0.0, 1.0 + beta * cp.asarray(supp_padded, dtype=cp.float64))
+        w_d = cp.maximum(0.0, 1.0 + beta * _on_device(cp, supp_padded))
         return cp.asnumpy((w_d * kern).sum(axis=1))
     if supp_padded is None or beta == 0.0:
         return kern.sum(axis=1)
@@ -1537,7 +1605,9 @@ def _analyse_joint_emission(
     """
     rows: list[dict[str, Any]] = []
     for channel, blocks in blocks_by_channel.items():
-        fit = _fit_joint_across_doses(blocks, screening_grid)
+        # Every level's matrix is uploaded once for the channel's fit.
+        with _device_copies_held():
+            fit = _fit_joint_across_doses(blocks, screening_grid)
         shared = {k: v for k, v in fit.items() if k != "levels"}
         levels = fit.get("levels")
         if not levels:
@@ -1697,38 +1767,40 @@ def _analyse_groups(
                 if recv_positions.size
                 else set()
             )
-            fit = _fit_screened_diffusion(
-                growth, dist_padded, screening_grid, supp_padded
-            )
-            fit["field_share_beyond_256_donors"] = _field_share_beyond(
-                dist_padded, float(fit["screening_length_um"]), _MAX_DONORS_PER_CELL
-            )
-            lam_fit = float(fit["screening_length_um"])
-            field = (
-                _field_for_lambda(dist_padded, lam_fit)
-                if math.isfinite(lam_fit)
-                else None
-            )
-            # Advisory only: the receivers' depth, in the fit's order
-            # (the collector keeps exactly the retained receivers, in `recv_keys`
-            # order); a length mismatch means they diverged, so say nothing.
-            depth = None
-            if field is not None and "depth_um" in group.columns:
-                depth = group.loc[recv_keys, "depth_um"].to_numpy(dtype=float)
-                if depth.size != growth.size:
-                    depth = None
-            fit["delta_r2_field_beyond_depth"] = (
-                _delta_r2_field_beyond_depth(growth, field, depth)
-                if field is not None
-                else math.nan
-            )
-            # Advisory, like the depth check: the profile drop to
-            # 100 µm on the same rows; changes no fitted value and no status.
-            fit.update(
-                _assess_ell_s_support(growth, dist_padded, lam_fit, field)
-                if field is not None
-                else _assess_ell_s_support(growth, dist_padded, math.nan)
-            )
+            # One upload per matrix for the whole group's fit.
+            with _device_copies_held():
+                fit = _fit_screened_diffusion(
+                    growth, dist_padded, screening_grid, supp_padded
+                )
+                fit["field_share_beyond_256_donors"] = _field_share_beyond(
+                    dist_padded, float(fit["screening_length_um"]), _MAX_DONORS_PER_CELL
+                )
+                lam_fit = float(fit["screening_length_um"])
+                field = (
+                    _field_for_lambda(dist_padded, lam_fit)
+                    if math.isfinite(lam_fit)
+                    else None
+                )
+                # Advisory only: the receivers' depth, in the fit's order
+                # (the collector keeps exactly the retained receivers, in `recv_keys`
+                # order); a length mismatch means they diverged, so say nothing.
+                depth = None
+                if field is not None and "depth_um" in group.columns:
+                    depth = group.loc[recv_keys, "depth_um"].to_numpy(dtype=float)
+                    if depth.size != growth.size:
+                        depth = None
+                fit["delta_r2_field_beyond_depth"] = (
+                    _delta_r2_field_beyond_depth(growth, field, depth)
+                    if field is not None
+                    else math.nan
+                )
+                # Advisory, like the depth check: the profile drop to
+                # 100 µm on the same rows; changes no fitted value and no status.
+                fit.update(
+                    _assess_ell_s_support(growth, dist_padded, lam_fit, field)
+                    if field is not None
+                    else _assess_ell_s_support(growth, dist_padded, math.nan)
+                )
             rows.append(
                 {
                     "channel": focal,

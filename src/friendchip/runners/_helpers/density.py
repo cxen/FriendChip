@@ -230,6 +230,38 @@ _KERNELS: tuple[Callable[..., np.ndarray], Callable[..., np.ndarray]] | None = N
 _KERNELS_RESOLVED = False
 
 
+def _compile_loops(
+    what: str, loops: Sequence[tuple[str, Callable[..., Any]]]
+) -> tuple[Callable[..., Any], ...] | None:
+    """*loops* (``(signature, function)`` pairs) compiled by numba, or None.
+
+    None without numba, with its JIT switched off, or when a compile fails: the
+    caller's numpy path then serves. Eager, one thread (no ``parallel``), cached on
+    disk first and uncached where numba finds no writable place.
+    """
+    try:
+        numba = importlib.import_module("numba")
+    except ImportError:
+        return None
+    # A directory that merely shares the name imports as an empty package: no
+    # ``config`` there reads as the JIT being off.
+    if getattr(getattr(numba, "config", None), "DISABLE_JIT", True):
+        return None
+    for cache in (True, False):
+        try:
+            return tuple(
+                numba.njit(signature, nogil=True, cache=cache)(function)
+                for signature, function in loops
+            )
+        except Exception as exc:  # noqa: BLE001 - besteffort
+            # No writable cache place, or a compile numba cannot do here:
+            # try without the cache, then leave the numpy path in charge.
+            logging.getLogger(__name__).debug(
+                "%s: numba compile (cache=%s) failed: %s", what, cache, exc
+            )
+    return None
+
+
 def _compiled_kernels() -> (
     tuple[Callable[..., np.ndarray], Callable[..., np.ndarray]] | None
 ):
@@ -246,32 +278,16 @@ def _compiled_kernels() -> (
     global _KERNELS, _KERNELS_RESOLVED
     if _KERNELS_RESOLVED:
         return _KERNELS
-    kernels = None
-    try:
-        numba = importlib.import_module("numba")
-    except ImportError:
-        numba = None
-    # A directory that merely shares the name imports as an empty package: no
-    # ``config`` there reads as the JIT being off.
-    jit_off = getattr(getattr(numba, "config", None), "DISABLE_JIT", True)
-    if numba is not None and not jit_off:
-        i8 = "int64[::1]"
-        cells = f"{i8}, {i8}, {i8}, {i8}, int64, int64, int64, int64"
-        count_sig = f"int64[::1](int64[:, ::1], {cells})"
-        area_sig = f"int64[::1]({cells})"
-        for cache in (True, False):
-            try:
-                kernels = (
-                    numba.njit(count_sig, nogil=True, cache=cache)(_disc_count_rows),
-                    numba.njit(area_sig, nogil=True, cache=cache)(_disc_area_rows),
-                )
-                break
-            except Exception as exc:  # noqa: BLE001 - besteffort
-                # No writable cache place, or a compile numba cannot do here:
-                # try without the cache, then leave the numpy gather in charge.
-                logging.getLogger(__name__).debug(
-                    "disc counts: numba compile (cache=%s) failed: %s", cache, exc
-                )
+    i8 = "int64[::1]"
+    cells = f"{i8}, {i8}, {i8}, {i8}, int64, int64, int64, int64"
+    compiled = _compile_loops(
+        "disc counts",
+        (
+            (f"int64[::1](int64[:, ::1], {cells})", _disc_count_rows),
+            (f"int64[::1]({cells})", _disc_area_rows),
+        ),
+    )
+    kernels = (compiled[0], compiled[1]) if compiled is not None else None
     _KERNELS, _KERNELS_RESOLVED = kernels, True
     return kernels
 
@@ -408,6 +424,212 @@ class FrameDiskSampler:
 PERIMETER_DEFINITION = "perimeter-edt/within-a-distance/both-strain-denominator/v1"
 
 
+#: The longest reach (pixels) the compiled ring loop serves: its step table holds
+#: one entry per squared distance, ``(reach + 2)²`` of them. Past it, the transform.
+_PERIMETER_LOOP_MAX_REACH = 1024
+
+
+def _perimeter_ring_counts(
+    partner: np.ndarray,
+    both: np.ndarray,
+    ys: np.ndarray,
+    xs: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    step_lut: np.ndarray,
+    reach: int,
+    n_steps: int,
+    row0: int,
+    row1: int,
+    col0: int,
+    col1: int,
+    out_p: np.ndarray,
+    out_b: np.ndarray,
+) -> None:
+    """`perimeter_profile`'s loop over cells with an exact integer distance transform.
+
+    Cell ``i`` owns the pixels ``ys[lo[i]:hi[i]], xs[lo[i]:hi[i]]``. For each pixel of
+    its window the SQUARED distance to the cell's nearest pixel is found as an integer
+    (a column pass, then the lower envelope of parabolas along each row), and
+    ``step_lut[d²]`` is the step the float expression gives that distance, so the
+    counts are the transform's. Compiled by `_compiled_perimeter_kernel` when numba is
+    installed. ``partner`` and ``both`` are uint8 frames of one shape, everything else
+    int64, and the bounds lie inside the frame (the caller checks: no index is
+    checked here). Fills ``out_p`` and ``out_b``, cumulative along the steps.
+    """
+    far = 1 << 28
+    n_lut = step_lut.size
+    height, width = partner.shape
+    g = np.empty((height, width), np.int64)
+    s = np.empty(width, np.int64)
+    t = np.empty(width, np.int64)
+    hp = np.empty(n_steps, np.int64)
+    hb = np.empty(n_steps, np.int64)
+    colhas = np.empty(width, np.uint8)
+    for i in range(lo.size):
+        a, b = lo[i], hi[i]
+        if b <= a:
+            continue
+        ymin, ymax, xmin, xmax = height, -1, width, -1
+        for k in range(a, b):
+            y, x = ys[k], xs[k]
+            if y < ymin:
+                ymin = y
+            if y > ymax:
+                ymax = y
+            if x < xmin:
+                xmin = x
+            if x > xmax:
+                xmax = x
+        # The transform's window: `reach` around the cell's box, clipped to the
+        # chamber but always holding the whole cell.
+        wy0 = min(max(ymin - reach, row0), ymin)
+        wy1 = max(min(ymax + reach + 1, row1), ymax + 1)
+        wx0 = min(max(xmin - reach, col0), xmin)
+        wx1 = max(min(xmax + reach + 1, col1), xmax + 1)
+        # g[y, x]: rows from (y, x) to the cell's nearest pixel in column x.
+        for x in range(xmin, xmax + 1):
+            colhas[x] = 0
+            for y in range(wy0, wy1):
+                g[y, x] = far
+        for k in range(a, b):
+            g[ys[k], xs[k]] = 0
+            colhas[xs[k]] = 1
+        for x in range(xmin, xmax + 1):
+            if colhas[x] == 0:
+                continue
+            for y in range(wy0 + 1, wy1):
+                v = g[y - 1, x] + 1
+                if v < g[y, x]:
+                    g[y, x] = v
+            for y in range(wy1 - 2, wy0 - 1, -1):
+                v = g[y + 1, x] + 1
+                if v < g[y, x]:
+                    g[y, x] = v
+        for k in range(n_steps):
+            hp[k] = 0
+            hb[k] = 0
+        # What is counted: the window's pixels inside the chamber.
+        ey0, ey1 = max(wy0, row0), min(wy1, row1)
+        ex0, ex1 = max(wx0, col0), min(wx1, col1)
+        for y in range(ey0, ey1):
+            # The lower envelope over the cell's columns: s[j] is the column whose
+            # parabola is lowest from t[j] on.
+            q = -1
+            for u in range(xmin, xmax + 1):
+                if colhas[u] == 0:
+                    continue
+                gu2 = g[y, u] * g[y, u]
+                while q >= 0:
+                    sq, tq = s[q], t[q]
+                    gs = g[y, sq]
+                    if (tq - sq) * (tq - sq) + gs * gs > (tq - u) * (tq - u) + gu2:
+                        q -= 1
+                    else:
+                        break
+                if q < 0:
+                    q = 0
+                    s[0] = u
+                    t[0] = ex0
+                else:
+                    sq = s[q]
+                    gs = g[y, sq]
+                    w = 1 + (u * u - sq * sq + gu2 - gs * gs) // (2 * (u - sq))
+                    if w < ex1:
+                        q += 1
+                        s[q] = u
+                        t[q] = w
+            for x in range(ex1 - 1, ex0 - 1, -1):
+                while q > 0 and x < t[q]:
+                    q -= 1
+                if both[y, x] != 0:
+                    sq = s[q]
+                    gs = g[y, sq]
+                    d2 = (x - sq) * (x - sq) + gs * gs
+                    # Step k holds (k·step, (k+1)·step]; the cell itself is out.
+                    if d2 > 0 and d2 < n_lut:
+                        step = step_lut[d2]
+                        if step < n_steps:
+                            hb[step] += 1
+                            if partner[y, x] != 0:
+                                hp[step] += 1
+        total_p = 0
+        total_b = 0
+        for k in range(n_steps):
+            total_p += hp[k]
+            total_b += hb[k]
+            out_p[i, k] = total_p
+            out_b[i, k] = total_b
+
+
+#: The ring loop once resolved; ``None`` = the distance transform serves every call.
+_PERIMETER_KERNEL: Callable[..., None] | None = None
+_PERIMETER_KERNEL_RESOLVED = False
+
+
+def _compiled_perimeter_kernel() -> Callable[..., None] | None:
+    """`_perimeter_ring_counts` compiled by numba, or None where it cannot be.
+
+    As `_compiled_kernels`: numba is optional, and without it (the tracking
+    environment has none), with its JIT off or after a failed compile, the distance
+    transform runs and gives the same integers. Resolved once per process, apart
+    from the disc loops, so neither compile can switch the other off.
+    """
+    global _PERIMETER_KERNEL, _PERIMETER_KERNEL_RESOLVED
+    if _PERIMETER_KERNEL_RESOLVED:
+        return _PERIMETER_KERNEL
+    u8, i8, out = "uint8[:, ::1]", "int64[::1]", "int64[:, ::1]"
+    signature = (
+        f"void({u8}, {u8}, {i8}, {i8}, {i8}, {i8}, {i8}, "
+        f"int64, int64, int64, int64, int64, int64, {out}, {out})"
+    )
+    compiled = _compile_loops("perimeter rings", ((signature, _perimeter_ring_counts),))
+    kernel = compiled[0] if compiled is not None else None
+    _PERIMETER_KERNEL, _PERIMETER_KERNEL_RESOLVED = kernel, True
+    return kernel
+
+
+def _perimeter_loop_args(
+    partner: np.ndarray,
+    both: np.ndarray,
+    bounds: tuple[int, int, int, int],
+    step_px: float,
+    reach: int,
+    n_steps: int,
+) -> tuple[Any, ...] | None:
+    """The compiled ring loop's frame arguments, or None where the transform must
+    serve: no compiled loop, or an input the loop does not index safely."""
+    if _compiled_perimeter_kernel() is None:
+        return None
+    height, width = both.shape
+    if not (
+        partner.shape == both.shape
+        and all(isinstance(b, (int, np.integer)) for b in bounds)
+        and 0 <= bounds[0] <= bounds[1] <= height
+        and 0 <= bounds[2] <= bounds[3] <= width
+        and 0 < reach <= _PERIMETER_LOOP_MAX_REACH
+    ):
+        return None
+    # The transform's own float expression, once per squared distance that can
+    # count: a pixel further than the reach falls in no step.
+    d2 = np.arange((reach + 2) ** 2 + 1, dtype=np.int64)
+    dist = np.sqrt(d2.astype(np.float64))
+    steps = np.ceil(dist / step_px - 1e-9)
+    if not (np.abs(steps) < 2.0**62).all() or steps[1:].min() < 1:
+        return (
+            None  # a step that is no whole number in range: the transform's to answer
+        )
+    step_lut = steps.astype(np.int64) - 1
+    return (
+        np.ascontiguousarray(partner, dtype=np.uint8),
+        np.ascontiguousarray(both, dtype=np.uint8),
+        step_lut,
+        int(reach),
+        int(n_steps),
+        *(int(b) for b in bounds),
+    )
+
+
 def perimeter_profile(
     own_labels: np.ndarray,
     partner_labels: np.ndarray,
@@ -436,11 +658,13 @@ def perimeter_profile(
         n_steps: How many steps to measure; the reach is ``step_px · n_steps``.
         bounds: The chamber's pixels (`chamber_bounds`); ``None`` is the whole frame.
 
+    With numba installed the counting is a compiled loop over an exact integer
+    distance transform (`_perimeter_ring_counts`), about seven times faster and the
+    same integers; without it, scipy's transform runs per cell.
+
     Raises:
         ValueError: ``step_px`` is not positive, or ``n_steps`` is not positive.
     """
-    from scipy import ndimage  # local: this module stays importable without scipy
-
     if step_px <= 0:
         raise ValueError(f"step must be positive, got {step_px!r}")
     if n_steps <= 0:
@@ -461,6 +685,17 @@ def perimeter_profile(
     ids = own_labels[ys, xs]
     lo = np.searchsorted(ids, labels, side="left")
     hi = np.searchsorted(ids, labels, side="right")
+    kernel = _compiled_perimeter_kernel()
+    args = _perimeter_loop_args(
+        partner, both, (row0, row1, col0, col1), step_px, reach, n_steps
+    )
+    if kernel is not None and args is not None:
+        frames, rest = args[:2], args[2:]
+        cells = (np.ascontiguousarray(a, dtype=np.int64) for a in (ys, xs, lo, hi))
+        kernel(*frames, *cells, *rest, out_p, out_b)
+        return out_p, out_b
+    from scipy import ndimage  # local: this module stays importable without scipy
+
     for i in range(labels.size):
         if hi[i] <= lo[i]:
             continue

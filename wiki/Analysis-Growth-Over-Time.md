@@ -248,6 +248,10 @@ and `details.sparse_gate_notes` says so. A `--test` run judges by the real table
 | Constant | Value |
 |---|---|
 | `friendchip.runners.growth_time_analysis.TEST_MAX_FRAMES` | 60 (frames a `--test` run reads after each split's first, so at most 61 in all) |
+| `friendchip.runners._helpers.figure_jobs.MIN_FIGURES_FOR_WORKERS` | 64 (figures in a split from which worker processes draw them) |
+
+A split with many figures is drawn in worker processes, as many as the cores and the memory allow; a split with
+fewer is drawn by the stage's own process. The files are the same either way.
 
 ### Monoculture experiments
 

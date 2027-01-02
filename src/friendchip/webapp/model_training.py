@@ -317,6 +317,7 @@ def _run(
         use_gpu=False,  # the network is loaded: its device is its own
         model_name="loaded",
         load_model=lambda *_a, **_k: network,
+        keep_flows=True,  # the caller reads the cell-probability map
         **settings,
     )
     return masks[0], flows[0]

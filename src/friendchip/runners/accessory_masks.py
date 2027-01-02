@@ -12,6 +12,8 @@ import numpy as np
 from friendchip.config.adapters import source_directory
 from friendchip.runners._helpers import (
     _MASK_SUFFIX_MAP,
+    ACCESSORY_MANIFEST_NAME,
+    ACCESSORY_OUTLINE_FILE_SCOPE,
     SEGMENTATION_DIR_NAME,
     ProgressCallback,
     _emit,
@@ -38,8 +40,8 @@ logger = logging.getLogger("friendchip.accessory_masks")
 # already in that directory is segmentation's. A record of our own under the same
 # name would overwrite it and un-resume an hour of GPU work — hence a second,
 # differently-named one. It co-locates just as well: `rm -rf` the channel
-# directory and both records go with the files they describe ([INV-21]).
-ACCESSORY_MANIFEST_NAME = "_accessory_masks_job.json"
+# directory and both records go with the files they describe ([INV-21]). The
+# name is `_helpers.ACCESSORY_MANIFEST_NAME`, which `friendchip cleanup` reads too.
 
 # The scope marker a record carries so a later run can tell WHICH inputs its
 # fingerprint covered. Records written before 2026-09-19 hashed the
@@ -56,7 +58,7 @@ ACCESSORY_MANIFEST_NAME = "_accessory_masks_job.json"
 # older scope is compared against the files it hashed, so a tree processed
 # before the change verifies as it did while those files are untouched.
 INPUTS_SCOPE = "masks+legacy_outlines"
-LEGACY_FILE_SCOPE = "masks+outlines"
+LEGACY_FILE_SCOPE = ACCESSORY_OUTLINE_FILE_SCOPE
 
 # back-compat: 2027-01-01 records written while the shadow came from this file.
 # The outline file segmentation wrote beside every mask until 2027-01-01. Never
@@ -801,6 +803,10 @@ def verify_accessory_masks_outputs(
         ),
         "expected_binary_masks": expected,
         "verified_binary_masks": expected - len(missing) - len(empty),
+        # The key the verify command's pass message counts, as segmentation's and
+        # denoising's verifiers name it: the binary masks checked on disk (the
+        # shadows are optional and are held by the folder's record instead).
+        "verified_files": expected - len(missing) - len(empty),
         "missing_binary_masks": missing,
         "empty_binary_masks": empty,
         "stale_jobs": stale_jobs,

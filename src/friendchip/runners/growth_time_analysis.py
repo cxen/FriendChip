@@ -73,6 +73,7 @@ from friendchip.runners._helpers import (
     PLOT_DPI,
     POOLED_LINEAGE_KEY,
     PROXIMITY_FINGERPRINTED,
+    FigureQueue,
     GroupAxis,
     GroupingUnavailable,
     PartialLevelCoverage,
@@ -1479,8 +1480,13 @@ def _write_scope_outputs(
     labels: Mapping[int, str] | None = None,
     shading: _Shading | None = None,
     record_dir: Path | None = None,
+    figures: FigureQueue,
 ) -> None:
-    """Every table and figure of one (scope, split) directory.
+    """Every table of one (scope, split) directory, its figures queued on *figures*.
+
+    The tables are written here; each figure is added to ``figures`` under this
+    scope's context and exists once the caller has drawn the queue
+    (`FigureQueue.draw_all`), which it does before anything lists the directory.
 
     ``labels`` (`chamber_labels`) names a chamber ``PosNN-kk`` on its figures.
     Every figure is drawn under `active_scope`, so an interface figure's foot
@@ -1528,6 +1534,7 @@ def _write_scope_outputs(
                 left_out=left_out,
                 labels=labels,
                 shading=shading,
+                figures=figures,
             )
 
 
@@ -1561,8 +1568,62 @@ def _write_metric_outputs(
     left_out: tuple[tuple[str, str], ...] = (),
     labels: Mapping[int, str] | None = None,
     shading: _Shading | None = None,
+    figures: FigureQueue | None = None,
 ) -> None:
     """One metric's files: per position × channel, per channel, pooled and per level.
+
+    With ``figures``, the tables are written and each figure is queued there for the
+    caller to draw; without, the figures are drawn before this returns, and the first
+    one that cannot be drawn raises.
+    """
+    queue = FigureQueue() if figures is None else figures
+    _queue_metric_outputs(
+        results,
+        metric,
+        out_dir,
+        expt_config,
+        scope_text,
+        scope_suffix,
+        aggregate_suffix,
+        level_map,
+        axis,
+        sparse_pairs,
+        declared,
+        identity=identity,
+        left_out=left_out,
+        labels=labels,
+        shading=shading,
+        figures=queue,
+    )
+    if figures is None:
+        queue.draw_all()
+        queue.raise_first_failure()
+
+
+def _queue_metric_outputs(
+    results: dict[int, dict[str, Any]],
+    metric: str,
+    out_dir: Path,
+    expt_config: str,
+    scope_text: str,
+    scope_suffix: str,
+    aggregate_suffix: str,
+    level_map: Mapping[int, Any] | None,
+    axis: GroupAxis | None,
+    sparse_pairs: frozenset[tuple[int, str]],
+    declared: Mapping[int, str] | None,
+    *,
+    identity: Mapping[str, Any] | None,
+    left_out: tuple[tuple[str, str], ...],
+    labels: Mapping[int, str] | None,
+    shading: _Shading | None,
+    figures: FigureQueue,
+) -> None:
+    """`_write_metric_outputs`' body: one metric's tables, its figures queued.
+
+    A figure job carries the rows it draws and nothing else: one position's
+    per-frame table for a position curve, the per-frame tables of the positions
+    pooled for a pooled curve.
 
     Each position × channel gets a curve and each channel a combined table. One curve
     pools every position, and one is drawn per level. ``labels`` (`chamber_labels`)
@@ -1589,7 +1650,8 @@ def _write_metric_outputs(
                 continue
             group = experiment_cell_group(identity, position, channel, mixed)
             by_channel.setdefault(group, []).append((position, table, str(channel)))
-            _draw_position_curve(
+            figures.add(
+                _draw_position_curve,
                 table,
                 apply_suffix_to_path(
                     out_dir
@@ -1625,6 +1687,7 @@ def _write_metric_outputs(
         )
 
     draw = partial(
+        figures.add,
         _draw_pooled_curve,
         expt_config=expt_config,
         scope_text=scope_text,
@@ -1918,8 +1981,8 @@ def run(
             # Positions are independent (each reads its own lineage CSVs/HDF5 and
             # returns a result dict). The heavy work is GIL-bound pandas density/stats,
             # so the default native backend gives true multi-process speedup with RAM
-            # admission; the worker (_process_position) is pyplot-free — this module's
-            # plotting happens in _write_scope_outputs on the main thread.
+            # admission; the worker (_process_position) draws nothing. The figures
+            # are queued by _write_scope_outputs and drawn below, one dispatch a split.
             result_list, failures = run_jobs_parallel(
                 list(positions),
                 partial(
@@ -2007,8 +2070,12 @@ def run(
         for scope, scope_results in by_scope.items():
             if scope_results:
                 job_manifest_path(job.records[scope].output_dir).unlink(missing_ok=True)
+        # The tables are written scope by scope and every figure of the split is
+        # queued, then drawn in one dispatch: a worker process imports this module
+        # before its first figure, so a dispatch per scope would pay that per scope.
+        figures = FigureQueue()
         for scope, scope_results in by_scope.items():
-            output_root, inputs, params = job.records[scope]
+            output_root = job.records[scope].output_dir
             if scope_results:
                 output_root.mkdir(parents=True, exist_ok=True)
                 _write_scope_outputs(
@@ -2028,8 +2095,20 @@ def run(
                     shading=_Shading(job.disturbed_frames, settings.min_image_number),
                     # The real tree's record, under --test too (as `scopes`).
                     record_dir=settings.source_directory / ANALYSIS_DIR_NAME,
+                    figures=figures,
                 )
-            elif not decision.complete:
+        # Every figure is in place before a file list or a record is made below. A
+        # figure that cannot be drawn raises here, as it did when the driver drew
+        # it, with no record written for the split.
+        figures.draw_all(
+            config=config,
+            progress_callback=progress_callback,
+            title=f"growth_time_analysis figures · {split_token}",
+        )
+        figures.raise_first_failure()
+        for scope, scope_results in by_scope.items():
+            output_root, inputs, params = job.records[scope]
+            if not scope_results and not decision.complete:
                 continue
             # What this split holds — the combine cleared the stale ones first.
             # The whole chamber's only: the notification carries key plots, and one

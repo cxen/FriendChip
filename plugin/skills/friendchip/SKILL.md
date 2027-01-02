@@ -195,11 +195,13 @@ With `--config` it also covers that experiment's:
 - orphaned temporary files (`*.partial`, `tmp*.tmp`) and staging folders;
 - per-split tracking folders that a re-track replaced;
 - stale split cuts of a split that `growth_analysis.selected_splits` leaves out;
+- outline files (`<stem>_cp_outlines.tif`) that an earlier version wrote beside the masks, only when you
+  add `--outlines`;
 - macOS junk files;
 - mask, exported-TIFF and denoised directories of every channel that the sample sheet declares holds no
   strain.
 
-While a run holds that config, the first three are listed and kept, even with `--apply`. **The last two
+While a run holds that config, the first four are listed and kept, even with `--apply`. **The last two
 are deleted all the same.** Run it without `--apply` first and read the list (§8).
 
 ## 5. Reading outputs — the layout is the contract

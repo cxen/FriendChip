@@ -11,7 +11,7 @@ what a stage does with a refused level (``single_cell_analysis`` blanks its
 division rates, the caveat travels with them) stays the stage's. No
 per-division table is persisted (user decision). Depends on
 ``io`` (frame index, label ids, lazy HDF5 frames), ``factors`` (the level's
-axis and label) and ``scope.logger``; scipy is imported only when a division
+axis and label) and ``scope.logger``; OpenCV is imported only when a division
 is checked.
 """
 
@@ -173,6 +173,44 @@ def _division_crop(
     return slice(r0, r1), slice(c0, c1)
 
 
+def _share(mask: np.ndarray, selection: np.ndarray, n_selected: int) -> float:
+    """The share of ``selection``'s ``n_selected`` pixels that lie on ``mask``.
+
+    The mean of ``mask[selection]`` from a count; an empty selection keeps that
+    mean's NaN.
+    """
+    if not n_selected:
+        return float(mask[selection].mean())
+    return float(np.count_nonzero(mask & selection)) / n_selected
+
+
+def _grown(mask: np.ndarray, iterations: int) -> np.ndarray:
+    """``mask`` (bool, 2-D) dilated by ``iterations`` pixels, 4-connected, nothing
+    coming in from past the edge."""
+    import cv2  # type: ignore[import-untyped]  # only this view needs it
+
+    if mask.size == 0:
+        return mask.copy()  # OpenCV refuses an empty image; nothing to grow
+    cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    grown = cv2.dilate(
+        np.ascontiguousarray(mask).view(np.uint8), cross, iterations=iterations
+    )
+    return grown.view(bool)
+
+
+def _moved(mask: np.ndarray, step: tuple[int, int]) -> np.ndarray:
+    """``mask`` moved by whole ``(rows, columns)``; what leaves the frame is lost and
+    what enters is empty."""
+    dy, dx = step
+    h, w = mask.shape
+    moved = np.zeros_like(mask)
+    if abs(dy) < h and abs(dx) < w:
+        moved[max(dy, 0) : h + min(dy, 0), max(dx, 0) : w + min(dx, 0)] = mask[
+            max(-dy, 0) : h + min(-dy, 0), max(-dx, 0) : w + min(-dx, 0)
+        ]
+    return moved
+
+
 def _check_one_division(
     cache: _PlaneCache,
     i_m: int,
@@ -193,31 +231,32 @@ def _check_one_division(
     whichever holds the daughters better: near the opening a mother moves by more than
     her width in a frame, and her real daughters lie off her old place.
     """
-    from scipy import ndimage as ndi  # only this view needs it
-
     sy, sx = crop
     m0 = cache.plane(i_m)[sy, sx]
     m1 = cache.plane(i_m + 1)[sy, sx]
     mom, small, large = m0 == lab_m, m1 == lab_small, m1 == lab_large
     # The label must BE the table's object: a stack that does not match the table
     # (wrong file, wrong frame mapping) would otherwise validate noise.
+    n_small, n_large = int(np.count_nonzero(small)), int(np.count_nonzero(large))
     if (
-        abs(int(mom.sum()) - area_m) > 1
-        or abs(int(small.sum()) - area_small) > 1
-        or abs(int(large.sum()) - area_large) > 1
+        abs(int(np.count_nonzero(mom)) - area_m) > 1
+        or abs(n_small - area_small) > 1
+        or abs(n_large - area_large) > 1
     ):
         return {"division_check": "unverifiable"}
     # (a) containment
-    grown = ndi.binary_dilation(mom, iterations=_DIV_CONTAINMENT_DILATION_PX)
-    containment = min(float(grown[small].mean()), float(grown[large].mean()))
+    grown = _grown(mom, _DIV_CONTAINMENT_DILATION_PX)
+    containment = min(_share(grown, small, n_small), _share(grown, large, n_large))
     if step != (0, 0):
-        moved = ndi.shift(grown.astype(np.uint8), step, order=0) > 0
+        moved = _moved(grown, step)
         containment = max(
-            containment, min(float(moved[small].mean()), float(moved[large].mean()))
+            containment,
+            min(_share(moved, small, n_small), _share(moved, large, n_large)),
         )
     # (c) no re-merge: follow both daughters by maximum overlap
     remerged = False
     cur1, cur2 = small, large
+    n1, n2 = n_small, n_large
     for k in range(1, _DIV_REMERGE_WINDOW_FRAMES + 1):
         i = i_m + 1 + k
         mk = cache.plane(i)[sy, sx]
@@ -225,10 +264,9 @@ def _check_one_division(
         o2 = np.bincount(mk[cur2])
         o1[0] = 0
         o2[0] = 0
-        if int(np.max(o1)) == 0 or int(np.max(o2)) == 0:
-            break  # a follower vanished: nothing left to re-merge
         l1, l2 = int(np.argmax(o1)), int(np.argmax(o2))
-        n1, n2 = int(cur1.sum()), int(cur2.sum())
+        if int(o1[l1]) == 0 or int(o2[l2]) == 0:
+            break  # a follower vanished: nothing left to re-merge
         if (
             l1 == l2
             and o1[l1] >= _DIV_REMERGE_DAUGHTER_ON_LABEL * n1
@@ -239,6 +277,7 @@ def _check_one_division(
                 remerged = True
                 break
         cur1, cur2 = mk == l1, mk == l2
+        n1, n2 = int(np.count_nonzero(cur1)), int(np.count_nonzero(cur2))
     return {
         "division_check": "checked",
         "division_containment": containment,

@@ -2,7 +2,7 @@
 authors = ["cxen <c_x_@outlook.com>"]
 channels = ["conda-forge"]
 name = "friendchip"
-version = "1.9.0"
+version = "1.10.0"
 platforms = ["osx-arm64", "linux-64"]
 
 [environments]
@@ -240,7 +240,7 @@ channel-priority = "disabled"
 # opencv-python-headless, which pixi installs *over* any conda build of the
 # same name. Declaring both gave mixed provenance on an ABI-sensitive env
 # (same class as the py3.14 torchvision/libjpeg collision) — the PyPI ones are
-# authoritative, so only they are installed. Only bioio declares numba;
+# authoritative, so only they are installed. bioio and tracking declare numba;
 # _helpers/compute.py's import here is a guarded probe that skips without it.
 [feature.omnipose.dependencies]
 python = "3.11.*"
@@ -313,6 +313,9 @@ pandas = "*"
 pillow = "*"
 scikit-image = "*"
 scipy = "*"
+# Optional at run time, as in bioio: compiles the loops of _helpers/density.py here
+# too; without it the numpy path runs (user 2027-01-01).
+numba = "*"
 
 [feature.tracking.target.linux-64.dependencies]
 # Arrives through opencv; held to the driver floor as in bioio.
